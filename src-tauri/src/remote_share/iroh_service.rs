@@ -425,6 +425,17 @@ mod tests {
     use sha2::{Digest, Sha256};
     use tempfile::TempDir;
 
+    /// The system can free a closed socket slightly after shutdown returns.
+    async fn expect_port_released(socket: SocketAddr) {
+        timeout(Duration::from_secs(2), async {
+            while UdpSocket::bind(socket).is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("listener released its UDP port");
+    }
+
     const MEDIA: &[u8] = b"reviewed clip bytes";
 
     fn stage_clip(
@@ -652,7 +663,7 @@ mod tests {
             assert!(hint.await.is_none());
         }
         server.shutdown().await;
-        UdpSocket::bind((bind.ip(), port)).expect("listener released its UDP port");
+        expect_port_released(SocketAddr::new(bind.ip(), port)).await;
     }
 
     #[tokio::test]
@@ -870,7 +881,7 @@ mod tests {
             timeout(limit, conn.closed()).await.unwrap();
         }
         let socket = *addr.ip_addrs().next().unwrap();
-        std::net::UdpSocket::bind(socket).expect("listener released its UDP port");
+        expect_port_released(socket).await;
         client.close().await;
         stalled.close().await;
     }
@@ -952,7 +963,7 @@ mod tests {
         assert_eq!(server.status(), IrohListenerStatus::default());
         assert!(server.addr().await.is_none());
         let socket = *addr.ip_addrs().next().unwrap();
-        std::net::UdpSocket::bind(socket).expect("listener released its UDP port");
+        expect_port_released(socket).await;
         server.shutdown().await;
     }
 }
