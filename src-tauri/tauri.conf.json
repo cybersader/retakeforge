@@ -58,7 +58,6 @@
         "depends": [
           "libc.so.6(GLIBC_2.34)(64bit)",
           "libssl.so.3()(64bit)",
-          "libgtk-3.so.0()(64bit)",
           "gstreamer1-plugins-base",
           "gstreamer1-plugins-good",
           "gstreamer1-plugins-bad-free",

@@ -5,7 +5,7 @@
 #
 # Two containers share a display and a loopback network:
 #   app    a clean distribution image with only the package and its hard dependencies
-#   tools  the display, the synthetic video sender, and the pixel check
+#   tools  the display, a silent sound server, the synthetic video sender, and the pixel check
 # Test tools stay out of the app container because FFmpeg or a desktop would bring in the very
 # decoders this check exists to look for.
 #
@@ -54,7 +54,7 @@ setup_failed() {
   exit 2
 }
 
-# The volume carries the X11 and D-Bus sockets. A shared IPC namespace keeps X11 shared memory working.
+# The volume carries the X11, D-Bus and sound sockets. A shared IPC namespace keeps X11 shared memory working.
 "$engine" volume create "$id" >/dev/null
 common=(-d --init --security-opt label=disable -v "$id:/tmp/.X11-unix" ${extra[@]+"${extra[@]}"})
 "$engine" run "${common[@]}" --name "$tools" --ipc shareable --shm-size 1g "$UBUNTU_IMAGE" \
@@ -69,7 +69,7 @@ prepare_tools() {
   "$engine" exec "$tools" bash -euc '
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o Acquire::Retries=5 update -qq
-    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends xvfb xdotool ffmpeg dbus-daemon python3
+    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends xvfb xdotool ffmpeg dbus-daemon pulseaudio python3
     chmod 1777 /tmp/.X11-unix
     install -d -o 1000 -g 1000 -m 700 /rf
   '
@@ -126,7 +126,7 @@ fi
 "$engine" exec -d --user 1000:1000 -w /rf \
   -e HOME=/rf -e XDG_RUNTIME_DIR=/rf/run -e DISPLAY=:99 -e GDK_BACKEND=x11 \
   -e DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/.X11-unix/bus \
-  -e EGL_LOG_LEVEL=warning -e APPIMAGE_EXTRACT_AND_RUN=1 -e KIND="$kind" -e FILE="/tmp/$(basename "$package")" \
+  -e PULSE_SERVER=unix:/tmp/.X11-unix/pulse -e EGL_LOG_LEVEL=warning -e APPIMAGE_EXTRACT_AND_RUN=1 -e KIND="$kind" -e FILE="/tmp/$(basename "$package")" \
   "$app" bash -c '
     entry=/usr/share/applications/com.retakeforge.replay.desktop
     if [[ "$KIND" == appimage ]]; then

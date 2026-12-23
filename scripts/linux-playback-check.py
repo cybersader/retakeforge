@@ -47,6 +47,11 @@ def prepare():
     subprocess.Popen(
         ["dbus-daemon", "--session", "--nofork", "--address=unix:path=/tmp/.X11-unix/bus"], **detached
     )
+    # Every desktop has a sound server, and WebKit takes its playback clock from it.
+    subprocess.Popen(
+        ["pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1", "--load=module-null-sink",
+         "--load=module-native-protocol-unix socket=/tmp/.X11-unix/pulse auth-anonymous=1"], **detached
+    )
     # The format Live Delay accepts from OBS: 30 fps, 1-second keyframes, no B-frames, 48 kHz stereo.
     ffmpeg(
         "-y",
@@ -65,9 +70,9 @@ def prepare():
         "-f", "flv", VIDEO,
     )
     deadline = time.monotonic() + 15
-    while not (os.path.exists("/tmp/.X11-unix/X99") and os.path.exists("/tmp/.X11-unix/bus")):
+    while not all(os.path.exists(f"/tmp/.X11-unix/{name}") for name in ("X99", "bus", "pulse")):
         if time.monotonic() > deadline:
-            sys.exit("The display or session bus did not start.")
+            sys.exit("The display, session bus or sound server did not start.")
         time.sleep(0.2)
 
 
@@ -127,6 +132,15 @@ def find_start_button(frame):
     return rows[len(rows) // 2] if len(rows) >= 6 else None
 
 
+def busy_percent(previous):
+    """How busy the whole computer was since the last reading, to tell a slow runner from a real fault."""
+    with open("/proc/stat", encoding="ascii") as stat:
+        fields = [int(value) for value in stat.readline().split()[1:9]]
+    now = (sum(fields), fields[3] + fields[4])
+    total = now[0] - previous[0]
+    return now, 100 * (1 - (now[1] - previous[1]) / total) if total else 0.0
+
+
 def wait_for(what, probe, seconds):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -183,6 +197,7 @@ def check():
     matches = []
     deadline = time.monotonic() + VIDEO_TIMEOUT
     next_click = 0.0
+    cpu, _ = busy_percent((0, 0))
     while time.monotonic() < deadline and sender.poll() is None:
         now = time.monotonic()
         frame = grab()
@@ -202,7 +217,11 @@ def check():
             shown += f", {sending - moment:.1f} s behind"
         else:
             matches.clear()
-        print(f"{sending:5.1f} s  screen {tuple(round(c) for c in colour)}: {shown}", flush=True)
+        cpu, busy = busy_percent(cpu)
+        print(
+            f"{sending:5.1f} s  screen {tuple(round(c) for c in colour)}: {shown} (processor {busy:.0f}% busy)",
+            flush=True,
+        )
         if moves_with_the_clock(matches):
             save_screenshot()
             sender.terminate()
