@@ -126,16 +126,10 @@ fn check_private_gate(window: &tauri::WebviewWindow, state: &AppState) -> Result
     }
 }
 
-/// Resolves the restorable library root, strictly separate from `<data_dir>/remote_share/`
-/// so private backups never sweep in `node_identity.json`, `recipients.json`, or `transport_config.json`.
-fn resolve_remote_library_root(data_dir: &Path) -> PathBuf {
-    if let Ok(env_dir) = std::env::var("RETAKEFORGE_DVR_LIBRARY_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    data_dir.join("library")
+/// The same folder Save uses, created privately if sharing gets there first. Keys and transport
+/// settings stay in `<data_dir>/remote_share/`, so copying clips never copies them.
+fn library_root(state: &AppState) -> Result<PathBuf, String> {
+    state.clip_folders.shared_library()
 }
 
 fn transport_status_dto(
@@ -215,7 +209,10 @@ pub(crate) fn start_configured_listener(handle: &tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let _transition = transition;
         let state = handle.state::<AppState>();
-        let root = resolve_remote_library_root(&state.data_dir);
+        let Ok(root) = library_root(&state) else {
+            tracing::warn!("The direct peer listener needs a usable clip folder.");
+            return;
+        };
         if sync_listener(&state, root, &config, listener_bind_addr())
             .await
             .is_err()
@@ -324,6 +321,10 @@ fn load_transport_status_safe(
 }
 
 fn load_status_locked(state: &AppState) -> Result<RemoteShareStatusDto, String> {
+    load_status_from(state, &library_root(state)?)
+}
+
+fn load_status_from(state: &AppState, library_root: &Path) -> Result<RemoteShareStatusDto, String> {
     let node = NodeIdentity::load_or_create(&state.data_dir).map_err(|e| e.to_string())?;
     let registry = RecipientRegistry::load(&state.data_dir).map_err(|e| e.to_string())?;
     let mailbox_token_configured = state
@@ -334,8 +335,7 @@ fn load_status_locked(state: &AppState) -> Result<RemoteShareStatusDto, String> 
     let transport = load_transport_status_safe(&state.data_dir, mailbox_token_configured);
     #[cfg(feature = "remote-share-iroh")]
     let transport = transport.with_listener(state);
-    let library_root = resolve_remote_library_root(&state.data_dir);
-    let journal = RemoteReleaseJournal::open(&library_root).map_err(|e| e.to_string())?;
+    let journal = RemoteReleaseJournal::open(library_root).map_err(|e| e.to_string())?;
     let suspended_on_restore = journal
         .suspend_foreign_node_releases(&node)
         .map_err(|e| e.to_string())?;
@@ -610,7 +610,7 @@ pub async fn remote_share_enroll_device(
             )
             .map_err(|e| e.to_string())?;
         reg.save(&state.data_dir).map_err(|e| e.to_string())?;
-        let library_root = resolve_remote_library_root(&state.data_dir);
+        let library_root = library_root(&state)?;
         let journal = RemoteReleaseJournal::open(&library_root).map_err(|e| e.to_string())?;
         journal
             .append_audit(&node.node_id, "enroll_device", &dev.device_id, "enrolled")
@@ -637,7 +637,7 @@ pub async fn remote_share_revoke_device(
         let mut reg = RecipientRegistry::load(&state.data_dir).map_err(|e| e.to_string())?;
         let dev = reg.revoke_device(&device_id).map_err(|e| e.to_string())?;
         reg.save(&state.data_dir).map_err(|e| e.to_string())?;
-        let library_root = resolve_remote_library_root(&state.data_dir);
+        let library_root = library_root(&state)?;
         let journal = RemoteReleaseJournal::open(&library_root).map_err(|e| e.to_string())?;
         journal
             .append_audit(&node.node_id, "revoke_device", &dev.device_id, "revoked")
@@ -678,9 +678,9 @@ pub struct PublishReleaseResultDto {
 }
 
 /// The closure cannot return a borrowed guard. Only owned work crosses into the network phase.
-async fn private_release_task<T: Send + 'static>(
+async fn private_task<T: Send + 'static>(
     window: tauri::WebviewWindow,
-    run: impl FnOnce(&AppState, &Path, &str) -> Result<T, String> + Send + 'static,
+    run: impl FnOnce(&AppState, &str) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tokio::task::spawn_blocking(move || {
         let state = window.state::<AppState>();
@@ -689,11 +689,21 @@ async fn private_release_task<T: Send + 'static>(
             .lock()
             .map_err(|_| "Remote share lock poisoned.".to_string())?;
         check_private_gate(&window, &state)?;
-        let library_root = resolve_remote_library_root(&state.data_dir);
-        run(&state, &library_root, window.label())
+        run(&state, window.label())
     })
     .await
     .map_err(|_| "The remote release task failed.".to_string())?
+}
+
+/// Receiving a clip never needs the library, so only sending goes through this.
+async fn private_release_task<T: Send + 'static>(
+    window: tauri::WebviewWindow,
+    run: impl FnOnce(&AppState, &Path, &str) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    private_task(window, move |state, label| {
+        run(state, &library_root(state)?, label)
+    })
+    .await
 }
 
 fn prepare_release_core(
@@ -1066,7 +1076,7 @@ pub async fn remote_share_revoke_release(
             .lock()
             .map_err(|_| "Remote share lock poisoned.".to_string())?;
         let node = NodeIdentity::load_or_create(&state.data_dir).map_err(|e| e.to_string())?;
-        let library_root = resolve_remote_library_root(&state.data_dir);
+        let library_root = library_root(&state)?;
         let journal = RemoteReleaseJournal::open(&library_root).map_err(|e| e.to_string())?;
         // Validate and confirm the record exists BEFORE bumping revocation_epoch.
         let _existing = journal
@@ -1099,7 +1109,7 @@ pub async fn remote_share_audit_log(
             .remote_share_lock
             .lock()
             .map_err(|_| "Remote share lock poisoned.".to_string())?;
-        let library_root = resolve_remote_library_root(&state.data_dir);
+        let library_root = library_root(&state)?;
         let journal = RemoteReleaseJournal::open(&library_root).map_err(|e| e.to_string())?;
         journal.verify_audit_chain().map_err(|e| e.to_string())?;
         journal.read_audit_log().map_err(|e| e.to_string())
@@ -1181,10 +1191,7 @@ fn recipient_identity_core(data_dir: &Path) -> Result<RecipientIdentityDto, Stri
 pub async fn remote_share_recipient_identity(
     window: tauri::WebviewWindow,
 ) -> Result<RecipientIdentityDto, String> {
-    private_release_task(window, |state, _, _| {
-        recipient_identity_core(&state.data_dir)
-    })
-    .await
+    private_task(window, |state, _| recipient_identity_core(&state.data_dir)).await
 }
 
 #[tauri::command]
@@ -1193,7 +1200,7 @@ pub async fn remote_share_compute_safety_code(
     invite_nonce: String,
     window: tauri::WebviewWindow,
 ) -> Result<String, String> {
-    private_release_task(window, move |state, _, _| {
+    private_task(window, move |state, _| {
         recipient_safety_code_core(&state.data_dir, &sender_node_id, &invite_nonce)
     })
     .await
@@ -1271,7 +1278,7 @@ async fn finish_receive(
     save: bool,
     permit: BackgroundJobPermit,
 ) -> Result<ReceivedReleaseDto, String> {
-    private_release_task(window, move |state, _, _| {
+    private_task(window, move |state, _| {
         finish_receive_core(state, opened, node_id, save, permit)
     })
     .await
@@ -1324,7 +1331,7 @@ pub async fn remote_share_pull_mailbox_release(
     #[cfg(not(feature = "remote-updates"))]
     {
         drop(bearer);
-        private_release_task(window, |_, _, _| {
+        private_task(window, |_, _| {
             Err("HTTPS mailbox transport is not compiled into this build.".into())
         })
         .await
@@ -1332,7 +1339,7 @@ pub async fn remote_share_pull_mailbox_release(
     #[cfg(feature = "remote-updates")]
     {
         let mailbox_url = input.mailbox_url;
-        let (adapter, device_key) = private_release_task(window.clone(), move |state, _, _| {
+        let (adapter, device_key) = private_task(window.clone(), move |state, _| {
             state.refresh_interlock_watch(true);
             let adapter = build_pull_adapter(
                 mailbox_url,
@@ -1349,7 +1356,7 @@ pub async fn remote_share_pull_mailbox_release(
             .get_sealed(&input.object_name, &input.expected_node_id)
             .await
             .map_err(|e| e.to_string())?;
-        let permit = private_release_task(window.clone(), |state, _, _| {
+        let permit = private_task(window.clone(), |state, _| {
             state.refresh_interlock_watch(true);
             state
                 .remote_share_governor
@@ -1475,11 +1482,11 @@ pub async fn remote_share_direct_handoff(
     #[cfg(not(feature = "remote-share-iroh"))]
     {
         drop(input);
-        private_release_task(window, |_, _, _| Err(DIRECT_NOT_COMPILED.into())).await
+        private_task(window, |_, _| Err(DIRECT_NOT_COMPILED.into())).await
     }
     #[cfg(feature = "remote-share-iroh")]
     {
-        private_release_task(window.clone(), |_, _, _| Ok(())).await?;
+        private_task(window.clone(), |_, _| Ok(())).await?;
         let server = window.state::<AppState>().iroh_share_server.clone();
         let hint = server.dial_hint().await;
         // Gathering addresses can take a moment. Check the display and release after it.
@@ -1634,11 +1641,11 @@ pub async fn remote_share_pull_direct_release(
     #[cfg(not(feature = "remote-share-iroh"))]
     {
         drop(input);
-        private_release_task(window, |_, _, _| Err(DIRECT_NOT_COMPILED.into())).await
+        private_task(window, |_, _| Err(DIRECT_NOT_COMPILED.into())).await
     }
     #[cfg(feature = "remote-share-iroh")]
     {
-        let (pull, node_id, save) = private_release_task(window.clone(), move |state, _, _| {
+        let (pull, node_id, save) = private_task(window.clone(), move |state, _| {
             let pull = DirectPull::prepare(state, &input, listener_bind_addr())?;
             let node_id = pull.handoff.node_id.clone();
             Ok((pull, node_id, input.save_to_exports))
@@ -1697,7 +1704,7 @@ pub async fn remote_share_open_local_bundle(
     input: OpenLocalBundleInput,
     window: tauri::WebviewWindow,
 ) -> Result<ReceivedReleaseDto, String> {
-    let (device_key, permit) = private_release_task(window.clone(), |state, _, _| {
+    let (device_key, permit) = private_task(window.clone(), |state, _| {
         state.refresh_interlock_watch(true);
         let permit = state
             .remote_share_governor
@@ -1981,7 +1988,10 @@ mod release_tests {
     fn status_never_creates_a_receiving_identity() {
         let data = TempDir::new().unwrap();
         let state = AppState::new(data.path().to_owned());
-        load_status_locked(&state).unwrap();
+        assert!(load_status_locked(&state)
+            .unwrap_err()
+            .contains("clip folder"));
+        load_status_from(&state, &data.path().join("library")).unwrap();
         let key = data.path().join("remote_share/recipient_device.key");
         assert!(!key.exists());
         let first = serde_json::to_value(recipient_identity_core(data.path()).unwrap()).unwrap();

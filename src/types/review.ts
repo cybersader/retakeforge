@@ -1,3 +1,4 @@
+import { libraryReasons, type LibraryReason } from "./save";
 import { isHex, isU64, type Hex, type Ms, type U64 } from "./delayLoop";
 
 export interface ReviewTakeDto {
@@ -40,13 +41,22 @@ export type ReviewRequest =
   | { op: "confirm_export"; release_token: Hex; take_id: Hex; expected_revision: U64; consent_confirmed: boolean }
   | { op: "cancel_export" };
 
-const reasons = ["not_pilot", "library_unconfigured", "library_invalid"] as const;
 const blocks = ["mirrored_display", "playback_active"] as const;
 const codes = [...blocks, "not_ready", "not_found", "invalid_range", "stale_revision", "busy", "storage_error", "denied",
   "consent_required", "stale_release", "export_unavailable"] as const;
 export type ReviewCode = typeof codes[number];
+/** Rust checks the display before it looks at the clip library. A library problem therefore still
+ * confirms a private display, but a host without Replay ("not_pilot") confirms nothing. */
+export function confirmsPrivateDisplay(reply: ReviewReply) {
+  return reply.kind === "ready" || (reply.kind === "disabled" && reply.reason !== "not_pilot");
+}
+export function deniesPrivateDisplay(reply: ReviewReply) {
+  return reply.kind === "disabled" ? reply.reason === "not_pilot" :
+    (reply.kind === "blocked" || reply.kind === "rejected") &&
+      (reply.code === "mirrored_display" || reply.code === "denied");
+}
 export type ReviewReply =
-  | { kind: "disabled"; reason: typeof reasons[number] }
+  | { kind: "disabled"; reason: LibraryReason }
   | { kind: "blocked"; code: typeof blocks[number]; message: string }
   | { kind: "ready"; saved_count: number; min_trim_ms: number; library_ready: boolean }
   | { kind: "takes"; takes: ReviewTakeDto[] }
@@ -106,7 +116,7 @@ const prepared = exact<ExportPrepared>({ ...clipFields, kind: oneOf("export_prep
 const exported = exact<Variant<"exported">>({ kind: oneOf("exported"), release_id: isHex, take, filename: text,
   exported_bytes: bytes, exported_duration_ms: positive, trim_start_ms: count, trim_end_ms: count, confirmed_at_utc: text });
 const replies = [
-  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...reasons) }),
+  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons) }),
   exact<Variant<"blocked">>({ kind: oneOf("blocked"), code: oneOf(...blocks), message: text }),
   exact<Variant<"ready">>({ kind: oneOf("ready"), saved_count: count, min_trim_ms: positive, library_ready: bool }),
   exact<Variant<"takes">>({ kind: oneOf("takes"), takes: v => Array.isArray(v) && v.every(take) }),

@@ -147,7 +147,7 @@ printf 'library=%s\\n' "$RETAKEFORGE_DVR_LIBRARY_DIR"
 printf 'exports=%s\\n' "$RETAKEFORGE_DVR_EXPORT_DIR"
 case "$RETAKEFORGE_DVR_EXPORT_DIR" in "$HOME"|"$HOME"/*) exit 91 ;; esac
 case "$RETAKEFORGE_DVR_LIBRARY_DIR" in "$HOME"|"$HOME"/*) exit 90 ;; esac
-[ "$PWD" = "$HOME" ] && [ "$TMPDIR" = "$HOME" ] && [ "$XDG_CONFIG_HOME" = "$HOME/config" ] &&
+[ "$PWD" = "$HOME" ] && [ "$TMPDIR" = "$HOME" ] && [ "$RETAKEFORGE_DISPOSABLE_PROFILE" = "$HOME" ] && [ "$XDG_CONFIG_HOME" = "$HOME/config" ] &&
 [ "$XDG_DATA_HOME" = "$HOME/data" ] && [ "$XDG_CACHE_HOME" = "$HOME/cache" ] && [ "$XDG_STATE_HOME" = "$HOME/state" ]
 `, { mode: 0o700 });
   writeFileSync(ffmpeg, "#!/bin/sh\nexit 99\n", { mode: 0o700 });

@@ -1,3 +1,4 @@
+import { libraryReasons, type LibraryReason } from "./save";
 import { isHex, isU64, type Hex, type U64 } from "./delayLoop";
 
 export interface PackInfoDto {
@@ -25,13 +26,12 @@ export type PackRequest =
   | { op: "confirm_summary_export"; pack_id: string; export_token: Hex; consent_confirmed: boolean }
   | { op: "cancel_summary_export"; pack_id: string };
 
-const reasons = ["not_pilot", "library_unconfigured", "library_invalid"] as const;
 const blocks = ["mirrored_display", "playback_active"] as const;
 const codes = [...blocks, "not_ready", "unknown_pack", "pack_disabled", "not_found", "invalid_payload",
   "stale_revision", "busy", "storage_error", "denied", "consent_required", "stale_export", "export_unavailable", "nothing_to_export"] as const;
 export type PackCode = typeof codes[number];
 export type PackReply =
-  | { kind: "disabled"; reason: typeof reasons[number] }
+  | { kind: "disabled"; reason: LibraryReason }
   | { kind: "blocked"; code: typeof blocks[number]; message: string }
   | { kind: "packs"; packs: PackInfoDto[]; library_ready: boolean }
   | { kind: "pack_updated"; pack: PackInfoDto }
@@ -76,7 +76,7 @@ const requests = [
 ];
 type Variant<K extends PackReply["kind"]> = Extract<PackReply, { kind: K }>;
 const replies = [
-  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...reasons) }),
+  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons) }),
   exact<Variant<"blocked">>({ kind: oneOf("blocked"), code: oneOf(...blocks), message: text }),
   exact<Variant<"packs">>({ kind: oneOf("packs"), packs: list(info), library_ready: bool }),
   exact<Variant<"pack_updated">>({ kind: oneOf("pack_updated"), pack: info }),

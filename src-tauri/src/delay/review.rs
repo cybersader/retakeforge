@@ -418,8 +418,15 @@ impl Pilot {
                 take_id,
                 expected_revision,
             } => {
+                let store = ready()?;
+                if let Some(message) = store.export_problem() {
+                    return Ok(Reply::Rejected {
+                        code: Code::ExportUnavailable,
+                        message,
+                    });
+                }
                 let (take, suggested_filename, object_sha256) =
-                    ready()?.export_details(&take_id, expected_revision)?;
+                    store.export_details(&take_id, expected_revision)?;
                 let token = SourceId::mint().map_err(|_| Code::Denied)?;
                 return self.review_access(caller(), Some(ticket), |access| {
                     if access.release_serial != ticket.release_serial

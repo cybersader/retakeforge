@@ -50,6 +50,20 @@ RetakeForge uses **codec copy** (no re-encoding) for instant, lossless exports. 
 
 See [GOP Buffer](../architecture/gop-buffer.md) for the full technical explanation.
 
+## Replay Live Delay
+
+RetakeForge Replay plays the OBS stream as it arrives, without re-encoding it. Live Delay therefore accepts only these settings:
+
+| Setting | Required | Refused |
+|---------|----------|---------|
+| Frame rate (**Settings > Video**) | **30** or **29.97** fps | 60 fps |
+| Keyframe interval | **1** second | 2 seconds |
+| B-frames | **0** | Any |
+| Sample rate (**Settings > Audio**) | **48 kHz** | 44.1 kHz |
+| Channels (**Settings > Audio**) | **Stereo** | Mono |
+
+If Replay shows "Live Delay cannot use this video format", stop the stream, correct these settings, and start the stream again. If Replay asks for a restart, restart it too.
+
 ## WebSocket (Optional)
 
 For OBS control features (start/stop streaming from RetakeForge):

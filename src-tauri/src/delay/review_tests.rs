@@ -6,6 +6,7 @@ use super::{
 use crate::delay::{
     review::{MediaError, ReviewRange},
     review_wire::*,
+    save::Service,
     save_store::Store,
     save_wire, wire,
 };
@@ -722,6 +723,35 @@ fn desk_fallback_without_private_proof_cannot_list_or_read() {
     }
 }
 
+// The app opens Updates and pairing from this reply, so a library problem may only be reported
+// once the display is confirmed private.
+#[test]
+fn a_library_problem_is_reported_only_on_a_private_display() {
+    for reason in [
+        save_wire::Disabled::PlatformUnsupported,
+        save_wire::Disabled::LibraryTemporary,
+        save_wire::Disabled::LibraryInvalid,
+    ] {
+        let mut r = Rig::new();
+        r.pilot.saves = Service::unavailable(reason);
+        assert_eq!(step(&r, Request::Describe {}), Reply::Disabled { reason });
+        for binding in [
+            None,
+            mirror(),
+            Some(VerifiedBinding::main()),
+            Some(VerifiedBinding::stage()),
+            Some(VerifiedBinding::replacement()),
+            Some(VerifiedBinding::denied()),
+        ] {
+            let reply = r.pilot.review_step(Request::Describe {}, || binding.clone());
+            assert!(
+                matches!(reply, Reply::Blocked { .. } | Reply::Rejected { .. }),
+                "{reply:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn trim_snap_uses_measured_video_fragments_not_a_fixed_grid() {
     for (frames, expected, short) in [
@@ -1373,7 +1403,11 @@ fn invalid_export_folder_does_not_disable_save_or_review() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("library");
     let (r, id, ..) = saved(&root);
-    assert_eq!(step(&r, prepare(&id, 0)), Code::ExportUnavailable.reject());
+    let Reply::Rejected { code, message } = step(&r, prepare(&id, 0)) else {
+        panic!("no export folder")
+    };
+    assert_eq!(code, Code::ExportUnavailable);
+    assert!(message.contains("export folder"), "{message}");
     drop(r);
     let alias = tmp.path().join("alias");
     symlink(tmp.path(), &alias).unwrap();
@@ -1390,7 +1424,13 @@ fn invalid_export_folder_does_not_disable_save_or_review() {
         let r = export_rig(&root, &destination);
         assert_eq!(takes(&r).len(), 1);
         grant(&r, &id);
-        assert_eq!(step(&r, prepare(&id, 0)), Code::ExportUnavailable.reject());
+        assert!(matches!(
+            step(&r, prepare(&id, 0)),
+            Reply::Rejected {
+                code: Code::ExportUnavailable,
+                ..
+            }
+        ));
     }
     assert!(!tmp.path().join("copies").exists());
 }

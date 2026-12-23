@@ -1697,6 +1697,13 @@ label[for] {
   width: 112px;
   margin-left: 6px;
 }
+.lb-save-off {
+  max-width: 172px;
+  margin: 0 12px 0 6px;
+  color: var(--token-media-text-secondary);
+  font-size: 13px;
+  line-height: 1.25;
+}
 .rf-capture .lb .lb-save,
 .rf-capture .lb .lb-save-ghost {
   width: 100%;

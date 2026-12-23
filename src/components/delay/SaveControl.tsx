@@ -10,6 +10,7 @@ import {
   type SaveState,
   type SaveStep,
 } from "../../lib/delaySave";
+import { saveOffLabel } from "../../lib/clipLibrary";
 import type { PublicPlayback } from "../../lib/publicPlayback";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
 
@@ -122,7 +123,13 @@ export function SaveControl(props: { room: RoomSave; player: PublicPlayback; hid
   const range = () => currentSaveRange(room, player);
   // The slot keeps its width while the Save range is still resolving, so the
   // rest of the dock does not shift under the pointer.
-  return <Show when={room.state().kind !== "hidden"}>
+  const problem = () => {
+    const state = room.state();
+    return state.kind === "hidden" ? state.problem : undefined;
+  };
+  return <Show when={room.state().kind !== "hidden"} fallback={
+    <Show when={problem()}>{reason => <p class="lb-save-off" data-rf-save-off={reason()}>{saveOffLabel[reason()]}</p>}</Show>
+  }>
     <div class="lb-save-slot" data-fr="lb-save">
       <Show when={range()} fallback={<button class="lb-save-ghost" disabled tabindex={-1} aria-hidden="true">Save</button>}>{span =>
         <button class="lb-save rf-num" disabled={room.state().kind === "saving" || room.state().kind === "retry"}

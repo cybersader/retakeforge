@@ -2,14 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import golden from "./fixtures/delay-save.json";
 import playback from "./fixtures/delay-lookback.json";
-import { parseSaveReply, parseSaveRequest, type SaveIntent, type SaveRequest } from "../src/types/save";
+import { libraryProblemMessage, saveOffLabel } from "../src/lib/clipLibrary";
+import { libraryReasons, parseSaveReply, parseSaveRequest, type SaveIntent, type SaveRequest } from "../src/types/save";
 import { parseReply, type Reply, type Request } from "../src/types/delayLoop";
 import { createSaveClient, observeSaveSource, operationId, saveRange, type SaveBasis, type SaveSource, type SaveState } from "../src/lib/delaySave";
 import { receiptMessage, saveLabel } from "../src/components/delay/SaveControl";
 
 const [describeRequest, intent, status] = golden.requests as SaveRequest[];
 const { op, nonce, operation_id, ...range } = intent as SaveIntent;
-const [disabled, unconfigured, invalid, ready, saved, progress, missing, expired, busy] = golden.replies;
+const [disabled, , , ready, saved, progress, missing, expired, busy] = golden.replies;
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
 describe("save_step v1 wire", () => {
@@ -233,12 +234,26 @@ const unknown = { kind: "retry", source_id, continuity, message: "Couldn't confi
 
 describe("explicit Save and durable receipt", () => {
   test("disabled, unreachable, malformed and unready libraries add no controls and cannot save", async () => {
-    for (const reply of [disabled, unconfigured, invalid, failure, { ...ready, library_ready: false }, { ...ready, extra: 1 }, saved]) {
+    for (const reply of [disabled, failure, { ...ready, library_ready: false }, { ...ready, extra: 1 }, saved]) {
       const { client, states, calls } = harness([reply]);
       await client.describe(); await client.save(range); await client.retry();
       expect(states).toEqual([]); expect(calls).toEqual([describeRequest]);
       client.close();
     }
+  });
+  test("a library that cannot be used says why, stays off and is not asked again", async () => {
+    for (const reason of libraryReasons.filter(r => r !== "not_pilot")) {
+      const { client, calls, last } = harness([{ kind: "disabled", reason }]);
+      await client.describe(); await client.save(range); await client.retry();
+      expect(last()).toEqual({ kind: "hidden", problem: reason });
+      expect(calls).toEqual([describeRequest]);
+      expect(saveOffLabel[reason].length).toBeGreaterThan(0);
+      expect(libraryProblemMessage[reason].length).toBeGreaterThan(0);
+      client.close();
+    }
+    expect(golden.replies.filter(r => r.kind === "disabled").map(r => r.reason)).toEqual([...libraryReasons]);
+    expect(saveOffLabel.platform_unsupported).toContain("only on Linux");
+    expect(libraryProblemMessage.platform_unsupported).toContain("not available on Windows or Mac yet");
   });
   test("only an initializing library schedules another describe and teardown cancels it", async () => {
     const starting = { ...ready, library_ready: false };

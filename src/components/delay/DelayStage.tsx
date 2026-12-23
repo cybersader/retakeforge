@@ -25,12 +25,13 @@ import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayb
 import { LookBackOverlay } from "./LookBackOverlay";
 import { RemotePairingSheet } from "./RemotePairingSheet";
 import { createRoomSave, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
-import { browserStage, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
+import { browserStage, videoFormatRejected, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
 import { saveRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
 import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
 import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
-import type { ReviewReply } from "../../types/review";
+import { confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewReply } from "../../types/review";
+import { libraryProblemMessage } from "../../lib/clipLibrary";
 
 const RING_CIRCUMFERENCE = 339.29;
 const START_VIEW_STORAGE_KEY = "rf.delay.startView";
@@ -253,8 +254,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         const ready = await review.checkAvailability();
         const avail = review.availability();
         setDeskReviewEligible(ready);
-        setDeskPrivate(ready);
-        deskChecked = ready || avail !== "initializing";
+        setDeskPrivate(review.displayPrivate());
+        deskChecked = review.displayPrivate() || avail !== "initializing";
         if (ready) setReviewRefused(false);
       }
     } finally { setCheckingReview(false); }
@@ -263,13 +264,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     if (deskChecked || deskCheckInFlight || reviewing()) return;
     deskCheckInFlight = true;
     void reviewPort.step({ op: "describe" }).then(reply => {
-      if (reply.kind === "ready" ||
+      if (confirmsPrivateDisplay(reply) ||
           ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
         setDeskPrivate(true);
         deskChecked = true;
-      } else if (reply.kind === "disabled" ||
-          ((reply.kind === "blocked" || reply.kind === "rejected") &&
-            (reply.code === "mirrored_display" || reply.code === "denied"))) {
+      } else if (deniesPrivateDisplay(reply)) {
         setDeskPrivate(false);
         setDeskReviewEligible(false);
         deskChecked = true;
@@ -290,11 +289,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         inFlight = true;
         void reviewPort.step({ op: "describe" }).then(reply => {
           if ((status() !== "playing" && status() !== "warming") || reviewing()) return;
-          if (reply.kind === "disabled" ||
-              ((reply.kind === "blocked" || reply.kind === "rejected") &&
-                (reply.code === "mirrored_display" || reply.code === "denied"))) {
-            revokeDeskPrivate();
-          }
+          if (deniesPrivateDisplay(reply)) revokeDeskPrivate();
         }).catch(() => {}).finally(() => { inFlight = false; });
       };
       const timer = setInterval(recheckDesk, 500);
@@ -347,9 +342,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         try { precheck = await reviewPort.step({ op: "describe" }); }
         catch { return; }
         if (before !== lifecycle || hidden() || status() !== "playing") return;
-        if (precheck.kind === "disabled" ||
-            ((precheck.kind === "blocked" || precheck.kind === "rejected") &&
-              (precheck.code === "mirrored_display" || precheck.code === "denied"))) {
+        if (deniesPrivateDisplay(precheck)) {
           revokeDeskPrivate();
           return;
         }
@@ -781,7 +774,7 @@ export function DelayStage(props: {
         .then(reply => {
           if (token !== epoch) return;
           const allowed =
-            reply.kind === "ready" ||
+            confirmsPrivateDisplay(reply) ||
             (!watchSheet &&
               (reply.kind === "blocked" || reply.kind === "rejected") &&
               reply.code === "playback_active");
@@ -839,6 +832,9 @@ export function DelayStage(props: {
     if (next !== undefined) setFullscreen(next);
     toggling = false;
   }
+  const formatHelp = () => detail() === videoFormatRejected && camera().legacy()
+    ? "In OBS, use 30 fps, a 1-second keyframe interval, no B-frames and 48 kHz stereo audio."
+    : "";
   const warming = createMemo(() => {
     const notice = player()?.notice();
     const progress = player()?.warmup();
@@ -853,7 +849,9 @@ export function DelayStage(props: {
       const need = Math.ceil(progress.requiredMs / 1000);
       const have = Math.min(Math.floor(progress.bufferedMs / 1000), need);
       const ratio = Math.max(0, Math.min(1, progress.bufferedMs / progress.requiredMs));
-      return { indeterminate: false, label: "Buffering delayed video", need, have, ratio, sub: `${have} of ${need} seconds ready` };
+      return { indeterminate: false, need, have, ratio,
+        label: detail() === videoFormatRejected ? videoFormatRejected : "Buffering delayed video",
+        sub: formatHelp() || `${have} of ${need} seconds ready` };
     }
     if (progress === "waiting") {
       return {
@@ -1387,7 +1385,12 @@ export function DelayStage(props: {
               <button class="rf-cap-btn rf-cap-btn--emphasis" onClick={resume}>{camera().audioLabel() ? "Play video" : "Play with sound"}</button>
             </Match>
             <Match when={status() === "unsupported"}>
-              <p class="text-2xl font-medium text-media-text">Live Delay is unavailable on this setup.</p>
+              <div class="grid justify-items-center gap-3">
+                <p class="text-2xl font-medium text-media-text">{detail() ?? "Live Delay is unavailable on this setup."}</p>
+                <Show when={formatHelp()}>
+                  <p class="text-base text-media-text-secondary">{formatHelp()} Then restart the app.</p>
+                </Show>
+              </div>
             </Match>
             <Match when={status() === "parked"}>
               <div class="grid justify-items-center gap-3">
@@ -1443,6 +1446,11 @@ export function DelayStage(props: {
               Review saved clips ({review.savedCount()})
             </button>
           </Show>
+          <Show when={deskPrivate() && idle() && review.libraryProblem()}>{problem =>
+            <p class="max-w-prose text-sm text-media-text-secondary" data-rf-library-problem={problem()}>
+              {libraryProblemMessage[problem()]}
+            </p>
+          }</Show>
           <Show when={canSwitch()}>
             <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Switch camera</button>
           </Show>

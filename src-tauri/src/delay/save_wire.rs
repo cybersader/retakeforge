@@ -94,6 +94,10 @@ pub enum Disabled {
     NotPilot,
     LibraryUnconfigured,
     LibraryInvalid,
+    LibraryTemporary,
+    LibraryLinked,
+    LibraryInUse,
+    PlatformUnsupported,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

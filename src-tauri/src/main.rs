@@ -3,6 +3,7 @@
 
 mod cache;
 mod capture;
+mod clip_library;
 mod commands;
 mod delay;
 mod diag_ipc;
@@ -85,6 +86,8 @@ pub struct AppState {
     pub settings: std::sync::RwLock<AppSettings>,
     /// Path to the app's data directory (for settings persistence)
     pub data_dir: PathBuf,
+    /// Saved clips and exported copies, or why they are unavailable. The same in both launchers.
+    pub(crate) clip_folders: clip_library::ClipFolders,
     /// Project metadata backing `src/state/projectStore.tsx` (runs alongside legacy `session`).
     /// Seeded empty and populated by `storage.rs` or live recording.
     pub project: std::sync::RwLock<types::Project>,
@@ -264,7 +267,15 @@ impl AppState {
         });
     }
 
+    #[cfg(test)]
     pub fn new(data_dir: PathBuf) -> Self {
+        Self::with_clip_folders(data_dir, clip_library::ClipFolders::none())
+    }
+
+    pub(crate) fn with_clip_folders(
+        data_dir: PathBuf,
+        clip_folders: clip_library::ClipFolders,
+    ) -> Self {
         // Load settings first so the ring buffer honors `max_buffer_seconds`. Memory cap scales
         // with duration (~100 MB per 30s at 1080p30/8Mbps).
         let settings = AppSettings::load(&data_dir);
@@ -278,10 +289,13 @@ impl AppState {
                 panic!("media source identity unavailable: {error}");
             }
         };
-        Self::assemble(data_dir, settings, source_id, None)
+        Self::assemble(data_dir, settings, source_id, None, clip_folders)
     }
 
-    fn new_pilot(data_dir: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
+    fn new_pilot(
+        data_dir: PathBuf,
+        clip_folders: clip_library::ClipFolders,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let boot = buffer::SourceId::mint()?;
         let pilot = delay::playhead::Pilot::new(
             boot,
@@ -290,14 +304,14 @@ impl AppState {
             Arc::new(std::time::Instant::now()),
         )
         .map_err(|_| "cannot initialize isolated DVR")?;
-        let root = std::env::var_os("RETAKEFORGE_DVR_LIBRARY_DIR").map(PathBuf::from);
-        pilot.configure_saves(root);
+        pilot.configure_saves(clip_folders.clone());
         let settings = AppSettings::load(&data_dir);
         Ok(Self::assemble(
             data_dir,
             settings,
             buffer::SourceId::mint()?,
             Some(pilot),
+            clip_folders,
         ))
     }
 
@@ -315,6 +329,7 @@ impl AppState {
             AppSettings::default(),
             mint()?,
             Some(pilot),
+            clip_library::ClipFolders::none(),
         ))
     }
 
@@ -323,6 +338,7 @@ impl AppState {
         settings: AppSettings,
         source_id: buffer::SourceId,
         pilot: Option<delay::playhead::Pilot>,
+        clip_folders: clip_library::ClipFolders,
     ) -> Self {
         // RTMP port configurable via RETAKEFORGE_RTMP_PORT env var (default 1935)
         let rtmp_port: u16 = std::env::var("RETAKEFORGE_RTMP_PORT")
@@ -409,6 +425,7 @@ impl AppState {
             thumbnail_cache: std::sync::RwLock::new(HashMap::new()),
             settings: std::sync::RwLock::new(settings),
             data_dir,
+            clip_folders,
             project: std::sync::RwLock::new(project),
             spool: std::sync::Mutex::new(None),
             archived_spools: std::sync::Mutex::new(archived),
@@ -793,7 +810,8 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
                     .unwrap_or_default()
                     .join("retakeforge-replay-data")
             });
-            let mut state = AppState::new_pilot(data_dir)?;
+            let mut state =
+                AppState::new_pilot(data_dir, clip_library::ClipFolders::for_app(app.path()))?;
             if dvr_source == Some("direct") {
                 let pilot = state.pilot.as_ref().ok_or("Missing pilot feed")?;
                 state.capture = Some(Arc::new(capture::CaptureService::new(
@@ -1028,7 +1046,10 @@ fn main() {
             tracing::info!("App data directory: {}", data_dir.display());
 
             // Create and manage app state with data_dir
-            app.manage(AppState::new(data_dir));
+            app.manage(AppState::with_clip_folders(
+                data_dir,
+                clip_library::ClipFolders::for_app(app.path()),
+            ));
             spawn_interlock_watch(app.handle().clone());
             #[cfg(feature = "remote-share-iroh")]
             remote_share_ipc::start_configured_listener(app.handle());

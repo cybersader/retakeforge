@@ -12,7 +12,8 @@ RetakeForge ships one desktop binary supporting two launchers built on the same 
 **Working today (alpha):**
 - Creator Mode capture from OBS over local RTMP (`127.0.0.1:1935`), keyframe-aligned rewind and pause/resume, Segment and Take organization, marker taxonomy, and codec-copy MP4 export with chapter metadata on Linux, Windows, and macOS.
 - One binary supporting separate RetakeForge (`--launcher studio`, default) and RetakeForge Replay (`--launcher replay`) desktop profiles with independent windows and single-instance locks. If your installer creates only one OS shortcut, pass `--launcher replay` to open Replay.
-- Local Replay software for Live Delay, temporary Look-Back, local Save, Private Review, non-destructive GOP-aligned trim, and optional Diving Forge Domain Pack metadata.
+- Local Replay software for Live Delay and temporary Look-Back.
+- On Linux only for now: saving clips in Replay, Private Review of saved clips, non-destructive GOP-aligned trim, and optional Diving Forge Domain Pack metadata. On Windows and macOS, Replay says that saving is not available there yet. Updates and phone pairing are still in the menu.
 - Opt-in Minisign-verified alpha updates (disabled by default; supports GitHub Releases, local venue mirrors, or offline USB bundles) and opt-in end-to-end encrypted Remote Clip Sharing (defaults to Local only).
 
 **In progress and not yet hardware-qualified:**
@@ -21,6 +22,23 @@ RetakeForge ships one desktop binary supporting two launchers built on the same 
 - Real two-computer testing of Remote Clip Sharing (pairing, encrypted mailbox transfer, and revocation have only been tested in automated single-machine checks).
 - Direct peer clip transfer (`remote-share-iroh`) is strictly opt-in at compile time and is not included in the default published installers.
 - Code signing for Windows SmartScreen and Apple Gatekeeper (alpha installers are currently unsigned; see First-Launch Warnings below).
+
+## OBS Settings for Live Delay
+
+Live Delay plays the OBS stream without re-encoding it, so the stream has to match these settings exactly:
+
+| Setting | Required | Refused |
+|---------|----------|---------|
+| Frame rate | 30 or 29.97 fps | 60 fps |
+| Keyframe interval | 1 second | 2 seconds |
+| B-frames | 0 | Any |
+| Audio | 48 kHz stereo AAC | 44.1 kHz |
+
+If the format does not fit, Replay names the problem and lists these settings on screen. Send OBS to `rtmp://localhost:1935/live`.
+
+## Where Replay Keeps Saved Clips (Linux)
+
+Saved clips go to `~/.local/share/retakeforge/dvr-library`, and exported copies go to `~/.local/share/retakeforge/exports`. If `XDG_DATA_HOME` is set, both folders are inside it instead. To use other folders, set `RETAKEFORGE_DVR_LIBRARY_DIR` and `RETAKEFORGE_DVR_EXPORT_DIR` to full paths. Replay refuses temporary folders and paths that contain links, and says why on screen.
 
 ## Prebuilt Alpha Installers
 

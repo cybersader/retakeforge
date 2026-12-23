@@ -187,7 +187,7 @@ export function plan(params: URLSearchParams) {
   }
 
   if (node.id === 'mac' || node.id === 'laptop') {
-    notes.push('Windows and macOS Direct Capture are experimental. Hardware encoding and display-mirror checks are in place, but both still need testing on physical hardware.');
+    notes.push('Windows and macOS Direct Capture are experimental. Hardware encoding and display-mirror checks are in place, but both still need testing on physical hardware. Saving and reviewing clips work on Linux only for now.');
   }
   if (node.id === 'micro' && display.id !== 'desk') {
     notes.push('Check the rear ports and power supply. Allow about $10 extra for a DisplayPort-to-HDMI adapter if needed.');

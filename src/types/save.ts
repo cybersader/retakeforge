@@ -6,11 +6,15 @@ export type SaveRange = {
 };
 export type SaveIntent = Readonly<SaveRange & { op: "save"; operation_id: Digest; nonce: Hex }>;
 export type SaveRequest = { op: "describe" } | SaveIntent | { op: "status"; operation_id: Digest };
-const reasons = ["not_pilot", "library_unconfigured", "library_invalid"] as const;
+/** Why the clip library is unavailable. Save, review, thumbnails, notes and packs share this list. */
+export const libraryReasons = ["not_pilot", "library_unconfigured", "library_invalid", "library_temporary",
+  "library_linked", "library_in_use", "platform_unsupported"] as const;
+export type LibraryReason = typeof libraryReasons[number];
+export type LibraryProblem = Exclude<LibraryReason, "not_pilot">;
 const codes = ["expired", "not_ready", "busy", "invalid_range", "stale_session", "storage_error",
   "audio_unsupported", "timing_unsupported"] as const;
 export type SaveReply =
-  | { kind: "disabled"; reason: typeof reasons[number] }
+  | { kind: "disabled"; reason: LibraryReason }
   | { kind: "ready"; default_duration_ms: 6000; max_duration_ms: 12000; max_concurrent: 2;
       active_saves: number; library_ready: boolean; saved_count: number }
   | { kind: "saved"; operation_id: Digest; take_id: Hex; object_sha256: Digest; requested_start_ms: Ms;
@@ -46,7 +50,7 @@ export function parseSaveRequest(v: unknown): SaveRequest {
 
 type Variant<K extends SaveReply["kind"]> = Extract<SaveReply, { kind: K }>;
 const replies = [
-  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...reasons) }),
+  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons) }),
   exact<Variant<"ready">>({ kind: oneOf("ready"), default_duration_ms: oneOf(6000), max_duration_ms: oneOf(12000),
     max_concurrent: oneOf(2), active_saves: count, library_ready: bool, saved_count: count }),
   exact<Variant<"in_progress">>({ kind: oneOf("in_progress"), operation_id: isDigest }),

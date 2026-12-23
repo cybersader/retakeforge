@@ -1,3 +1,4 @@
+import { libraryReasons, type LibraryReason } from "./save";
 import { isHex, type Hex, type Ms } from "./delayLoop";
 
 export const MAX_STRIP_TILES = 12;
@@ -17,7 +18,6 @@ export type ThumbRequest =
   | { op: "tile"; take_id: Hex; gop: number; size: ThumbSize }
   | { op: "close" };
 
-const reasons = ["not_pilot", "library_unconfigured", "library_invalid"] as const;
 const codes = [
   "mirrored_display",
   "playback_active",
@@ -33,7 +33,7 @@ const codes = [
 export type ThumbCode = typeof codes[number];
 
 export type ThumbReply =
-  | { kind: "disabled"; reason: typeof reasons[number] }
+  | { kind: "disabled"; reason: LibraryReason }
   | { kind: "indexed"; take_id: Hex; duration_ms: Ms; frames: FrameSpanDto[]; strip: number[] }
   | {
       kind: "tile";
@@ -107,7 +107,7 @@ const requests = [
 
 type Variant<K extends ThumbReply["kind"]> = Extract<ThumbReply, { kind: K }>;
 const replies = [
-  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...reasons) }),
+  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons) }),
   exact<Variant<"indexed">>({
     kind: oneOf("indexed"),
     take_id: isHex,

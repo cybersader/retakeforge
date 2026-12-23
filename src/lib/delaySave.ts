@@ -1,7 +1,8 @@
 import type { DelayPort } from "../ipc/delayLoop";
 import { sameAxis, type Bounds, type Plan, type Reply, type StreamAxis, type Target } from "../types/delayLoop";
-import { parseSaveReply, parseSaveRequest, type SaveIntent, type SaveRange, type SaveRequest } from "../types/save";
+import { parseSaveReply, parseSaveRequest, type SaveIntent, type LibraryProblem, type SaveRange, type SaveRequest } from "../types/save";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../types/remote";
+import { libraryProblem } from "./clipLibrary";
 import { sameTarget } from "./delayLoopController";
 import { canonicalSaveOperationId } from "./sha256";
 
@@ -242,7 +243,8 @@ function fallbackContinuity(ref: Pick<SaveRange, "station_id" | "session_id" | "
 }
 
 export type SaveState =
-  | { kind: "hidden" | "idle" }
+  | { kind: "idle" }
+  | { kind: "hidden"; problem?: LibraryProblem }
   | { kind: "saving" | "saved"; source_id: string; continuity: string }
   | { kind: "retry" | "failed"; source_id: string; continuity: string; message: string };
 export type SaveStep = (request: SaveRequest) => Promise<unknown>;
@@ -274,6 +276,8 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
     clearTimeout(poll);
     try {
       const reply = await send({ op: "describe" });
+      const problem = reply.kind === "disabled" && libraryProblem(reply.reason);
+      if (problem) set({ kind: "hidden", problem });
       if (closed || reply.kind !== "ready") return;
       if (reply.library_ready) set({ kind: "idle" });
       else poll = setTimeout(describe, pollMs);
@@ -301,7 +305,7 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
           reply = await send(frozen);
         }
       }
-      if (reply.kind === "disabled") return set({ kind: "hidden" });
+      if (reply.kind === "disabled") return set({ kind: "hidden", problem: libraryProblem(reply.reason) });
       if (reply.kind === "rejected") {
         // A manifest may already exist even if the directory sync failed.
         if (reply.code === "storage_error") return unknown();

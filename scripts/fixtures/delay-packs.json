@@ -259,6 +259,22 @@
       "kind": "rejected",
       "code": "nothing_to_export",
       "message": "There are no annotated clips to export."
+    },
+    {
+      "kind": "disabled",
+      "reason": "library_temporary"
+    },
+    {
+      "kind": "disabled",
+      "reason": "library_linked"
+    },
+    {
+      "kind": "disabled",
+      "reason": "library_in_use"
+    },
+    {
+      "kind": "disabled",
+      "reason": "platform_unsupported"
     }
   ]
 }

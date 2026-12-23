@@ -946,6 +946,48 @@ describe("DelayStage review entry", () => {
       s.stop();
     });
   }
+  for (const reason of ["platform_unsupported", "library_temporary", "library_linked", "library_in_use",
+    "library_unconfigured", "library_invalid"] as const) {
+    test(`${reason} keeps the desk controls reachable, and losing privacy still closes them`, async () => {
+      const { s, overrides, report } = session();
+      try {
+        const broken = { kind: "disabled", reason } as const;
+        overrides.describe = broken;
+        await s.refreshReview(); await s.camera().refresh();
+        expect(s.deskPrivate()).toBe(true);
+        expect(s.review.libraryProblem()).toBe(reason);
+        expect(s.canReview()).toBe(false);
+        expect(s.review.availability()).toBe("disabled");
+        for (const lost of [mirrored, denied, disabled, active, { kind: "rejected", code: "busy", message: "" }] as const) {
+          overrides.describe = lost;
+          await s.refreshReview();
+          expect(s.deskPrivate()).toBe(false);
+          overrides.describe = broken;
+          await s.refreshReview();
+          expect(s.deskPrivate()).toBe(true);
+        }
+
+        // The same holds while the delay plays.
+        await s.start(12000); report("playing");
+        const clock = testClock(), dispose = s.watchReview(clock.host)!;
+        clock.host.dispatchEvent(new Event("focus")); await settle();
+        expect(s.deskPrivate()).toBe(true);
+        expect(s.canReviewPlaying()).toBe(false);
+        overrides.describe = mirrored;
+        clock.host.dispatchEvent(new Event("focus")); await settle();
+        expect(s.deskPrivate()).toBe(false);
+        dispose?.();
+      } finally { s.stop(); }
+    });
+  }
+  test("a library that is still opening does not hide the desk controls", async () => {
+    const { s, overrides } = session();
+    overrides.describe = { ...ready, library_ready: false };
+    await s.refreshReview();
+    expect(s.deskPrivate()).toBe(true);
+    expect(s.canReview()).toBe(false);
+    s.stop();
+  });
   test("hidden unless available on an idle display, including during gesture, Live Delay and Look-Back", async () => {
     const { s, report, overrides } = session();
     try {

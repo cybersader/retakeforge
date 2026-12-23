@@ -139,6 +139,10 @@
     { "kind": "rejected", "code": "stale_revision", "message": "These details have changed. Reload the Take and try again." },
     { "kind": "rejected", "code": "busy", "message": "Review is busy. Try again shortly." },
     { "kind": "rejected", "code": "storage_error", "message": "The local library could not verify or save these details." },
-    { "kind": "rejected", "code": "denied", "message": "Private review is not available in this window." }
+    { "kind": "rejected", "code": "denied", "message": "Private review is not available in this window." },
+    { "kind": "disabled", "reason": "library_temporary" },
+    { "kind": "disabled", "reason": "library_linked" },
+    { "kind": "disabled", "reason": "library_in_use" },
+    { "kind": "disabled", "reason": "platform_unsupported" }
   ]
 }

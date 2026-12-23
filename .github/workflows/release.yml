@@ -351,6 +351,8 @@ jobs:
             "- Windows and macOS installers are not signed by Microsoft or Apple, so Windows SmartScreen or macOS Gatekeeper may show a warning on first launch. The .sig files are Minisign updater signatures for in-app update verification and do not replace OS code signing." \
             "- The macOS build is Apple Silicon (arm64) only; Intel Macs are not built in this release." \
             "- Installers do not bundle FFmpeg or OBS Studio. Install FFmpeg on your PATH for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode." \
+            "- In RetakeForge Replay, saving clips and Private Review currently work on Linux only. They are not available on Windows or macOS yet." \
+            "- Live Delay from OBS needs 30 or 29.97 fps, 1-second keyframes, no B-frames, and 48 kHz stereo audio. Streams with 60 fps, 2-second keyframes, or 44.1 kHz audio are refused." \
             "- Default installers include the experimental pure-Rust ArtCraft backend, which contains H.264 and AAC decoders (craft-video and craft-audio)." \
             "- Direct computer-to-computer transfer (the optional remote-share-iroh feature) is not included in these builds." \
             "- Capture on physical Windows and Mac hardware is untested, and wired HDMI delay timing (12s and 45s) and Remote Clip Sharing between two real computers have not been tested yet. Treat those workflows as experimental until verified on physical hardware." \

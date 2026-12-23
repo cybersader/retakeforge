@@ -114,6 +114,10 @@
     { "kind": "export_cancelled" },
     { "kind": "rejected", "code": "consent_required", "message": "Confirm that you want to export a copy before releasing this Take." },
     { "kind": "rejected", "code": "stale_release", "message": "This export confirmation expired or changed. Start export again." },
-    { "kind": "rejected", "code": "export_unavailable", "message": "The local export folder is unavailable on this computer." }
+    { "kind": "rejected", "code": "export_unavailable", "message": "The local export folder is unavailable on this computer." },
+    { "kind": "disabled", "reason": "library_temporary" },
+    { "kind": "disabled", "reason": "library_linked" },
+    { "kind": "disabled", "reason": "library_in_use" },
+    { "kind": "disabled", "reason": "platform_unsupported" }
   ]
 }

@@ -1,3 +1,4 @@
+import { libraryReasons, type LibraryReason } from "./save";
 import { isHex, isU64, type Hex, type Ms, type U64 } from "./delayLoop";
 
 export const MAX_TITLE_SCALARS = 120;
@@ -40,7 +41,6 @@ export type MetaRequest =
   | { op: "set_meta"; take_id: Hex; expected_revision: U64; body: MetaBody }
   | { op: "replace_damaged_meta"; take_id: Hex; body: MetaBody };
 
-const reasons = ["not_pilot", "library_unconfigured", "library_invalid"] as const;
 const codes = [
   "mirrored_display",
   "playback_active",
@@ -55,7 +55,7 @@ const codes = [
 export type MetaCode = typeof codes[number];
 
 export type MetaReply =
-  | { kind: "disabled"; reason: typeof reasons[number] }
+  | { kind: "disabled"; reason: LibraryReason }
   | { kind: "meta_list"; metas: TakeMetaDto[]; unreadable: Hex[] }
   | { kind: "meta"; take_id: Hex; meta: TakeMetaDto | null }
   | { kind: "meta_saved"; meta: TakeMetaDto }
@@ -207,7 +207,7 @@ const requests = [
 
 type Variant<K extends MetaReply["kind"]> = Extract<MetaReply, { kind: K }>;
 const replies = [
-  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...reasons) }),
+  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons) }),
   exact<Variant<"meta_list">>({
     kind: oneOf("meta_list"),
     metas: list(canonicalDto),

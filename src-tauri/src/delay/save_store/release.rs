@@ -225,7 +225,7 @@ impl Store {
             let Some(original) = &intent.destination else {
                 return true;
             };
-            if self.export_path.as_ref() != Some(&original.export_dir_path) {
+            if self.export_path.as_ref() != Ok(&original.export_dir_path) {
                 return true;
             }
             let Ok(dir) = self.destination(false) else {
@@ -259,6 +259,12 @@ impl Store {
         });
     }
 
+    /// Why no export folder is available, for a message the user can act on.
+    pub(in crate::delay) fn export_problem(&self) -> Option<String> {
+        let reason = self.export_path.as_ref().err()?;
+        Some(crate::clip_library::explain(*reason, "export"))
+    }
+
     pub(super) fn release_index(&self) -> io::Result<Arc<Releases>> {
         let mut journal = self.release_writer.lock().map_err(|_| invalid())?;
         self.reconcile(&mut journal);
@@ -270,7 +276,7 @@ impl Store {
         use std::os::unix::fs::MetadataExt;
         let err = Reject::ExportUnavailable;
         let mut pin = self.export_dir.lock().map_err(|_| err)?;
-        let path = self.export_path.as_deref().ok_or(err)?;
+        let path = self.export_path.as_deref().map_err(|_| err)?;
         // Only provision on first use. A cached descriptor still works after
         // rename, so walk the configured path again without creating it.
         let dir = self

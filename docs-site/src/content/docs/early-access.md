@@ -8,6 +8,7 @@ RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agre
 ## Important limits for v0.1.0-alpha.6
 
 - **Unsigned installers and Apple Silicon only:** Windows and macOS installers are not code-signed yet, so SmartScreen and Gatekeeper show warnings on first launch. The macOS build is Apple Silicon (`arm64`) only.
+- **Replay saves clips on Linux only:** Saving clips and Private Review do not work on Windows or macOS yet. Replay says so on screen, and updates and phone pairing are still available there.
 - **Untested hardware and multi-machine paths:** Wired HDMI delay timing (12 and 45 seconds), physical Windows and macOS Replay capture, and Remote Clip Sharing between two real computers have not been tested yet.
 - **Included decoders and separate runtime tools:** Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle FFmpeg or OBS Studio; install FFmpeg on your `PATH` for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode.
 - **No direct peer transfer in installers:** Optional direct computer-to-computer clip transfer (`remote-share-iroh`) is left out of standard published installers.
@@ -17,7 +18,7 @@ RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agre
 The `0.1.0-alpha.6` release line ships two separate desktop launchers that share one local engine:
 
 - **RetakeForge (creator recorder with OBS):** Rewind while recording over local RTMP, keep every take without overwriting earlier attempts, and export MP4 files without re-encoding on Windows, macOS, and Linux.
-- **RetakeForge Replay (delayed TV playback):** Run Live Delay, look back temporarily without saving, and explicitly save chosen clips to local storage. Linux (`x86_64`) is the primary pilot target.
+- **RetakeForge Replay (delayed TV playback):** Run Live Delay, look back temporarily without saving, and, on Linux, save chosen clips to local storage. Linux (`x86_64`) is the primary pilot target.
 
 ### Replay progress on each system
 
@@ -27,6 +28,7 @@ Replay code builds across all three desktop systems, but automated tests do not 
 | --- | --- | --- | --- |
 | Hardware H.264 encoding | NVENC, VA-API, and Quick Sync candidates | NVENC, Quick Sync, and AMF candidates (physical test pending) | VideoToolbox candidate (physical test pending) |
 | Private Library display check | Implemented, physical HDMI test pending | Implemented, physical test pending | Implemented, physical test pending |
+| Save clips and Private Review | Supported | Not available yet | Not available yet |
 | 29.97 and 30 fps camera modes | Supported | Supported, physical test pending | Supported, physical test pending |
 
 Replay tests each encoder candidate with your camera before using it. If Replay cannot confirm that a display is private and not mirrored, it keeps the Private Library closed.

@@ -184,7 +184,7 @@ mod tests {
         let reqs = golden["requests"].as_array().unwrap();
         let reps = golden["replies"].as_array().unwrap();
         assert_eq!(reqs.len(), 4);
-        assert_eq!(reps.len(), 16);
+        assert_eq!(reps.len(), 20);
 
         for req in reqs {
             let parsed: Request = serde_json::from_value(req.clone()).unwrap();

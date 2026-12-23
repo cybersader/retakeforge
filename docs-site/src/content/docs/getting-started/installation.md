@@ -24,9 +24,20 @@ One installed app provides two separate launchers. They open in their own window
 | Launcher | Use it for | Command-line option |
 |----|----|----|
 | **RetakeForge** | Recording with OBS, retakes, and export | `--launcher studio` (the default) |
-| **RetakeForge Replay** | Live Delay, temporary Look-Back, and local Save | `--launcher replay` |
+| **RetakeForge Replay** | Live Delay, temporary Look-Back, and local Save (Save is Linux only for now) | `--launcher replay` |
 
 The `studio` option keeps its original slug so existing shortcuts continue to work. If your system shows only one RetakeForge shortcut after installation, start Replay by adding `--launcher replay` to the command.
+
+### Where Replay keeps saved clips
+
+Saving clips works on Linux only for now. Replay creates these private folders when it first needs them:
+
+| What | Folder | To choose another folder |
+|----|----|----|
+| Saved clips | `~/.local/share/retakeforge/dvr-library` | `RETAKEFORGE_DVR_LIBRARY_DIR` |
+| Exported copies | `~/.local/share/retakeforge/exports` | `RETAKEFORGE_DVR_EXPORT_DIR` |
+
+If `XDG_DATA_HOME` is set, both folders are inside it instead. A folder you choose must be a full path on a permanent drive. Replay refuses temporary folders and paths that contain links, and says why on screen.
 
 ## First-Launch Warnings
 
