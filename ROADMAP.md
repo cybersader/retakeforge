@@ -15,8 +15,8 @@ For canonical product rules and vocabulary, see [knowledge-base/03-reference/fir
 
 ### Local Delayed Playback (RetakeForge Replay)
 - Separate desktop launcher (`--launcher replay`) with hard process and window isolation from Creator Mode.
-- Hands-free Live Delay, temporary Look-Back (`-10s`, slow motion, keyframe filmstrip), and explicit local Save (unkept footage rolls out; watching never saves).
-- Private Review gallery with back-to-back playback, non-destructive GOP-aligned trim, and explicit two-step local export.
+- Hands-free Live Delay, temporary Look-Back (`-10s`, slow motion, keyframe filmstrip), and explicit local Save on Linux (unkept footage rolls out; watching never saves).
+- Private Review gallery on Linux with back-to-back playback, non-destructive GOP-aligned trim, and explicit two-step local export.
 - Direct Camera capture paths for Linux V4L2, Windows DirectShow, and macOS AVFoundation at 30 fps and 29.97 fps NTSC (Linux is the primary pilot target; Windows and macOS physical hardware qualification is pending, and Direct Capture currently records video with silent synthetic audio rather than microphone audio).
 - Local Wi-Fi Phone Remote web app in Replay (paired privately via QR or code for playback controls and Save confirmations without streaming video to the phone; real venue multi-device field testing pending).
 - Optional Diving Forge Domain Pack for specialist metadata and JSON/CSV note export, keeping the DVR core sport-agnostic.
@@ -41,6 +41,7 @@ For canonical product rules and vocabulary, see [knowledge-base/03-reference/fir
 
 ## Planned (Near Horizon)
 
+- **Save and Private Review on Windows and macOS:** Replay can save and review clips only on Linux today. The other systems need their own clip storage with the same guarantees: one writer at a time, private folders, no following of links, and saves that survive a power cut.
 - **OS code signing:** Windows Authenticode and Apple Developer ID signing/notarization to remove first-launch warnings.
 - **Intel macOS support:** Evaluate universal or `x86_64` macOS installer targets if needed.
 - **Export fidelity:** Improved marker-to-export alignment options and standard editor interchange formats while keeping codec copy as the default.
