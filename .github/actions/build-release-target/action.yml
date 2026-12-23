@@ -85,7 +85,7 @@ runs:
         '
 
     # Pass --no-sign so Tauri builds identical bundle and updater archive formats
-    # (.AppImage, .deb, -setup.exe, .app.tar.gz, .dmg) without reading any signing key.
+    # (.AppImage, .deb, .rpm, -setup.exe, .app.tar.gz, .dmg) without reading any signing key.
     # Signing happens in an isolated step after compilation finishes.
     - name: Build release bundles via repo wrapper
       shell: bash
@@ -112,12 +112,16 @@ runs:
           // Tauri names the macOS payload without a version. Installed apps require the signed name
           // to carry it, so rename the payload here, before the publish job signs it.
           const version = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
-          const stagedName = entry => entry === "RetakeForge.app.tar.gz"
-            ? `RetakeForge_${version}_aarch64.app.tar.gz`
-            : entry;
+          // The .rpm carries its own version form in its name, so give it the same pattern as the rest.
+          const stagedName = entry => {
+            if (entry === "RetakeForge.app.tar.gz") return `RetakeForge_${version}_aarch64.app.tar.gz`;
+            if (/^RetakeForge-.+\.x86_64\.rpm$/.test(entry)) return `RetakeForge_${version}_x86_64.rpm`;
+            return entry;
+          };
           const keep = [
             /\.AppImage$/,
             /\.deb$/,
+            /\.rpm$/,
             /-setup\.exe$/,
             /\.nsis\.zip$/,
             /\.app\.tar\.gz$/,
@@ -137,7 +141,8 @@ runs:
               if (st.isSymbolicLink()) continue;
               if (st.isDirectory()) walk(full);
               else if (keep.some(rx => rx.test(entry))) {
-                fs.copyFileSync(full, path.join(outDir, stagedName(entry)));
+                // Refuse to overwrite: two packages under one name would hide which one ships.
+                fs.copyFileSync(full, path.join(outDir, stagedName(entry)), fs.constants.COPYFILE_EXCL);
               }
             }
           }

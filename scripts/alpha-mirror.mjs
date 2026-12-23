@@ -49,6 +49,7 @@ const MIME_BY_EXT = {
   ".exe": "application/vnd.microsoft.portable-executable",
   ".msi": "application/x-msi",
   ".deb": "application/vnd.debian.binary-package",
+  ".rpm": "application/x-rpm",
   ".dmg": "application/x-apple-diskimage",
   ".gz": "application/gzip",
   ".zip": "application/zip",

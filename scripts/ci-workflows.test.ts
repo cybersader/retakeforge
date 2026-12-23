@@ -43,6 +43,9 @@ interface WorkflowJob {
   "timeout-minutes"?: unknown;
   permissions?: unknown;
   environment?: unknown;
+  needs?: unknown;
+  if?: unknown;
+  "continue-on-error"?: unknown;
   strategy?: {
     matrix?: {
       include?: Array<Record<string, unknown>>;
@@ -478,6 +481,72 @@ runs:
     }
   });
 
+  test("the build stages the .rpm under the common release name and refuses two packages with one name", () => {
+    const action = parseYaml(readFileSync(join(actionsDir, "build-release-target", "action.yml"), "utf8")) as ParsedAction;
+    const run = action.runs?.steps?.find(step => step.name === "Stage and verify platform artifacts")?.run;
+    const dir = mkdtempSync(join(tmpdir(), "retakeforge-stage-"));
+    try {
+      const bundle = join(dir, "src-tauri/target/release/bundle");
+      for (const kind of ["appimage", "deb", "rpm"]) mkdirSync(join(bundle, kind), { recursive: true });
+      writeFileSync(join(dir, "src-tauri/tauri.conf.json"), JSON.stringify({ version: "1.2.3-alpha.4" }));
+      writeFileSync(join(bundle, "appimage/RetakeForge_1.2.3-alpha.4_amd64.AppImage"), "appimage");
+      writeFileSync(join(bundle, "deb/RetakeForge_1.2.3-alpha.4_amd64.deb"), "deb");
+      writeFileSync(join(bundle, "rpm/RetakeForge-1.2.3-0.alpha.4.x86_64.rpm"), "rpm");
+      const stage = () => spawnSync("bash", ["-c", run ?? "exit 1"], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, IS_RELEASE: "true", TARGET: "linux-x86_64" },
+      });
+      expect(stage().stderr).toBe("");
+      expect(readdirSync(join(dir, "stage-out")).sort()).toEqual([
+        "RetakeForge_1.2.3-alpha.4_amd64.AppImage",
+        "RetakeForge_1.2.3-alpha.4_amd64.deb",
+        "RetakeForge_1.2.3-alpha.4_x86_64.rpm",
+      ]);
+      rmSync(join(dir, "stage-out"), { recursive: true });
+      writeFileSync(join(bundle, "rpm/RetakeForge-1.2.3-0.alpha.3.x86_64.rpm"), "older rpm");
+      expect(stage().status).not.toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("nothing is signed until the finished Linux packages have shown delayed video", () => {
+    const jobs = (parseYaml(readWorkflow("release.yml")) as ParsedWorkflow).jobs ?? {};
+    const playback = jobs.playback;
+    expect(playback?.needs).toEqual(["validate", "build", "dry-run"]);
+    expect(playback?.environment).toBeUndefined();
+    expect(playback?.permissions).toBeUndefined();
+    expect(JSON.stringify(playback)).not.toContain("TAURI_SIGNING");
+    expect(playback?.if).toContain("needs.build.result == 'success' || needs.dry-run.result == 'success'");
+
+    const rows = playback?.strategy?.matrix?.include ?? [];
+    expect(rows.filter(row => row.required === true).map(row => `${row.package} on ${row.system}`)).toEqual([
+      "rpm on fedora",
+      "deb on ubuntu",
+    ]);
+    // The AppImage is checked and reported, but cannot block until it carries decoders.
+    expect(rows.filter(row => row.required !== true).map(row => `${row.package} on ${row.system}`)).toEqual([
+      "AppImage on fedora",
+      "AppImage on ubuntu",
+    ]);
+    expect(playback?.["continue-on-error"]).toBe("${{ !matrix.required }}");
+
+    expect(jobs.publish?.needs).toEqual(["validate", "build", "playback"]);
+    for (const condition of [
+      "needs.validate.outputs.is_tag == 'true'",
+      "needs.build.result == 'success'",
+      "needs.playback.result == 'success'",
+    ]) {
+      expect(jobs.publish?.if).toContain(condition);
+    }
+    expect(String(jobs.publish?.if)).not.toContain("||");
+
+    // Images are pinned by digest, so the check runs on the same systems every time.
+    const script = readFileSync(join(repoRoot, "scripts", "linux-playback-check.sh"), "utf8");
+    expect(script.match(/_IMAGE="[^"]+@sha256:[0-9a-f]{64}"/g)?.length).toBe(2);
+  });
+
   test("release.yml isolates signing secrets to the signing step, disables caches on release builds, keeps environment bindings, and states required release disclosures", () => {
     const rel = readWorkflow("release.yml");
     const parsedRel = parseYaml(rel) as ParsedWorkflow;
@@ -542,6 +611,7 @@ runs:
     expect(signStep?.env?.TAURI_SIGNING_PRIVATE_KEY).toBe("${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}");
     expect(signStep?.env?.TAURI_SIGNING_PRIVATE_KEY_PASSWORD).toBe("${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}");
     expect(signStep?.run).toContain('"signer", "sign"');
+    expect(signStep?.run).toContain("/\\.rpm$/");
     expect(signStep?.run).not.toMatch(/\bcargo\b|\bvite\b|\bbun install\b|tauri-release-build/);
 
     // Release notes disclosures must match the actual build matrix and Cargo features.
@@ -552,6 +622,7 @@ runs:
     const publishRun = publishStep?.run ?? "";
     expect(publishRun).toContain("not signed by Microsoft or Apple");
     expect(publishRun).toContain("Apple Silicon");
+    expect(publishRun).toContain("The AppImage cannot play video on Fedora and similar systems");
     expect(publishRun).toContain("Direct computer-to-computer transfer");
     expect(publishRun).toContain("physical Windows and Mac hardware is untested");
     expect(publishRun).toContain("https://github.com/${GITHUB_REPOSITORY}/tree/${TAG}");

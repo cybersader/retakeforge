@@ -1,6 +1,6 @@
 [package]
 name = "retakeforge"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 edition = "2021"
 description = "Curate and capture - edit while you record with OBS"
 authors = ["Cybersader"]

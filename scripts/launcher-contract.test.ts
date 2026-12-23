@@ -65,6 +65,24 @@ describe("Dual desktop launcher contract (RetakeForge and Replay)", () => {
     const conf = JSON.parse(readFileSync(join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8"));
     expect(Array.isArray(conf?.bundle?.resources)).toBe(true);
     expect(conf.bundle.resources).toContain("resources/launchers/**/*");
+    // Both Linux packages install the Replay menu entry next to the main one.
+    for (const kind of ["deb", "rpm"]) {
+      expect(conf.bundle.linux[kind].files).toEqual({
+        "/usr/share/applications/com.retakeforge.replay.desktop": "resources/launchers/com.retakeforge.replay.desktop",
+      });
+    }
+  });
+
+  test("Linux packages require the decoders Live Delay needs", () => {
+    const conf = JSON.parse(readFileSync(join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8"));
+    // plugins-bad has the H.264 parser and gl the video output that WebKit uses. Playback stalls without them.
+    for (const name of ["gstreamer1.0-libav", "gstreamer1.0-plugins-bad", "gstreamer1.0-gl"]) {
+      expect(conf.bundle.linux.deb.depends).toContain(name);
+    }
+    expect(conf.bundle.linux.rpm.depends).toContain("gstreamer1-plugins-bad-free");
+    expect(conf.bundle.linux.rpm.depends).toContain("gstreamer1-plugin-openh264");
+    // Fedora also has noopenh264, a stub that satisfies the library but cannot decode. Name the real one.
+    expect(conf.bundle.linux.rpm.depends).toContain("openh264");
   });
 
   test("creator title and launch messages use RetakeForge", () => {

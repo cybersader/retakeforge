@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.1.0-alpha.7] - 2026-12-23
+
+### Added
+- **Fedora package:** A new `.rpm` for Fedora installs the H.264 and AAC decoders that Live Delay and video previews need.
+- **RetakeForge Replay in the app menu:** The `.rpm` and `.deb` add a separate menu entry for Replay.
+- **Playback check before every release:** The finished `.rpm` and `.deb` are installed on clean systems and must show delayed video before a release is signed.
+
+### Fixed
+- **Video on a fresh Ubuntu or Debian install:** The `.deb` now installs the decoders it needs. Before, video could fail unless they were already there.
+
+### Known limits
+- **AppImage:** It cannot play video on Fedora and similar systems, because it does not include video decoders yet. With some graphics drivers it does not open there at all. On Fedora, use the `.rpm`.
+- **Live Delay with slow graphics on Linux:** When video starts, Replay can fall behind and stop with "Restart the app to check the display." This is most likely without hardware graphics, for example in a virtual machine. Starting Replay again usually helps.
+- **In-app updates on Linux:** These deliver the AppImage. If you installed the `.rpm` or `.deb`, install the newer package from GitHub Releases instead.
+
 ## [0.1.0-alpha.6] - 2026-12-23
 
 First public alpha release of **RetakeForge** and **RetakeForge Replay**. RetakeForge ships one desktop binary with two isolated profiles: a non-destructive creator recorder for OBS Studio that rewinds live takes and exports codec-copy MP4 files with chapters, and a sport-agnostic local delayed playback app (Replay) with hands-free Live Delay, temporary Look-Back, local Save and Private Review (Linux only for now), optional Diving Forge metadata, and optional end-to-end encrypted Remote Clip Sharing. Prebuilt installers do not bundle FFmpeg or OBS Studio.
