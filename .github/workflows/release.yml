@@ -6,6 +6,9 @@ name: Release (signed multi-channel installers)
 #   vX.Y.Z-beta.N  -> channel-beta  / latest-beta.json  (prerelease, not latest)
 #   vX.Y.Z         -> channel-stable / latest-stable.json (GitHub Latest, cascades to beta/alpha when newer)
 #
+# Before anything is signed, the playback job installs the finished Linux files on clean systems and
+# fails unless delayed video is really on screen. See scripts/linux-playback-check.sh.
+#
 # Manual workflow_dispatch builds unsigned dry-run workflow artifacts and never touches the release environment or publishes a GitHub Release.
 # The signing-gate and publish jobs bind to the protected `release` GitHub Environment (restricted to v* tags). Build jobs stay outside it because they never need the key.
 # All jobs run only on GitHub-hosted ephemeral runners.
@@ -18,12 +21,17 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      published_tag:
+        description: "Only run the Linux playback check, on this already published release (for example v0.1.0-alpha.6)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ inputs.published_tag || 'build' }}
   cancel-in-progress: false
 
 env:
@@ -110,7 +118,7 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: linux-x86_64
-            bundles: "appimage,deb"
+            bundles: "appimage,deb,rpm"
           - os: windows-latest
             target: windows-x86_64
             bundles: "nsis"
@@ -134,7 +142,7 @@ jobs:
   dry-run:
     name: Build dry-run (${{ matrix.target }})
     needs: validate
-    if: needs.validate.outputs.is_tag == 'false'
+    if: needs.validate.outputs.is_tag == 'false' && inputs.published_tag == ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -143,7 +151,7 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: linux-x86_64
-            bundles: "appimage,deb"
+            bundles: "appimage,deb,rpm"
           - os: windows-latest
             target: windows-x86_64
             bundles: "nsis"
@@ -164,10 +172,86 @@ jobs:
           release-build: "false"
           bun-version: ${{ env.BUN_VERSION }}
 
+  playback:
+    name: Playback check (${{ matrix.package }} on ${{ matrix.system }})
+    needs: [validate, build, dry-run]
+    # Only one of build and dry-run ever runs, so the skipped one must not skip this job too.
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      (needs.build.result == 'success' || needs.dry-run.result == 'success' || inputs.published_tag != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # The AppImage has no video decoders yet, so its result is reported without stopping a release.
+    # Set required to true for both AppImage rows once it carries them.
+    continue-on-error: ${{ !matrix.required }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: rpm, system: fedora, required: true }
+          - { package: deb, system: ubuntu, required: true }
+          - { package: AppImage, system: fedora, required: false }
+          - { package: AppImage, system: ubuntu, required: false }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Download the finished Linux files
+        if: inputs.published_tag == ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets-linux-x86_64
+          path: linux-files
+
+      - name: Download the published Linux file
+        if: inputs.published_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISHED_TAG: ${{ inputs.published_tag }}
+          PACKAGE: ${{ matrix.package }}
+        run: gh release download "${PUBLISHED_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "*.${PACKAGE}" --dir linux-files
+
+      - name: Install on a clean system and look for delayed video
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          set -euo pipefail
+          files=(linux-files/*."${PACKAGE}")
+          if [[ ${#files[@]} -ne 1 || ! -f "${files[0]}" ]]; then
+            echo "::error::Expected exactly one .${PACKAGE} file, found: ${files[*]}"
+            exit 2
+          fi
+          status=0
+          scripts/linux-playback-check.sh "${files[0]}" "${SYSTEM}" playback-check || status=$?
+          case ${status} in
+            0) result="showed delayed video" ;;
+            1) result="did NOT show delayed video" ;;
+            *) result="could not be checked" ;;
+          esac
+          echo "- \`$(basename "${files[0]}")\` on ${SYSTEM}: ${result}" >> "${GITHUB_STEP_SUMMARY}"
+          exit "${status}"
+
+      - name: Keep the screenshot and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playback-${{ matrix.package }}-${{ matrix.system }}
+          path: playback-check/
+          if-no-files-found: ignore
+
   publish:
     name: Sign payloads, assemble manifest, and publish channel
-    needs: [validate, build]
-    if: needs.validate.outputs.is_tag == 'true'
+    needs: [validate, build, playback]
+    # Every result is named here because dry-run is always skipped for a tag, and a skipped ancestor
+    # would otherwise skip this job. Nothing is signed unless the build and the playback check passed.
+    if: >-
+      !cancelled() && needs.validate.outputs.is_tag == 'true' &&
+      needs.build.result == 'success' && needs.playback.result == 'success'
     environment: release
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -237,6 +321,7 @@ jobs:
             const signable = [
               /\.AppImage$/,
               /\.deb$/,
+              /\.rpm$/,
               /-setup\.exe$/,
               /\.nsis\.zip$/,
               /\.app\.tar\.gz$/
