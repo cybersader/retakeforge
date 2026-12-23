@@ -7,13 +7,15 @@ Setting up RetakeForge Replay? Start at [RetakeForge Replay](../replay/index.mdx
 
 ## Download Prebuilt Installers (Alpha)
 
-Download the latest alpha build (`v0.1.0-alpha.6` or newer) from [GitHub Releases](https://github.com/cybersader/retakeforge/releases). See [Alpha & Pilot Testing](../early-access.md) for current platform caveats and what still needs physical hardware qualification.
+Download the latest alpha build (`v0.1.0-alpha.7` or newer) from [GitHub Releases](https://github.com/cybersader/retakeforge/releases). See [Alpha & Pilot Testing](../early-access.md) for current platform caveats and what still needs physical hardware qualification.
 
 | OS | Artifact | Notes |
 |----|----------|-------|
 | Windows | `RetakeForge_<version>_x64-setup.exe` | 64-bit NSIS installer |
 | macOS (Apple Silicon) | `RetakeForge_<version>_aarch64.dmg` | Apple Silicon only for now; Intel Mac builds are not published yet |
-| Linux | `RetakeForge_<version>_amd64.deb`, `RetakeForge_<version>_amd64.AppImage` | `.deb` for Debian/Ubuntu; `.AppImage` for other Linux distributions |
+| Fedora | `RetakeForge_<version>_x86_64.rpm` | Installs the video decoders from Fedora's repositories |
+| Ubuntu, Debian | `RetakeForge_<version>_amd64.deb` | Installs the video decoders from your distribution |
+| Other Linux | `RetakeForge_<version>_amd64.AppImage` | Cannot play video on Fedora and similar systems yet |
 
 Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). They do not bundle FFmpeg or OBS Studio, and they leave out optional direct computer-to-computer transfer (`remote-share-iroh`).
 
@@ -26,7 +28,7 @@ One installed app provides two separate launchers. They open in their own window
 | **RetakeForge** | Recording with OBS, retakes, and export | `--launcher studio` (the default) |
 | **RetakeForge Replay** | Live Delay, temporary Look-Back, and local Save (Save is Linux only for now) | `--launcher replay` |
 
-The `studio` option keeps its original slug so existing shortcuts continue to work. If your system shows only one RetakeForge shortcut after installation, start Replay by adding `--launcher replay` to the command.
+The `studio` option keeps its original slug so existing shortcuts continue to work. The Linux `.rpm` and `.deb` add both to your app menu. If your system shows only one RetakeForge shortcut after installation, start Replay by adding `--launcher replay` to the command.
 
 ### Where Replay keeps saved clips
 
@@ -66,23 +68,42 @@ Then double-click the app normally. Alternatively, **right-click the app and cho
 
 ### Linux
 
-`.AppImage` files need execute permission:
+RetakeForge plays video with your system's H.264 and AAC decoders. The `.rpm` and `.deb` install them for you, so prefer those over the AppImage.
+
+**Fedora** (each release is checked on Fedora 44):
+
+```bash
+sudo dnf install ./RetakeForge_*_x86_64.rpm
+```
+
+Fedora's main repository has no working H.264 decoder of its own. The `.rpm` therefore installs `openh264` from Cisco's `fedora-cisco-openh264` repository, which Fedora sets up and turns on by default, together with `gstreamer1-plugin-openh264`, `gstreamer1-plugins-good` and `gstreamer1-plugins-bad-free`. You do not need RPM Fusion. If `dnf` says that nothing provides `openh264`, turn that repository back on and try again:
+
+```bash
+sudo dnf config-manager setopt fedora-cisco-openh264.enabled=1
+```
+
+**Ubuntu and Debian** (each release is checked on Ubuntu 24.04):
+
+```bash
+sudo apt install ./RetakeForge_*_amd64.deb
+```
+
+This also installs `gstreamer1.0-libav`, which decodes H.264 and AAC. On Ubuntu it comes from the `universe` repository, which is on by default.
+
+**Other distributions** can try the AppImage:
 
 ```bash
 chmod +x RetakeForge_*_amd64.AppImage
 ./RetakeForge_*_amd64.AppImage
 ```
 
-`.deb` files install via:
-
-```bash
-sudo dpkg -i RetakeForge_*_amd64.deb
-sudo apt-get install -f    # if there are dependency complaints
-```
+:::caution[The AppImage cannot play video on Fedora and similar systems]
+It does not include video decoders yet, and it cannot use the ones installed on those systems. On some computers Replay opens and says "Live Delay is unavailable on this setup." On others, mainly with Intel or AMD graphics, the app closes before its window appears. On Fedora, use the `.rpm`.
+:::
 
 ## Updates
 
-In-app updates are off by default. If you choose the Alpha channel in update settings, RetakeForge checks for a new version only when you select **Check now**, and it verifies the Minisign signature before staging the file. On Linux, the AppImage can replace itself and keeps the previous version as a backup. On other installs, close RetakeForge and run the verified file it staged.
+In-app updates are off by default. If you choose the Alpha channel in update settings, RetakeForge checks for a new version only when you select **Check now**, and it verifies the Minisign signature before staging the file. On Linux, in-app updates deliver the AppImage, which can replace itself and keeps the previous version as a backup. If you installed the `.rpm` or `.deb`, download the newer package from GitHub Releases and install it with the same command instead. On Windows and macOS, close RetakeForge and run the verified file it staged.
 
 See [Signed alpha updates](../early-access.md#signed-alpha-updates) for GitHub Releases, venue mirror, and offline USB options.
 
@@ -94,7 +115,7 @@ Prebuilt installers do not bundle FFmpeg or OBS Studio. Install both before reco
   - **Windows:** `winget install ffmpeg` (restart your terminal afterward, or download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add it to `PATH`).
   - **macOS:** `brew install ffmpeg`
   - **Debian/Ubuntu:** `sudo apt install ffmpeg`
-  - **Fedora:** `sudo dnf install ffmpeg`
+  - **Fedora:** `sudo dnf install ffmpeg-free`, or `ffmpeg` if you use RPM Fusion
 - **OBS Studio (28+):** Download from [obsproject.com](https://obsproject.com). Required for RetakeForge Creator Mode, optional for RetakeForge Replay.
 
 ## Prerequisites (Building from Source)

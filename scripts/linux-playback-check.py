@@ -167,8 +167,10 @@ def check():
         return 2
 
     if not wait_for("the start screen", lambda: find_start_button(grab()), START_TIMEOUT):
+        save_screenshot()
         return 1
     if not wait_for("the app to accept video", receiving, 15):
+        save_screenshot()
         return 1
 
     sender = subprocess.Popen(

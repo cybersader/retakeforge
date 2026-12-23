@@ -48,7 +48,11 @@ Download alpha builds from [GitHub Releases](https://github.com/cybersader/retak
 |----|----------|-------|
 | Windows | `RetakeForge_<version>_x64-setup.exe` | 64-bit NSIS installer |
 | macOS (Apple Silicon) | `RetakeForge_<version>_aarch64.dmg` | Apple Silicon only; Intel Mac builds are not published yet |
-| Linux | `RetakeForge_<version>_amd64.deb`, `RetakeForge_<version>_amd64.AppImage` | `.deb` for Debian/Ubuntu; `.AppImage` for other distributions |
+| Fedora | `RetakeForge_<version>_x86_64.rpm` | Installs the video decoders from Fedora's repositories |
+| Ubuntu, Debian | `RetakeForge_<version>_amd64.deb` | Installs the video decoders from your distribution |
+| Other Linux | `RetakeForge_<version>_amd64.AppImage` | Cannot play video on Fedora and similar systems yet |
+
+**Linux video playback:** The `.rpm` and `.deb` also install the H.264 and AAC decoders that Replay and video previews need. The AppImage does not include decoders yet, so on Fedora and similar systems it cannot play video, and with some graphics drivers it does not open. Both packages add separate RetakeForge and RetakeForge Replay entries to your app menu.
 
 Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in the `craft-media` MP4 writer and H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle FFmpeg or OBS Studio; install those separately under Runtime Requirements below.
 
@@ -77,7 +81,7 @@ Prebuilt installers do not bundle FFmpeg or OBS Studio.
 - **Windows:** `winget install ffmpeg` (restart your terminal afterward)
 - **macOS:** `brew install ffmpeg`
 - **Debian/Ubuntu:** `sudo apt install ffmpeg`
-- **Fedora:** `sudo dnf install ffmpeg`
+- **Fedora:** `sudo dnf install ffmpeg-free`, or `ffmpeg` if you use RPM Fusion
 
 ### OBS Studio (Required for Creator Mode; optional for Replay)
 

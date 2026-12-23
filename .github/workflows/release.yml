@@ -181,8 +181,8 @@ jobs:
       (needs.build.result == 'success' || needs.dry-run.result == 'success' || inputs.published_tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    # The AppImage has no video decoders yet, so its result is reported without stopping a release.
-    # Set required to true for both AppImage rows once it carries them.
+    # The AppImage has no video decoders yet and does not open with current Mesa drivers, so its result is reported without stopping a release.
+    # Set required to true for both AppImage rows once it works.
     continue-on-error: ${{ !matrix.required }}
     strategy:
       fail-fast: false
@@ -434,6 +434,9 @@ jobs:
             "" \
             "Important release notes:" \
             "- Windows and macOS installers are not signed by Microsoft or Apple, so Windows SmartScreen or macOS Gatekeeper may show a warning on first launch. The .sig files are Minisign updater signatures for in-app update verification and do not replace OS code signing." \
+            "- On Fedora, install the .rpm: sudo dnf install ./RetakeForge_${TAG#v}_x86_64.rpm. On Ubuntu and Debian, install the .deb: sudo apt install ./RetakeForge_${TAG#v}_amd64.deb. Both also install the video and audio decoders that playback needs." \
+            "- The AppImage cannot play video on Fedora and similar systems, because it does not include video decoders yet, and with some graphics drivers it does not open there. Use the .rpm or .deb where you can." \
+            "- In-app updates on Linux deliver the AppImage. If you installed the .rpm or .deb, update by installing the newer package from this page." \
             "- The macOS build is Apple Silicon (arm64) only; Intel Macs are not built in this release." \
             "- Installers do not bundle FFmpeg or OBS Studio. Install FFmpeg on your PATH for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode." \
             "- In RetakeForge Replay, saving clips and Private Review currently work on Linux only. They are not available on Windows or macOS yet." \

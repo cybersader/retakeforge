@@ -7,10 +7,10 @@ bundled frontend assets). License and notice texts below are copied verbatim fro
 upstream files on disk. Regenerate with: node scripts/generate-third-party-notices.mjs
 
 INPUT FINGERPRINTS (SHA-256)
-src-tauri/Cargo.lock: 81fc5ddb5640398527e3d37d8401a74c0b3115d6b5d789c141223496d16d9d45
-src-tauri/Cargo.toml: 8f8e18711837bd9ddb8aa975a3ff6cb524ac2aea9e7435e8fe82c9257ea68cba
+src-tauri/Cargo.lock: 43fd442470aab76c44d6867fb6775bba73f3cf0ccd8fd11559c144784fa2908d
+src-tauri/Cargo.toml: 76a983882c4d910b8ab12266e0fae0931d1b41123ca1b7b607015551b215d906
 package-lock.json: 12bc4d138b1c5f96d323dbecdc11b12e9314adef1f9483cfcd10eec09a342450
-package.json: f607db184738d61413571dfccb5085751b63f1ce4c7b8756db80c0e137659343
+package.json: ef4991d9cb3e457d600f8080544e2cbb1246ba005842b94c342c1ae9f4a3ee6f
 src/assets/fonts/OFL.txt: ffa25a3d27042fe5177c835212b9b23e081ccc39d7b23ba36df606d3b76e42a3
 
 COVERAGE SUMMARY

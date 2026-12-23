@@ -32,6 +32,8 @@ function seedSignedReleaseDir(dir: string, version = "0.2.0-alpha.1") {
     [`RetakeForge_${version}_amd64.AppImage`]: "appimage-binary-bytes-v1",
     [`RetakeForge_${version}_amd64.AppImage.sig`]: `${fakeSig(`RetakeForge_${version}_amd64.AppImage`)}\n`,
     [`RetakeForge_${version}_amd64.deb`]: "deb-package-bytes-v1",
+    [`RetakeForge_${version}_x86_64.rpm`]: "rpm-package-bytes-v1",
+    [`RetakeForge_${version}_x86_64.rpm.sig`]: `${fakeSig(`RetakeForge_${version}_x86_64.rpm`)}\n`,
     [`RetakeForge_${version}_x64-setup.exe`]: "nsis-installer-bytes-v1",
     [`RetakeForge_${version}_x64-setup.exe.sig`]: `${fakeSig(`RetakeForge_${version}_x64-setup.exe`)}\n`,
     [`RetakeForge_${version}_aarch64.app.tar.gz`]: "macos-updater-tarball-v1",
@@ -130,7 +132,11 @@ describe("release assembly, manifest schema, and checksums", () => {
       expect(sumsText).not.toContain("SHA256SUMS.txt");
       expect(sumsText).toContain("latest-alpha.json");
       const verified = await verifyChecksums(out, sumsText);
-      expect(verified.size).toBe(9);
+      expect(verified.size).toBe(11);
+      // The .rpm is a manual installer: published, signed and listed, but never an updater payload.
+      expect([...verified.keys()]).toContain("RetakeForge_0.2.0-alpha.1_x86_64.rpm");
+      expect([...verified.keys()]).toContain("RetakeForge_0.2.0-alpha.1_x86_64.rpm.sig");
+      expect(JSON.stringify(result.manifest)).not.toContain(".rpm");
     });
   });
 

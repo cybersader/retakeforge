@@ -97,13 +97,10 @@ install_app() {
         if [[ "$SYSTEM" == fedora ]]; then
           fedora_install gtk3 mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm libX11-xcb dejavu-sans-fonts
         else
-          ubuntu_install libgtk-3-0t64 libgl1-mesa-dri libegl1 libgl1 libgbm1 libx11-xcb1 fonts-dejavu-core
+          ubuntu_install libgtk-3-0t64 libgl1-mesa-dri libegl1 libgl1 libgles2 libgbm1 libx11-xcb1 fonts-dejavu-core
         fi
         exit 0 ;;
     esac
-    for entry in RetakeForge com.retakeforge.replay; do
-      test -f "/usr/share/applications/$entry.desktop" || { echo "Missing menu entry $entry.desktop"; exit 1; }
-    done
     for program in retakeforge retakeforge-cli; do
       if ldd "/usr/bin/$program" | grep "not found"; then
         echo "The package does not declare every library that $program needs."
@@ -118,16 +115,26 @@ install_app > "$out/setup-app.log" 2>&1 & app_job=$!
 wait "$tools_job" || setup_failed "the display or test video could not be prepared"
 wait "$app_job" || setup_failed "$(basename "$package") did not install cleanly on $system"
 
-# A package is started with the command from its own Replay menu entry.
+# Both menu entries are part of the package. A missing one fails the check after playback is tested.
+menu_entries=present
+if [[ "$kind" != appimage ]]; then
+  "$engine" exec "$app" test -f /usr/share/applications/RetakeForge.desktop \
+    -a -f /usr/share/applications/com.retakeforge.replay.desktop || menu_entries=missing
+fi
+
+# A package is started with the command from its own Replay menu entry when it has one.
 "$engine" exec -d --user 1000:1000 -w /rf \
   -e HOME=/rf -e XDG_RUNTIME_DIR=/rf/run -e DISPLAY=:99 -e GDK_BACKEND=x11 \
   -e DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/.X11-unix/bus \
-  -e APPIMAGE_EXTRACT_AND_RUN=1 -e KIND="$kind" -e FILE="/tmp/$(basename "$package")" \
+  -e EGL_LOG_LEVEL=warning -e APPIMAGE_EXTRACT_AND_RUN=1 -e KIND="$kind" -e FILE="/tmp/$(basename "$package")" \
   "$app" bash -c '
+    entry=/usr/share/applications/com.retakeforge.replay.desktop
     if [[ "$KIND" == appimage ]]; then
       command=("$FILE" --launcher replay)
+    elif [[ -f "$entry" ]]; then
+      read -ra command < <(sed -n "s/^Exec=//p" "$entry")
     else
-      read -ra command < <(sed -n "s/^Exec=//p" /usr/share/applications/com.retakeforge.replay.desktop)
+      command=(retakeforge --launcher replay)
     fi
     "${command[@]}" > /rf/app.log 2>&1
     echo "The app exited with status $?" >> /rf/app.log
@@ -141,6 +148,10 @@ status=0
 if [[ $status -ne 0 && -f "$out/app.log" ]]; then
   echo "--- last lines from the app"
   tail -n 25 "$out/app.log"
+fi
+if [[ $status -eq 0 && $menu_entries == missing ]]; then
+  echo "::error::$(basename "$package") plays video but does not install both menu entries."
+  exit 1
 fi
 case $status in
   0) echo "PASS: $(basename "$package") showed delayed video on $system." ;;
