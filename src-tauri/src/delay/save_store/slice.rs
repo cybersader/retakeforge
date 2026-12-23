@@ -163,7 +163,7 @@ impl Store {
             meta: base.join("meta"),
             releases: base.join("releases"),
             staging: base.join("staging"),
-            export_path: None,
+            export_path: Err(Disabled::LibraryUnconfigured),
             backing: Backing::Durable,
             export_dir: Mutex::default(),
             release_writer: Mutex::default(),

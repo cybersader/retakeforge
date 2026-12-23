@@ -1,7 +1,9 @@
 import { batch, createSignal } from "solid-js";
 import { reviewMediaUrl, reviewPortLive, type ReviewPort } from "../ipc/review";
 import type { Hex } from "../types/delayLoop";
-import type { ExportPrepared, ReviewReply, ReviewRequest, ReviewTakeDto } from "../types/review";
+import { confirmsPrivateDisplay, type ExportPrepared, type ReviewReply, type ReviewRequest, type ReviewTakeDto } from "../types/review";
+import type { LibraryProblem } from "../types/save";
+import { libraryProblem } from "./clipLibrary";
 
 type ExportReceipt = { filename: string; exportedDurationMs: number; trimmed: boolean; exportLocation: string };
 
@@ -22,6 +24,9 @@ export function reviewMime(data: ArrayBuffer) {
 
 export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked?: (released: Promise<void>) => void) {
   const [availability, setAvailability] = createSignal<Availability>("unknown");
+  // Separate from availability: Updates and pairing need a private display, not a clip library.
+  const [displayPrivate, setDisplayPrivate] = createSignal(false);
+  const [problem, setProblem] = createSignal<LibraryProblem>();
   const [savedCount, setSavedCount] = createSignal(0);
   const [minTrimMs, setMinTrimMs] = createSignal(0);
   const [blockMessage, setBlockMessage] = createSignal("");
@@ -105,6 +110,8 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     availabilityTask = undefined;
     batch(() => {
       setAvailability(state);
+      setDisplayPrivate(false);
+      setProblem(undefined);
       setBlockMessage(message);
       setSavedCount(0);
       setMinTrimMs(0);
@@ -139,8 +146,11 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     // still apply to every selection in this session.
     const superseded = request.op === "open_media" && seq !== openSeq;
     const closing = request.op === "close_media";
-    if (reply.kind === "disabled") unavailable("disabled", "", closing);
-    else if ((reply.kind === "blocked" || reply.kind === "rejected") &&
+    if (reply.kind === "disabled") {
+      unavailable("disabled", "", closing);
+      // That reset the session, so keep the display answer from this reply here.
+      if (request.op === "describe") recordDisplay(reply);
+    } else if ((reply.kind === "blocked" || reply.kind === "rejected") &&
         (reply.code === "mirrored_display" || reply.code === "playback_active" || (reply.code === "denied" && !superseded))) {
       revokePrivacy(reply.code, reply.message, closing);
     }
@@ -154,16 +164,25 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     availabilityTask = task;
     return task;
   }
+  function recordDisplay(reply: ReviewReply) {
+    setDisplayPrivate(confirmsPrivateDisplay(reply));
+    setProblem(reply.kind === "disabled" ? libraryProblem(reply.reason) : undefined);
+  }
   async function describe() {
     const epoch = session;
     const reply = await step({ op: "describe" });
     if (epoch !== session) return false;
     // Busy is neither a new admission nor a loss of existing display evidence.
-    if (reply.kind === "rejected" && reply.code === "busy") return false;
-    if (reply.kind !== "ready" || !reply.library_ready) {
-      unavailable(reply.kind === "ready" ? "initializing" : "disabled");
+    if (reply.kind === "rejected" && reply.code === "busy") {
+      setDisplayPrivate(false); // An open gallery stays, but the desk controls wait for a clear answer.
       return false;
     }
+    if (reply.kind !== "ready" || !reply.library_ready) {
+      unavailable(reply.kind === "ready" ? "initializing" : "disabled");
+      recordDisplay(reply);
+      return false;
+    }
+    recordDisplay(reply);
     setMinTrimMs(reply.min_trim_ms);
     setSavedCount(reply.saved_count);
     setBlockMessage("");
@@ -441,7 +460,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   }
 
   return {
-    availability, savedCount, minTrimMs, blockMessage, checkAvailability, revokePrivacy, list, close,
+    availability, displayPrivate, libraryProblem: problem, savedCount, minTrimMs, blockMessage, checkAvailability, revokePrivacy, list, close,
     takes, selectedId, selectedTake, selectTake, clearSelection, mediaGrant, mediaUrl, loading, error,
     hasNext, hasPrev, navigationDisabled, nextTake, prevTake, playbackEnded, autoAdvance, setAutoAdvance, speed, setSpeed,
     playing, setPlaying, currentTimeMs, setCurrentTimeMs, activeStartMs, activeEndMs,

@@ -7,10 +7,10 @@ use super::save_wire::{
     Code, Disabled, Intent, Reply, Request, SourceMode, MAX_CONCURRENT, MAX_DURATION_MS,
 };
 use crate::buffer::CodecEpoch;
+use crate::clip_library::ClipFolders;
 use crate::rtmp::dvr::{AudioOrigin, ReadError};
 use crate::stitcher::fmp4::PairedRow;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex, OnceLock};
 use tokio::sync::Semaphore;
 use Code::*;
@@ -112,6 +112,14 @@ impl Service {
         }
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn unavailable(reason: Disabled) -> Self {
+        Self {
+            store: Arc::new(OnceLock::from(Err(reason))),
+            ..Self::new()
+        }
+    }
+
     pub(super) fn initialize(
         &self,
         open: impl FnOnce() -> Result<Store, Disabled> + Send + 'static,
@@ -148,8 +156,8 @@ impl Service {
 }
 
 impl Pilot {
-    pub(crate) fn configure_saves(&self, root: Option<PathBuf>) {
-        self.saves.initialize(move || Store::configured(root));
+    pub(crate) fn configure_saves(&self, folders: ClipFolders) {
+        self.saves.initialize(move || Store::configured(folders));
     }
 
     /// Called inside spawn_blocking. The admission guard belongs to the physical

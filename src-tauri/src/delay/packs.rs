@@ -555,6 +555,12 @@ mod storage {
             return Err(Code::NothingToExport);
         }
         let clip_count = u32::try_from(rows.len()).map_err(|_| Code::StorageError)?;
+        if let Some(message) = store.export_problem() {
+            return Ok(Reply::Rejected {
+                code: Code::ExportUnavailable,
+                message,
+            });
+        }
         let destination = store
             .destination(true)
             .map_err(|_| Code::ExportUnavailable)?;

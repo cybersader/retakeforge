@@ -46,6 +46,10 @@
     { "kind": "in_progress", "operation_id": "9ccdd3e4c157bc657db480e8f1c86ea4f4a5d229663eb13975e8545f7d31d67e" },
     { "kind": "not_found", "operation_id": "9ccdd3e4c157bc657db480e8f1c86ea4f4a5d229663eb13975e8545f7d31d67e" },
     { "kind": "rejected", "code": "expired", "message": "Range expired", "earliest_ms": 23000, "wall_ms": 28000 },
-    { "kind": "rejected", "code": "busy", "message": "Busy", "earliest_ms": null, "wall_ms": null }
+    { "kind": "rejected", "code": "busy", "message": "Busy", "earliest_ms": null, "wall_ms": null },
+    { "kind": "disabled", "reason": "library_temporary" },
+    { "kind": "disabled", "reason": "library_linked" },
+    { "kind": "disabled", "reason": "library_in_use" },
+    { "kind": "disabled", "reason": "platform_unsupported" }
   ]
 }

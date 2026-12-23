@@ -4,6 +4,7 @@ use super::review_wire::{ReviewTakeDto as ReviewTake, MIN_TRIM_MS};
 use super::save::Pin;
 use super::save_wire::{Code, Disabled, Intent, Reply};
 use super::wire;
+use crate::clip_library::ClipFolders;
 use crate::rtmp::dvr::AudioOrigin;
 use crate::stitcher::fmp4::{
     mux_paired_take_fmp4, MuxError, MAX_PAIRED_TAKE_BYTES as MAX_OBJECT_BYTES,
@@ -431,7 +432,7 @@ pub(crate) struct Store {
     meta: PathBuf,
     releases: PathBuf,
     staging: PathBuf,
-    export_path: Option<PathBuf>,
+    export_path: Result<PathBuf, Disabled>,
     backing: Backing,
     export_dir: Mutex<Option<Arc<File>>>,
     release_writer: Mutex<release::Journal>,
@@ -466,50 +467,51 @@ impl Drop for Store {
 }
 
 impl Store {
-    pub fn configured(root: Option<PathBuf>) -> Result<Self, Disabled> {
-        let root = root
-            .filter(|p| !p.as_os_str().is_empty())
-            .ok_or(Disabled::LibraryUnconfigured)?;
-        if !Self::persistent_path(&root) {
-            return Err(Disabled::LibraryInvalid);
-        }
-        let exports = std::env::var_os("RETAKEFORGE_DVR_EXPORT_DIR")
-            .map(PathBuf::from)
-            .filter(|p| Self::persistent_path(p));
-        Self::open(&root, exports.as_deref(), Backing::Durable)
-            .map_err(|_| Disabled::LibraryInvalid)
+    /// `ClipFolders` has already refused temporary, relative and linked folders.
+    #[cfg(target_os = "linux")]
+    pub fn configured(folders: ClipFolders) -> Result<Self, Disabled> {
+        let root = folders.library?;
+        Self::open(&root, folders.exports, Backing::Durable).map_err(|error| {
+            tracing::warn!("The clip library could not be opened: {error}");
+            match error.kind() {
+                ErrorKind::WouldBlock => Disabled::LibraryInUse,
+                _ => Disabled::LibraryInvalid,
+            }
+        })
     }
 
-    fn persistent_path(root: &Path) -> bool {
-        let disposable = [
-            Some(std::env::temp_dir()),
-            std::env::var_os("HOME").map(PathBuf::from),
-            std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
-            Some(PathBuf::from("/tmp")),
-            Some(PathBuf::from("/var/tmp")),
-        ];
-        root.is_absolute()
-            && root.parent().is_some()
-            && !root.components().any(|c| c == Component::ParentDir)
-            && !disposable.iter().flatten().any(|p| {
-                !p.as_os_str().is_empty()
-                    && (root.starts_with(p) || p.canonicalize().is_ok_and(|c| root.starts_with(c)))
-            })
+    /// Save relies on Linux directory handles and mount checks. Say so plainly on other systems
+    /// before looking at any folder.
+    #[cfg(not(target_os = "linux"))]
+    pub fn configured(_: ClipFolders) -> Result<Self, Disabled> {
+        Err(Disabled::PlatformUnsupported)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn prepare(root: &Path) -> io::Result<()> {
+        Backing::Durable.open_dir(root, false, true).map(drop)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn prepare(root: &Path) -> io::Result<()> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(true).create(root)
     }
 
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn open_fixture(root: &Path) -> io::Result<Self> {
-        Self::open(root, None, Backing::TemporaryFixture)
+        Self::open(
+            root,
+            Err(Disabled::LibraryUnconfigured),
+            Backing::TemporaryFixture,
+        )
     }
 
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn export_fixture(root: &Path, exports: &Path) -> io::Result<Self> {
-        Self::open(root, Some(exports), Backing::TemporaryFixture)
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn open(_: &Path, _: Option<&Path>, _: Backing) -> io::Result<Self> {
-        Err(invalid())
+        Self::open(root, Ok(exports.to_owned()), Backing::TemporaryFixture)
     }
 
     // Mount IDs distinguish bind mounts even when st_dev is identical.
@@ -571,13 +573,17 @@ impl Store {
     }
 
     #[cfg(target_os = "linux")]
-    fn open(root: &Path, exports: Option<&Path>, backing: Backing) -> io::Result<Self> {
+    fn open(root: &Path, exports: Result<PathBuf, Disabled>, backing: Backing) -> io::Result<Self> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let mount = Self::mount;
         let lock = backing.open_dir(root, false, true)?;
-        lock.try_lock().map_err(|_| invalid())?;
+        lock.try_lock().map_err(io::Error::from)?;
         let base = fd_path(&lock);
-        let new = fs::read_dir(&base)?.next().is_none();
+        // Remote Clip Sharing keeps its records in this folder and may run before the first Save.
+        let mut new = true;
+        for entry in fs::read_dir(&base)? {
+            new &= entry?.file_name() == "remote_releases";
+        }
         if !new {
             let marker: Marker = json(&base.join(MARKER))?;
             if !marker.valid() || lock.metadata()?.mode() & 0o077 != 0 {
@@ -630,9 +636,12 @@ impl Store {
         dirs[0].sync_all()?;
         // No destination I/O here: the optional mount is only needed for an
         // explicit export or an outstanding publication intent.
-        let export_path = exports
-            .filter(|p| !p.starts_with(root) && !root.starts_with(p))
-            .map(Path::to_owned);
+        let export_path = exports.and_then(|p| {
+            if p.starts_with(root) || root.starts_with(&p) {
+                return Err(Disabled::LibraryInvalid);
+            }
+            Ok(p)
+        });
         for entry in fs::read_dir(&staging)? {
             let entry = entry?;
             let name = entry.file_name();

@@ -40,6 +40,10 @@
     { "kind": "rejected", "code": "undecodable", "message": "Could not decode a thumbnail frame from this Take." },
     { "kind": "rejected", "code": "busy", "message": "Thumbnails are busy. Try again shortly." },
     { "kind": "rejected", "code": "storage_error", "message": "The local library could not read this Take." },
-    { "kind": "rejected", "code": "denied", "message": "Private review is not available in this window." }
+    { "kind": "rejected", "code": "denied", "message": "Private review is not available in this window." },
+    { "kind": "disabled", "reason": "library_temporary" },
+    { "kind": "disabled", "reason": "library_linked" },
+    { "kind": "disabled", "reason": "library_in_use" },
+    { "kind": "disabled", "reason": "platform_unsupported" }
   ]
 }

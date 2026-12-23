@@ -29,7 +29,7 @@ const TAKE_ID = "44444444444444444444444444444444";
 describe("meta_step v1 contract and controller", () => {
   test("meta golden fixture parses strictly and review golden remains unchanged", () => {
     expect(metaGolden.requests.length).toBe(5);
-    expect(metaGolden.replies.length).toBe(18);
+    expect(metaGolden.replies.length).toBe(22);
     for (const req of metaGolden.requests) expect(parseMetaRequest(req)).toEqual(req);
     for (const rep of metaGolden.replies) expect(parseMetaReply(rep)).toEqual(rep);
 

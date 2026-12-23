@@ -89,6 +89,11 @@ pub(crate) fn read_trimmed_take_slice_from_library(
         .map_err(|err| format!("Cannot share this Take: {err}."))
 }
 
+/// Remote Clip Sharing may need the library folder before the first Save creates it.
+pub(crate) fn prepare_library(root: &std::path::Path) -> std::io::Result<()> {
+    save_store::Store::prepare(root)
+}
+
 // Pure delay-target core
 
 /// One resolved GOP's identity for delay walking: global seq, pts, and duration.

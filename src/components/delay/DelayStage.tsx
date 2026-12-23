@@ -30,7 +30,8 @@ import { saveRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
 import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
 import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
-import type { ReviewReply } from "../../types/review";
+import { confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewReply } from "../../types/review";
+import { libraryProblemMessage } from "../../lib/clipLibrary";
 
 const RING_CIRCUMFERENCE = 339.29;
 const START_VIEW_STORAGE_KEY = "rf.delay.startView";
@@ -253,8 +254,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         const ready = await review.checkAvailability();
         const avail = review.availability();
         setDeskReviewEligible(ready);
-        setDeskPrivate(ready);
-        deskChecked = ready || avail !== "initializing";
+        setDeskPrivate(review.displayPrivate());
+        deskChecked = review.displayPrivate() || avail !== "initializing";
         if (ready) setReviewRefused(false);
       }
     } finally { setCheckingReview(false); }
@@ -263,13 +264,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     if (deskChecked || deskCheckInFlight || reviewing()) return;
     deskCheckInFlight = true;
     void reviewPort.step({ op: "describe" }).then(reply => {
-      if (reply.kind === "ready" ||
+      if (confirmsPrivateDisplay(reply) ||
           ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
         setDeskPrivate(true);
         deskChecked = true;
-      } else if (reply.kind === "disabled" ||
-          ((reply.kind === "blocked" || reply.kind === "rejected") &&
-            (reply.code === "mirrored_display" || reply.code === "denied"))) {
+      } else if (deniesPrivateDisplay(reply)) {
         setDeskPrivate(false);
         setDeskReviewEligible(false);
         deskChecked = true;
@@ -290,11 +289,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         inFlight = true;
         void reviewPort.step({ op: "describe" }).then(reply => {
           if ((status() !== "playing" && status() !== "warming") || reviewing()) return;
-          if (reply.kind === "disabled" ||
-              ((reply.kind === "blocked" || reply.kind === "rejected") &&
-                (reply.code === "mirrored_display" || reply.code === "denied"))) {
-            revokeDeskPrivate();
-          }
+          if (deniesPrivateDisplay(reply)) revokeDeskPrivate();
         }).catch(() => {}).finally(() => { inFlight = false; });
       };
       const timer = setInterval(recheckDesk, 500);
@@ -347,9 +342,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         try { precheck = await reviewPort.step({ op: "describe" }); }
         catch { return; }
         if (before !== lifecycle || hidden() || status() !== "playing") return;
-        if (precheck.kind === "disabled" ||
-            ((precheck.kind === "blocked" || precheck.kind === "rejected") &&
-              (precheck.code === "mirrored_display" || precheck.code === "denied"))) {
+        if (deniesPrivateDisplay(precheck)) {
           revokeDeskPrivate();
           return;
         }
@@ -781,7 +774,7 @@ export function DelayStage(props: {
         .then(reply => {
           if (token !== epoch) return;
           const allowed =
-            reply.kind === "ready" ||
+            confirmsPrivateDisplay(reply) ||
             (!watchSheet &&
               (reply.kind === "blocked" || reply.kind === "rejected") &&
               reply.code === "playback_active");
@@ -1453,6 +1446,11 @@ export function DelayStage(props: {
               Review saved clips ({review.savedCount()})
             </button>
           </Show>
+          <Show when={deskPrivate() && idle() && review.libraryProblem()}>{problem =>
+            <p class="max-w-prose text-sm text-media-text-secondary" data-rf-library-problem={problem()}>
+              {libraryProblemMessage[problem()]}
+            </p>
+          }</Show>
           <Show when={canSwitch()}>
             <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Switch camera</button>
           </Show>

@@ -5,6 +5,7 @@ use crate::delay::{
     save_store::Store,
     save_wire::{Code::*, Disabled, Intent, Reply, Request, SourceMode},
 };
+use crate::clip_library::ClipFolders;
 use crate::rtmp::dvr::AudioOrigin;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -36,6 +37,12 @@ pub(super) fn intent(target: &Target, plan: u64, start: u64, end: u64) -> Intent
     };
     i.operation_id = i.canonical_id();
     i
+}
+fn folder(path: impl Into<std::path::PathBuf>) -> ClipFolders {
+    ClipFolders {
+        library: Ok(path.into()),
+        ..ClipFolders::none()
+    }
 }
 fn status(i: &Intent) -> Request {
     Request::Status {
@@ -117,8 +124,8 @@ async fn initialization_does_not_block_playback_or_save_queries() {
             wait.recv().unwrap();
             match disabled {
                 None => Store::open_fixture(&root).map_err(|_| Disabled::LibraryInvalid),
-                Some(Disabled::LibraryInvalid) => Store::configured(Some("relative".into())),
-                _ => Store::configured(None),
+                Some(Disabled::LibraryInvalid) => Store::configured(folder("relative")),
+                _ => Store::configured(ClipFolders::none()),
             }
         });
         started.await.unwrap();
@@ -491,37 +498,34 @@ fn production_rejects_tmpfs_before_creating_library() {
     }
     let existed = path.exists();
     assert_eq!(
-        Store::configured(Some(path.to_owned())).err(),
+        Store::configured(folder(path)).err(),
         Some(Disabled::LibraryInvalid)
     );
     assert_eq!(path.exists(), existed);
 }
 
 #[test]
-fn reject_disposable_roots_and_clean_only_owned_part_files() {
+fn reject_refused_and_linked_roots_and_clean_only_owned_part_files() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("library");
-    for bad in [
-        root.clone(),
-        "/".into(),
-        "relative".into(),
-        "/var/tmp/save".into(),
-        "/foo/../bar".into(),
+    // A refused folder keeps its reason, and the store checks the path again itself.
+    for reason in [
+        Disabled::LibraryUnconfigured,
+        Disabled::LibraryTemporary,
+        Disabled::LibraryLinked,
     ] {
+        let refused = ClipFolders {
+            library: Err(reason),
+            ..ClipFolders::none()
+        };
+        assert_eq!(Store::configured(refused).err(), Some(reason));
+    }
+    for bad in ["/", "relative", "/foo/../bar"] {
         assert_eq!(
-            Store::configured(Some(bad)).err(),
+            Store::configured(folder(bad)).err(),
             Some(Disabled::LibraryInvalid)
         );
     }
-    assert!(!root.exists());
-    assert_eq!(
-        Store::configured(None).err(),
-        Some(Disabled::LibraryUnconfigured)
-    );
-    assert_eq!(
-        Store::configured(Some("".into())).err(),
-        Some(Disabled::LibraryUnconfigured)
-    );
     drop(Store::open_fixture(&root).unwrap());
     let alias = tmp.path().join("alias");
     symlink(&root, &alias).unwrap();
@@ -547,6 +551,41 @@ fn reject_disposable_roots_and_clean_only_owned_part_files() {
         ),
         Reply::NotFound { .. }
     ));
+}
+
+#[test]
+fn a_new_library_is_private_even_if_sharing_used_the_folder_first() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("retakeforge/dvr-library");
+    drop(Store::open_fixture(&root).unwrap());
+    for private in [&root, &tmp.path().join("retakeforge")] {
+        let mode = fs::metadata(private).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{}", private.display());
+    }
+
+    let shared = tmp.path().join("shared");
+    fs::create_dir_all(shared.join("remote_releases/records")).unwrap();
+    drop(Store::open_fixture(&shared).unwrap());
+    let mode = fs::metadata(&shared).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    assert!(shared.join("remote_releases/records").is_dir());
+
+    // Somebody else's folder is still never adopted.
+    let foreign = tmp.path().join("foreign");
+    fs::create_dir_all(foreign.join("remote_releases")).unwrap();
+    fs::write(foreign.join("notes.txt"), b"keep").unwrap();
+    assert!(Store::open_fixture(&foreign).is_err());
+    assert_eq!(fs::read_dir(&foreign).unwrap().count(), 2);
+}
+
+#[test]
+fn a_second_app_is_told_the_library_is_in_use() {
+    let tmp = TempDir::new().unwrap();
+    let _first = Store::open_fixture(tmp.path()).unwrap();
+    assert_eq!(
+        Store::open_fixture(tmp.path()).err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::WouldBlock)
+    );
 }
 
 #[test]

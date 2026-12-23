@@ -177,6 +177,8 @@ printf 'Disposable profile (left in place): %s\n' "$pilot"
 cd -- "$pilot"
 export RETAKEFORGE_DVR_LIBRARY_DIR="$library_dir"
 export RETAKEFORGE_DVR_EXPORT_DIR="$export_dir"
+# Name the throwaway profile so the app refuses to keep clips in it.
+export RETAKEFORGE_DISPOSABLE_PROFILE="$pilot"
 export HOME="$pilot" TMPDIR="$pilot"
 export XDG_CONFIG_HOME="$pilot/config" XDG_DATA_HOME="$pilot/data"
 export XDG_CACHE_HOME="$pilot/cache" XDG_STATE_HOME="$pilot/state"
