@@ -244,6 +244,42 @@ test("start rejections reach the display without acquiring or stopping someone e
   }
 });
 
+test("a video format Live Delay cannot play is named instead of blaming the setup", async () => {
+  const message = "Live Delay cannot use this video format.";
+  const run = async (states: Extract<Reply, { kind: "snapshot" }>["state"][]) => {
+    const b = bench(), shown: [StageStatus, string | undefined][] = [];
+    let index = 0;
+    const port: DelayPort = { async step(request) {
+      const reply = await b.port.step(request);
+      if (reply.kind !== "snapshot" || index >= states.length) return reply;
+      return { ...reply, buffer_sufficient: false, state: states[index++] };
+    } };
+    const stage = createStage(port, idle, 12000, b.io, (status, detail) => shown.push([status, detail]));
+    const tick = async () => { await stage.tick(); await settle(); b.clock.advance(250); };
+    return { b, shown, stage, tick };
+  };
+
+  // A long keyframe interval never fits, so Stage stops and says why.
+  const long = await run([{ kind: "discontinuity", reason: "limit" }]);
+  await long.tick();
+  expect(long.shown).toEqual([["unsupported", message]]);
+
+  // Frame or audio timing can recover once a bad interval leaves the buffer.
+  // Keep retrying, but do not leave the viewer at an unexplained counter.
+  const timing = await run([{ kind: "discontinuity", reason: "invalid_media" }, { kind: "discontinuity", reason: "invalid_media" }]);
+  await timing.tick(); await timing.tick();
+  expect(timing.shown).toEqual([["warming", message], ["warming", message]]);
+  await timing.tick();
+  expect(timing.b.video).toBeDefined();
+  await timing.stage.stop();
+
+  // An ordinary signal loss is not a format problem.
+  const lost = await run([{ kind: "discontinuity", reason: "signal_lost" }]);
+  await lost.tick();
+  expect(lost.shown).toEqual([["warming", undefined]]);
+  await lost.stage.stop();
+});
+
 describe("platform_probe", () => {
   test("bounded scheme only, deadline and protocol", async () => {
     const b = bench(), signal = new AbortController().signal;

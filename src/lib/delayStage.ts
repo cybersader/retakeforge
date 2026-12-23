@@ -20,6 +20,8 @@ const startRejection: Record<Reject, string> = {
   busy: "Live Delay is busy. Try again in a moment.",
   unavailable: "Live Delay could not start. Check the video source and try again.",
 };
+/** The source reached the app, but Live Delay cannot play its format. */
+export const videoFormatRejected = "Live Delay cannot use this video format.";
 type Cancel = () => void;
 export interface StageIO extends StageTransport {
   now(): number;
@@ -484,7 +486,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   let retryAfter = 0, signalLost = false;
   let playRequested = false;
   const ceiling: StageDelay = ceilingOverride ?? (delay_ms === 12000 ? 12000 : 45000);
-  let createdDecoder = false, playing = false;
+  let createdDecoder = false, playing = false, formatRejected = false;
   const rebuilds: number[] = [];
   function rebuildLimit(now: number) {
     while (rebuilds.length && rebuilds[0] <= now - 60000) rebuilds.shift();
@@ -522,6 +524,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     shield();
     return stopping = owned ? release(owned) : Promise.resolve(false);
   }
+  const formatDetail = () => formatRejected ? videoFormatRejected : undefined;
   function relock() {
     if (life.signal.aborted) return;
     const now = io.now();
@@ -531,7 +534,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
       retryAfter = now + 250;
     }
     restart = true;
-    show("warming");
+    show("warming", formatDetail());
     if (owned && decoder?.events.length) {
       void port.step({ op: "feedback", target: owned, presented: null, events: decoder.events.splice(0) }).catch(() => {});
     }
@@ -578,7 +581,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     if (io.now() >= nextClock) {
       nextClock = io.now() + 10000;
       clock = await bounded(io, life.signal, 1000, () => measureClock(port, io.now));
-      if (!clock.qualified) { void stop("unsupported"); return; }
+      if (!clock.qualified) { void stop("unsupported", formatDetail()); return; }
     }
     if (decoder) await feedback(decoder);
     if (life.signal.aborted || signalLost) return;
@@ -598,8 +601,13 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   function accept(reply: Reply, sent: number) {
     requireStage(reply.kind === "snapshot" && sameTarget(reply.target, owned!) && reply.mode === "stage" &&
       reply.configured_delay_ms === delay_ms && io.now() - sent < 1000);
+    // One bad interval can still roll out of the buffer, so invalid media keeps
+    // retrying. Name the cause only before first playback, when it is most likely
+    // the source settings rather than a passing glitch.
+    formatRejected = !createdDecoder && reply.state.kind === "discontinuity" &&
+      (reply.state.reason === "invalid_media" || reply.state.reason === "limit");
     if (reply.state.kind !== "ready") {
-      if (reply.state.kind === "discontinuity" && reply.state.reason === "limit") void stop("unsupported");
+      if (reply.state.kind === "discontinuity" && reply.state.reason === "limit") void stop("unsupported", formatDetail());
       else if (decoder || reply.state.kind === "discontinuity") relock();
       return;
     }
@@ -635,7 +643,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     } catch {
       const unsupported = !clock || (owned && !decoder);
       stop(unsupported ? "unsupported" : "stopped",
-        unsupported ? undefined : "Playback timed out or lost sync. Try starting Live Delay again.");
+        unsupported ? formatDetail() : "Playback timed out or lost sync. Try starting Live Delay again.");
     }
     finally { busy = false; }
   }

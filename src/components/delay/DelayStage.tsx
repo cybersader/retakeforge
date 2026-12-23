@@ -25,7 +25,7 @@ import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayb
 import { LookBackOverlay } from "./LookBackOverlay";
 import { RemotePairingSheet } from "./RemotePairingSheet";
 import { createRoomSave, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
-import { browserStage, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
+import { browserStage, videoFormatRejected, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
 import { saveRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
 import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
@@ -839,6 +839,9 @@ export function DelayStage(props: {
     if (next !== undefined) setFullscreen(next);
     toggling = false;
   }
+  const formatHelp = () => detail() === videoFormatRejected && camera().legacy()
+    ? "In OBS, use 30 fps, a 1-second keyframe interval, no B-frames and 48 kHz stereo audio."
+    : "";
   const warming = createMemo(() => {
     const notice = player()?.notice();
     const progress = player()?.warmup();
@@ -853,7 +856,9 @@ export function DelayStage(props: {
       const need = Math.ceil(progress.requiredMs / 1000);
       const have = Math.min(Math.floor(progress.bufferedMs / 1000), need);
       const ratio = Math.max(0, Math.min(1, progress.bufferedMs / progress.requiredMs));
-      return { indeterminate: false, label: "Buffering delayed video", need, have, ratio, sub: `${have} of ${need} seconds ready` };
+      return { indeterminate: false, need, have, ratio,
+        label: detail() === videoFormatRejected ? videoFormatRejected : "Buffering delayed video",
+        sub: formatHelp() || `${have} of ${need} seconds ready` };
     }
     if (progress === "waiting") {
       return {
@@ -1387,7 +1392,12 @@ export function DelayStage(props: {
               <button class="rf-cap-btn rf-cap-btn--emphasis" onClick={resume}>{camera().audioLabel() ? "Play video" : "Play with sound"}</button>
             </Match>
             <Match when={status() === "unsupported"}>
-              <p class="text-2xl font-medium text-media-text">Live Delay is unavailable on this setup.</p>
+              <div class="grid justify-items-center gap-3">
+                <p class="text-2xl font-medium text-media-text">{detail() ?? "Live Delay is unavailable on this setup."}</p>
+                <Show when={formatHelp()}>
+                  <p class="text-base text-media-text-secondary">{formatHelp()} Then restart the app.</p>
+                </Show>
+              </div>
             </Match>
             <Match when={status() === "parked"}>
               <div class="grid justify-items-center gap-3">
