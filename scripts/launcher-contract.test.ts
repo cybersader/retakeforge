@@ -75,7 +75,10 @@ describe("Dual desktop launcher contract (RetakeForge and Replay)", () => {
 
   test("Linux packages require the decoders Live Delay needs", () => {
     const conf = JSON.parse(readFileSync(join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8"));
-    expect(conf.bundle.linux.deb.depends).toContain("gstreamer1.0-libav");
+    // plugins-bad has the H.264 parser and gl the video output that WebKit uses. Playback stalls without them.
+    for (const name of ["gstreamer1.0-libav", "gstreamer1.0-plugins-bad", "gstreamer1.0-gl"]) {
+      expect(conf.bundle.linux.deb.depends).toContain(name);
+    }
     expect(conf.bundle.linux.rpm.depends).toContain("gstreamer1-plugins-bad-free");
     expect(conf.bundle.linux.rpm.depends).toContain("gstreamer1-plugin-openh264");
     // Fedora also has noopenh264, a stub that satisfies the library but cannot decode. Name the real one.

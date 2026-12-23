@@ -47,9 +47,11 @@
           "libssl3",
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad",
+          "gstreamer1.0-gl",
           "gstreamer1.0-libav"
         ],
-        "recommends": ["ffmpeg", "gstreamer1.0-gl"],
+        "recommends": ["ffmpeg"],
         "files": {
           "/usr/share/applications/com.retakeforge.replay.desktop": "resources/launchers/com.retakeforge.replay.desktop"
         }

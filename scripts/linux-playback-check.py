@@ -24,7 +24,9 @@ TURN_SECONDS = 100
 SAMPLES_PER_SECOND = 2
 
 START_TIMEOUT = 75
-VIDEO_TIMEOUT = 60
+VIDEO_TIMEOUT = 50
+# Replay shows a still message once it has given up. Before this moment it is still filling its buffer.
+GAVE_UP_AFTER, GAVE_UP_SAMPLES = 27.0, 6
 # Live Delay is set to 12 seconds. The upper limit leaves room for a slow shared runner.
 MIN_LAG, MAX_LAG = 9.0, 22.0
 MATCH_SECONDS = 6.0
@@ -37,6 +39,32 @@ def ffmpeg(*args, **kwargs):
     return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *args], check=True, **kwargs)
 
 
+PIPEWIRE_SINK = """context.objects = [ { factory = adapter args = {
+    factory.name = support.null-audio-sink  node.name = silent-speakers  media.class = Audio/Sink
+    audio.position = [ FL FR ]
+} } ]
+"""
+PIPEWIRE_SOCKET = 'pulse.properties = { server.address = [ "unix:/tmp/.X11-unix/pulse" ] }\n'
+
+
+def start_sound(detached):
+    """PipeWire with one silent output, as on a current desktop.
+
+    WebKit takes its playback clock from the sound server, so the kind of server matters.
+    """
+    for name, text in (("pipewire", PIPEWIRE_SINK), ("pipewire-pulse", PIPEWIRE_SOCKET)):
+        folder = f"/rf/.config/pipewire/{name}.conf.d"
+        os.makedirs(folder)
+        with open(f"{folder}/playback-check.conf", "w", encoding="ascii") as config:
+            config.write(text)
+    os.makedirs("/rf/run", mode=0o700)
+    sound_env = {**os.environ, "XDG_RUNTIME_DIR": "/rf/run",
+                 "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/.X11-unix/bus"}
+    for program in ("pipewire", "wireplumber", "pipewire-pulse"):
+        subprocess.Popen([program], env=sound_env, **detached)
+        time.sleep(1)
+
+
 def prepare():
     # These outlive this command, so they must not hold on to its output pipe.
     quiet = subprocess.DEVNULL
@@ -47,11 +75,7 @@ def prepare():
     subprocess.Popen(
         ["dbus-daemon", "--session", "--nofork", "--address=unix:path=/tmp/.X11-unix/bus"], **detached
     )
-    # Every desktop has a sound server, and WebKit takes its playback clock from it.
-    subprocess.Popen(
-        ["pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1", "--load=module-null-sink",
-         "--load=module-native-protocol-unix socket=/tmp/.X11-unix/pulse auth-anonymous=1"], **detached
-    )
+    start_sound(detached)
     # The format Live Delay accepts from OBS: 30 fps, 1-second keyframes, no B-frames, 48 kHz stereo.
     ffmpeg(
         "-y",
@@ -195,6 +219,7 @@ def check():
     time.sleep(3)
 
     matches = []
+    still = []
     deadline = time.monotonic() + VIDEO_TIMEOUT
     next_click = 0.0
     cpu, _ = busy_percent((0, 0))
@@ -228,6 +253,10 @@ def check():
             lags = [lag for _, _, lag in matches]
             print(f"Delayed video moved on screen, {min(lags):.1f} to {max(lags):.1f} seconds behind the source.")
             return 0
+        still = [*still, frame] if still and still[-1] == frame else [frame]
+        if sending > GAVE_UP_AFTER and moment is None and len(still) >= GAVE_UP_SAMPLES:
+            print("The screen stopped changing without showing the video.")
+            break
         time.sleep(max(0.0, 1.0 - (time.monotonic() - now)))
 
     save_screenshot()

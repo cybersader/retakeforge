@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Known limits
 - **AppImage:** It cannot play video on Fedora and similar systems, because it does not include video decoders yet. With some graphics drivers it does not open there at all. On Fedora, use the `.rpm`.
+- **Live Delay with slow graphics on Linux:** When video starts, Replay can fall behind and stop with "Restart the app to check the display." This is most likely without hardware graphics, for example in a virtual machine. Starting Replay again usually helps.
 - **In-app updates on Linux:** These deliver the AppImage. If you installed the `.rpm` or `.deb`, install the newer package from GitHub Releases instead.
 
 ## [0.1.0-alpha.6] - 2026-12-23

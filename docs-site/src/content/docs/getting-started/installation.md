@@ -88,7 +88,7 @@ sudo dnf config-manager setopt fedora-cisco-openh264.enabled=1
 sudo apt install ./RetakeForge_*_amd64.deb
 ```
 
-This also installs `gstreamer1.0-libav`, which decodes H.264 and AAC. On Ubuntu it comes from the `universe` repository, which is on by default.
+This also installs `gstreamer1.0-libav`, which decodes H.264 and AAC, and the GStreamer plugins that show the video. On Ubuntu they come from the `universe` repository, which is on by default.
 
 **Other distributions** can try the AppImage:
 

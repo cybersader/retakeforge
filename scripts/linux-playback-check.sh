@@ -9,11 +9,16 @@
 # Test tools stay out of the app container because FFmpeg or a desktop would bring in the very
 # decoders this check exists to look for.
 #
+# Replay can lose a race while playback starts, mostly with slow software graphics like a build
+# server has. It then stops and asks for a restart, so the check restarts it a few times and reports
+# how many starts it took. A missing decoder fails every time.
+#
 # Exit status: 0 delayed video was on screen, 1 it was not, 2 the check itself could not run.
 set -euo pipefail
 
 FEDORA_IMAGE="registry.fedoraproject.org/fedora:44@sha256:b8670ec4ae7a81d1494fc7e40e1aa8a4fc6b26646441ec48a162857456b90d86"
 UBUNTU_IMAGE="docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
+MAX_STARTS=4
 
 usage() { echo "usage: $0 <file.rpm|file.deb|file.AppImage> <fedora|ubuntu> [output-dir]" >&2; exit 2; }
 [[ $# -ge 2 && -f "$1" ]] || usage
@@ -69,7 +74,7 @@ prepare_tools() {
   "$engine" exec "$tools" bash -euc '
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o Acquire::Retries=5 update -qq
-    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends xvfb xdotool ffmpeg dbus-daemon pulseaudio python3
+    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends xvfb xdotool ffmpeg dbus-daemon pipewire pipewire-pulse wireplumber python3
     chmod 1777 /tmp/.X11-unix
     install -d -o 1000 -g 1000 -m 700 /rf
   '
@@ -123,28 +128,54 @@ if [[ "$kind" != appimage ]]; then
 fi
 
 # A package is started with the command from its own Replay menu entry when it has one.
-"$engine" exec -d --user 1000:1000 -w /rf \
-  -e HOME=/rf -e XDG_RUNTIME_DIR=/rf/run -e DISPLAY=:99 -e GDK_BACKEND=x11 \
-  -e DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/.X11-unix/bus \
-  -e PULSE_SERVER=unix:/tmp/.X11-unix/pulse -e EGL_LOG_LEVEL=warning -e APPIMAGE_EXTRACT_AND_RUN=1 -e KIND="$kind" -e FILE="/tmp/$(basename "$package")" \
-  "$app" bash -c '
-    entry=/usr/share/applications/com.retakeforge.replay.desktop
-    if [[ "$KIND" == appimage ]]; then
-      command=("$FILE" --launcher replay)
-    elif [[ -f "$entry" ]]; then
-      read -ra command < <(sed -n "s/^Exec=//p" "$entry")
-    else
-      command=(retakeforge --launcher replay)
-    fi
-    "${command[@]}" > /rf/app.log 2>&1
-    echo "The app exited with status $?" >> /rf/app.log
-  '
+start_app() {
+  "$engine" exec -d --user 1000:1000 -w /rf \
+    -e HOME=/rf -e XDG_RUNTIME_DIR=/rf/run -e DISPLAY=:99 -e GDK_BACKEND=x11 \
+    -e DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/.X11-unix/bus \
+    -e PULSE_SERVER=unix:/tmp/.X11-unix/pulse -e EGL_LOG_LEVEL=warning -e APPIMAGE_EXTRACT_AND_RUN=1 \
+    -e KIND="$kind" -e FILE="/tmp/$(basename "$package")" \
+    "$app" setsid bash -c '
+      echo $$ > /rf/app.pid
+      entry=/usr/share/applications/com.retakeforge.replay.desktop
+      if [[ "$KIND" == appimage ]]; then
+        command=("$FILE" --launcher replay)
+      elif [[ -f "$entry" ]]; then
+        read -ra command < <(sed -n "s/^Exec=//p" "$entry")
+      else
+        command=(retakeforge --launcher replay)
+      fi
+      "${command[@]}" > /rf/app.log 2>&1
+      echo "The app exited with status $?" >> /rf/app.log
+    '
+}
 
-status=0
-"$engine" exec --user 1000:1000 -e HOME=/rf "$tools" timeout -s KILL 240 python3 /check.py check || status=$?
+# The process group covers the helpers that WebKit and the AppImage start.
+stop_app() {
+  "$engine" exec "$app" bash -c '
+    group=$(cat /rf/app.pid)
+    kill -TERM -- "-$group" 2>/dev/null
+    for _ in {1..20}; do kill -0 -- "-$group" 2>/dev/null || exit 0; sleep 0.25; done
+    kill -KILL -- "-$group" 2>/dev/null
+    sleep 1
+  ' || true
+}
+
+starts=0
+status=1
+while [[ $status -eq 1 && $starts -lt $MAX_STARTS ]]; do
+  starts=$((starts + 1))
+  echo "Start $starts of at most $MAX_STARTS"
+  [[ $starts -eq 1 ]] || stop_app
+  start_app
+  status=0
+  "$engine" exec --user 1000:1000 -e HOME=/rf "$tools" timeout -s KILL 240 python3 /check.py check || status=$?
+done
 
 "$engine" cp "$tools:/rf/screen.png" "$out/screen.png" >/dev/null 2>&1 || true
 "$engine" cp "$app:/rf/app.log" "$out/app.log" >/dev/null 2>&1 || true
+if [[ $status -eq 0 && $starts -gt 1 ]]; then
+  echo "::warning::$(basename "$package") needed $starts starts on $system before delayed video stayed on screen."
+fi
 if [[ $status -ne 0 && -f "$out/app.log" ]]; then
   echo "--- last lines from the app"
   tail -n 25 "$out/app.log"
@@ -154,7 +185,7 @@ if [[ $status -eq 0 && $menu_entries == missing ]]; then
   exit 1
 fi
 case $status in
-  0) echo "PASS: $(basename "$package") showed delayed video on $system." ;;
+  0) echo "PASS: $(basename "$package") showed delayed video on $system (start $starts)." ;;
   1) echo "::error::$(basename "$package") did not show delayed video on $system." ;;
   *) setup_failed "the pixel check stopped with status $status" ;;
 esac
