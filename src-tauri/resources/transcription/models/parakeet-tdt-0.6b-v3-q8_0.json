@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "modelId": "nvidia/parakeet-tdt-0.6b-v3",
+  "artifactName": "ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
+  "format": "whisper.cpp-parakeet-bin",
+  "quantization": "q8_0",
+  "byteLength": "668757119",
+  "sha256": "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e",
+  "immutableSourceRevision": "sha256:4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e",
+  "expectedHeader": {
+    "magicHexLittleEndian": "6c6d6767",
+    "sampleRateHz": 16000,
+    "hopLengthSamples": 160,
+    "audioContextFrames": 5000
+  },
+  "baseModel": {
+    "name": "NVIDIA Parakeet-TDT-0.6B-v3",
+    "creator": "NVIDIA",
+    "sourceUrl": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+    "license": "CC-BY-4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/legalcode"
+  },
+  "conversion": {
+    "creator": "ggml-org",
+    "repositoryUrl": "https://huggingface.co/ggml-org/parakeet-GGUF",
+    "artifactUrlObservedBySpike": "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/main/ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
+    "researchObservedRepositoryRevision": "35156454d1a39de06863303dd209fd2bed6ee079",
+    "resolvedBlobRevision": null,
+    "provenanceCaveat": "The measured spike resolved a moving main URL. The exact byte digest is authoritative; the research revision is not asserted as the resolved blob revision."
+  },
+  "attribution": {
+    "credit": "NVIDIA Parakeet-TDT-0.6B-v3, licensed under CC BY 4.0. Converted and quantized for whisper.cpp by ggml-org.",
+    "modifications": "RetakeForge performs a byte-preserving verified local import and makes no model-weight modification.",
+    "noEndorsement": "RetakeForge is not endorsed by NVIDIA or ggml-org."
+  },
+  "licenseFile": {
+    "path": "licenses/CC-BY-4.0.txt",
+    "sha256": "b89aeb7c2a164a0576786dd2a8b57f2fb628b23981f0a06bd77e2f99a9befa0f",
+    "provenance": "Canonical CC BY 4.0 legal text copied from a locally installed distribution license corpus and checked against the canonical license identifier and URL. The model blob itself contains no embedded license file."
+  },
+  "runtimePolicyCompatibility": {
+    "adapterVersion": 3,
+    "chunkPolicyId": "parakeet-whole-word-hypothesis-v2",
+    "chunkPolicyVersion": 2,
+    "requiredLoadedSubsamplingFactor": 8,
+    "requiredLoadedMaxTokensPerTimestep": 10,
+    "maxNativeTokensPerChunk": 50000,
+    "maxRetainedNativeResultSegmentsPerChunk": 1,
+    "nativeResultStateScope": "fresh-per-chunk",
+    "tokenGridQuantumSamples": 1280,
+    "nonterminalOwnedSamples": 638720,
+    "contextSamplesEachSide": 79360,
+    "maximumInteriorWindowSamples": 797440,
+    "modelHardMaximumSamples": 799840,
+    "evidenceCaveat": "The subsampling factor is validated from the loaded native model hparam before inference. This policy identity describes adapter compatibility and approximate navigation evidence; it is not immutable model-header provenance, transcript textual correctness, or precision-edit authority."
+  },
+  "precisionAuthorization": null
+}

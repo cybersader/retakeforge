@@ -1,0 +1,1577 @@
+import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, untrack, Show, Switch } from "solid-js";
+import { reviewPortLive, type ReviewPort } from "../../ipc/review";
+import { createPrivateReview } from "../../lib/privateReview";
+import type { LibrarySource } from "../../lib/librarySource";
+import { LibraryShell } from "../library/LibraryShell";
+import { capturePortLive, type CapturePort } from "../../ipc/capture";
+import { diagPortLive, hasTauriDiagHost } from "../../ipc/diag";
+import { pilotFullscreen, StageHttpError, stageLiveStill, stillTransport, type DelayPort, type StageTransport } from "../../ipc/delayLoop";
+import { remoteHostPortLive } from "../../ipc/remote";
+import type { RemoteSharePort } from "../../ipc/remoteShare";
+import type { UpdaterPort } from "../../ipc/updater";
+import {
+  configurePhysicalRemoteGlobalShortcuts, getPhysicalRemoteGlobalPreference, hasPhysicalRemoteHost, listenPhysicalRemote,
+  setPhysicalRemoteGlobalBindings, type PhysicalRemoteEvent, type PhysicalRemoteGlobalRequest,
+} from "../../ipc/physicalRemote";
+import { canControlPublicStage, suppressedRemoteCodes } from "../../lib/delayRemoteKeys";
+import type { GlobalBindResult } from "../../lib/globalKeymap";
+import { flightRecorder } from "../../lib/flightRecorder";
+import { registerBackHandler, syncBackSentinel } from "../../lib/backNav";
+import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
+import { RemoteShareSheet } from "../shared/RemoteShareSheet";
+import { UpdateSheet } from "../shared/UpdateSheet";
+import { AudioMutedGlyph, CameraSetup, createCameraSetup } from "./CameraSetup";
+import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
+import { LookBackOverlay } from "./LookBackOverlay";
+import { RemotePairingSheet } from "./RemotePairingSheet";
+import { createRoomSave, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
+import { browserStage, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
+import { saveRange, type SaveState, type SaveStep } from "../../lib/delaySave";
+import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
+import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
+import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
+import type { ReviewReply } from "../../types/review";
+
+const RING_CIRCUMFERENCE = 339.29;
+const START_VIEW_STORAGE_KEY = "rf.delay.startView";
+const LIVE_CORNER_STORAGE_KEY = "rf.delay.liveCorner";
+const LIVE_STILL_POLL_MS = 700;
+const LIVE_STILL_TTL_MS = 1800;
+const LIVE_INSET_AUTOHIDE_MS = 10_000;
+
+type PreviewSetting = "off" | "desk";
+type StartMode = "auto" | "manual" | "early_play";
+function setting<T extends string>(key: string, values: readonly T[]): T {
+  try {
+    const value = localStorage.getItem(key);
+    return values.find(v => v === value) ?? values[0];
+  } catch { return values[0]; }
+}
+function saveSetting(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* Optional in sandboxed contexts. */ }
+}
+export type StartViewMode = "ring" | "held_frame";
+export type LiveCornerLifetime = "hide_10s" | "stay_up" | "buffering_only";
+
+export function readStartView() { return setting<StartViewMode>(START_VIEW_STORAGE_KEY, ["ring", "held_frame"]); }
+export function writeStartView(mode: StartViewMode) { saveSetting(START_VIEW_STORAGE_KEY, mode); }
+export function readLiveCornerLifetime() { return setting<LiveCornerLifetime>(LIVE_CORNER_STORAGE_KEY, ["hide_10s", "stay_up", "buffering_only"]); }
+export function writeLiveCornerLifetime(mode: LiveCornerLifetime) { saveSetting(LIVE_CORNER_STORAGE_KEY, mode); }
+
+function SettingRows<T extends string>(props: {
+  label: string; choices: [T, string][]; value: T; change: (value: T) => void;
+}) {
+  return <section role="group" aria-label={props.label}>
+    <h3>{props.label}</h3>
+    <For each={props.choices}>{([value, label]) =>
+      <button type="button" aria-pressed={props.value === value} onClick={() => props.change(value)}>
+        {label}<span aria-hidden="true">{props.value === value ? "✓" : ""}</span>
+      </button>}
+    </For>
+  </section>;
+}
+
+export interface DelayHost {
+  capture: CapturePort;
+  review: ReviewPort;
+  save: SaveStep;
+  remote?: RemoteHostPort;
+  remoteShare?: RemoteSharePort;
+  updater?: UpdaterPort;
+  stage(host: HTMLElement): StageIO;
+  stillTransport?(): StageTransport;
+  fullscreen(action: "read" | "toggle"): Promise<boolean | undefined>;
+  library?: LibrarySource;
+}
+
+type Playback = Pick<ReturnType<typeof createStage>, "tick" | "stop" | "setSignalLost" | "resume">;
+
+export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, toggle: () => void) {
+  if (event.key !== "F11") return;
+  if (typeof document !== "undefined" && document.querySelector("[data-overlay]")) return;
+  if (!reviewing && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)) return;
+  event.preventDefault();
+  if (!reviewing && !event.repeat) toggle();
+}
+
+export function createDelaySession(port: DelayPort, initial: Target, capture: CapturePort,
+  openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean) => Playback,
+  hidden = () => document.hidden, reviewPort: ReviewPort = reviewPortLive) {
+  const [reviewing, setReviewing] = createSignal(false);
+  const [reviewRefused, setReviewRefused] = createSignal(false);
+  const [deskReviewEligible, setDeskReviewEligible] = createSignal(false);
+  const [deskPrivate, setDeskPrivate] = createSignal(false);
+  let deskChecked = false;
+  let deskCheckInFlight = false;
+  const review = createPrivateReview(reviewPort, released => {
+    if (!reviewing()) return;
+    setReviewRefused(true);
+    setDeskReviewEligible(false);
+    setDeskPrivate(false);
+    deskChecked = true;
+    void transition("camera", released, true);
+  });
+  const [checkingReview, setCheckingReview] = createSignal(false);
+  let target = initial;
+  let stage: Playback | undefined;
+  let poll: ReturnType<typeof setInterval> | undefined;
+  let cameraPoll: ReturnType<typeof setInterval> | undefined;
+  const [camera, setCamera] = createSignal(createCameraSetup(capture));
+  const [status, setStatus] = createSignal<StageStatus | "identify" | "parked">("identify");
+  const [detail, setDetail] = createSignal<string>();
+  const [switching, setSwitching] = createSignal(false);
+  const [lastDelay, setLastDelay] = createSignal<StageDelay>();
+  let lifecycle = 0;
+  let parking = false;
+  const idle = () => status() === "identify" || status() === "stopped" || status() === "parked";
+  const canReview = () => deskPrivate() && idle() && !reviewing() && !switching() && !checkingReview() && review.availability() === "ready";
+  const canReviewPlaying = () => status() === "playing" && !reviewing() && !switching() && !checkingReview() && deskReviewEligible() && !camera().busy();
+  const canSwitch = () => !reviewing() && !camera().legacy() && (status() === "stopped" ||
+    (status() === "warming" && camera().reconnecting()));
+
+  function stopStagePoll() {
+    clearInterval(poll);
+    poll = undefined;
+  }
+  function stopPolls() {
+    stopStagePoll();
+    clearInterval(cameraPoll);
+    cameraPoll = undefined;
+  }
+  function releaseCamera() {
+    stopPolls();
+    return camera().stop();
+  }
+  function launchStage(current: ReturnType<typeof createCameraSetup>, delay: StageDelay, freshStart = false) {
+    setLastDelay(delay);
+    setDetail(undefined);
+    setStatus("warming");
+    stage = openStage(target, delay, (next, message) => {
+      if (current !== camera() || reviewing() || parking) return;
+      setDetail(message);
+      if (next === "unsupported" || next === "stopped") void releaseCamera();
+      setStatus(next);
+    }, freshStart);
+    stage.setSignalLost(current.reconnecting());
+    stopStagePoll();
+    poll = setInterval(() => void stage?.tick(), 250);
+    void stage.tick();
+  }
+  async function checkCamera() {
+    const current = camera();
+    const active = await current.check();
+    if (current !== camera() || switching()) return;
+    if (current.previewing() && status() === "identify") {
+      if (!active || current.reconnecting()) await current.releasePreview(true);
+      return;
+    }
+    if (!active) {
+      if (reviewing()) {
+        clearInterval(cameraPoll);
+        cameraPoll = undefined;
+        return;
+      }
+      return stop();
+    }
+    stage?.setSignalLost(current.reconnecting());
+  }
+  async function resumeParked(delay: StageDelay) {
+    if (stage || hidden() || switching() || reviewing() || status() !== "parked") return;
+    setSwitching(true);
+    const before = lifecycle;
+    const current = camera();
+    try {
+      if (!current.legacy() && !current.running()) {
+        setStatus("stopped");
+        return;
+      }
+      const display = await port.step({ op: "describe" }).catch(() => undefined);
+      if (before !== lifecycle || hidden() || current !== camera()) return;
+      if (display?.kind !== "described" || display.target.reader !== null) {
+        await releaseCamera();
+        setStatus("stopped");
+        return;
+      }
+      if (!current.legacy() && !current.running()) {
+        setStatus("stopped");
+        return;
+      }
+      target = display.target;
+      setReviewRefused(false);
+      if (!current.legacy() && cameraPoll === undefined) {
+        cameraPoll = setInterval(checkCamera, 1000);
+      }
+      launchStage(current, delay);
+    } finally {
+      setSwitching(false);
+    }
+  }
+  async function start(delay: StageDelay) {
+    if (status() === "parked") return resumeParked(delay);
+    if (stage || hidden() || switching() || reviewing() || status() !== "identify") return;
+    const current = camera();
+    if (current.previewing()) {
+      batch(() => {
+        if (!current.takePreview()) return;
+        cameraPoll = setInterval(checkCamera, 1000);
+        launchStage(current, delay, true);
+      });
+      return;
+    }
+    if (!current.legacy()) {
+      if (!(await current.start())) return;
+      if (current !== camera()) return void current.stop();
+      if (hidden() || status() !== "identify") return stop();
+      cameraPoll = setInterval(checkCamera, 1000);
+    }
+    launchStage(current, delay, true);
+  }
+  function stop() {
+    lifecycle++;
+    parking = false;
+    setLastDelay(undefined);
+    if (reviewing()) {
+      void review.close();
+      setReviewing(false);
+    }
+    void releaseCamera();
+    void stage?.stop();
+    setStatus("stopped");
+  }
+  async function refreshReview() {
+    if (!idle()) return;
+    if (reviewing()) {
+      if (!switching()) await review.checkAvailability();
+      return;
+    }
+    setCheckingReview(true);
+    try {
+      // The stopped report precedes reader release. Wait for that same stop before describing.
+      const previous = stage;
+      if (previous) await Promise.resolve().then(() => previous.stop());
+      if (idle() && !reviewing()) {
+        const ready = await review.checkAvailability();
+        const avail = review.availability();
+        setDeskReviewEligible(ready);
+        setDeskPrivate(ready);
+        deskChecked = ready || avail !== "initializing";
+        if (ready) setReviewRefused(false);
+      }
+    } finally { setCheckingReview(false); }
+  }
+  function ensureDeskPrivate() {
+    if (deskChecked || deskCheckInFlight || reviewing()) return;
+    deskCheckInFlight = true;
+    void reviewPort.step({ op: "describe" }).then(reply => {
+      if (reply.kind === "ready" ||
+          ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
+        setDeskPrivate(true);
+        deskChecked = true;
+      } else if (reply.kind === "disabled" ||
+          ((reply.kind === "blocked" || reply.kind === "rejected") &&
+            (reply.code === "mirrored_display" || reply.code === "denied"))) {
+        setDeskPrivate(false);
+        setDeskReviewEligible(false);
+        deskChecked = true;
+      }
+    }).catch(() => {}).finally(() => { deskCheckInFlight = false; });
+  }
+  function revokeDeskPrivate() {
+    setDeskPrivate(false);
+    setDeskReviewEligible(false);
+    deskChecked = true;
+  }
+  function watchReview(host: Window = window) {
+    if ((status() === "playing" || status() === "warming") && !reviewing() && (deskReviewEligible() || deskPrivate())) {
+      let inFlight = false;
+      const recheckDesk = () => {
+        if (inFlight || switching() || reviewing() || (status() !== "playing" && status() !== "warming") ||
+            (!deskReviewEligible() && !deskPrivate())) return;
+        inFlight = true;
+        void reviewPort.step({ op: "describe" }).then(reply => {
+          if ((status() !== "playing" && status() !== "warming") || reviewing()) return;
+          if (reply.kind === "disabled" ||
+              ((reply.kind === "blocked" || reply.kind === "rejected") &&
+                (reply.code === "mirrored_display" || reply.code === "denied"))) {
+            revokeDeskPrivate();
+          }
+        }).catch(() => {}).finally(() => { inFlight = false; });
+      };
+      const timer = setInterval(recheckDesk, 500);
+      host.addEventListener("focus", recheckDesk);
+      host.addEventListener("resize", recheckDesk);
+      host.document.addEventListener("visibilitychange", recheckDesk);
+      return () => {
+        clearInterval(timer);
+        host.removeEventListener("focus", recheckDesk);
+        host.removeEventListener("resize", recheckDesk);
+        host.document.removeEventListener("visibilitychange", recheckDesk);
+      };
+    }
+    if (!idle()) return;
+    const open = reviewing();
+    const pending = review.availability() === "initializing";
+    if (!open && !pending && !reviewRefused()) return;
+    const check = () => {
+      if (!switching() && open === reviewing() && (open || reviewRefused() || review.availability() === "initializing")) {
+        void refreshReview();
+      }
+    };
+    if (open || !pending) {
+      host.addEventListener("focus", check);
+      host.addEventListener("resize", check);
+      host.document.addEventListener("visibilitychange", check);
+    }
+    const timer = open || pending ? host.setInterval(() => {
+      if (!checkingReview()) check();
+    }, open ? 500 : 1000) : undefined;
+    return () => {
+      host.clearInterval(timer);
+      host.removeEventListener("focus", check);
+      host.removeEventListener("resize", check);
+      host.document.removeEventListener("visibilitychange", check);
+    };
+  }
+  function saveStateChanged(kind: SaveState["kind"]) {
+    if (!reviewing() && (kind === "saved" || (kind === "idle" && review.availability() === "initializing"))) {
+      void refreshReview();
+    }
+  }
+  async function transition(destination: "camera" | "review", releasedMedia?: Promise<void>, revoked = false) {
+    if (switching() || hidden()) return;
+    setSwitching(true);
+    const before = lifecycle;
+    try {
+      if (destination === "review" && status() === "playing") {
+        let precheck: ReviewReply;
+        try { precheck = await reviewPort.step({ op: "describe" }); }
+        catch { return; }
+        if (before !== lifecycle || hidden() || status() !== "playing") return;
+        if (precheck.kind === "disabled" ||
+            ((precheck.kind === "blocked" || precheck.kind === "rejected") &&
+              (precheck.code === "mirrored_display" || precheck.code === "denied"))) {
+          revokeDeskPrivate();
+          return;
+        }
+        const canPark = (precheck.kind === "ready" && precheck.library_ready) ||
+          ((precheck.kind === "blocked" || precheck.kind === "rejected") && precheck.code === "playback_active");
+        if (!canPark) return;
+        stopStagePoll();
+        parking = true;
+        let stopped = true;
+        try {
+          stopped = stage ? await stage.stop() : true;
+        } finally {
+          stage = undefined;
+          parking = false;
+        }
+        if (before !== lifecycle || hidden()) return;
+        if (!stopped) {
+          await releaseCamera();
+          setStatus("stopped");
+          return;
+        }
+        const ready = await review.checkAvailability();
+        if (before !== lifecycle || hidden()) return;
+        setDeskReviewEligible(ready);
+        if (ready) {
+          batch(() => {
+            setReviewRefused(false);
+            setStatus("parked");
+            setReviewing(true);
+          });
+          void review.list();
+        } else {
+          batch(() => {
+            if (review.availability() === "blocked") setReviewRefused(true);
+            setStatus("parked");
+          });
+        }
+        return;
+      }
+
+      if (reviewing()) await (releasedMedia ?? review.close());
+      if (before !== lifecycle || hidden()) return;
+
+      const keepCamera = status() === "parked" && (camera().running() || camera().legacy());
+      if (destination === "review" && keepCamera) {
+        stopStagePoll();
+        const ready = await review.checkAvailability();
+        if (before !== lifecycle || hidden() || !idle()) return;
+        setDeskReviewEligible(ready);
+        if (ready) {
+          setReviewRefused(false);
+          setReviewing(true);
+          void review.list();
+        } else if (review.availability() === "blocked") {
+          setReviewRefused(true);
+        }
+        return;
+      }
+
+      if (destination === "camera" && keepCamera) {
+        if (revoked) {
+          setReviewing(false);
+          return;
+        }
+        const resumeDelay = lastDelay();
+        if (resumeDelay !== undefined) {
+          const display = await port.step({ op: "describe" }).catch(() => undefined);
+          if (before !== lifecycle || hidden()) return;
+          if (display?.kind !== "described" || display.target.reader !== null) {
+            await releaseCamera();
+            setStatus("stopped");
+            return;
+          }
+          if (camera().running() || camera().legacy()) {
+            target = display.target;
+            setStatus("warming");
+            setReviewing(false);
+            if (!camera().legacy() && cameraPoll === undefined) {
+              cameraPoll = setInterval(checkCamera, 1000);
+            }
+            launchStage(camera(), resumeDelay);
+            return;
+          }
+        }
+      }
+
+      const [released] = await Promise.all([releaseCamera(), stage?.stop()]);
+      stage = undefined;
+      setLastDelay(undefined);
+      if (before !== lifecycle || hidden()) return;
+      if (!released) { setStatus("stopped"); return; }
+      if (destination === "review") {
+        const ready = await review.checkAvailability();
+        if (before !== lifecycle || hidden() || !idle()) return;
+        setDeskReviewEligible(ready);
+        if (ready) {
+          setReviewing(true);
+          void review.list();
+          return;
+        }
+      }
+      // Stop may precede the first reader or advance its revision. Only describe can confirm idle.
+      const display = await port.step({ op: "describe" }).catch(() => undefined);
+      if (before !== lifecycle || hidden()) return;
+      if (display?.kind !== "described" || display.target.reader !== null) { setStatus("stopped"); return; }
+      target = display.target;
+      const next = createCameraSetup(capture);
+      setCamera(next);
+      setDetail(undefined);
+      setStatus("identify");
+      setReviewing(false);
+      await next.refresh();
+    } finally {
+      if (destination === "camera") setReviewing(false);
+      setSwitching(false);
+    }
+  }
+  async function switchCamera() { if (canSwitch()) await transition("camera"); }
+  async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
+  async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
+  async function backToCamera() { if (reviewing()) await transition("camera"); }
+  return { camera, status, detail, lastDelay, start, stop, checkCamera, switchCamera, canSwitch, switching, resume: () => stage?.resume(),
+    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
+    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera };
+}
+
+export function DelayStage(props: {
+  port: DelayPort;
+  expected: Target;
+  host?: Partial<DelayHost>;
+  previewBeforeStart?: PreviewSetting;
+  startMode?: StartMode;
+  contained?: boolean;
+  startView?: () => StartViewMode;
+  onStartViewChange?: (mode: StartViewMode) => void;
+}) {
+  let host!: HTMLDivElement;
+  const capturePort = props.host?.capture ?? capturePortLive;
+  const reviewPort = props.host?.review ?? reviewPortLive;
+  const saveStep = props.host?.save ?? saveStepLive;
+  const remotePort = props.host?.remote ?? remoteHostPortLive;
+  const openStageIO = props.host?.stage ?? browserStage;
+  const fullscreenHost = props.host?.fullscreen ?? pilotFullscreen;
+  const [player, setPlayer] = createSignal<PublicPlayback>();
+  const [heldReader, setHeldReader] = createSignal(false);
+  const [stageTransport, setStageTransport] = createSignal<StageTransport>();
+  const [hadFrame, setHadFrame] = createSignal(false);
+  const [previewSetting, setPreviewSetting] = createSignal<PreviewSetting>(props.previewBeforeStart ?? setting("rf.delay.previewBeforeStart", ["off", "desk"]));
+  const [startMode, setStartMode] = createSignal<StartMode>(props.startMode ?? setting("rf.delay.startMode", ["auto", "manual", "early_play"]));
+  const [duration, setDuration] = createSignal<StageDelay>(12000);
+  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [visible, setVisible] = createSignal(!document.hidden);
+  let moreTrigger: HTMLButtonElement | undefined;
+  const [localStartView, setLocalStartView] = createSignal<StartViewMode>(readStartView());
+  const activeStartView = () => (props.startView ? props.startView() : localStartView());
+  function updateStartView(next: StartViewMode) {
+    if (props.onStartViewChange) props.onStartViewChange(next);
+    else {
+      setLocalStartView(next);
+      writeStartView(next);
+    }
+  }
+  const [liveCornerLifetime, setLiveCornerLifetimeSignal] = createSignal<LiveCornerLifetime>(readLiveCornerLifetime());
+  function updateLiveCornerLifetime(next: LiveCornerLifetime) {
+    setLiveCornerLifetimeSignal(next);
+    if (!props.startView) writeLiveCornerLifetime(next);
+  }
+  const [heldStill, setHeldStill] = createSignal<{ url: string; seq: string; ptsMs: number }>();
+  const [liveStill, setLiveStill] = createSignal<{ url: string; seq: string; ptsMs: number; blob: Blob }>();
+  const [liveInsetHidden, setLiveInsetHidden] = createSignal(false);
+  const [liveStillUnsupported, setLiveStillUnsupported] = createSignal(false);
+  const [chromeHidden, setChromeHidden] = createSignal(false);
+  function clearHeldStill() {
+    const prev = heldStill();
+    if (prev) {
+      setHeldStill(undefined);
+      URL.revokeObjectURL(prev.url);
+    }
+  }
+  function clearLiveStill() {
+    const prev = liveStill();
+    if (prev) {
+      setLiveStill(undefined);
+      URL.revokeObjectURL(prev.url);
+    }
+  }
+  function clearAllLiveStills() {
+    clearHeldStill();
+    clearLiveStill();
+  }
+  const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep);
+  const { camera, status, detail, lastDelay, start, stop, checkCamera, switchCamera, canSwitch, switching, resume,
+    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
+    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera } = createDelaySession(
+    props.port, props.expected, capturePort,
+    (target, delay, show, freshStart) => {
+      const io = openStageIO(host);
+      setStageTransport(io);
+      setHeldReader(freshStart && heldMode());
+      const playback = createPublicPlayback(room.playbackPort, target, delay, io, show,
+        () => !!camera().audioLabel(), heldReader() ? "held" : "buffered");
+      setPlayer(playback);
+      return playback;
+    }, () => document.hidden, reviewPort);
+  const heldMode = () => deskPrivate() && activeStartView() === "held_frame";
+  const timing = () => heldMode() ? startMode() : "auto";
+  const previewEligible = () => status() === "identify" && previewSetting() === "desk" && heldMode() &&
+    !camera().legacy() && camera().choice()?.source_kind === "direct" && !camera().probing() &&
+    !switching() && !reviewing() && visible() && !liveStillUnsupported();
+  const previewActive = () => previewEligible() && camera().previewing();
+  const elapsed = () => {
+    const progress = player()?.warmup();
+    return typeof progress === "object" ? progress.bufferedMs : progress === "waiting" ? 0 : player()?.delay ?? 0;
+  };
+  const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+  function beginDelay() {
+    if (!camera().canStart() || switching() || document.hidden) return;
+    batch(() => {
+      const still = previewActive() && liveStill();
+      if (still) {
+        // Transfer the displayed URL, not the next network response, to the frozen canvas.
+        setHeldStill(still);
+        setLiveStill({ ...still, url: URL.createObjectURL(still.blob) });
+      }
+      void start(timing() === "manual" ? 45000 : duration());
+    });
+  }
+  function closeSettings() {
+    setSettingsOpen(false);
+    moreTrigger?.focus();
+  }
+  const [fullscreen, setFullscreen] = createSignal<boolean>();
+  const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
+  const [issueSheetOpen, setIssueSheetOpen] = createSignal(false);
+  const [pairingSheetOpen, setPairingSheetOpen] = createSignal(false);
+  const [shareSheetOpen, setShareSheetOpen] = createSignal(false);
+  const [updateSheetOpen, setUpdateSheetOpen] = createSignal(false);
+  const [remoteEnabled, setRemoteEnabled] = createSignal(false);
+  const [connectedRemotes, setConnectedRemotes] = createSignal(0);
+  const [remoteEpoch, setRemoteEpoch] = createSignal("1");
+  const [activeRemoteSaveOp, setActiveRemoteSaveOp] = createSignal<string | null>(null);
+  let toggling = false;
+  function applyRemoteStatus(reply: Extract<RemoteControlReply, { kind: "status" }>) {
+    setRemoteEnabled(reply.enabled);
+    setConnectedRemotes(reply.connected_count);
+    setRemoteEpoch(reply.revocation_epoch);
+  }
+  const canControl = () => canControlPublicStage(status(), player(), reviewing());
+  const canUsePhysicalInput = () => canControlPublicStage(status(), player(), reviewing(),
+    settingsOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || moreMenuOpen() || shareSheetOpen() ||
+    Boolean(document.querySelector("[data-overlay], dialog[open]")));
+  const physicalHost = !props.host && hasPhysicalRemoteHost();
+  const [remoteRequest, setRemoteRequest] = createSignal<PhysicalRemoteGlobalRequest>();
+  const globalRemote = () => remoteRequest()?.enabled ?? false;
+  const [bindings, setBindings] = createSignal<GlobalBindResult[]>([]);
+  const [shortcutNotice, setShortcutNotice] = createSignal("");
+  const suppressedCodes = createMemo(() => suppressedRemoteCodes(bindings()));
+  let physicalInput: ((event: PhysicalRemoteEvent) => void) | undefined;
+  onMount(() => {
+    if (!physicalHost) return;
+    let disposed = false;
+    onCleanup(() => { disposed = true; });
+    void getPhysicalRemoteGlobalPreference().catch(() => ({ enabled: false })).then(({ enabled }) => {
+      if (!disposed) setRemoteRequest({ enabled, persist: false });
+    });
+  });
+  function toggleGlobalRemote() {
+    const enabled = !globalRemote();
+    setRemoteRequest({ enabled });
+    // Off must persist even if the listener was still starting or failed to connect.
+    if (!enabled) void setPhysicalRemoteGlobalBindings({ enabled: false }).catch(() => {
+      if (!globalRemote()) setShortcutNotice("Could not release remote keys. Quit Replay to release them.");
+    });
+  }
+  createEffect(() => {
+    const request = remoteRequest();
+    if (!request?.enabled) return;
+    let disposed = false, requested = false;
+    let stop: (() => void) | undefined;
+    setShortcutNotice("Waiting for desktop shortcuts...");
+    function update(results: GlobalBindResult[]) {
+      if (disposed) return;
+      setBindings(results);
+      setShortcutNotice("");
+    }
+    async function connect(request: PhysicalRemoteGlobalRequest) {
+      const unlisten = await listenPhysicalRemote(event => {
+        if (!disposed && globalRemote() && suppressedCodes().size > 0) physicalInput?.(event);
+      }, update);
+      if (disposed) { unlisten(); return; }
+      stop = unlisten;
+      requested = true;
+      const reply = await setPhysicalRemoteGlobalBindings(request);
+      update(reply.results);
+    }
+    void connect(request).catch(() => {
+      if (!disposed) setShortcutNotice("Could not bind remote keys. Turn off and try again.");
+    });
+    onCleanup(() => {
+      disposed = true;
+      stop?.();
+      setBindings([]);
+      setShortcutNotice("");
+      // Unmount while still On releases OS keys, not the user's saved opt-in.
+      if (requested && globalRemote()) {
+        void setPhysicalRemoteGlobalBindings({ enabled: false, persist: false }).catch(() => {});
+      }
+    });
+  });
+  const remoteBridge = createRemoteBridge({
+    port: remotePort,
+    stage: {
+      canControl,
+      togglePause: () => player()?.togglePause(),
+      rewind10s: () => player()?.rewind10s(),
+      setSpeed: speed => player()?.setSpeed(speed),
+      returnLive: () => player()?.returnLive(),
+      async saveFrozenIntent(intent) {
+        setActiveRemoteSaveOp(intent.operation_id);
+        try {
+          const outcome = await room.saveFrozenIntent(intent);
+          if (outcome.kind === "saved") {
+            saveStateChanged("saved");
+          }
+          return outcome;
+        } finally {
+          setActiveRemoteSaveOp(cur => (cur === intent.operation_id ? null : cur));
+        }
+      },
+    },
+  });
+  createEffect(() => {
+    room.watchRemote(remoteEnabled() || connectedRemotes() > 0);
+  });
+  createEffect(() => {
+    const s = status();
+    const p = player();
+    const src = room.source();
+    const saveSt = room.state();
+    const reconnecting = camera().reconnecting();
+    const mode: RemotePlaybackMode =
+      s === "playing" && p
+        ? (p.mode() === "replay" || p.mode() === "entering" ? "look_back" : "live_delay")
+        : s === "warming"
+          ? "warming"
+          : s === "stopped" || s === "unsupported"
+            ? "stopped"
+            : "idle";
+    const bounds = p?.bounds();
+    const lookbackOffsetMs =
+      mode === "look_back" && p && bounds
+        ? Math.max(0, Math.round(bounds.wall_ms - p.cursor()))
+        : null;
+    const computedRange =
+      s === "playing" && p && src && !p.shield() &&
+      p.mode() === (src.mode === "live_delay" ? "live" : "replay")
+        ? saveRange(src, p.cursor())
+        : undefined;
+    const saveWindow: SaveWindow | null = computedRange
+      ? {
+          station_id: computedRange.station_id,
+          session_id: computedRange.session_id,
+          source_id: computedRange.source_id,
+          source_mode: computedRange.source_mode,
+          start_ms: computedRange.start_ms,
+          end_ms: computedRange.end_ms,
+          available_ms: computedRange.end_ms - computedRange.start_ms,
+        }
+      : null;
+    const nextState: PublicRemoteState = {
+      station_label: "Display 1",
+      mode,
+      configured_delay_ms: p?.delay ?? lastDelay() ?? 12_000,
+      lookback_offset_ms: lookbackOffsetMs,
+      paused: p?.paused() ?? false,
+      speed: p?.speed() ?? 1,
+      can_control: canControl(),
+      can_save: saveSt.kind !== "hidden" && Boolean(saveWindow) && !reviewing(),
+      save_window: saveWindow,
+      active_save_op: activeRemoteSaveOp(),
+      signal_lost: reconnecting,
+      revocation_epoch: remoteEpoch(),
+      state_seq: "0",
+    };
+    remoteBridge.pushState(nextState);
+  });
+  createEffect(() => {
+    if (!deskPrivate()) {
+      setSettingsOpen(false);
+      setMoreMenuOpen(false);
+      if (issueSheetOpen()) {
+        flightRecorder.recordAction("sheet_revoked");
+        setIssueSheetOpen(false);
+      }
+      if (pairingSheetOpen()) {
+        setPairingSheetOpen(false);
+      }
+      if (shareSheetOpen()) {
+        setShareSheetOpen(false);
+      }
+      if (updateSheetOpen()) {
+        setUpdateSheetOpen(false);
+      }
+    }
+  });
+  createEffect(() => {
+    if (!idle() && updateSheetOpen()) {
+      setUpdateSheetOpen(false);
+    }
+  });
+  createEffect(() => {
+    const watchSheet = issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen();
+    const watchIdleDesk = idle() && !reviewing() && deskPrivate();
+    if (!watchSheet && !watchIdleDesk) return;
+    let inFlight = false;
+    let epoch = 0;
+    const recheckPrivate = () => {
+      if (inFlight || (!(issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen()) && !(idle() && !reviewing() && deskPrivate()))) return;
+      inFlight = true;
+      const token = ++epoch;
+      let timerId: ReturnType<typeof setTimeout> | undefined;
+      const guarded = Promise.race([
+        reviewPort.step({ op: "describe" }),
+        new Promise<never>((_, reject) => {
+          timerId = setTimeout(() => reject(new Error("privacy_probe_timeout")), 1500);
+        }),
+      ]);
+      void guarded
+        .then(reply => {
+          if (token !== epoch) return;
+          const allowed =
+            reply.kind === "ready" ||
+            (!watchSheet &&
+              (reply.kind === "blocked" || reply.kind === "rejected") &&
+              reply.code === "playback_active");
+          if (!allowed) {
+            revokeDeskPrivate();
+          }
+        })
+        .catch(() => {
+          // Fail closed on uncertainty, timeout, or IPC rejection while Desk privacy is assumed.
+          if (token === epoch) {
+            revokeDeskPrivate();
+          }
+        })
+        .finally(() => {
+          if (timerId !== undefined) clearTimeout(timerId);
+          if (token === epoch) inFlight = false;
+        });
+    };
+    if (watchSheet) recheckPrivate();
+    window.addEventListener("focus", recheckPrivate);
+    window.addEventListener("resize", recheckPrivate);
+    document.addEventListener("visibilitychange", recheckPrivate);
+    const timer = setInterval(recheckPrivate, watchSheet || previewEligible() ? 500 : 1000);
+    onCleanup(() => {
+      epoch++;
+      clearInterval(timer);
+      window.removeEventListener("focus", recheckPrivate);
+      window.removeEventListener("resize", recheckPrivate);
+      document.removeEventListener("visibilitychange", recheckPrivate);
+    });
+  });
+  function triggerIssueCapture() {
+    if (deskPrivate()) {
+      setIssueSheetOpen(true);
+      return;
+    }
+    // Fail-closed on Room TV or unverified displays: freeze one bounded pending incident
+    // in RAM for later recovery on verified Desk without showing any UI on Room TV.
+    flightRecorder.freezePendingMirrored();
+    if (hasTauriDiagHost()) {
+      void diagPortLive
+        .freeze()
+        .then(reply => {
+          if (reply.kind === "frozen") {
+            void diagPortLive.discard(reply.freeze_id).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
+  }
+  async function toggleFullscreen() {
+    if (toggling || reviewing()) return;
+    toggling = true;
+    const next = await fullscreenHost("toggle");
+    if (next !== undefined) setFullscreen(next);
+    toggling = false;
+  }
+  const warming = createMemo(() => {
+    const notice = player()?.notice();
+    const progress = player()?.warmup();
+    const reconnecting = camera().reconnecting();
+    if (reconnecting) {
+      return { indeterminate: true, label: "Video disconnected. Reconnecting…", need: 0, have: 0, ratio: 0, sub: "" };
+    }
+    if (notice) {
+      return { indeterminate: true, label: notice, need: 0, have: 0, ratio: 0, sub: "" };
+    }
+    if (progress && typeof progress === "object" && progress.requiredMs > 0) {
+      const need = Math.ceil(progress.requiredMs / 1000);
+      const have = Math.min(Math.floor(progress.bufferedMs / 1000), need);
+      const ratio = Math.max(0, Math.min(1, progress.bufferedMs / progress.requiredMs));
+      return { indeterminate: false, label: "Buffering delayed video", need, have, ratio, sub: `${have} of ${need} seconds ready` };
+    }
+    if (progress === "waiting") {
+      return {
+        indeterminate: true,
+        label: camera().legacy() ? "Waiting for OBS video…" : "Connecting to camera…",
+        need: 0, have: 0, ratio: 0, sub: "",
+      };
+    }
+    return { indeterminate: true, label: "Starting delayed video…", need: 0, have: 0, ratio: 0, sub: "" };
+  });
+  createEffect(() => {
+    const s = status();
+    if (s === "playing") {
+      setHadFrame(true);
+      clearHeldStill();
+      if (liveCornerLifetime() === "buffering_only") {
+        setLiveInsetHidden(true);
+        clearLiveStill();
+      } else if (liveCornerLifetime() === "hide_10s" && !liveInsetHidden()) {
+        const timer = setTimeout(() => {
+          setLiveInsetHidden(true);
+          clearLiveStill();
+        }, LIVE_INSET_AUTOHIDE_MS);
+        onCleanup(() => clearTimeout(timer));
+      }
+    } else if (s === "warming") {
+      setChromeHidden(false);
+      ensureDeskPrivate();
+    } else if (s === "identify" || s === "stopped" || s === "parked" || s === "unsupported") {
+      setHadFrame(false);
+      setChromeHidden(false);
+      untrack(clearAllLiveStills);
+      setLiveInsetHidden(false);
+      setLiveStillUnsupported(false);
+      setStageTransport(undefined);
+    }
+  });
+  createEffect(() => {
+    if (camera().reconnecting()) untrack(clearAllLiveStills);
+  });
+  const liveCornerEligible = () =>
+    deskPrivate() &&
+    activeStartView() === "held_frame" &&
+    !reviewing() &&
+    !liveStillUnsupported() &&
+    !camera().reconnecting() &&
+    (status() === "warming" || status() === "playing");
+  createEffect(() => {
+    const current = camera();
+    if (!previewEligible()) {
+      if (current.previewing()) void current.releasePreview();
+      return;
+    }
+    if (current.previewing()) {
+      const poll = setInterval(checkCamera, 1000);
+      onCleanup(() => clearInterval(poll));
+    } else if (current.canStart() && !current.message()) {
+      // Let an acknowledged Stop finish the pending choice or probe first.
+      const timer = setTimeout(() => {
+        if (current === camera() && previewEligible()) void current.startPreview();
+      }, 0);
+      onCleanup(() => clearTimeout(timer));
+    }
+  });
+  createEffect(() => {
+    const preview = previewActive();
+    const transport = preview ? (props.host?.stillTransport ?? stillTransport)() : stageTransport();
+    const eligible = preview || liveCornerEligible();
+    const hiddenNow = status() === "playing" && liveInsetHidden();
+    const shouldPoll = !!transport && eligible && !hiddenNow;
+    if (!eligible) untrack(clearAllLiveStills);
+    else if (hiddenNow) clearLiveStill();
+    if (!shouldPoll) return;
+    const ac = new AbortController();
+    let inFlight = false;
+    let lastFreshAt = performance.now();
+    function enforceFreshness() {
+      if (performance.now() - lastFreshAt > LIVE_STILL_TTL_MS) {
+        clearLiveStill();
+      }
+    }
+    async function pollOnce() {
+      if (ac.signal.aborted) return;
+      if (inFlight) {
+        enforceFreshness();
+        return;
+      }
+      inFlight = true;
+      try {
+        const still = await stageLiveStill(transport!, ac.signal);
+        if (ac.signal.aborted) return;
+        lastFreshAt = performance.now();
+        const blob = new Blob([still.bytes.slice()], { type: "image/jpeg" });
+        if (status() === "warming" && heldReader() && !heldStill()) {
+          setHeldStill({ url: URL.createObjectURL(blob), seq: still.seq, ptsMs: still.ptsMs });
+        }
+        const prev = liveStill();
+        if (!prev || prev.seq !== still.seq || prev.ptsMs !== still.ptsMs) {
+          const nextUrl = URL.createObjectURL(blob);
+          setLiveStill({ url: nextUrl, seq: still.seq, ptsMs: still.ptsMs, blob });
+          if (prev) URL.revokeObjectURL(prev.url);
+        }
+      } catch (error) {
+        if (ac.signal.aborted) return;
+        if (error instanceof StageHttpError) {
+          if (error.status === 403) {
+            revokeDeskPrivate();
+            clearAllLiveStills();
+            return;
+          }
+          if (error.status === 422) {
+            setLiveStillUnsupported(true);
+            clearAllLiveStills();
+            return;
+          }
+          if (error.status === 404 || error.status === 409) {
+            clearLiveStill();
+            return;
+          }
+        }
+        enforceFreshness();
+      } finally {
+        inFlight = false;
+      }
+    }
+    void pollOnce();
+    const timer = setInterval(() => void pollOnce(), LIVE_STILL_POLL_MS);
+    onCleanup(() => {
+      clearInterval(timer);
+      ac.abort();
+    });
+  });
+  const receiptActive = () =>
+    status() === "playing" && !!receiptMessage(room.state(), room.continuity());
+  const topRightOccupied = () =>
+    status() === "playing" && !chromeHidden() && !receiptActive() &&
+    (canReviewPlaying() || (liveCornerEligible() && liveInsetHidden()));
+  createEffect(on([status, reviewing], ([next, open], previous) => {
+    if (!open && !(previous?.[1] && reviewRefused()) && !(next === "parked" && reviewRefused())) void refreshReview();
+  }));
+  createEffect(() => {
+    const dispose = watchReview();
+    if (dispose) onCleanup(dispose);
+  });
+  createEffect(on(room.state, state => saveStateChanged(state.kind)));
+  const canPopStage = () =>
+    !props.contained &&
+    (moreMenuOpen() ||
+      settingsOpen() ||
+      pairingSheetOpen() ||
+      updateSheetOpen() ||
+      issueSheetOpen() ||
+      reviewing() ||
+      status() === "playing" ||
+      status() === "warming" ||
+      status() === "parked");
+  createEffect(() => {
+    if (canPopStage()) syncBackSentinel();
+  });
+  onMount(() => {
+    void camera().refresh();
+    void remoteBridge.start();
+    const pollRemoteStatus = () => {
+      void remotePort.control({ op: "status" }).then(reply => {
+        if (reply.kind === "status") applyRemoteStatus(reply);
+      }).catch(() => {});
+    };
+    pollRemoteStatus();
+    const remoteStatusTimer = setInterval(() => {
+      if (remoteEnabled() || connectedRemotes() > 0 || props.host?.remote) {
+        pollRemoteStatus();
+      }
+    }, 2000);
+    void fullscreenHost("read").then(value => { if (fullscreen() === undefined) setFullscreen(value); });
+    const warmTimer = setTimeout(() => {
+      if (typeof MediaSource !== "undefined") warmMediaSource(mime => MediaSource.isTypeSupported(mime));
+    }, 0);
+    const life = new AbortController();
+    const options = { signal: life.signal };
+    const stopDomWatch = flightRecorder.startDomWatch();
+    void flightRecorder.syncClock();
+    const unregisterBack = props.contained
+      ? () => {}
+      : registerBackHandler({
+          active: canPopStage,
+          handle: () => {
+            if (moreMenuOpen()) {
+              setMoreMenuOpen(false);
+              return true;
+            }
+            if (settingsOpen()) {
+              closeSettings();
+              return true;
+            }
+            if (pairingSheetOpen()) {
+              setPairingSheetOpen(false);
+              return true;
+            }
+            if (updateSheetOpen()) {
+              setUpdateSheetOpen(false);
+              return true;
+            }
+            if (issueSheetOpen()) {
+              setIssueSheetOpen(false);
+              return true;
+            }
+            if (reviewing()) {
+              backToCamera();
+              return true;
+            }
+            const p = player();
+            if (status() === "playing" && p && (p.mode() === "replay" || p.mode() === "entering")) {
+              p.returnLive();
+              return true;
+            }
+            if (status() === "playing" || status() === "warming" || status() === "parked") {
+              stop();
+              return true;
+            }
+            return false;
+          },
+        });
+    window.addEventListener("keydown", event => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === "KeyI" && !event.altKey) {
+        event.preventDefault();
+        if (!event.repeat && !reviewing()) triggerIssueCapture();
+        return;
+      }
+      handlePilotFullscreen(event, reviewing(), toggleFullscreen);
+    }, options);
+    document.addEventListener("fullscreenchange", () => {
+      void fullscreenHost("read").then(value => { if (value !== undefined) setFullscreen(value); });
+    }, options);
+    document.addEventListener("visibilitychange", () => {
+      // Hiding still clears the gallery immediately. While visible the review
+      // watcher revalidates the display without throwing away a draft.
+      setVisible(!document.hidden);
+      if (status() !== "identify" && (document.hidden || !reviewing())) stop();
+    }, options);
+    document.addEventListener("freeze", stop, options);
+    document.addEventListener("resume", stop, options);
+    window.addEventListener("pagehide", stop, options);
+    window.addEventListener("pageshow", event => { if (event.persisted) stop(); }, options);
+    onCleanup(() => {
+      unregisterBack();
+      clearInterval(remoteStatusTimer);
+      remoteBridge.close();
+      stopDomWatch();
+      clearTimeout(warmTimer);
+      life.abort();
+      clearAllLiveStills();
+      stop();
+    });
+  });
+  return (
+    <Show
+      when={!reviewing() || !idle()}
+      fallback={
+        <LibraryShell
+          controller={review}
+          source={props.host?.library}
+          remoteSharePort={props.host?.remoteShare}
+          onBack={backToCamera}
+        />
+      }
+    >
+    <main class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
+      <div class="absolute inset-0" ref={host} />
+      <Show when={status() === "playing" && player()} keyed>
+        {playback => (
+          <LookBackOverlay
+            player={playback}
+            room={room}
+            canControl={canUsePhysicalInput}
+            suppressedCodes={suppressedCodes()}
+            bindPhysicalInput={handler => { physicalInput = handler; }}
+            audioLabel={camera().audioLabel()}
+            onChromeHiddenChange={setChromeHidden}
+          />
+        )}
+      </Show>
+      <Show when={status() === "playing" && !receiptActive() && (canReviewPlaying() || (liveCornerEligible() && liveInsetHidden()))}>
+        <div class="rf-stage-actions" data-rf-stage-actions="true" inert={chromeHidden()}>
+          <Show when={liveCornerEligible() && liveInsetHidden()}>
+            <button
+              type="button"
+              class="rf-stage-action-btn"
+              data-rf-live-show="true"
+              onClick={() => setLiveInsetHidden(false)}
+            >
+              Show live
+            </button>
+          </Show>
+          <Show when={canReviewPlaying()}>
+            <button
+              type="button"
+              data-rf-saved-clips="true"
+              class="rf-stage-action-btn"
+              onClick={openReviewPlaying}
+            >
+              Saved clips
+            </button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={status() !== "playing"}>
+        <Show when={status() === "warming" && heldReader() && !camera().reconnecting() && heldStill()}>{still => (
+          <img
+            class="rf-held-frame"
+            src={still().url}
+            alt=""
+            aria-hidden="true"
+            data-rf-held-frame="true"
+            data-seq={still().seq}
+            data-pts-ms={String(still().ptsMs)}
+          />
+        )}</Show>
+        <div class="rf-capture-slate absolute inset-0 grid content-center-safe justify-items-center overflow-auto px-5 py-6 text-center sm:px-6 sm:py-8"
+          data-fr="rf-capture-slate"
+          data-preview={status() === "identify" && heldMode() && previewSetting() === "desk" && !camera().legacy() && !camera().backup() ? "true" : undefined}
+          data-frame={hadFrame() && status() === "warming" && !camera().reconnecting() ? "true" : undefined}
+          data-held={status() === "warming" && heldReader() && !camera().reconnecting() && !!heldStill() ? "true" : undefined}
+          role="status">
+          <Show when={
+            (status() === "identify" && fullscreen() !== undefined) ||
+            (deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message()))
+          }>
+            <div class="rf-cap-top-actions">
+              <Show when={status() === "identify" && fullscreen() !== undefined}>
+                <button
+                  type="button"
+                  class="rf-cap-fullscreen"
+                  aria-keyshortcuts="F11"
+                  title={fullscreen() ? "Exit fullscreen (F11)" : "Enter fullscreen (F11)"}
+                  onClick={toggleFullscreen}
+                >
+                  <svg class="rf-cap-fullscreen-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <Show when={fullscreen()} fallback={
+                      <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
+                    }>
+                      <path d="M6 2.5V6H2.5M10 6V2.5M10 6h3.5M13.5 10H10v3.5M2.5 10H6v3.5" />
+                    </Show>
+                  </svg>
+                  <span>{fullscreen() ? "Exit fullscreen" : "Fullscreen"}</span>
+                </button>
+              </Show>
+              <Show when={deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message())}>
+                <div
+                  class="rf-cap-more"
+                  data-rf-more-menu="true"
+                  onKeyDown={e => {
+                    if (e.key !== "Escape" || !moreMenuOpen()) return;
+                    e.stopPropagation();
+                    setMoreMenuOpen(false);
+                  }}
+                >
+                  <button
+                    type="button"
+                    class="rf-cap-more-btn"
+                    data-rf-more-trigger="true"
+                    ref={moreTrigger}
+                    aria-label="More options"
+                    aria-haspopup="menu"
+                    aria-expanded={moreMenuOpen()}
+                    title="More options"
+                    onClick={() => setMoreMenuOpen(open => !open)}
+                  >
+                    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" class="rf-cap-more-icon">
+                      <circle cx="3.2" cy="8" r="1.25" />
+                      <circle cx="8" cy="8" r="1.25" />
+                      <circle cx="12.8" cy="8" r="1.25" />
+                    </svg>
+                  </button>
+                  <Show when={moreMenuOpen()}>
+                    <div class="rf-cap-more-popover" role="menu">
+                      <Show when={status() === "identify"}>
+                        <button type="button" role="menuitem" class="rf-cap-more-item" data-rf-start-settings-trigger="true"
+                          onClick={() => { setMoreMenuOpen(false); setSettingsOpen(true); }}>Start delay settings</button>
+                      </Show>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="rf-cap-more-item"
+                        data-rf-pair-phone-trigger="true"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          if (deskPrivate()) setPairingSheetOpen(true);
+                        }}
+                      >
+                        <span>Pair phone</span>
+                        <Show when={connectedRemotes() > 0}>
+                          <span class="rf-cap-more-shortcut rf-num">{connectedRemotes()}</span>
+                        </Show>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="rf-cap-more-item"
+                        data-rf-report-issue-trigger="true"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          triggerIssueCapture();
+                        }}
+                      >
+                        <span>Report last 60s issue</span>
+                        <span class="rf-cap-more-shortcut">Ctrl+Shift+I</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="rf-cap-more-item"
+                        data-rf-remote-share-trigger="true"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          if (deskPrivate()) setShareSheetOpen(true);
+                        }}
+                      >
+                        <span>Remote sharing</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="rf-cap-more-item"
+                        data-rf-updates-trigger="true"
+                        disabled={!idle()}
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          if (deskPrivate() && idle()) setUpdateSheetOpen(true);
+                        }}
+                      >
+                        <span>Updates</span>
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </Show>
+          <div class="rf-cap-setup grid w-full max-w-xl min-w-0 justify-items-center gap-8">
+          <Switch>
+            <Match when={status() === "identify"}>
+              <div class="rf-cap-header grid justify-items-center gap-2.5">
+                <h1 class="text-[clamp(2.5rem,5.5vw,4.25rem)] font-semibold leading-none tracking-tight text-media-text">Display 1</h1>
+                <p class="text-base text-media-text-secondary">Watch here, or mirror a TV and check that it also shows Display 1.</p>
+              </div>
+              <Show when={heldMode() && previewSetting() === "desk" && !camera().legacy() && !camera().backup()}>
+                <div class="rf-live-preview-frame" data-rf-preview-frame="true">
+                  <Show
+                    when={previewActive() && liveStill()}
+                    fallback={
+                      <span class="rf-preview-placeholder">
+                        {camera().probing() ? "Checking camera…" : "Connecting to camera…"}
+                      </span>
+                    }
+                  >{still => (
+                    <>
+                      <img class="rf-live-preview" data-rf-live-preview="true" data-seq={still().seq}
+                        data-pts-ms={still().ptsMs} src={still().url} alt="Live camera" />
+                      <span class="rf-preview-label">
+                        <i class="rf-live-inset-dot" aria-hidden="true" />
+                        Live now
+                      </span>
+                    </>
+                  )}</Show>
+                </div>
+              </Show>
+              <Show when={camera()} keyed>{setup => <CameraSetup setup={setup} />}</Show>
+              <div class="flex flex-wrap items-center justify-center gap-3">
+                <Show when={timing() !== "manual"}>
+                  <div class="rf-cap-seg" role="group" aria-label="Delay duration" data-rf-duration="true">
+                    <For each={[12000, 45000] as const}>{ms =>
+                      <button type="button" data-rf-delay-ms={ms} aria-pressed={duration() === ms}
+                        onClick={() => setDuration(ms)}>{ms / 1000}s</button>}
+                    </For>
+                  </div>
+                </Show>
+                <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-delay="true"
+                  disabled={!camera().canStart() || switching()} onClick={beginDelay}>Start delay</button>
+              </div>
+            </Match>
+            <Match when={status() === "warming" && heldReader() && heldMode() && !camera().reconnecting() && (!!heldStill() || timing() !== "auto")}>
+              <div class="rf-holding" data-rf-holding="true">
+                <div class="rf-hold-time">{heldStill() ? "Held frame" : "Buffering"} <span class="rf-num" data-rf-elapsed="true">{seconds(elapsed())}</span></div>
+                <div class="rf-hold-controls">
+                  <Show when={timing() !== "auto"}>
+                    <button type="button" data-rf-play-now="true" class="rf-cap-btn rf-cap-btn--emphasis"
+                      disabled={elapsed() < MIN_PLAY_MS || !player()?.warmup()} onClick={() => player()?.playNow()}>Play now</button>
+                  </Show>
+                  <div class="rf-hold-hints rf-num">
+                    <Show when={timing() !== "manual"}><span>Starts in {seconds((lastDelay() ?? 12000) - elapsed())}</span></Show>
+                    <Show when={timing() !== "auto" && elapsed() < MIN_PLAY_MS}><span>Available in {seconds(MIN_PLAY_MS - elapsed())}</span></Show>
+                    <Show when={timing() === "manual" && elapsed() >= 40000}><span>Starts at 45s</span></Show>
+                  </div>
+                  <button type="button" data-rf-hold-stop="true" class="rf-cap-btn rf-cap-btn--quiet" onClick={stop}>Stop</button>
+                </div>
+              </div>
+            </Match>
+            <Match when={status() === "warming"}>
+              <div class="grid justify-items-center gap-5">
+                <div class="rf-ring" classList={{ "rf-ring--indeterminate": warming().indeterminate }}
+                  role="progressbar" aria-label={warming().label}
+                  aria-valuemin={warming().indeterminate ? undefined : 0}
+                  aria-valuemax={warming().indeterminate ? undefined : warming().need}
+                  aria-valuenow={warming().indeterminate ? undefined : warming().have}
+                  aria-valuetext={warming().sub || warming().label}>
+                  <svg viewBox="0 0 120 120" aria-hidden="true">
+                    <circle class="rf-ring-track" cx="60" cy="60" r="54" />
+                    <circle class="rf-ring-fill" cx="60" cy="60" r="54" transform="rotate(-90 60 60)"
+                      stroke-dasharray={warming().indeterminate ? `84.8 ${RING_CIRCUMFERENCE}` : String(RING_CIRCUMFERENCE)}
+                      stroke-dashoffset={warming().indeterminate ? 0 : RING_CIRCUMFERENCE * (1 - warming().ratio)}
+                      style={{ opacity: warming().indeterminate || warming().ratio > 0 ? 1 : 0 }} />
+                  </svg>
+                  <Show when={!warming().indeterminate}>
+                    <span class="rf-ring-readout rf-num">
+                      <strong>{warming().have}</strong>
+                      <span>/ {warming().need}s</span>
+                    </span>
+                  </Show>
+                </div>
+                <div class="grid justify-items-center gap-1">
+                  <p class="text-xl font-medium text-media-text">{warming().label}</p>
+                  <Show when={warming().sub}>
+                    <p class="rf-num text-sm text-media-text-tertiary">{warming().sub}</p>
+                  </Show>
+                </div>
+                <button class="rf-cap-btn rf-cap-btn--quiet" onClick={stop}>Stop</button>
+              </div>
+            </Match>
+            <Match when={status() === "gesture"}>
+              <button class="rf-cap-btn rf-cap-btn--emphasis" onClick={resume}>{camera().audioLabel() ? "Play video" : "Play with sound"}</button>
+            </Match>
+            <Match when={status() === "unsupported"}>
+              <p class="text-2xl font-medium text-media-text">Live Delay is unavailable on this setup.</p>
+            </Match>
+            <Match when={status() === "parked"}>
+              <div class="grid justify-items-center gap-3">
+                <p class="text-2xl font-medium text-media-text">Camera is still live.</p>
+                <p class="text-base text-media-text-secondary">Resume Live Delay when you are ready, or stop the camera.</p>
+              </div>
+              <div class="flex flex-wrap justify-center gap-3">
+                <button
+                  class={lastDelay() === 45000 ? "rf-cap-btn rf-cap-btn--start" : "rf-cap-btn rf-cap-btn--emphasis"}
+                  disabled={switching()}
+                  onClick={() => start(12000)}
+                >
+                  Resume 12-second delay
+                </button>
+                <button
+                  class={lastDelay() === 45000 ? "rf-cap-btn rf-cap-btn--emphasis" : "rf-cap-btn rf-cap-btn--start"}
+                  disabled={switching()}
+                  onClick={() => start(45000)}
+                >
+                  Resume 45-second delay
+                </button>
+                <button class="rf-cap-btn rf-cap-btn--quiet" disabled={switching()} onClick={stop}>
+                  Stop camera
+                </button>
+              </div>
+            </Match>
+            <Match when={status() === "stopped" && detail()}>
+              <div class="grid justify-items-center gap-2">
+                <p class="rf-cap-alert text-xl font-medium" role="alert">
+                  <span class="rf-cap-alert-dot" aria-hidden="true" />
+                  <span>{detail()}</span>
+                </p>
+                <Show when={camera().legacy()}>
+                  <p class="text-base text-media-text-secondary">Restart the app to check the display.</p>
+                </Show>
+              </div>
+            </Match>
+            <Match when={status() === "stopped" && camera().legacy()}>
+              <p class="text-2xl font-medium text-media-text">Live Delay stopped. Restart the app to check the display.</p>
+            </Match>
+            <Match when={status() === "stopped"}>
+              <p class="text-2xl font-medium text-media-text">Live Delay stopped.</p>
+            </Match>
+          </Switch>
+          <Show when={idle() && reviewRefused()}>
+            <p class="rf-cap-alert" role="alert">
+              <span class="rf-cap-alert-dot" aria-hidden="true" />
+              <span>Review closed. A private, idle display is required.</span>
+            </p>
+          </Show>
+          <Show when={canReview()}>
+            <button class="rf-cap-btn rf-cap-btn--quiet rf-num" disabled={camera().busy()} onClick={openReview}>
+              Review saved clips ({review.savedCount()})
+            </button>
+          </Show>
+          <Show when={canSwitch()}>
+            <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Switch camera</button>
+          </Show>
+          <Show when={status() === "warming" || status() === "gesture"}>
+            <Show when={camera().audioLabel()}><p class="rf-cap-audio-chip"><AudioMutedGlyph /><span>{camera().audioLabel()}</span></p></Show>
+          </Show>
+          <Show when={status() !== "identify" && camera().stopFailed()}>
+            <button class="rf-cap-btn" onClick={camera().stop}>Retry stop</button>
+          </Show>
+          <Show when={status() !== "identify" && camera().message()}>
+            <p class="rf-cap-alert" role="alert">
+              <span class="rf-cap-alert-dot" aria-hidden="true" />
+              <span>{camera().message()}</span>
+            </p>
+          </Show>
+          </div>
+        </div>
+      </Show>
+      <Show when={liveCornerEligible() && !liveInsetHidden() && liveStill()}>{still => (
+        <aside
+          class="rf-live-inset"
+          data-fr="rf-live-inset"
+          data-rf-live-inset="true"
+          ref={element => queueMicrotask(() => {
+            if (!element.isConnected || status() !== "warming" || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+            const rect = element.getBoundingClientRect();
+            const full = host.getBoundingClientRect();
+            element.animate([{ transform: `translate(${full.left - rect.left}px, ${full.top - rect.top}px) scale(${full.width / rect.width}, ${full.height / rect.height})` },
+              { transform: "none" }], { duration: 450, easing: "ease-out" });
+          })}
+          data-offset={topRightOccupied() ? "true" : undefined}
+          data-receipt={receiptActive() ? "true" : undefined}
+          data-quiet={status() === "playing" && chromeHidden() ? "true" : undefined}
+          data-seq={still().seq}
+          data-pts-ms={String(still().ptsMs)}
+          aria-label="Live camera preview"
+        >
+          <img class="rf-live-inset-img" src={still().url} alt="Live camera" />
+          <div class="rf-live-inset-bar">
+            <span class="rf-live-inset-label">
+              <i class="rf-live-inset-dot" aria-hidden="true" />
+              Live now
+            </span>
+            <Show when={status() === "playing"}>
+              <button
+                type="button"
+                class="rf-live-inset-hide"
+                onClick={() => setLiveInsetHidden(true)}
+              >
+                Hide live
+              </button>
+            </Show>
+          </div>
+        </aside>
+      )}</Show>
+      <Show when={deskPrivate() && settingsOpen()}>
+        <dialog class="rf-start-settings" data-rf-start-settings="true" data-overlay="true"
+          aria-label="Start delay settings" onCancel={e => { e.preventDefault(); closeSettings(); }}
+          ref={dialog => queueMicrotask(() => { if (dialog.isConnected) dialog.showModal(); })}>
+          <header><h2>Start delay settings</h2><button type="button" onClick={closeSettings}>Done</button></header>
+          <SettingRows<StartViewMode> label="Start view" value={activeStartView()} change={updateStartView}
+            choices={[["ring", "Ring"], ["held_frame", "Held frame"]]} />
+          <SettingRows<StartMode> label="Playback starts" value={startMode()}
+            change={value => { setStartMode(value); if (!props.startMode) saveSetting("rf.delay.startMode", value); }}
+            choices={[["auto", "Auto"], ["manual", "Press Play when ready"], ["early_play", "Auto with early Play"]]} />
+          <SettingRows<PreviewSetting> label="Live preview before Start" value={previewSetting()}
+            change={value => { setPreviewSetting(value); if (!props.previewBeforeStart) saveSetting("rf.delay.previewBeforeStart", value); }}
+            choices={[["off", "Off"], ["desk", "Desk only"]]} />
+          <SettingRows<LiveCornerLifetime> label="Live corner" value={liveCornerLifetime()} change={updateLiveCornerLifetime}
+            choices={[["buffering_only", "Buffering only"], ["hide_10s", "Hide after 10s"], ["stay_up", "Stay up"]]} />
+          <Show when={physicalHost}>
+            <section aria-label="Physical remote">
+              <h3>Physical remote</h3>
+              <button type="button" disabled={!remoteRequest()} aria-pressed={globalRemote()} onClick={toggleGlobalRemote}>
+                Control Room TV while unfocused<span aria-hidden="true">{globalRemote() ? "On" : "Off"}</span>
+              </button>
+              <p role="status" class="text-sm text-media-text-secondary">
+                {shortcutNotice() || (globalRemote()
+                  ? `${suppressedCodes().size} of ${bindings().length} global remote keys bound`
+                  : "Turn on to reserve media keys and F13 to F16 across apps.")}
+              </p>
+              <Show when={bindings().some(result => result.configurable)}>
+                <button type="button" onClick={() => void configurePhysicalRemoteGlobalShortcuts().catch(() =>
+                  setShortcutNotice("Could not open desktop shortcut settings."))}>Configure shortcuts</button>
+              </Show>
+            </section>
+          </Show>
+        </dialog>
+      </Show>
+      <Show when={deskPrivate() && pairingSheetOpen()}>
+        <RemotePairingSheet
+          open={true}
+          port={remotePort}
+          onStatusChange={applyRemoteStatus}
+          onClose={() => {
+            setPairingSheetOpen(false);
+            queueMicrotask(() => moreTrigger?.focus());
+          }}
+        />
+      </Show>
+      <Show when={deskPrivate() && shareSheetOpen()}>
+        <RemoteShareSheet
+          open={true}
+          port={props.host?.remoteShare}
+          onClose={() => {
+            setShareSheetOpen(false);
+            queueMicrotask(() => moreTrigger?.focus());
+          }}
+        />
+      </Show>
+      <Show when={deskPrivate() && idle() && updateSheetOpen()}>
+        <UpdateSheet
+          open={true}
+          port={props.host?.updater}
+          onClose={() => {
+            setUpdateSheetOpen(false);
+            queueMicrotask(() => moreTrigger?.focus());
+          }}
+        />
+      </Show>
+      <Show when={deskPrivate() && issueSheetOpen()}>
+        <IssueCaptureSheet
+          open={true}
+          launcher={hasTauriDiagHost() ? "replay" : "browser_sandbox"}
+          onClose={() => setIssueSheetOpen(false)}
+        />
+      </Show>
+      <SaveReceipt room={room} />
+    </main>
+    </Show>
+  );
+}

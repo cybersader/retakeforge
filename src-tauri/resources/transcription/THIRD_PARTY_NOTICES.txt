@@ -1,0 +1,36 @@
+RetakeForge transcription third-party notices
+
+whisper.cpp and ggml
+Copyright (c) 2023-2026 The ggml authors
+License: MIT
+Source: https://github.com/ggml-org/whisper.cpp
+Pinned version: v1.9.2
+Pinned commit: 306c88f4d1286aec1bf96e544632897886af5501
+Full text: licenses/whisper.cpp-MIT.txt
+
+Vendored ggml subcomponents in source tree (disabled at CMake build time):
+- ggml-sycl (src-tauri/native/transcription/vendor/ggml/src/ggml-sycl/)
+  Copyright (C) 2024 Intel Corporation / Part of the LLVM Project
+  License: MIT and Apache-2.0 WITH LLVM-exception
+  Full text: licenses/Apache-2.0-WITH-LLVM-exception.txt
+- ggml-openvino headers (src-tauri/native/transcription/vendor/ggml/src/ggml-openvino/openvino/frontend.h, weightless_caching_attributes.hpp)
+  Copyright (C) 2018-2026 Intel Corporation
+  License: Apache-2.0
+  Full text: licenses/Apache-2.0.txt
+- FindFFmpeg.cmake (src-tauri/native/transcription/vendor/cmake/FindFFmpeg.cmake)
+  Copyright (c) 2006 Matthias Kretz, 2008 Alexander Neundorf, 2011 Michael Jansen
+  License: BSD (see file header)
+
+NVIDIA Parakeet-TDT-0.6B-v3 model
+Creator: NVIDIA
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+Source: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+Conversion: ggml-org Parakeet GGML, Q8_0
+Conversion source: https://huggingface.co/ggml-org/parakeet-GGUF
+Exact imported artifact identity: SHA-256 4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e, 668757119 bytes
+Modification statement: RetakeForge performs a byte-preserving verified local import and makes no model-weight modification.
+No endorsement: RetakeForge is not endorsed by NVIDIA or ggml-org.
+Full text: licenses/CC-BY-4.0.txt
+Canonical license: https://creativecommons.org/licenses/by/4.0/legalcode
+
+The model is not bundled with RetakeForge. A caller must explicitly select a local file, and RetakeForge accepts it only after full byte-length and SHA-256 verification.

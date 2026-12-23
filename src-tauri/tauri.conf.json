@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "RetakeForge",
+  "version": "0.1.0-alpha.6",
+  "identifier": "com.retakeforge.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "title": "RetakeForge",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 800,
+        "minHeight": 500,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true,
+        "zoomHotkeysEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: rfcache: http://rfcache.localhost; media-src 'self' blob: rfcache: http://rfcache.localhost; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost blob: rfcache: http://rfcache.localhost; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self' http://localhost:5173; script-src 'self' http://localhost:5173; style-src 'self' 'unsafe-inline' http://localhost:5173; img-src 'self' data: blob: rfcache: http://rfcache.localhost http://localhost:5173; media-src 'self' blob: rfcache: http://rfcache.localhost; font-src 'self' http://localhost:5173; connect-src 'self' ipc: http://ipc.localhost blob: rfcache: http://rfcache.localhost http://localhost:5173 ws://localhost:5173; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "license": "AGPL-3.0-or-later",
+    "resources": [
+      "resources/kwin/retakeforge-monitor-follow/**/*",
+      "resources/launchers/**/*",
+      "../LICENSE",
+      "../THIRD_PARTY_NOTICES.txt",
+      "../src/assets/fonts/OFL.txt"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM0NjREOERBMjRBNkI2QjUKUldTMXRxWWsydGhrTk12WGxqL3pIUkliWkRSd2Zua0pBNVRteVdCcEV6M0d3dEp2ay94Z1lhbUkK",
+      "endpoints": []
+    }
+  }
+}

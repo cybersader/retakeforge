@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=RetakeForge
+GenericName=Creator Recording Studio
+Comment=Non-destructive creator recording and retake assembly with OBS
+Exec=retakeforge --launcher studio
+TryExec=retakeforge
+Icon=retakeforge
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=retakeforge;studio;obs;recording;retakes;video;
+StartupNotify=true
+StartupWMClass=com.retakeforge.app

@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>RetakeForge Remote</title>
+<style nonce="__RF_CSP_NONCE__">
+:root{
+  --bg:#0a0a10;--text:#ffffff;--text2:rgba(255,255,255,.78);--text3:rgba(255,255,255,.58);
+  --ctrl:rgba(255,255,255,.09);--ctrl-h:rgba(255,255,255,.16);--ctrl-a:rgba(255,255,255,.22);
+  --emph:#ffffff;--emph-t:#0a0a10;--live:#22c55e;--lb:#fbbf24;--act:#f97316;--act-t:#0a0a10;
+  --alert:#ef4444;--line:rgba(255,255,255,.12);
+  --font:-apple-system,"SF Pro Text","Inter",system-ui,sans-serif;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;background:var(--bg);color:var(--text);font-family:var(--font);font-variant-numeric:tabular-nums;user-select:none}
+.app{display:flex;flex-direction:column;height:100vh;height:100dvh;padding:env(safe-area-inset-top,0) 16px calc(16px + env(safe-area-inset-bottom,0));max-width:460px;margin:0 auto;overflow-x:hidden;overflow-y:auto}
+.top{display:flex;align-items:center;justify-content:space-between;height:52px;flex:none;border-bottom:1px solid var(--line)}
+.station{font-size:16px;font-weight:600;letter-spacing:-.01em}
+.conn{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;color:var(--text2)}
+.dot{width:8px;height:8px;border-radius:999px;background:var(--live);flex:none}
+.dot.warn{background:var(--lb)}
+.dot.err{background:var(--alert)}
+.readout{flex:1 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:12px 0}
+.mode{font-size:15px;font-weight:600;letter-spacing:.01em;color:var(--text2)}
+.mode.lb{color:var(--lb)}
+.time{font-size:64px;font-weight:600;line-height:1;letter-spacing:-.03em}
+.ctx{font-size:14px;color:var(--text3);min-height:20px}
+.controls{flex:none;display:flex;flex-direction:column;gap:12px}
+.row3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+button{appearance:none;border:0;font:inherit;color:var(--text);background:var(--ctrl);border-radius:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;transition:background .12s,opacity .12s}
+button:active:not(:disabled){background:var(--ctrl-a)}
+button:focus-visible{outline:2px solid var(--emph);outline-offset:2px}
+button:disabled{opacity:.38;cursor:default}
+.btn-p{height:72px;font-size:17px;font-weight:600}
+.btn-p[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
+.btn-s{height:56px;font-size:16px;font-weight:600}
+.btn-s[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
+.btn-save{height:72px;width:100%;font-size:19px;font-weight:700;background:var(--act);color:var(--act-t)}
+.btn-save:active:not(:disabled){opacity:.88}
+.receipt{height:56px;display:flex;align-items:center;justify-content:center;gap:12px;font-size:14px;font-weight:500;color:var(--text2)}
+.receipt-btn{height:48px;padding:0 16px;font-size:14px;font-weight:600;background:var(--ctrl-h)}
+.gate{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}
+.gate h1{margin:0;font-size:24px;font-weight:600}
+.gate p{margin:0;font-size:15px;color:var(--text2);max-width:300px;line-height:1.45}
+.code-in{width:220px;height:56px;border-radius:14px;border:1px solid var(--line);background:var(--ctrl);color:var(--text);font:600 24px/1 var(--font);letter-spacing:.22em;text-align:center;text-transform:uppercase}
+.code-in:focus{outline:2px solid var(--emph);outline-offset:2px}
+.btn-pair{height:52px;min-width:180px;padding:0 24px;font-size:16px;font-weight:600;background:var(--emph);color:var(--emph-t)}
+.err-msg{min-height:20px;font-size:14px;color:var(--alert)}
+.ctrl-view{display:flex;flex-direction:column;flex:1 0 auto;min-height:0}
+@media(max-height:520px){.top{height:40px}.readout{flex-direction:row;flex-wrap:wrap;gap:4px 12px;padding:4px 0}.time{font-size:32px}.btn-p,.btn-s{height:48px}.btn-save{height:50px}.receipt{height:36px}}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<main class="app">
+  <header class="top">
+    <span class="station" id="station">Display 1</span>
+    <span class="conn"><i class="dot" id="dot" aria-hidden="true"></i><span id="connText">Connecting</span></span>
+  </header>
+
+  <section class="gate hide" id="pairView" aria-label="Pair with station">
+    <h1>Pair this phone</h1>
+    <p>Enter the 6-character code shown on the desk screen.</p>
+    <input id="codeIn" class="code-in" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" maxlength="7" aria-label="Pairing code" placeholder="ABC123">
+    <button id="pairBtn" type="button" class="btn-pair">Connect</button>
+    <div id="pairErr" class="err-msg" role="alert"></div>
+  </section>
+
+  <section class="gate hide" id="revokedView" aria-label="Access ended">
+    <h1>Remote access ended</h1>
+    <p>This phone was disconnected by the desk station.</p>
+    <button id="pairAgainBtn" type="button" class="btn-pair">Pair again</button>
+  </section>
+
+  <div id="ctrlView" class="ctrl-view">
+    <section class="readout" aria-live="off">
+      <div class="mode" id="modeLabel">Live Delay</div>
+      <div class="time" id="timeLabel">12s</div>
+      <div class="ctx" id="ctxLabel">Behind the camera</div>
+    </section>
+
+    <section class="controls" aria-label="TV playback controls">
+      <div class="row3">
+        <button id="btnRew" type="button" class="btn-p" aria-label="Rewind 10 seconds">-10s</button>
+        <button id="btnPlay" type="button" class="btn-p" aria-label="Pause">Pause</button>
+        <button id="btnLive" type="button" class="btn-p" aria-label="Return to Live Delay" aria-pressed="true">Live</button>
+      </div>
+      <div class="row3" role="group" aria-label="Playback speed">
+        <button data-spd="1" type="button" class="btn-s" aria-pressed="true">1x</button>
+        <button data-spd="0.5" type="button" class="btn-s" aria-pressed="false">0.5x</button>
+        <button data-spd="0.25" type="button" class="btn-s" aria-pressed="false">0.25x</button>
+      </div>
+      <button id="btnSave" type="button" class="btn-save">Save 6s</button>
+      <div class="receipt" role="status" aria-live="polite" id="receipt"></div>
+    </section>
+  </div>
+</main>
+<script nonce="__RF_CSP_NONCE__">
+(function(){
+"use strict";
+const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+function sha256(str){
+  const enc=new TextEncoder().encode(str),len=enc.length,bits=len*8;
+  const padLen=((len+9+63)&~63),buf=new Uint8Array(padLen);
+  buf.set(enc);buf[len]=0x80;
+  const dv=new DataView(buf.buffer);
+  dv.setUint32(padLen-8,Math.floor(bits/0x100000000),false);
+  dv.setUint32(padLen-4,bits>>>0,false);
+  let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+  const w=new Uint32Array(64);
+  for(let i=0;i<padLen;i+=64){
+    for(let j=0;j<16;j++)w[j]=dv.getUint32(i+j*4,false);
+    for(let j=16;j<64;j++){
+      const s0=((w[j-15]>>>7)|(w[j-15]<<25))^((w[j-15]>>>18)|(w[j-15]<<14))^(w[j-15]>>>3);
+      const s1=((w[j-2]>>>17)|(w[j-2]<<15))^((w[j-2]>>>19)|(w[j-2]<<13))^(w[j-2]>>>10);
+      w[j]=(w[j-16]+s0+w[j-7]+s1)>>>0;
+    }
+    let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+    for(let j=0;j<64;j++){
+      const S1=((e>>>6)|(e<<26))^((e>>>11)|(e<<21))^((e>>>25)|(e<<7));
+      const ch=(e&f)^((~e)&g),t1=(h+S1+ch+K[j]+w[j])>>>0;
+      const S0=((a>>>2)|(a<<30))^((a>>>13)|(a<<19))^((a>>>22)|(a<<10));
+      const maj=(a&b)^(a&c)^(b&c),t2=(S0+maj)>>>0;
+      h=g;g=f;f=e;e=(d+t1)>>>0;d=c;c=b;b=a;a=(t1+t2)>>>0;
+    }
+    h0=(h0+a)>>>0;h1=(h1+b)>>>0;h2=(h2+c)>>>0;h3=(h3+d)>>>0;
+    h4=(h4+e)>>>0;h5=(h5+f)>>>0;h6=(h6+g)>>>0;h7=(h7+h)>>>0;
+  }
+  return [h0,h1,h2,h3,h4,h5,h6,h7].map(v=>v.toString(16).padStart(8,"0")).join("");
+}
+function randHex16(){
+  const b=new Uint8Array(16);
+  if(window.crypto&&crypto.getRandomValues)crypto.getRandomValues(b);
+  else for(let i=0;i<16;i++)b[i]=Math.floor(Math.random()*256);
+  return Array.from(b,v=>v.toString(16).padStart(2,"0")).join("");
+}
+const $=id=>document.getElementById(id);
+const SAVE_KEY="rf_remote_pending_save";
+let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0;
+try{const raw=sessionStorage.getItem(SAVE_KEY);if(raw)pendingSave=JSON.parse(raw);}catch{}
+
+function persistSave(v){
+  pendingSave=v;
+  try{if(v)sessionStorage.setItem(SAVE_KEY,JSON.stringify(v));else sessionStorage.removeItem(SAVE_KEY);}catch{}
+}
+function showView(v){
+  $("pairView").classList.toggle("hide",v!=="pair");
+  $("revokedView").classList.toggle("hide",v!=="revoked");
+  $("ctrlView").classList.toggle("hide",v!=="ctrl");
+}
+function render(){
+  if(revoked){showView("revoked");$("dot").className="dot err";$("connText").textContent="Disconnected";return;}
+  if(!csrf){showView("pair");$("dot").className="dot warn";$("connText").textContent="Not paired";return;}
+  showView("ctrl");
+  const s=state||{station_label:"Display 1",mode:"idle",configured_delay_ms:12000,lookback_offset_ms:null,paused:false,speed:1,can_control:false,can_save:false,save_window:null,signal_lost:false};
+  $("station").textContent=s.station_label||"Display 1";
+  const online=conn==="connected";
+  $("dot").className="dot"+(online?"":conn==="reconnecting"?" warn":" err");
+  $("connText").textContent=online?"Connected":conn==="reconnecting"?"Reconnecting":"Connection lost";
+  const isLb=s.mode==="look_back";
+  $("modeLabel").textContent=isLb?"Look-Back":"Live Delay";
+  $("modeLabel").className="mode"+(isLb?" lb":"");
+  if(isLb){
+    const off=Math.max(0,(s.lookback_offset_ms||0)/1000);
+    $("timeLabel").textContent="-"+off.toFixed(1)+"s";
+  }else{
+    $("timeLabel").textContent=Math.round((s.configured_delay_ms||12000)/1000)+"s";
+  }
+  $("ctxLabel").textContent=!online?"The TV keeps running locally.":isLb?"Behind Live Delay":s.mode==="warming"?"Buffering delayed video":"Behind the camera";
+  const canCtrl=online&&s.can_control;
+  $("btnRew").disabled=!canCtrl;
+  $("btnPlay").disabled=!canCtrl;
+  $("btnPlay").textContent=s.paused?"Play":"Pause";
+  $("btnPlay").setAttribute("aria-label",s.paused?"Play":"Pause");
+  $("btnLive").disabled=!canCtrl;
+  $("btnLive").setAttribute("aria-pressed",String(!isLb));
+  document.querySelectorAll("[data-spd]").forEach(b=>{
+    const spd=Number(b.getAttribute("data-spd"));
+    b.disabled=!canCtrl;
+    b.setAttribute("aria-pressed",String(s.speed===spd));
+  });
+  const sw=s.save_window;
+  const saveBusy=receipt&&(receipt.kind==="queued"||receipt.kind==="saving"||receipt.kind==="unconfirmed");
+  const canTapSave=!!sw&&s.can_save&&!saveBusy;
+  $("btnSave").disabled=!canTapSave;
+  const secs=sw?Math.round((sw.available_ms||6000)/100)/10:6;
+  $("btnSave").textContent="Save "+secs+"s";
+  renderReceipt();
+}
+function renderReceipt(){
+  const el=$("receipt");
+  el.textContent="";
+  if(!receipt)return;
+  const span=document.createElement("span");
+  if(receipt.kind==="queued")span.textContent="Queued on phone";
+  else if(receipt.kind==="saving")span.textContent="Saving on station";
+  else if(receipt.kind==="saved")span.textContent="Saved clip";
+  else if(receipt.kind==="expired")span.textContent="Footage expired";
+  else if(receipt.kind==="unconfirmed")span.textContent="Couldn't confirm save";
+  else span.textContent=receipt.text||"Couldn't save clip";
+  el.appendChild(span);
+  if(receipt.kind==="unconfirmed"&&pendingSave){
+    const btn=document.createElement("button");
+    btn.type="button";btn.className="receipt-btn";btn.textContent="Retry";
+    btn.onclick=()=>sendSaveIntent(pendingSave);
+    el.appendChild(btn);
+  }
+}
+function setReceipt(next,autoClear){
+  clearTimeout(clearTimer);
+  receipt=next;
+  render();
+  if(autoClear)clearTimer=setTimeout(()=>{if(receipt===next){receipt=null;render();}},3500);
+}
+function applySaveOutcome(st){
+  if(!st||!pendingSave||st.operation_id!==pendingSave.operation_id)return;
+  if(st.kind==="saved"){persistSave(null);setReceipt({kind:"saved"},true);}
+  else if(st.kind==="expired"){persistSave(null);setReceipt({kind:"expired"},true);}
+  else if(st.kind==="saving"){setReceipt({kind:"saving"},false);}
+  else if(st.kind==="unconfirmed"){setReceipt({kind:"unconfirmed"},false);}
+  else if(st.kind==="rejected"){
+    if(st.reason==="busy"||st.reason==="not_ready"){setReceipt({kind:"unconfirmed"},false);}
+    else{persistSave(null);setReceipt({kind:"failed",text:"Couldn't save clip"},true);}
+  }
+}
+function handleRevoked(){
+  revoked=true;csrf="";
+  if(es){es.close();es=null;}
+  clearTimeout(retryTimer);
+  render();
+}
+async function postJson(path,body,needCsrf){
+  const headers={"Content-Type":"application/json"};
+  if(needCsrf)headers["X-RF-CSRF"]=csrf;
+  const res=await fetch(path,{method:"POST",credentials:"same-origin",headers,body:JSON.stringify(body)});
+  if(res.status===401){handleRevoked();return null;}
+  const data=await res.json().catch(()=>null);
+  return {status:res.status,data};
+}
+async function sendAction(action){
+  if(!csrf||revoked)return null;
+  try{return await postJson("/api/remote/v1/action",action,true);}
+  catch{conn="lost";render();return null;}
+}
+async function sendSaveIntent(intent){
+  if(!intent||revoked)return;
+  if(conn!=="connected"){setReceipt({kind:"queued"},false);return;}
+  setReceipt({kind:"saving"},false);
+  const res=await sendAction(intent);
+  if(!res||res.status>=500){setReceipt({kind:"unconfirmed"},false);return;}
+  if(res.status===429){setReceipt({kind:"unconfirmed"},false);return;}
+  if(res.data&&res.data.save_status){applySaveOutcome(res.data.save_status);return;}
+  if(res.data&&!res.data.accepted){setReceipt({kind:"unconfirmed"},false);}
+}
+function flushPendingSave(){
+  if(pendingSave&&conn==="connected"&&csrf&&!revoked&&(!receipt||receipt.kind==="queued")){
+    sendSaveIntent(pendingSave);
+  }
+}
+function openEvents(){
+  if(es){es.close();es=null;}
+  if(revoked||!csrf)return;
+  es=new EventSource("/api/remote/v1/events");
+  es.addEventListener("state",e=>{
+    try{state=JSON.parse(e.data);conn="connected";render();flushPendingSave();}catch{}
+  });
+  es.addEventListener("saves",e=>{
+    try{const list=JSON.parse(e.data);if(Array.isArray(list))list.forEach(applySaveOutcome);}catch{}
+  });
+  es.addEventListener("save_status",e=>{
+    try{applySaveOutcome(JSON.parse(e.data));}catch{}
+  });
+  es.addEventListener("revoked",()=>handleRevoked());
+  es.onerror=()=>{
+    if(revoked)return;
+    conn="reconnecting";render();
+    if(es){es.close();es=null;}
+    clearTimeout(retryTimer);
+    retryTimer=setTimeout(checkSession,1500);
+  };
+}
+async function checkSession(){
+  if(revoked)return;
+  try{
+    const res=await fetch("/api/remote/v1/session",{credentials:"same-origin",cache:"no-store"});
+    if(res.status===401){csrf="";conn="lost";render();return;}
+    if(!res.ok){conn="lost";render();retryTimer=setTimeout(checkSession,2000);return;}
+    const info=await res.json();
+    csrf=info.csrf_token;state=info.state;conn="connected";
+    if(Array.isArray(info.saves))info.saves.forEach(applySaveOutcome);
+    render();openEvents();flushPendingSave();
+  }catch{
+    conn="lost";render();
+    retryTimer=setTimeout(checkSession,2000);
+  }
+}
+async function pair(payload){
+  $("pairErr").textContent="";
+  try{
+    const res=await fetch("/api/remote/v1/pair",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+    const data=await res.json().catch(()=>null);
+    if(!res.ok||!data||!data.csrf_token){
+      $("pairErr").textContent=res.status===429?"Too many attempts. Wait a minute.":"Invalid or expired code.";
+      return;
+    }
+    revoked=false;csrf=data.csrf_token;state=data.state;conn="connected";
+    if(Array.isArray(data.saves))data.saves.forEach(applySaveOutcome);
+    render();openEvents();flushPendingSave();
+  }catch{$("pairErr").textContent="Could not reach the station.";}
+}
+$("pairBtn").onclick=()=>{
+  const code=$("codeIn").value.trim();
+  if(code.length<6){$("pairErr").textContent="Enter the 6-character code.";return;}
+  pair({method:"code",code});
+};
+$("codeIn").onkeydown=e=>{if(e.key==="Enter")$("pairBtn").click();};
+$("pairAgainBtn").onclick=()=>{revoked=false;csrf="";$("codeIn").value="";$("pairErr").textContent="";render();};
+$("btnRew").onclick=()=>sendAction({op:"rewind_10s"});
+$("btnPlay").onclick=()=>sendAction({op:"toggle_pause"});
+$("btnLive").onclick=()=>sendAction({op:"return_live"});
+document.querySelectorAll("[data-spd]").forEach(b=>{
+  b.onclick=()=>sendAction({op:"set_speed",speed:Number(b.getAttribute("data-spd"))});
+});
+$("btnSave").onclick=()=>{
+  const sw=state&&state.save_window;
+  if(!sw)return;
+  const nonce=randHex16();
+  const pre="retakeforge.save.v1\n"+nonce+"\n"+sw.station_id+"\n"+sw.session_id+"\n"+sw.source_id+"\n"+sw.start_ms+"\n"+sw.end_ms+"\n";
+  const intent={op:"save_6s",operation_id:sha256(pre),nonce,station_id:sw.station_id,session_id:sw.session_id,source_id:sw.source_id,start_ms:sw.start_ms,end_ms:sw.end_ms,source_mode:sw.source_mode};
+  persistSave(intent);
+  sendSaveIntent(intent);
+};
+const hash=location.hash||"";
+if(hash.startsWith("#t=")){
+  const token=decodeURIComponent(hash.slice(3));
+  try{history.replaceState(null,"","/");}catch{}
+  pair({method:"token",token});
+}else{
+  checkSession();
+}
+})();
+</script>
+</body>
+</html>

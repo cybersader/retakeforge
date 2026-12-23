@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to **RetakeForge** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0-alpha.6] - 2026-12-23
+
+First public alpha release of **RetakeForge** and **RetakeForge Replay**. RetakeForge ships one desktop binary with two isolated profiles: a non-destructive creator recorder for OBS Studio that rewinds live takes and exports codec-copy MP4 files with chapters, and a sport-agnostic local delayed playback app (Replay) with hands-free Live Delay, temporary Look-Back, local Save, Private Review, optional Diving Forge metadata, and optional end-to-end encrypted Remote Clip Sharing. Prebuilt installers do not bundle FFmpeg or OBS Studio.
+
+### Added
+- **Two desktop launchers in one binary:** Separate RetakeForge (`--launcher studio`, default) and RetakeForge Replay (`--launcher replay`) profiles with independent windows and single-instance locks.
+- **Creator Mode and OBS controls:** Non-destructive OBS RTMP ingest, keyframe-aligned rewind and pause/resume, Segment and Take browser, codec-copy MP4 export with chapter metadata, rebindable in-app and OS-global hotkeys, OBS WebSocket v5 scene slots and read-only diagnostics, and Linux virtual camera monitoring.
+- **RetakeForge Replay (alpha):** Hands-free Live Delay, temporary Look-Back (`-10s`, 0.25x and 0.5x playback, keyframe filmstrip), explicit local Save, Private Review gallery with non-destructive GOP-aligned trim and two-step local export, local Wi-Fi Phone Remote controls, and Direct Camera capture for Linux V4L2 plus experimental Windows DirectShow and macOS AVFoundation adapters at 30 and 29.97 fps (Direct Capture currently records video with a silent synthetic audio track and no microphone capture yet).
+- **Diving Forge Domain Pack:** Optional opt-in pack in Private Review for World Aquatics/FINA dive codes, board tags, coach notes, grouped back-to-back playback, and portable JSON/CSV note export.
+- **Cross-platform display privacy checks:** Fail-closed display mirror detection on Linux, Windows (`QueryDisplayConfig`), and macOS (CoreGraphics) so Private Library stays closed when display privacy cannot be confirmed.
+- **Remote Clip Sharing (alpha, optional):** Defaults to Local only and never shares a clip when saving. Supports two-step release confirmation on a private Desk, encrypted `.rfblob` sealing, trimmed GOP-aligned sharing without re-encoding, X25519 device pairing codes, resumable encrypted HTTPS mailbox uploads, local and mailbox clip receive into `received_clips/`, and opt-in direct peer handoff in custom `remote-share-iroh` builds (excluded from default installers).
+- **Signed alpha update pipeline:** Opt-in Minisign-verified update checks (disabled by default) supporting GitHub Releases, local venue mirrors, and offline USB bundles.
+- **Media backend selection:** Settings toggle for FFmpeg CLI (default), the experimental pure-Rust ArtCraft backend (included in default builds with the `craft-media` MP4 writer and `craft-video` H.264 and `craft-audio` AAC decoders, with validation and fallback to FFmpeg), and opt-in local Linux `media-libav` development builds.
+- **Local crash diagnostics:** Bounded local crash records capturing version, platform, timing, sanitized source location, and thread-role bucket while excluding panic messages, backtraces, device labels, and user file paths.
+
+### Security
+- **Updates match their version:** RetakeForge now refuses an older signed installer that is offered as a newer version, for example from a tampered network mirror or USB drive.
+- **Safer app window:** The window only runs code that ships with the app, and it can no longer choose which program to start.
+- **Session files:** Saved sessions can only be opened from the app's own sessions folder.
+- **Debugging commands:** Commands meant only for development are no longer in released versions.
+
+### Changed
+- **Choosing OBS:** If OBS is installed in an unusual place, choose it with a file picker. A location typed into an earlier version has to be chosen again.
+- **Licenses:** Installers now include the RetakeForge license and third-party notices. Contributions no longer need a separate agreement.
+- **Direct handoff codes:** In builds compiled with the opt-in `remote-share-iroh` feature, direct handoff codes reuse the sender's network port across restarts when available.
+
+### Fixed
+- **Revoking during a mailbox upload:** Revoking a recipient's device while a clip is uploading now stops the release before granting access and asks the mailbox to delete the uploaded object.
+- **Linux NVIDIA Wayland launch:** Applied explicit-sync guard for WebKitGTK on NVIDIA Wayland sessions unless overridden by the environment.
+- **Playback and export reliability:** Fixed post-restart export sequence header fallback, MSE play/seek icon reconciliation, resident buffered range tracking, and OBS keyframe-interval diagnostics.

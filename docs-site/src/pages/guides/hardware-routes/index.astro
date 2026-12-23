@@ -1,0 +1,19 @@
+---
+const target = `${import.meta.env.BASE_URL}replay/hardware/`;
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="robots" content="noindex" />
+  <title>Redirecting to Hardware Routes</title>
+  <meta http-equiv="refresh" content={`0;url=${target}`} />
+  <link rel="canonical" href={target} />
+  <script is:inline define:vars={{ target }}>
+    window.location.replace(target + window.location.search + window.location.hash);
+  </script>
+</head>
+<body data-pagefind-ignore>
+  <p>Moved to <a href={target}>Hardware Routes</a>.</p>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "name": "docs-site",
+  "type": "module",
+  "version": "0.0.1",
+  "scripts": {
+    "dev": "astro dev",
+    "start": "astro dev",
+    "build": "astro build && bun run gate",
+    "gate": "node scripts/public-gate.mjs",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.38.2",
+    "@iconify-json/lucide": "1.2.98",
+    "astro": "6.0.8",
+    "astro-icon": "1.1.5",
+    "sharp": "0.34.5",
+    "starlight-ion-theme": "2.4.0"
+  },
+  "devDependencies": {
+    "astro-rehype-relative-markdown-links": "0.19.0"
+  }
+}

@@ -1,0 +1,231 @@
+/*
+ * RetakeForge Docs: roadmap page styling. Scoped under .rf-roadmap.
+ * Same design language as homepage.css (shares --rf-* tokens from custom.css)
+ * but its own layout: a phase-banded, timeline-style long-horizon view.
+ */
+
+.rf-roadmap {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.rf-roadmap .sl-anchor-link {
+  display: none;
+}
+
+.rf-roadmap-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  font-size: var(--sl-text-sm);
+  color: var(--rf-text-secondary);
+  margin: 0.25rem 0 2.5rem;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--sl-color-hairline);
+}
+
+.rf-roadmap-meta .rf-chip {
+  font-weight: 600;
+}
+
+.rf-phase {
+  position: relative;
+  display: grid;
+  gap: 0.5rem;
+  grid-template-columns: 1fr;
+  padding-block: 2rem;
+}
+
+.rf-phase + .rf-phase {
+  border-top: 1px solid var(--sl-color-hairline);
+}
+
+@media (min-width: 56rem) {
+  .rf-phase {
+    grid-template-columns: 16rem 1fr;
+    gap: 2.5rem;
+  }
+}
+
+.rf-phase-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.rf-phase-eyebrow {
+  font-size: var(--sl-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--rf-text-secondary);
+}
+
+.rf-phase-head h2 {
+  margin: 0;
+  font-size: var(--sl-text-2xl);
+  color: var(--rf-text-primary);
+  line-height: 1.25;
+}
+
+.rf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: fit-content;
+  font-size: var(--sl-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999rem;
+  border: 1px solid transparent;
+}
+
+.rf-chip::before {
+  content: '';
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.rf-chip--shipped {
+  /* Text uses a fixed darker green (not --rf-take-good) so it stays >=4.5:1
+     on its own tinted chip background in BOTH themes; --rf-take-good itself
+     is tuned for dot/border use, which only needs the 3:1 non-text minimum. */
+  color: #166534;
+  background: color-mix(in srgb, var(--rf-take-good) 12%, transparent);
+  border-color: color-mix(in srgb, var(--rf-take-good) 35%, transparent);
+}
+[data-theme='dark'] .rf-chip--shipped {
+  color: #4ade80;
+}
+.rf-chip--shipped::before { background: var(--rf-take-good); }
+
+.rf-chip--active {
+  color: var(--sl-color-accent-high);
+  background: color-mix(in srgb, var(--sl-color-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--sl-color-accent) 40%, transparent);
+}
+.rf-chip--active::before { background: var(--sl-color-accent); }
+
+.rf-chip--planned {
+  color: var(--rf-text-secondary);
+  background: var(--rf-surface-inset);
+  border-color: var(--rf-border);
+}
+.rf-chip--planned::before { background: var(--rf-text-secondary); }
+
+.rf-chip--vision {
+  color: var(--rf-text-primary);
+  background: var(--rf-surface-inset);
+  border-color: color-mix(in srgb, var(--sl-color-accent) 55%, var(--rf-border));
+}
+.rf-chip--vision::before {
+  background: var(--sl-color-accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--sl-color-accent) 70%, transparent);
+}
+
+.rf-phase-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.rf-phase-body > p {
+  margin: 0;
+  color: var(--rf-text-secondary);
+  max-width: 48rem;
+  line-height: 1.6;
+}
+
+.rf-groups {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 40rem) {
+  .rf-groups {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.rf-group {
+  border: 1px solid var(--rf-border);
+  border-radius: 0.75rem;
+  padding: 1.1rem 1.25rem;
+  background: var(--rf-surface);
+}
+
+.rf-group h3 {
+  margin: 0 0 0.6rem;
+  font-size: var(--sl-text-sm);
+  color: var(--rf-text-primary);
+}
+
+.rf-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.rf-group li {
+  font-size: var(--sl-text-sm);
+  color: var(--rf-text-secondary);
+  line-height: 1.55;
+  padding-left: 1rem;
+  position: relative;
+}
+
+.rf-group li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.55em;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--rf-border);
+}
+
+.rf-phase--shipped .rf-group li::before { background: color-mix(in srgb, var(--rf-take-good) 60%, var(--rf-border)); }
+.rf-phase--active .rf-group li::before { background: color-mix(in srgb, var(--sl-color-accent) 60%, var(--rf-border)); }
+.rf-phase--vision .rf-group li::before { background: color-mix(in srgb, var(--sl-color-accent) 60%, var(--rf-border)); }
+
+.rf-vertical-band {
+  border: 1px solid color-mix(in srgb, var(--sl-color-accent) 35%, var(--rf-border));
+  background: color-mix(in srgb, var(--sl-color-accent) 6%, var(--rf-surface));
+  border-radius: 0.75rem;
+  padding: 1.25rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.rf-vertical-band h3 {
+  margin: 0;
+  font-size: var(--sl-text-base);
+  color: var(--rf-text-primary);
+}
+
+.rf-vertical-band p {
+  margin: 0;
+  color: var(--rf-text-secondary);
+  font-size: var(--sl-text-sm);
+  line-height: 1.6;
+}
+
+.rf-roadmap-footnote {
+  margin-top: 2rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--sl-color-hairline);
+  font-size: var(--sl-text-sm);
+  color: var(--rf-text-secondary);
+}

@@ -1,0 +1,367 @@
+import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import golden from "./fixtures/delay-save.json";
+import playback from "./fixtures/delay-lookback.json";
+import { parseSaveReply, parseSaveRequest, type SaveIntent, type SaveRequest } from "../src/types/save";
+import { parseReply, type Reply, type Request } from "../src/types/delayLoop";
+import { createSaveClient, observeSaveSource, operationId, saveRange, type SaveBasis, type SaveSource, type SaveState } from "../src/lib/delaySave";
+import { receiptMessage, saveLabel } from "../src/components/delay/SaveControl";
+
+const [describeRequest, intent, status] = golden.requests as SaveRequest[];
+const { op, nonce, operation_id, ...range } = intent as SaveIntent;
+const [disabled, unconfigured, invalid, ready, saved, progress, missing, expired, busy] = golden.replies;
+const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+describe("save_step v1 wire", () => {
+  test("canonical UTF-8 golden hash includes the final newline and no plan metadata", async () => {
+    const text = ["retakeforge.save.v1", nonce, range.station_id, range.session_id, range.source_id, "16000", "22000", ""].join("\n");
+    expect(createHash("sha256").update(text).digest("hex")).toBe(operation_id);
+    expect(await operationId({ ...range, nonce })).toBe(operation_id);
+    for (const changed of [{ nonce: "f".repeat(32) }, { session_id: "b".repeat(32) }, { source_id: "c".repeat(32) },
+      { start_ms: 16001 }, { end_ms: 21999 }]) {
+      expect(await operationId({ ...range, nonce, ...changed })).not.toBe(operation_id);
+    }
+  });
+  test("all variants require every own key, no arrays or extensions", () => {
+    for (const [parse, values] of [[parseSaveRequest, golden.requests], [parseSaveReply, golden.replies]] as const) {
+      for (const value of values) {
+        expect(parse(value)).toEqual(value);
+        for (const k of Object.keys(value)) {
+          const omitted = Object.fromEntries(Object.entries(value).filter(([key]) => key !== k));
+          expect(() => parse(omitted)).toThrow();
+        }
+        for (const bad of [null, Object.values(value), { ...value, extra: true }]) expect(() => parse(bad)).toThrow();
+      }
+    }
+  });
+  test("requests reject unsafe ranges, altered identities, noncanonical counters and unknown modes", () => {
+    for (const change of [{ start_ms: -1 }, { start_ms: 16000.5 }, { end_ms: 16000 }, { end_ms: 28001 },
+      { end_ms: Number.MAX_SAFE_INTEGER + 1 }, { source_mode: "stage" }, { station_id: "other" }, { nonce: "A".repeat(32) },
+      { session_id: "a".repeat(31) }, { source_id: 1 }, { plan_id: "9007199254740993" }, { operation_id: "a".repeat(63) },
+      ...[0, "-1", "01", "18446744073709551616"].map(revision => ({ revision }))]) {
+      expect(() => parseSaveRequest({ ...intent, ...change })).toThrow();
+    }
+    expect(parseSaveRequest({ ...intent, source_mode: "look_back", revision: "18446744073709551615" }).op).toBe("save");
+    expect(() => parseSaveRequest({ ...status, operation_id: operation_id.toUpperCase() })).toThrow();
+  });
+  test("only nonzero playback identities and inclusive 1 to 12 second requests are valid", () => {
+    for (const key of ["session_id", "source_id", "plan_id"]) {
+      expect(() => parseSaveRequest({ ...intent, [key]: "0".repeat(32) })).toThrow();
+    }
+    for (const duration of [1, 999, 12001]) {
+      expect(() => parseSaveRequest({ ...intent, end_ms: range.start_ms + duration })).toThrow();
+    }
+    for (const duration of [1000, 12000]) {
+      expect(parseSaveRequest({ ...intent, end_ms: range.start_ms + duration }).op).toBe("save");
+    }
+  });
+  test("retained bytes and actual duration must cover the entire requested clip", () => {
+    for (const change of [{ bytes: "0" }, { actual_start_ms: 16001, duration_ms: 5999 },
+      { actual_end_ms: 21999, duration_ms: 6019 }, { duration_ms: 6019 }]) {
+      expect(() => parseSaveReply({ ...saved, ...change })).toThrow();
+    }
+    expect(parseSaveReply({ ...saved, actual_end_ms: 22001, duration_ms: 6021, bytes: "1" }).kind).toBe("saved");
+  });
+  test("receipts require honest wire types, explicit nullable bounds and valid audio origin", () => {
+    for (const bad of [{ ...disabled, reason: "unknown" }, { ...ready, library_ready: 1 }, { ...ready, default_duration_ms: 5000 },
+      { ...ready, max_duration_ms: 9000 }, { ...ready, max_concurrent: 1 }, { ...ready, active_saves: -1 },
+      { ...ready, saved_count: Number.MAX_SAFE_INTEGER + 1 }, { ...saved, take_id: "!".repeat(32) },
+      { ...saved, object_sha256: "F".repeat(64) }, { ...saved, audio_origin: "none" }, { ...saved, reused: "true" },
+      { ...saved, duration_ms: 0 }, { ...saved, actual_end_ms: null }, { ...busy, code: "failed" },
+      { ...busy, earliest_ms: undefined }, { ...busy, wall_ms: "0" }, { ...busy, message: false },
+      ...[0, " 1", "1.0", "012", "18446744073709551616"].map(bytes => ({ ...saved, bytes }))]) {
+      expect(() => parseSaveReply(bad)).toThrow();
+    }
+    for (const code of ["not_ready", "invalid_range", "stale_session", "storage_error", "audio_unsupported", "timing_unsupported"]) {
+      expect(parseSaveReply({ ...busy, code }).kind).toBe("rejected");
+    }
+  });
+});
+
+const replay = parseReply(playback.replies[1]) as Extract<Reply, { kind: "replay_window" }>;
+const peek = parseReply(playback.replies[0]) as Extract<Reply, { kind: "replay_bounds" }>;
+const live: SaveSource = { mode: "live_delay", target: peek.target, bounds: peek.bounds,
+  plan: { ...replay.plan!, planned_target_ms: 22000 } };
+const snapshot: Reply = { kind: "snapshot", mode: "stage", configured_delay_ms: 12000, target: peek.target,
+  node_ms: 1, edge_pts_ms: 34000, edge_arrival_ms: 1, completed_start_ms: 33000, consecutive_underruns: 0,
+  buffer_sufficient: true, state: { kind: "ready", plan: live.plan } };
+const query: Request = { op: "query", target: peek.target };
+
+describe("the room uses existing delay_step ownership, never a new reader", () => {
+  test("Live Delay uses its plan and both-track boundary, not a stale replay cursor or the capture edge", () => {
+    const span = saveRange(live, 1)!;
+    expect(span).toEqual({ ...range, revision: peek.target.revision, start_ms: 15000, end_ms: 21000,
+      continuity: `${range.station_id}:${range.session_id}:${range.source_id}:0:9007199254740993:18446744073709551615` });
+    expect(saveLabel(span)).toBe("Save 6s");
+    expect(saveRange({ ...live, plan: { ...live.plan, planned_target_ms: 19750 } }, 0)?.end_ms).toBe(19750);
+  });
+  test("Look-Back offers exactly the available history at the presented cursor, never under one second", () => {
+    const source = { ...live, mode: "look_back" as const, target: replay.target };
+    expect(saveRange(source, 10999)).toBeUndefined();
+    expect(saveLabel(saveRange(source, 11000)!)).toBe("Save 1s");
+    const short = saveRange(source, 12213)!;
+    expect(short).toMatchObject({ source_mode: "look_back", start_ms: 10000, end_ms: 12213, revision: "2" });
+    expect(saveLabel(short)).toBe("Save 2.2s");
+    expect(saveRange(source, 25000)?.end_ms).toBe(21000);
+    expect(saveRange(source, 18000)?.start_ms).toBe(12000);
+  });
+  test("stale reader, session and source evidence cannot produce a range", () => {
+    const axis = live.bounds.axis;
+    for (const target of [{ ...live.target, reader: null }, { ...live.target, session_id: "9".repeat(32) }]) {
+      expect(saveRange({ ...live, target }, 0)).toBeUndefined();
+    }
+    for (const change of [{ source_id: "f".repeat(32) }, { publisher_epoch: "1" }, { ring_generation: "99" }]) {
+      const bounds = { ...live.bounds, axis: { ...axis, fence: { ...axis.fence, ...change } } };
+      expect(saveRange({ ...live, bounds }, 0)).toBeUndefined();
+    }
+  });
+  test("a stalled metadata peek cannot stall playback or overwrite newer Look-Back evidence", async () => {
+    const calls: Request[] = [];
+    let resolve!: (r: Reply) => void, source: SaveSource | undefined, watching = false;
+    const port = observeSaveSource({ async step(request) {
+      calls.push(request);
+      if (request.op === "replay_bounds") return new Promise<Reply>(r => resolve = r);
+      return request.op === "query" ? snapshot : replay;
+    } }, () => watching, s => source = s);
+    expect(await port.step(query)).toBe(snapshot);
+    expect(calls).toEqual([query]);
+    watching = true;
+    expect(await port.step(query)).toBe(snapshot);
+    expect(calls.at(-1)).toEqual({ op: "replay_bounds", target: peek.target });
+    expect(await port.step(playback.requests[1] as Request)).toBe(replay);
+    expect(source?.mode).toBe("look_back");
+    resolve(peek); await settle();
+    expect(source?.mode).toBe("look_back");
+    expect(calls).toHaveLength(4);
+  });
+  test("a hung bounds peek releases its slot and its late result cannot clear a newer Save", async () => {
+    let resolve!: (r: Reply) => void, source: SaveSource | undefined, peeks = 0;
+    const port = observeSaveSource({ async step(r) {
+      if (r.op === "query") return snapshot;
+      if (++peeks === 1) return new Promise<Reply>(r => resolve = r);
+      return peek;
+    } }, () => true, s => source = s, undefined, 10);
+    await port.step(query); await port.step(query);
+    expect(peeks).toBe(1);
+    await Bun.sleep(25);
+    await port.step(query); await settle();
+    expect(peeks).toBe(2); expect(source).toEqual(live);
+    resolve({ ...peek, target: replay.target }); await settle();
+    expect(source).toEqual(live);
+  });
+  test("the tucked dock tracks current playback without polling bounds or restoring a stopped plan", async () => {
+    let active: SaveBasis | undefined;
+    const calls: Request[] = [];
+    const port = observeSaveSource({ async step(r) {
+      calls.push(r);
+      if (r.op === "stop") return { kind: "stopped", target: { ...peek.target, reader: null } };
+      return r.op === "query" ? snapshot : replay;
+    } }, () => false, s => expect(s).toBeUndefined(), next => active = next);
+    await port.step(query);
+    expect(active).toMatchObject({ source_mode: "live_delay", source_id: range.source_id, revision: peek.target.revision });
+    await port.step(playback.requests[1] as Request);
+    expect(active).toMatchObject({ source_mode: "look_back", revision: replay.target.revision, plan_id: range.plan_id });
+    await port.step({ op: "stop", target: replay.target });
+    expect(active).toBeUndefined(); expect(calls).toHaveLength(3);
+  });
+  test("a delayed query from the previous camera cannot replace the new retry basis", async () => {
+    let resolve!: (r: Reply) => void, active: SaveBasis | undefined;
+    const old = new Promise<Reply>(r => resolve = r);
+    const axis = live.plan.range.axis, source_id = "d".repeat(32);
+    const plan = { ...live.plan, range: { ...live.plan.range, axis: { ...axis, fence: { ...axis.fence, source_id } } } };
+    const switched: Reply = { ...snapshot, state: { kind: "ready", plan } };
+    const port = observeSaveSource({ async step(r) { return r.op === "query" ? old : switched; } },
+      () => false, () => {}, next => active = next);
+    const pending = port.step(query);
+    await port.step({ op: "start", target: peek.target, mode: "stage", delay_ms: 12000 });
+    resolve(snapshot); await pending;
+    expect(active?.source_id).toBe(source_id);
+  });
+  test("Live Delay peek must match the target; no plan or unavailable history suppresses Save", async () => {
+    let response: Reply = peek, source: SaveSource | undefined;
+    const port = observeSaveSource({ async step(r) { return r.op === "query" ? snapshot : response; } },
+      () => true, s => source = s);
+    await port.step(query); await settle();
+    expect(source).toEqual(live);
+    response = { ...peek, target: replay.target };
+    await port.step(query); await settle();
+    expect(source).toBeUndefined();
+    response = { ...replay, plan: null };
+    await port.step(playback.requests[1] as Request);
+    expect(source).toBeUndefined();
+  });
+  test("routine same-reader polls do not discard an in-flight slow replay_bounds peek", async () => {
+    let resolveBounds!: (v: Reply) => void;
+    let boundsCalls = 0;
+    const sources: (SaveSource | undefined)[] = [];
+    const port = observeSaveSource({
+      async step(r) {
+        if (r.op === "replay_bounds") {
+          boundsCalls++;
+          return new Promise<Reply>(res => resolveBounds = res);
+        }
+        return snapshot;
+      },
+    }, () => true, s => sources.push(s), () => {}, 200);
+    await port.step(query);
+    await port.step(query);
+    await port.step(query);
+    expect(boundsCalls).toBe(1);
+    resolveBounds(peek);
+    await settle();
+    expect(sources.at(-1)).toEqual(live);
+  });
+});
+
+function harness(responses: unknown[], timeout = 1000) {
+  const calls: SaveRequest[] = [], states: SaveState[] = [];
+  let active: SaveBasis | undefined = range;
+  const client = createSaveClient(async r => {
+    calls.push(r);
+    const response = responses.shift();
+    if (response instanceof Error) throw response;
+    return response;
+  }, s => states.push(s), () => active, () => nonce, timeout, 10);
+  return { client, calls, states, last: () => states.at(-1), play(next?: SaveBasis) { active = next; } };
+}
+const failure = new Error("lost IPC");
+const storageError = { ...busy, code: "storage_error", message: "/private/path" };
+const staleSession = { ...busy, code: "stale_session", message: "stale" };
+const { source_id } = range;
+const continuity = `${range.station_id}:${range.session_id}:${range.source_id}`;
+const unknown = { kind: "retry", source_id, continuity, message: "Couldn't confirm save" };
+
+describe("explicit Save and durable receipt", () => {
+  test("disabled, unreachable, malformed and unready libraries add no controls and cannot save", async () => {
+    for (const reply of [disabled, unconfigured, invalid, failure, { ...ready, library_ready: false }, { ...ready, extra: 1 }, saved]) {
+      const { client, states, calls } = harness([reply]);
+      await client.describe(); await client.save(range); await client.retry();
+      expect(states).toEqual([]); expect(calls).toEqual([describeRequest]);
+      client.close();
+    }
+  });
+  test("only an initializing library schedules another describe and teardown cancels it", async () => {
+    const starting = { ...ready, library_ready: false };
+    const { client, calls, last } = harness([starting, starting, ready, saved]);
+    await client.describe(); await client.save(range);
+    expect(last()).toBeUndefined();
+    await Bun.sleep(50);
+    expect(last()).toEqual({ kind: "idle" });
+    await client.save(range);
+    expect(calls).toEqual([describeRequest, describeRequest, describeRequest, intent]);
+    const other = harness([starting, ready]);
+    await other.client.describe(); other.client.close(); await Bun.sleep(25);
+    expect(other.calls).toEqual([describeRequest]);
+  });
+  test("a tap freezes the payload before hashing and duplicate clicks cannot start a second save", async () => {
+    for (const audio_origin of ["real_paired", "synthetic_silence"]) {
+      const { client, calls, states, last } = harness([ready, { ...saved, audio_origin }]);
+      await client.describe();
+      const moving = { ...range };
+      const first = client.save(moving);
+      moving.end_ms++; moving.start_ms++;
+      expect(last()).toEqual({ kind: "saving", source_id, continuity });
+      await client.save(moving); await first;
+      expect(calls).toEqual([describeRequest, intent]);
+      expect(Object.isFrozen(calls[1])).toBe(true);
+      expect(states).toEqual([{ kind: "idle" }, { kind: "saving", source_id, continuity }, { kind: "saved", source_id, continuity }]);
+      client.dismiss(); await client.retry();
+      expect(last()).toEqual({ kind: "idle" }); expect(calls).toHaveLength(2);
+    }
+  });
+  test("after transport loss only a matching not_found authorizes an exact retry", async () => {
+    const { client, calls, last } = harness([ready, failure, missing, saved]);
+    await client.describe(); await client.save(range);
+    expect(last()).toEqual(unknown);
+    await client.save({ ...range, session_id: "f".repeat(32), end_ms: 24000 });
+    const retry = client.retry(); await client.retry(); await retry;
+    expect(calls).toEqual([describeRequest, intent, status, intent]);
+    expect(Object.isFrozen(calls[3])).toBe(true); expect(last()).toEqual({ kind: "saved", source_id, continuity });
+  });
+  test("retry samples the matching reader after status and refreshes only its three plan fields", async () => {
+    for (const initial of [failure, busy, storageError]) {
+      let resolve!: (v: unknown) => void;
+      const { client, calls, last, play } = harness([ready, initial, new Promise(r => resolve = r), saved]);
+      await client.describe(); await client.save(range);
+      const pending = client.retry();
+      expect(calls).toEqual([describeRequest, intent, status]);
+      const update = { revision: "4", plan_id: "b".repeat(32), source_mode: "look_back" as const };
+      const moving = { ...range, ...update, start_ms: 30000, end_ms: 36000, nonce: "d".repeat(32), operation_id: "e".repeat(64) };
+      play(moving);
+      resolve(missing); await pending;
+      expect(calls).toEqual([describeRequest, intent, status, { ...intent, ...update }]);
+      expect(Object.isFrozen(calls[3])).toBe(true);
+      expect(last()).toEqual({ kind: "saved", source_id, continuity });
+    }
+  });
+  test("missing status on another session, source or replacement publisher never renews onto the new feed", async () => {
+    const replacedPublisher = `${range.station_id}:${range.session_id}:${range.source_id}:1:2:1`;
+    for (const change of [{ session_id: "a".repeat(32) }, { source_id: "b".repeat(32) }, { continuity: replacedPublisher, plan_id: "c".repeat(32), revision: "9" }]) {
+      const { client, calls, last, play } = harness([ready, storageError, missing, staleSession]);
+      await client.describe(); await client.save(range); play({ ...range, ...change });
+      await client.retry(); await client.retry();
+      expect(last()).toEqual({ kind: "failed", source_id, continuity, message: "Previous clip not saved" });
+      // Resends ONLY the exact original frozen intent for manifest-only recovery, never renewed plan_id!
+      expect(calls).toEqual([describeRequest, intent, status, intent]);
+    }
+  });
+  test("manifest-only directory sync error recovers on retry even after playback stops", async () => {
+    const { client, calls, last, play } = harness([ready, storageError, missing, { ...saved, reused: true }]);
+    await client.describe(); await client.save(range); play();
+    expect(last()).toEqual(unknown);
+    const nextContinuity = `${range.station_id}:${range.session_id}:${range.source_id}:1:2:1`;
+    expect(receiptMessage(last()!, nextContinuity)).toBe("Previous save unconfirmed");
+    await client.retry();
+    expect(receiptMessage(last()!, nextContinuity)).toBe("Saved previous clip");
+    expect(receiptMessage(last()!, continuity)).toBe("Saved clip");
+    expect(calls).toEqual([describeRequest, intent, status, intent]);
+  });
+  test("timeout is unknown, late success is ignored and status can recover a reused receipt", async () => {
+    let resolve!: (value: unknown) => void;
+    const hung = new Promise(r => resolve = r);
+    const { client, calls, last } = harness([ready, hung, { ...saved, reused: true }], 10);
+    await client.describe(); await client.save(range);
+    expect(last()).toEqual(unknown);
+    resolve(saved); await settle(); expect(last()).toEqual(unknown);
+    await client.retry(); expect(last()).toEqual({ kind: "saved", source_id, continuity });
+    expect(calls).toEqual([describeRequest, intent, status]);
+  });
+  test("in-progress, malformed or unrelated receipts never confirm or trigger a blind resend", async () => {
+    for (const reply of [progress, failure, { ...missing, operation_id: "b".repeat(64) }, { ...saved, extra: 1 },
+      { ...saved, operation_id: "c".repeat(64) }, { ...saved, requested_start_ms: 16001 }, { ...saved, requested_end_ms: 22001 }]) {
+      const { client, calls, last } = harness([ready, progress, reply]);
+      await client.describe(); await client.save(range); expect(last()).toEqual(unknown);
+      await client.retry(); expect(last()).toEqual(unknown);
+      expect(calls).toEqual([describeRequest, intent, status]);
+    }
+  });
+  test("busy preserves the intent, expiry retires it without replacing the clip", async () => {
+    const { client, calls, last } = harness([ready, busy, missing, expired]);
+    await client.describe(); await client.save(range);
+    expect(last()).toEqual({ kind: "retry", source_id, continuity, message: "Busy saving, try again" });
+    await client.retry(); expect(last()).toEqual({ kind: "failed", source_id, continuity, message: "Already rolled off" });
+    await client.retry(); expect(calls).toEqual([describeRequest, intent, status, intent]);
+  });
+  test("the room, not the playing-only overlay, mounts the receipt above stopped playback", async () => {
+    const stage = await Bun.file(new URL("../src/components/delay/DelayStage.tsx", import.meta.url)).text();
+    const overlay = await Bun.file(new URL("../src/components/delay/LookBackOverlay.tsx", import.meta.url)).text();
+    expect(stage).toMatch(/<\/Show>\s*<SaveReceipt room=\{room\} \/>\s*<\/main>/);
+    expect(overlay).not.toContain("SaveReceipt");
+  });
+  test("server diagnostics and private receipt fields never reach the shared screen", async () => {
+    const { client, last } = harness([ready, storageError]);
+    await client.describe(); await client.save(range);
+    expect(last()).toEqual(unknown);
+    const ui = await Bun.file(new URL("../src/components/delay/SaveControl.tsx", import.meta.url)).text();
+    expect(ui).not.toMatch(/Queued|\b(Trim|Gallery|Release|Library)\b|thumbnail|<img|<video|href=|location\.reload|[\u00b7\u2022\u2219]/i);
+    for (const copy of ["Saving clip...", "Saved clip", "Check / Retry"]) expect(ui).toContain(copy);
+    expect(ui).toContain("setTimeout(room.client.dismiss");
+  });
+  test("teardown during status cannot resend or publish a late receipt", async () => {
+    let resolve!: (value: unknown) => void;
+    const { client, calls, last } = harness([ready, failure, new Promise(r => resolve = r)]);
+    await client.describe(); await client.save(range);
+    const retry = client.retry(); client.close(); resolve(missing); await retry;
+    expect(last()).toEqual({ kind: "saving", source_id, continuity }); expect(calls).toEqual([describeRequest, intent, status]);
+  });
+});

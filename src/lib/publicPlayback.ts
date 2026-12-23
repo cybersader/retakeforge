@@ -1,0 +1,323 @@
+import { createSignal } from "solid-js";
+import type { DelayPort } from "../ipc/delayLoop";
+import { sameAxis, type Anchor, type Bounds, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
+import { bounded, createStage, createStageFromReplay, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "./delayStage";
+import { sameTarget } from "./delayLoopController";
+import { createLookBack } from "./lookBack";
+import { createTiles, type TileBasis } from "./delayFilmstrip";
+
+type Handoff = NonNullable<ReturnType<ReturnType<typeof createStage>["prepareHandoff"]>>;
+type WindowReply = Extract<Reply, { kind: "replay_window" }>;
+type Snapshot = Extract<Reply, { kind: "snapshot" }>;
+type Switch = { target: Target; switch_id: string; cancel: () => void };
+type Mode = "live" | "entering" | "replay" | "returning";
+const passed = "That moment has passed. Returning to Live.";
+function switchId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+function successor(before: Target, after: Target) {
+  return after.reader !== null && after.reader !== before.reader && sameTarget(after,
+    { ...before, reader: after.reader, revision: String(BigInt(before.revision) + 1n) });
+}
+
+/** A single reader changes hands by CAS. Metadata polls and describe never confer
+ * ownership. During a switch the predecessor and nonce are the cleanup handle. */
+export function createPublicPlayback(port: DelayPort, expected: Target, delay: StageDelay, io: StageIO,
+  show: StageReporter, silent = () => false, anchor: Anchor = "buffered") {
+  const [configuredDelay, setConfiguredDelay] = createSignal<number>(delay);
+  const [mode, setMode] = createSignal<Mode>("live");
+  const [paused, setPaused] = createSignal(false);
+  const [speed, setRate] = createSignal<ReplayRate>(1);
+  const [frames, setFrames] = createSignal(false);
+  const [bounds, setBounds] = createSignal<Bounds>();
+  const [cursor, setCursor] = createSignal(0);
+  const [notice, setNotice] = createSignal("");
+  const [shield, setShield] = createSignal(false);
+  const [warmup, setWarmup] = createSignal<{ bufferedMs: number; requiredMs: number } | "waiting" | undefined>("waiting");
+  const tiles = createTiles(port, io);
+  let basis: TileBasis | undefined, snapshot: Snapshot | undefined, liveReady = false;
+  let handoff: Handoff | undefined, target: Target | undefined, pending: Switch | undefined;
+  let decoder: ReturnType<typeof createLookBack> | undefined;
+  let stopping: Promise<boolean> | undefined, stopped = false, lost = false, join = false;
+  let cancelLease: (() => void) | undefined, warn: (() => void) | undefined, idle: (() => void) | undefined;
+  let hideNotice: (() => void) | undefined, shortcut: number | undefined, presented: number | null = null;
+  let windowBusy = false, requestedSeek = false, retryRenew = false, ticking = false, epoch = 0;
+  let peek: Promise<void> | undefined;
+  let queuedEntry: (() => void) | undefined;
+  const livePort: DelayPort = { step(request) {
+    const result = port.step(request);
+    if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
+    return result.then(reply => {
+      if (!stopped && mode() === "live" && reply.kind === "snapshot") {
+        snapshot = reply;
+        setConfiguredDelay(reply.configured_delay_ms);
+        if (reply.state.kind === "warming") {
+          setWarmup({ bufferedMs: reply.state.buffered_ms, requiredMs: reply.state.required_ms });
+        } else if (reply.state.kind === "waiting_for_source") {
+          setWarmup("waiting");
+        } else if (reply.state.kind === "ready") {
+          setWarmup(undefined);
+        }
+      }
+      return reply;
+    });
+  } };
+  function tuck() {
+    const active = mode() === "live" ? snapshot?.target : target;
+    tiles.clear(frames() ? active : undefined);
+    basis = undefined; setFrames(false);
+    if (mode() === "live") { epoch++; queuedEntry = undefined; setBounds(undefined); }
+  }
+  function status(next: StageStatus, detail?: string) {
+    liveReady = next === "playing";
+    // Keep the entry shield and controls mounted if the predecessor stalls mid-switch.
+    if (next === "warming" && mode() === "entering") return;
+    if (!liveReady) { tuck(); queuedEntry = undefined; setBounds(undefined); }
+    if (next === "unsupported" || next === "stopped") stopped = true;
+    show(next, detail);
+  }
+  let stage = createStage(livePort, expected, delay, io, status, anchor);
+  function stopIdle() { warn?.(); idle?.(); }
+  function activity() {
+    stopIdle(); hideNotice?.(); setNotice("");
+    if (mode() === "live" || mode() === "returning") return;
+    warn = io.timer(55000, () => setNotice("Returning to Live in 5 seconds"));
+    idle = io.timer(60000, returnLive);
+  }
+  function refreshBounds() {
+    const current = snapshot;
+    if (peek || ticking || (!frames() && !queuedEntry) || !liveReady || current?.state.kind !== "ready" || mode() !== "live") return;
+    const id = epoch, plan = current.state.plan;
+    // An optional peek cannot consume a full Stage lease, even if IPC hangs.
+    peek = bounded(io, new AbortController().signal, 150, () => port.step({ op: "replay_bounds", target: current.target }))
+      .then(r => {
+        if (id !== epoch || !liveReady || mode() !== "live" || r.kind !== "replay_bounds" ||
+          !sameTarget(r.target, current.target) || !sameAxis(r.bounds.axis, plan.range.axis)) return;
+        basis = { target: r.target, planId: plan.plan_id, wall: r.bounds.wall_ms };
+        setBounds(r.bounds); setCursor(r.bounds.wall_ms);
+        queuedEntry?.();
+      }).catch(() => { /* Keep the live picture even without history. */ })
+      .finally(() => {
+        peek = undefined;
+        if (id !== epoch) refreshBounds();
+      });
+  }
+  function toggleFrames() {
+    activity();
+    if (frames()) tuck();
+    else { setFrames(true); void refreshBounds(); }
+  }
+  function retire() {
+    epoch++; cancelLease?.(); stopIdle(); queuedEntry = undefined;
+    decoder?.close(); decoder = undefined;
+    windowBusy = requestedSeek = retryRenew = false; presented = null;
+    tuck(); setBounds(undefined);
+  }
+  async function release(reader: Target) {
+    try {
+      const result = await port.step({ op: "stop", target: reader });
+      return result.kind === "stopped" && sameTarget(result.target,
+        { ...reader, reader: null, revision: String(BigInt(reader.revision) + 1n) });
+    } catch { return false; }
+  }
+  async function cancelSwitch(op: Switch) {
+    op.cancel();
+    try {
+      const r = await port.step({ op: "cancel_switch", target: op.target, switch_id: op.switch_id });
+      if (r.kind === "stopped" && r.target.reader === null && r.target.session_id === op.target.session_id) return true;
+    } catch { /* A failed CAS may still leave the predecessor owned. */ }
+    return release(op.target);
+  }
+  function stop(reason: StageStatus = "stopped"): Promise<boolean> {
+    if (stopping) return stopping;
+    stopped = true; hideNotice?.(); retire();
+    if (mode() === "live") return stopping = stage.stop(reason);
+    if (mode() === "entering") handoff?.commit();
+    show(reason);
+    const op = pending; pending = undefined;
+    return stopping = op ? cancelSwitch(op) : target ? release(target) : Promise.resolve(false);
+  }
+  function armLease(ms: number) {
+    cancelLease?.();
+    cancelLease = io.timer(ms, expired);
+  }
+  function expired() {
+    if (stopped || mode() !== "replay") return;
+    setNotice(passed); setShield(true); returnLive();
+  }
+  function accept(r: WindowReply, sent: number) {
+    const ttl = r.plan ? r.plan.expires_node_ms - r.node_ms : 1000;
+    const until = sent + Math.min(ttl, 1000);
+    if (!target || !handoff || !sameTarget(target, r.target) || !sameAxis(handoff.axis, r.bounds.axis) ||
+      r.configured_delay_ms !== configuredDelay() || until <= io.now()) return expired();
+    armLease(until - io.now());
+    setBounds(r.bounds);
+    if (presented === null) setCursor(r.cursor_ms);
+    if (!r.plan) { basis = undefined; tiles.clear(); return; }
+    basis = { target, planId: r.plan.plan_id, wall: r.bounds.wall_ms };
+    if (!decoder) {
+      decoder = createLookBack(io, target, {
+        silent, failed: expired, shield: () => setShield(true),
+        renew() { retryRenew = true; void renew(); },
+        presented(ms) {
+          if (mode() !== "replay" || stopped) return;
+          presented = ms; setCursor(ms);
+          if (shield()) { show("playing"); setShield(false); }
+          if (shortcut !== undefined && ms >= shortcut) returnLive();
+        },
+      });
+      decoder.transport(paused(), speed());
+    }
+    decoder?.renew({ plan: r.plan, wall: r.bounds.wall_ms, safeEnd: r.bounds.safe_end_ms, until });
+  }
+  async function renew() {
+    if (windowBusy || stopped || mode() !== "replay" || !target) return;
+    const id = epoch, sent = io.now(), seek = requestedSeek;
+    windowBusy = true; requestedSeek = retryRenew = false;
+    try {
+      const r = await port.step({ op: "replay_window", target, cursor_ms: cursor(), visible_ms: presented, seek });
+      if (id !== epoch || stopped) return;
+      if (r.kind !== "replay_window") return expired();
+      if (!requestedSeek) accept(r, sent);
+    } catch { if (id === epoch) expired(); }
+    finally {
+      if (id === epoch) {
+        windowBusy = false;
+        if (requestedSeek || retryRenew) void renew();
+      }
+    }
+  }
+  async function switchReader(enter: boolean) {
+    const from = target!, sent = io.now(), switch_id = switchId();
+    const op = pending = { target: from, switch_id, cancel: io.timer(1000, () => void stop()) };
+    try {
+      const r = await port.step(enter ? { op: "look_back", target: from, switch_id, axis: handoff!.axis, cursor_ms: cursor() } :
+        { op: "return_live", target: from, switch_id });
+      if (pending !== op || stopped) {
+        if ("target" in r && successor(from, r.target)) void release(r.target);
+        return;
+      }
+      if (r.kind === "rejected") {
+        op.cancel(); pending = undefined;
+        // Binding loss can revoke the reader before rejection. Only these failures preserve ownership.
+        if (!enter || !["stale_plan", "busy", "invalid_mode", "invalid_delay"].includes(r.reason)) return void stop();
+        stopIdle(); shortcut = undefined; join = requestedSeek = false;
+        target = handoff = undefined;
+        setMode("live"); tuck(); setPaused(false); setRate(1);
+        if (!liveReady) show("warming");
+        setShield(false);
+        if (lost) stage.setSignalLost(true);
+        return;
+      }
+      if (io.now() - sent >= 1000 || !("target" in r) || !successor(from, r.target)) return void stop();
+      op.cancel(); pending = undefined; target = Object.freeze({ ...r.target });
+      if (enter) {
+        handoff!.commit(); liveReady = false;
+        setMode("replay");
+        if (join || lost) return returnLive();
+        if (r.kind !== "replay_window") return expired();
+        if (requestedSeek) { armLease(1000); void renew(); } else accept(r, sent);
+      } else {
+        if (r.kind !== "snapshot" || r.mode !== "stage" || r.configured_delay_ms !== configuredDelay()) return void stop();
+        snapshot = r; liveReady = false;
+        show("warming"); setShield(false);
+        stage = createStageFromReplay(livePort, r, configuredDelay(), io, status, handoff!.clock, sent, delay);
+        target = handoff = undefined;
+        setMode("live");
+        if (lost) stage.setSignalLost(true);
+        if (notice()) hideNotice = io.timer(4500, () => setNotice(""));
+      }
+    } catch { if (!stopped) void stop(); }
+  }
+  function returnLive() {
+    queuedEntry = undefined;
+    if (stopped || mode() === "returning") return;
+    if (mode() === "live") { tuck(); return; }
+    join = true; shortcut = undefined; stopIdle(); tuck();
+    if (notice() !== passed) setNotice("");
+    setRate(1); setPaused(false); setShield(true);
+    if (mode() === "entering") return;
+    setMode("returning"); retire(); void switchReader(false);
+  }
+  function enter(action: "pause" | "speed" | "shortcut" | "scrub" | "relative", value = 0) {
+    if (!liveReady || stopped || lost) return;
+    const b = bounds();
+    if (!b) { queuedEntry = () => enter(action, value); refreshBounds(); return; }
+    const won = stage.prepareHandoff();
+    if (!won) { queuedEntry = () => enter(action, value); return; }
+    queuedEntry = undefined; epoch++; join = false;
+    const scrub = action === "scrub" || action === "relative";
+    handoff = won; target = won.target; tiles.clear(); basis = undefined;
+    setMode("entering"); setShield(true); activity();
+    setPaused(action === "pause" || scrub);
+    setRate(action === "speed" ? value as ReplayRate : 1);
+    shortcut = action === "shortcut" ? won.wallMs : undefined;
+    const at = action === "shortcut" ? won.wallMs - 10000 : action === "relative" ? b.wall_ms + value :
+      action === "scrub" ? value : won.presentedMs;
+    setCursor(Math.max(b.oldest_ms, Math.min(Math.round(at), b.wall_ms)));
+    if (action === "shortcut" || scrub) setFrames(true);
+    void switchReader(true);
+  }
+  function seek(ms: number) {
+    const b = bounds();
+    if (!b) return;
+    decoder?.seek(); presented = null; setShield(true);
+    setCursor(Math.max(b.oldest_ms, Math.min(Math.round(ms), b.wall_ms)));
+    requestedSeek = true; void renew();
+  }
+  function transport(pause: boolean, rate: ReplayRate) {
+    activity(); shortcut = undefined; setPaused(pause); setRate(rate); decoder?.transport(pause, rate);
+  }
+  function rewind10s() {
+    if (mode() === "live") return enter("shortcut");
+    if (join || stopped) return;
+    const entry = shortcut ?? bounds()?.wall_ms ?? handoff!.wallMs;
+    transport(false, 1); shortcut = entry;
+    setFrames(true); seek(cursor() - 10000);
+  }
+  function togglePause() {
+    if (mode() === "live") return enter("pause");
+    if (!join && !stopped) transport(!paused(), speed());
+  }
+  function setSpeed(rate: ReplayRate) {
+    if (mode() === "live") { if (rate !== 1) enter("speed", rate); return; }
+    if (!join && !stopped) transport(false, rate);
+  }
+  function scrubTo(ms: number) {
+    if (!Number.isFinite(ms)) return;
+    if (mode() === "live") return enter("scrub", ms);
+    if (join || stopped) return;
+    transport(true, speed()); seek(ms);
+  }
+  function scrubBy(ms: number) {
+    if (!Number.isFinite(ms)) return;
+    if (mode() === "live") return ms > 0 ? returnLive() : enter("relative", ms);
+    scrubTo(cursor() + ms);
+  }
+  async function tick() {
+    if (stopped) return;
+    if (mode() === "replay") return renew();
+    if (mode() !== "live" || ticking) return;
+    ticking = true;
+    try {
+      if (peek) await peek;
+      if (stopped || mode() !== "live") return;
+      queuedEntry?.();
+      if (mode() !== "live") return;
+      await stage.tick();
+      queuedEntry?.();
+    } finally {
+      ticking = false;
+      refreshBounds();
+    }
+  }
+  function setSignalLost(value: boolean) {
+    lost = value;
+    if (mode() === "live") stage.setSignalLost(value);
+    else if (lost) { returnLive(); show("warming"); }
+  }
+  return { tick, stop, setSignalLost, resume: () => stage.resume(), mode, paused, speed, frames, bounds, cursor,
+    shield, notice, warmup, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames, tile: tiles.tile,
+    setVisibleTiles(ids: string[]) { if (frames()) tiles.setVisibleTiles(basis, ids); } };
+}
+export type PublicPlayback = ReturnType<typeof createPublicPlayback>;

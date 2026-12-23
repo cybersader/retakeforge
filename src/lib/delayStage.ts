@@ -1,0 +1,667 @@
+import { MIN_PLAY_MS, type Anchor } from "../types/delayLoop";
+import { stageBytes, stageHealth, type DelayPort, type StageTransport } from "../ipc/delayLoop";
+import type { Plan, Presented, Reject, Reply, StagePlan, StageRow, Target, TraceEvent } from "../types/delayLoop";
+import { computeDriftCorrection, sameTarget } from "./delayLoopController";
+
+type Track = TraceEvent["track"];
+const tracks = ["v", "a"] as const;
+const MiB = 1024 * 1024;
+const pendingLimit = 5 * MiB;
+const residentLimit = 24 * MiB;
+export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
+export type StageReporter = (status: StageStatus, detail?: string) => void;
+export type StageDelay = 12000 | 45000;
+const startRejection: Record<Reject, string> = {
+  invalid_mode: "Display not ready. Keep this window visible. For Room TV, mirror two displays and use fullscreen.",
+  denied: "Live Delay was denied for this window.",
+  invalid_delay: "Choose a 12-second or 45-second delay.",
+  stale_view: "The display changed. Check the window and try again.",
+  stale_plan: "The video source changed. Try starting Live Delay again.",
+  busy: "Live Delay is busy. Try again in a moment.",
+  unavailable: "Live Delay could not start. Check the video source and try again.",
+};
+type Cancel = () => void;
+export interface StageIO extends StageTransport {
+  now(): number;
+  timer(ms: number, fire: () => void): Cancel;
+  supports(mime: string): boolean;
+  create(): { video: HTMLVideoElement; source: MediaSource; url: string; release(): void };
+}
+export function browserStage(host: HTMLElement): StageIO {
+  return {
+    windows: /Windows/i.test(navigator.userAgent), fetch: (url, options) => fetch(url, options),
+    now: () => performance.now(),
+    timer(ms, fire) { const id = setTimeout(fire, ms); return () => clearTimeout(id); },
+    supports: mime => typeof MediaSource !== "undefined" && MediaSource.isTypeSupported(mime),
+    create() {
+      const video = document.createElement("video");
+      const source = new MediaSource();
+      const url = URL.createObjectURL(source);
+      video.playsInline = true;
+      video.disablePictureInPicture = true;
+      video.className = "size-full object-contain";
+      host.append(video);
+      return { video, source, url, release() { video.remove(); URL.revokeObjectURL(url); } };
+    },
+  };
+}
+
+function requireStage(condition: unknown): asserts condition {
+  if (!condition) throw new Error("Invalid or expired Stage evidence");
+}
+
+// A timeout must reject even if an underlying WebView promise never settles.
+export async function bounded<T>(io: StageIO, parent: AbortSignal, ms: number, work: (signal: AbortSignal) => Promise<T>) {
+  requireStage(!parent.aborted);
+  const controller = new AbortController();
+  let cancel!: Cancel;
+  const done = new Promise<never>((_, reject) => {
+    cancel = () => { controller.abort(); reject(new Error("Stage operation cancelled")); };
+  });
+  parent.addEventListener("abort", cancel, { once: true });
+  const clear = io.timer(ms, cancel);
+  const start = io.now();
+  try {
+    const result = await Promise.race([work(controller.signal), done]);
+    requireStage(!parent.aborted && io.now() - start <= ms);
+    return result;
+  } finally {
+    clear();
+    parent.removeEventListener("abort", cancel);
+    controller.abort();
+  }
+}
+
+export function probePlatform(io: StageIO, signal: AbortSignal) {
+  return bounded(io, signal, 1500, s => stageHealth(io, s));
+}
+// Cold WebKitGTK profiles initialize GStreamer synchronously on the first isTypeSupported
+// call (~1.0 to 1.5 s). Warm it once outside the 1 s ready-query and media-grant deadlines.
+export function warmMediaSource(supports: (mime: string) => boolean) {
+  try {
+    supports('video/mp4; codecs="avc1.42E01E"');
+    supports('audio/mp4; codecs="mp4a.40.2"');
+  } catch { /* Exact per-stream codec validation still runs when the decoder opens. */ }
+}
+export async function measureClock(port: DelayPort, now: () => number) {
+  let rtt = Infinity, offset = 0;
+  for (let i = 0; i < 8; i++) {
+    const begin = now();
+    const echo = await port.step({ op: "clock" });
+    const end = now();
+    requireStage(echo.kind === "clocked" && end >= begin);
+    if (end - begin < rtt) {
+      rtt = end - begin;
+      offset = echo.node_ms - (begin + end) / 2;
+    }
+  }
+  return { offset, uncertainty: rtt / 2, qualified: rtt <= 20 };
+}
+
+type Grant = { plan: Plan & { stage: StagePlan }; until: number };
+type Pair = { row: StageRow; plan_id: string; v: number; a: number };
+const first = (r: StageRow) => Math.min(r.v_start_ms, r.a_start_ms);
+const last = (r: StageRow) => Math.max(r.v_end_ms, r.a_end_ms);
+function follows(row: StageRow, prior: StageRow) {
+  return BigInt(row.seq) === BigInt(prior.seq) + 1n && row.n === prior.n + 1 &&
+    prior.v_end_ms === row.v_start_ms && prior.a_end_ms === row.a_start_ms;
+}
+function validatePlan(snapshot: Extract<Reply, { kind: "snapshot" }>, sent: number): Grant {
+  requireStage(snapshot.state.kind === "ready" && snapshot.buffer_sufficient && snapshot.edge_pts_ms !== null &&
+    snapshot.edge_arrival_ms !== null && snapshot.edge_arrival_ms <= snapshot.node_ms &&
+    snapshot.node_ms - snapshot.edge_arrival_ms <= 250);
+  const p = snapshot.state.plan, stage = p.stage, t = snapshot.edge_pts_ms - snapshot.configured_delay_ms;
+  requireStage(stage && p.planned_target_ms === t && snapshot.completed_start_ms !== null && t <= snapshot.completed_start_ms);
+  const rows = stage.rows, end = rows[rows.length - 1];
+  requireStage(rows.length >= 2 && rows[0].seq === p.first_seq && rows[1].seq === p.target_seq &&
+    rows[1].v_start_ms <= t && t < rows[1].v_end_ms && end.seq === p.last_seq &&
+    Math.min(end.a_end_ms, end.v_end_ms) >= t + 2000 && last(end) <= t + 4000 &&
+    stage.origin_ms <= first(rows[0]) && p.range.start_ms <= first(rows[0]) && p.range.end_ms >= last(end));
+  rows.forEach((r, i) => {
+    requireStage(r.n > 0 && (i === 0 || follows(r, rows[i - 1])) && r.a_start_ms < r.a_end_ms &&
+      r.video_pts_ms[0] === r.v_start_ms && r.video_pts_ms.every((pts, j) => {
+        const duration = (r.video_pts_ms[j + 1] ?? r.v_end_ms) - pts;
+        return duration >= 32 && duration <= 35;
+      }));
+  });
+  const ttl = p.expires_node_ms - snapshot.node_ms;
+  requireStage(ttl > 0 && ttl <= 1000);
+  // Subtract the full round trip rather than extending read authority by network latency.
+  return { plan: { ...p, stage }, until: sent + ttl };
+}
+
+function waitFor(target: EventTarget, success: string, signal: AbortSignal, run: () => void) {
+  return new Promise<void>((resolve, reject) => {
+    const failed = () => reject(new Error("Stage media operation failed"));
+    target.addEventListener(success, () => resolve(), { once: true, signal });
+    target.addEventListener("error", failed, { once: true, signal });
+    target.addEventListener("abort", failed, { once: true, signal });
+    run();
+  });
+}
+
+/** One generation owns its element, decode origin, read grants and submitted-sample ledger. */
+class Decoder {
+  private readonly life = new AbortController();
+  private readonly media: ReturnType<StageIO["create"]>;
+  private buffers!: Record<Track, SourceBuffer>;
+  private readonly grants: Grant[] = [];
+  private readonly pairs: Pair[] = [];
+  private readonly pending = new Uint8Array(pendingLimit);
+  private readonly origin: number;
+  private nextSeq: string;
+  private primed = false;
+  private filling = true;
+  private busy = false;
+  private frame?: number;
+  private advanceTimer?: Cancel;
+  private lastAdvance = 0;
+  private lastRateChange = -Infinity;
+  private rateBoundaryPending = false;
+  private lastSample = -1;
+  private lastOrdinal = 0n;
+  private gesture = false;
+  private resuming = false;
+  private resident = 0;
+  presented: Presented | null = null;
+  readonly events: TraceEvent[] = [];
+
+  constructor(private io: StageIO, private target: Target, initial: Grant,
+    private clock: () => Awaited<ReturnType<typeof measureClock>>,
+    private show: (status: StageStatus) => void, private fail: () => void) {
+    const { stage } = initial.plan;
+    this.origin = stage.origin_ms;
+    this.nextSeq = initial.plan.first_seq;
+    requireStage(stage.rows[0].n === 1 && this.origin === first(stage.rows[0]));
+    const mime = { v: `video/mp4; codecs="${stage.video_codec}"`, a: `audio/mp4; codecs="${stage.audio_codec}"` };
+    if (!/^avc1\.[\da-f]{6}$/i.test(stage.video_codec) || stage.audio_codec !== "mp4a.40.2" ||
+      !io.supports(mime.v) || !io.supports(mime.a)) throw new Error("Unsupported Stage codecs");
+    this.media = io.create();
+    this.grants.push(initial);
+    const { video, source, url } = this.media;
+    const signal = this.life.signal;
+    video.muted = true;
+    for (const event of ["error", "ended"]) video.addEventListener(event, fail, { signal });
+    for (const event of ["waiting", "seeking"]) {
+      video.addEventListener(event, () => { if (this.primed) fail(); }, { signal });
+    }
+    source.addEventListener("sourceclose", fail, { signal });
+    this.run(async () => {
+      requireStage(typeof video.requestVideoFrameCallback === "function");
+      await bounded(io, signal, 1000, s => waitFor(source, "sourceopen", s, () => { video.src = url; }));
+      this.check();
+      this.buffers = { v: source.addSourceBuffer(mime.v), a: source.addSourceBuffer(mime.a) };
+      for (const track of tracks) {
+        const buffer = this.buffers[track];
+        buffer.mode = "segments";
+        buffer.timestampOffset = 0;
+        const grant = this.latest();
+        const init = await this.get(grant, track, null, pendingLimit - this.resident);
+        await this.update(grant, buffer, () => buffer.appendBuffer(init));
+        this.resident += init.length;
+      }
+      await this.fill();
+    });
+  }
+
+  private run(work: () => Promise<void>) {
+    if (this.busy) return;
+    this.busy = true;
+    void work().catch(() => { if (!this.life.signal.aborted) this.fail(); }).finally(() => { this.busy = false; });
+  }
+  private latest() { return this.grants[this.grants.length - 1]; }
+  private check(grant = this.latest()) {
+    requireStage(!this.life.signal.aborted && this.grants.includes(grant) && this.io.now() < grant.until);
+  }
+  renew(grant: Grant) {
+    const before = this.latest().plan, after = grant.plan;
+    const x = before.range.axis.fence, y = after.range.axis.fence;
+    requireStage(after.stage.origin_ms === this.origin && before.stage.audio_codec === after.stage.audio_codec &&
+      before.stage.video_codec === after.stage.video_codec && before.pair_sha256 === after.pair_sha256 &&
+      before.avc_sha256 === after.avc_sha256 && before.aac_sha256 === after.aac_sha256 &&
+      x.source_id === y.source_id && x.ring_generation === y.ring_generation &&
+      x.publisher_epoch === y.publisher_epoch && x.codec_epoch === y.codec_epoch &&
+      BigInt(after.plan_id) > BigInt(before.plan_id) && after.planned_target_ms >= before.planned_target_ms);
+    for (const row of after.stage.rows) {
+      const old = before.stage.rows.find(r => r.seq === row.seq);
+      if (old) requireStage(old.n === row.n && old.v_start_ms === row.v_start_ms && old.v_end_ms === row.v_end_ms &&
+        old.a_start_ms === row.a_start_ms && old.a_end_ms === row.a_end_ms &&
+        old.video_pts_ms.length === row.video_pts_ms.length && old.video_pts_ms.every((pts, i) => row.video_pts_ms[i] === pts));
+    }
+    this.grants.push(grant);
+    if (this.grants.length > 2) this.grants.shift();
+    this.check();
+    this.run(() => this.fill());
+  }
+  private async get(grant: Grant, track: Track, seq: string | null, limit: number) {
+    this.check(grant);
+    requireStage(limit > 0);
+    const data = await bounded(this.io, this.life.signal, 1000,
+      s => stageBytes(this.io, s, this.target, grant.plan, track, seq, this.pending.subarray(pendingLimit - limit)));
+    this.check(grant);
+    return data;
+  }
+  private async update(grant: Grant, buffer: SourceBuffer, work: () => void) {
+    this.check(grant);
+    requireStage(!buffer.updating);
+    await bounded(this.io, this.life.signal, 1000, s => waitFor(buffer, "updateend", s, work));
+    this.check(grant);
+    requireStage(!buffer.updating);
+  }
+  private trace(kind: TraceEvent["kind"], pair: Pair, track: Track, start: number) {
+    const now = this.io.now();
+    const clock = this.clock();
+    requireStage(clock.qualified && this.events.length < 64);
+    this.events.push({ kind, plan_id: pair.plan_id, seq: pair.row.seq, track, bytes: pair[track],
+      at_node_ms: Math.round(now + clock.offset), duration_ms: Math.round(now - start) });
+  }
+  // While awaiting a gesture, keep the moving delayed point primed, not the
+  // stale seek of the denied autoplay attempt. No frames are exposed or reported.
+  private playhead() {
+    return this.primed ? this.media.video.currentTime : (this.latest().plan.planned_target_ms - this.origin) / 1000;
+  }
+  private async shrink(grant: Grant) {
+    if (!this.primed && !this.gesture) return false;
+    const cutoff = this.origin + this.playhead() * 1000 - 3000;
+    let keep = this.pairs.length - 1;
+    while (keep > 0 && this.pairs[keep].row.v_start_ms > cutoff) keep--;
+    if (keep <= 0) return false;
+    const { row } = this.pairs[keep];
+    for (const track of tracks) {
+      const buffer = this.buffers[track];
+      const stop = (row[`${track}_start_ms`] - this.origin) / 1000;
+      const start = this.io.now(), prior = buffer.buffered.start(0);
+      await this.update(grant, buffer, () => buffer.remove(0, stop));
+      const ranges = buffer.buffered;
+      requireStage(ranges.length === 1 && ranges.start(0) > prior && Math.abs(ranges.start(0) - stop) <= 0.002 &&
+        ranges.end(0) > this.playhead());
+      for (let i = 0; i < keep; i++) this.trace("removed", this.pairs[i], track, start);
+    }
+    for (const old of this.pairs.splice(0, keep)) this.resident -= old.v + old.a;
+    return true;
+  }
+  private async append(grant: Grant, row: StageRow) {
+    const pair = { row, plan_id: grant.plan.plan_id, v: 0, a: 0 };
+    const fits = () => this.pairs.length < 12 && last(row) - first(this.pairs[0]?.row ?? row) <= 12000;
+    if (!fits()) requireStage(await this.shrink(grant) && fits());
+    let track: Track = "v", started = this.io.now();
+    try {
+      const parts = {} as Record<Track, Awaited<ReturnType<typeof stageBytes>>>;
+      for (track of tracks) {
+        started = this.io.now();
+        parts[track] = await this.get(grant, track, row.seq, pendingLimit - pair.v);
+        pair[track] = parts[track].length;
+        this.trace("fetched", pair, track, started);
+      }
+      const bytes = pair.v + pair.a;
+      if (this.resident + bytes > residentLimit) requireStage(await this.shrink(grant));
+      requireStage(this.resident + bytes <= residentLimit);
+      for (track of tracks) {
+        started = this.io.now();
+        const buffer = this.buffers[track];
+        const prior = buffer.buffered.length ? buffer.buffered.end(0) : -Infinity;
+        const write = () => this.update(grant, buffer, () => buffer.appendBuffer(parts[track]));
+        try { await write(); } catch (error) {
+          if (!(error instanceof DOMException && error.name === "QuotaExceededError") || !await this.shrink(grant)) throw error;
+          await write();
+        }
+        const ranges = buffer.buffered;
+        requireStage(ranges.length === 1 && ranges.end(0) > prior &&
+          ranges.start(0) <= (row[`${track}_start_ms`] - this.origin) / 1000 + 0.002 &&
+          Math.abs(ranges.end(0) - (row[`${track}_end_ms`] - this.origin) / 1000) <= 0.002);
+        this.trace("appended", pair, track, started);
+      }
+      this.pairs.push(pair);
+      this.resident += bytes;
+    } catch (error) {
+      if (!this.life.signal.aborted) this.trace("failed", pair, track, started);
+      throw error;
+    }
+  }
+  private ahead(time: number) {
+    return Math.min(...[this.media.video, this.buffers.v, this.buffers.a].map(({ buffered: r }) => {
+      requireStage(r.length === 1 && r.start(0) <= time && time < r.end(0));
+      return r.end(0) - time;
+    }));
+  }
+  private async fill() {
+    this.check();
+    if ((this.primed || this.gesture) && this.ahead(this.playhead()) < 2) this.filling = true;
+    while (this.filling) {
+      const prior = this.pairs[this.pairs.length - 1]?.row;
+      // A renewal can roll past the first decode row while init is still pending.
+      // Prefer fresh authority, but never move the decoder cursor to match it.
+      const latest = this.latest();
+      const grant = BigInt(this.nextSeq) < BigInt(latest.plan.first_seq) ? this.grants[0] : latest;
+      const next = grant.plan.stage.rows.find(row => row.seq === this.nextSeq);
+      if (!next) {
+        requireStage(prior && prior.seq === this.latest().plan.last_seq);
+        this.filling = false;
+        break;
+      }
+      this.check(grant);
+      requireStage(!prior || follows(next, prior));
+      await this.append(grant, next);
+      this.nextSeq = String(BigInt(next.seq) + 1n);
+      if ((this.primed || this.gesture) && this.ahead(this.playhead()) >= 4) this.filling = false;
+    }
+    await this.shrink(this.latest());
+    if (!this.primed && !this.gesture) await this.play();
+  }
+  private async play() {
+    this.check();
+    const { video } = this.media;
+    const target = this.playhead();
+    // During refill, consume a gesture if the delayed point is still playable.
+    const ahead = this.ahead(target);
+    requireStage(this.gesture ? ahead > 0 : ahead >= 2);
+    video.currentTime = target;
+    video.muted = false;
+    try {
+      await bounded(this.io, this.life.signal, 1000, () => video.play());
+    } catch (error) {
+      if (this.gesture || !(error instanceof DOMException && error.name === "NotAllowedError")) throw error;
+      video.muted = true;
+      this.gesture = true;
+      this.show("gesture");
+      return;
+    }
+    this.check();
+    this.primed = true;
+    this.watchAdvance();
+    this.frame = video.requestVideoFrameCallback(this.onFrame);
+  }
+  resume() {
+    if (!this.gesture || this.primed || this.resuming || this.life.signal.aborted) return;
+    this.resuming = true;
+    // Consume user activation synchronously, independently of the MSE writer.
+    void this.play().catch(() => { if (!this.life.signal.aborted) this.fail(); });
+  }
+  private watchAdvance() {
+    this.advanceTimer?.();
+    this.lastAdvance = this.io.now();
+    this.advanceTimer = this.io.timer(250, this.fail);
+  }
+  private onFrame: VideoFrameRequestCallback = (_, meta) => {
+    if (this.life.signal.aborted) return;
+    try {
+      this.check();
+      requireStage(this.io.now() - this.lastAdvance < 250);
+      const absolute = this.origin + 1000 * meta.mediaTime;
+      let found: { pair: Pair; sample: number } | undefined;
+      for (const pair of this.pairs) for (const sample of pair.row.video_pts_ms) {
+        if (Math.abs(absolute - sample) <= 2) { requireStage(!found); found = { pair, sample }; }
+      }
+      const ordinal = BigInt(meta.presentedFrames);
+      requireStage(ordinal > this.lastOrdinal && Number.isFinite(meta.presentationTime));
+      if (!found) {
+        // WebKitGTK can report the rate-change boundary between two frame PTS.
+        // Drop one such callback near the last frame, never round it into evidence
+        // or extend the deadline for real progress.
+        requireStage(this.rateBoundaryPending && this.io.now() - this.lastRateChange < 250 &&
+          this.lastSample >= 0 && Math.abs(absolute - this.lastSample) <= 35 &&
+          Math.abs(this.latest().plan.planned_target_ms - absolute) <= 2000 &&
+          this.pairs.some(({ row }) => row.v_start_ms <= absolute && absolute < row.v_end_ms));
+        this.rateBoundaryPending = false;
+        this.lastOrdinal = ordinal;
+        this.frame = this.media.video.requestVideoFrameCallback(this.onFrame);
+        return;
+      }
+      const { pair, sample } = found;
+      requireStage(sample >= this.lastSample && Math.abs(this.latest().plan.planned_target_ms - sample) <= 2000);
+      if (sample > this.lastSample) {
+        const clock = this.clock();
+        this.presented = clock.qualified ? { plan_id: pair.plan_id, seq: pair.row.seq, sample_ms: sample,
+          ordinal: String(ordinal), submitted_node_ms: Math.round(meta.presentationTime + clock.offset) } : null;
+        if (this.lastSample >= 0) this.show("playing");
+        this.lastSample = sample;
+        this.watchAdvance();
+      }
+      this.lastOrdinal = ordinal;
+      this.frame = this.media.video.requestVideoFrameCallback(this.onFrame);
+    } catch { this.fail(); }
+  };
+  correct(drift: number | null) {
+    if (drift === null) return;
+    const correction = computeDriftCorrection(drift);
+    requireStage(correction.mode !== "hard_relock");
+    // WebKitGTK flushes the pipeline on rate changes. Ignore jitter and space
+    // small nudges apart, but restore normal speed or make a large correction now.
+    const { video } = this.media;
+    const delta = Math.abs(correction.rate - video.playbackRate);
+    const now = this.io.now();
+    if (delta === 0 || (correction.rate !== 1 &&
+      (delta < 0.005 || (delta < 0.02 && now - this.lastRateChange < 1000)))) return;
+    this.lastRateChange = now;
+    this.rateBoundaryPending = true;
+    video.playbackRate = correction.rate;
+  }
+  playingEvidence() {
+    const grant = this.latest();
+    if (!this.primed || this.busy || this.media.video.paused || this.lastSample < 0 || this.io.now() >= grant.until) return;
+    return { axis: grant.plan.range.axis, wallMs: grant.plan.planned_target_ms, presentedMs: this.lastSample };
+  }
+  usage() { return { pairs: this.pairs.length, bytes: this.resident, plans: this.grants.length,
+    span: this.pairs.length ? last(this.pairs[this.pairs.length - 1].row) - first(this.pairs[0].row) : 0 }; }
+  close() {
+    this.life.abort();
+    this.advanceTimer?.();
+    const { video, source, release } = this.media;
+    video.muted = true;
+    video.pause();
+    if (this.frame !== undefined) video.cancelVideoFrameCallback(this.frame);
+    for (const buffer of Array.from(source.sourceBuffers)) {
+      try { if (buffer.updating) buffer.abort(); source.removeSourceBuffer(buffer); } catch { /* Already detached. */ }
+    }
+    video.removeAttribute("src");
+    video.load();
+    release();
+    this.pairs.length = this.grants.length = this.events.length = 0;
+    this.presented = null;
+  }
+}
+
+/** The mount owns only the CAS results of its own starts. Polls never confer ownership. */
+export function createStage(port: DelayPort, expected: Target, delay_ms: StageDelay, io: StageIO,
+  show: StageReporter, anchor: Anchor = "buffered") {
+  return stageController(port, expected, delay_ms, io, show, anchor);
+}
+
+type Clock = Awaited<ReturnType<typeof measureClock>>;
+type Snapshot = Extract<Reply, { kind: "snapshot" }>;
+export function createStageFromReplay(port: DelayPort, snapshot: Snapshot, delay_ms: number, io: StageIO,
+  show: StageReporter, clock: Clock, sent: number, ceiling?: StageDelay) {
+  requireStage(clock.qualified && snapshot.target.reader !== null && snapshot.configured_delay_ms === delay_ms);
+  const resolvedCeiling: StageDelay = ceiling ?? (delay_ms === 12000 ? 12000 : 45000);
+  return stageController(port, snapshot.target, delay_ms, io, show, snapshot.anchor_seq != null ? "held" : "buffered", { snapshot, clock, sent }, resolvedCeiling);
+}
+function stageController(port: DelayPort, expected: Target, delay_ms: number, io: StageIO,
+  show: StageReporter, anchor: Anchor, boot?: { snapshot: Snapshot; clock: Clock; sent: number }, ceilingOverride?: StageDelay) {
+  const life = new AbortController();
+  let owned: Target | undefined, decoder: Decoder | undefined, busy = false, restart = true;
+  let clock: Awaited<ReturnType<typeof measureClock>>, nextClock = -Infinity;
+  let cancelLease: Cancel | undefined, stopping: Promise<boolean> | undefined;
+  let retryAfter = 0, signalLost = false;
+  let playRequested = false;
+  const ceiling: StageDelay = ceilingOverride ?? (delay_ms === 12000 ? 12000 : 45000);
+  let createdDecoder = false, playing = false;
+  const rebuilds: number[] = [];
+  function rebuildLimit(now: number) {
+    while (rebuilds.length && rebuilds[0] <= now - 60000) rebuilds.shift();
+    return rebuilds.length >= 2;
+  }
+
+  async function release(target: Target) {
+    try {
+      const reply = await port.step({ op: "stop", target });
+      return reply.kind === "stopped" && sameTarget(reply.target,
+        { ...target, reader: null, revision: String(BigInt(target.revision) + 1n) });
+    } catch { return false; }
+  }
+  function shield() {
+    playing = false;
+    cancelLease?.();
+    const old = decoder;
+    decoder = undefined;
+    old?.close();
+  }
+  // Keep the scoped reader, but discard all media from the previous connection.
+  function setSignalLost(lost: boolean) {
+    if (life.signal.aborted || lost === signalLost) return;
+    signalLost = lost;
+    if (lost) {
+      restart = true;
+      shield();
+      show("warming");
+    }
+  }
+  function stop(status: StageStatus = "stopped", detail?: string) {
+    if (stopping) return stopping;
+    life.abort();
+    show(status, detail);
+    shield();
+    return stopping = owned ? release(owned) : Promise.resolve(false);
+  }
+  function relock() {
+    if (life.signal.aborted) return;
+    const now = io.now();
+    if (decoder && rebuildLimit(now)) { void stop(); return; }
+    if (!decoder) {
+      // Throttle metadata-only replacements independently of decoder rebuilds.
+      retryAfter = now + 250;
+    }
+    restart = true;
+    show("warming");
+    if (owned && decoder?.events.length) {
+      void port.step({ op: "feedback", target: owned, presented: null, events: decoder.events.splice(0) }).catch(() => {});
+    }
+    shield();
+  }
+  async function start() {
+    const target = owned ?? expected;
+    delay_ms = ceiling;
+    playRequested = false;
+    const reply = await port.step({ op: "start", target, mode: "stage", delay_ms,
+      ...(anchor === "held" ? { anchor } : {}) });
+    if (reply.kind === "rejected") {
+      if (!life.signal.aborted) void stop("stopped", startRejection[reply.reason]);
+      return reply;
+    }
+    requireStage(reply.kind === "snapshot" && reply.target.reader !== null && reply.target.reader !== target.reader &&
+      sameTarget(reply.target, { ...target, reader: reply.target.reader, revision: String(BigInt(target.revision) + 1n) }));
+    const acquired = Object.freeze({ ...reply.target });
+    if (life.signal.aborted) {
+      // A timed-out CAS may still have won before stop reached the old reader.
+      await release(acquired);
+    } else {
+      owned = acquired;
+      restart = signalLost;
+    }
+    return reply;
+  }
+  async function feedback(current: Decoder) {
+    const { presented } = current;
+    current.presented = null;
+    const result = await port.step({ op: "feedback", target: owned!, events: current.events.splice(0), presented });
+    if (decoder !== current) return;
+    if (result.kind === "rejected" && result.reason === "stale_plan") return relock();
+    requireStage(result.kind === "accepted" && sameTarget(result.target, owned!));
+    if (result.drift_ms !== null && Math.abs(result.drift_ms) > 2000) relock();
+    else current.correct(result.drift_ms);
+  }
+  async function step() {
+    if (!clock) {
+      requireStage(expected.reader === null && (delay_ms === 12000 || delay_ms === 45000));
+      await probePlatform(io, life.signal);
+      warmMediaSource(io.supports);
+    }
+    if (io.now() >= nextClock) {
+      nextClock = io.now() + 10000;
+      clock = await bounded(io, life.signal, 1000, () => measureClock(port, io.now));
+      if (!clock.qualified) { void stop("unsupported"); return; }
+    }
+    if (decoder) await feedback(decoder);
+    if (life.signal.aborted || signalLost) return;
+    const sent = io.now();
+    const play = playRequested && !restart && !decoder;
+    playRequested = false;
+    const reply = restart ? await bounded(io, life.signal, 1000, start) :
+      await port.step({ op: play ? "play" : "query", target: owned! });
+    if (life.signal.aborted || restart) return;
+    if (play && reply.kind === "rejected" && ["invalid_delay", "invalid_mode", "busy", "stale_plan"].includes(reply.reason)) return;
+    if (play && reply.kind === "snapshot" && reply.anchor_seq != null) {
+      requireStage(reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms <= ceiling);
+      delay_ms = reply.configured_delay_ms;
+    }
+    accept(reply, sent);
+  }
+  function accept(reply: Reply, sent: number) {
+    requireStage(reply.kind === "snapshot" && sameTarget(reply.target, owned!) && reply.mode === "stage" &&
+      reply.configured_delay_ms === delay_ms && io.now() - sent < 1000);
+    if (reply.state.kind !== "ready") {
+      if (reply.state.kind === "discontinuity" && reply.state.reason === "limit") void stop("unsupported");
+      else if (decoder || reply.state.kind === "discontinuity") relock();
+      return;
+    }
+    let grant: Grant;
+    try {
+      grant = validatePlan(reply, sent);
+      requireStage(grant.until > io.now());
+      decoder?.renew(grant);
+    } catch { relock(); return; }
+    cancelLease?.();
+    cancelLease = io.timer(grant.until - io.now(), relock);
+    if (!decoder) {
+      const now = io.now();
+      if (createdDecoder) {
+        if (rebuildLimit(now)) { void stop(); return; }
+        rebuilds.push(now);
+      }
+      createdDecoder = true;
+      const current: Decoder = new Decoder(io, owned!, grant, () => clock, status => {
+        playing = status === "playing";
+        show(status);
+      }, () => {
+        if (decoder === current) relock();
+      });
+      decoder = current;
+    }
+  }
+  async function tick() {
+    if (busy || signalLost || life.signal.aborted || io.now() < retryAfter) return;
+    busy = true;
+    try {
+      await bounded(io, life.signal, clock ? 1000 : 5000, step);
+    } catch {
+      const unsupported = !clock || (owned && !decoder);
+      stop(unsupported ? "unsupported" : "stopped",
+        unsupported ? undefined : "Playback timed out or lost sync. Try starting Live Delay again.");
+    }
+    finally { busy = false; }
+  }
+  function prepareHandoff() {
+    if (!playing || !owned || busy || restart || signalLost || stopping || life.signal.aborted) return;
+    const evidence = decoder?.playingEvidence();
+    if (!evidence) return;
+    const target = owned;
+    // Do not destroy the predecessor before the switch CAS succeeds.
+    return { target, ...evidence, clock, commit() {
+      owned = undefined;
+      life.abort();
+      shield();
+    } };
+  }
+  if (boot) {
+    owned = Object.freeze({ ...expected });
+    restart = false;
+    clock = boot.clock;
+    nextClock = io.now() + 10000;
+    accept(boot.snapshot, boot.sent);
+  }
+  function playNow() {
+    if (anchor !== "held" || !owned || decoder || restart || stopping) return;
+    playRequested = true;
+    void tick();
+  }
+  return { tick, playNow, stop, setSignalLost, prepareHandoff, resume: () => decoder?.resume(), usage: () => decoder?.usage() };
+}

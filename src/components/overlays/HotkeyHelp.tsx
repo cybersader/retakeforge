@@ -1,0 +1,190 @@
+import { For, Show, onCleanup, onMount } from "solid-js";
+import { useCommandRegistry, fmtKeys, type Command } from "../../lib/commands";
+import { effectiveKeys } from "../../lib/keymap";
+import { eventComboCandidates, isTypingTarget, normalize } from "../../lib/useHotkey";
+
+export const HELP_COMMAND_ID = "app.help";
+export const HELP_DEFAULT_KEYS = ["?", "f1"];
+
+/** Match key release against effective help bindings, including numpad and symbol fallbacks. */
+export function isHelpRelease(e: KeyboardEvent, keys: readonly string[]): boolean {
+  const bound = new Set(keys.map(normalize));
+  return eventComboCandidates(e).some((combo) => bound.has(combo));
+}
+
+interface HelpEventTarget {
+  addEventListener: (type: string, listener: EventListener, options?: boolean | AddEventListenerOptions) => void;
+  removeEventListener: (type: string, listener: EventListener, options?: boolean | EventListenerOptions) => void;
+}
+
+interface HelpDocumentTarget extends HelpEventTarget {
+  querySelector: (selectors: string) => Element | null;
+}
+
+/** Install the hold/release lifecycle in a testable form and return its unmount cleanup. */
+export function installHelpLifecycle(options: {
+  documentTarget: HelpDocumentTarget;
+  windowTarget: HelpEventTarget;
+  open: () => boolean;
+  keys: () => readonly string[];
+  close: () => void;
+}): () => void {
+  let heldCode: string | undefined;
+  const close = () => {
+    heldCode = undefined;
+    options.close();
+  };
+  const onKeyDown = ((event: Event) => {
+    const e = event as KeyboardEvent;
+    if (options.open() && e.key === "Escape") {
+      e.preventDefault();
+      close();
+      return;
+    }
+    if (
+      !options.open() &&
+      !isTypingTarget(e.target) &&
+      !options.documentTarget.querySelector("[data-overlay]") &&
+      isHelpRelease(e, options.keys())
+    ) {
+      heldCode = e.code;
+    }
+  }) as EventListener;
+  const onKeyUp = ((event: Event) => {
+    const e = event as KeyboardEvent;
+    if (options.open() && ((heldCode && e.code === heldCode) || isHelpRelease(e, options.keys()))) close();
+  }) as EventListener;
+  const onBlur = (() => {
+    if (options.open()) close();
+  }) as EventListener;
+
+  options.documentTarget.addEventListener("keydown", onKeyDown, true);
+  options.documentTarget.addEventListener("keyup", onKeyUp);
+  options.windowTarget.addEventListener("blur", onBlur);
+  return () => {
+    options.documentTarget.removeEventListener("keydown", onKeyDown, true);
+    options.documentTarget.removeEventListener("keyup", onKeyUp);
+    options.windowTarget.removeEventListener("blur", onBlur);
+    if (options.open()) close();
+  };
+}
+
+/**
+ * Registry-backed shortcut overlay. The command registry owns keydown/open; this component
+ * preserves hold-to-show by closing on the effective trigger's release, blur, or unmount.
+ */
+export function HotkeyHelp(props: {
+  open: boolean;
+  onClose: () => void;
+  onOpenSettings?: (tab: string) => void;
+}) {
+  const registry = useCommandRegistry();
+  const helpKeys = () => effectiveKeys(HELP_COMMAND_ID, HELP_DEFAULT_KEYS);
+  const close = () => props.onClose();
+  const jump = (tab: string) => {
+    close();
+    props.onOpenSettings?.(tab);
+  };
+
+  let removeLifecycle: (() => void) | undefined;
+  onMount(() => {
+    removeLifecycle = installHelpLifecycle({
+      documentTarget: document,
+      windowTarget: window,
+      open: () => props.open,
+      keys: helpKeys,
+      close,
+    });
+  });
+  onCleanup(() => removeLifecycle?.());
+
+  const grouped = () => {
+    const commands = (registry?.commands() ?? []).filter((command) => effectiveKeys(command.id, command.keys).length);
+    const groups = new Map<string, Command[]>();
+    for (const command of commands) {
+      const group = groups.get(command.group) ?? [];
+      group.push(command);
+      groups.set(command.group, group);
+    }
+    return [...groups.entries()];
+  };
+  const releaseHint = () => {
+    const labels = helpKeys().map(fmtKeys);
+    if (!labels.length) return "Esc or click outside to close";
+    return `Release ${labels.join(" or ")} to close`;
+  };
+
+  return (
+    <Show when={props.open}>
+      <div
+        data-overlay
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6"
+        onClick={close}
+      >
+        <div
+          class="max-h-[80vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-surface-overlay p-5 shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div class="mb-4 flex items-center justify-between">
+            <h2 class="text-base font-semibold text-text-primary">Keyboard shortcuts</h2>
+            <span class="text-xs text-text-secondary">{releaseHint()}</span>
+          </div>
+          <div class="grid grid-cols-1 gap-5 narrow:grid-cols-2">
+            <For each={grouped()}>
+              {([group, commands]) => (
+                <div>
+                  <div class="mb-1.5 flex items-center gap-1.5">
+                    <span class="text-xs font-semibold uppercase tracking-wide text-accent">{group}</span>
+                    <Show when={commands.some((command) => command.scope)}>
+                      <span
+                        title="These keys fire only when this panel has keyboard focus; click the panel to focus it."
+                        class="rounded bg-surface-inset px-1 py-px text-[9px] font-medium normal-case tracking-normal text-text-secondary"
+                      >
+                        when focused
+                      </span>
+                    </Show>
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <For each={commands}>
+                      {(command) => (
+                        <div class="flex items-center justify-between gap-3 text-sm">
+                          <span class="text-text-primary">{command.title}</span>
+                          <span class="flex gap-1">
+                            <For each={effectiveKeys(command.id, command.keys)}>
+                              {(key) => (
+                                <kbd class="rounded border border-border bg-surface-inset px-1.5 py-0.5 font-mono text-[11px] text-text-secondary">
+                                  {fmtKeys(key)}
+                                </kbd>
+                              )}
+                            </For>
+                          </span>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              )}
+            </For>
+          </div>
+          <Show when={props.onOpenSettings}>
+            <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3 text-xs">
+              <span class="text-text-secondary">Make them yours:</span>
+              <button
+                onClick={() => jump("hotkeys")}
+                class="rounded border border-border bg-surface px-2 py-0.5 text-text-primary hover:border-accent hover:text-accent"
+              >
+                Rebind keys · Settings → Hotkeys
+              </button>
+              <button
+                onClick={() => jump("overview")}
+                class="rounded border border-border bg-surface px-2 py-0.5 text-text-primary hover:border-accent hover:text-accent"
+              >
+                Edit your tools · Settings → Actions
+              </button>
+            </div>
+          </Show>
+        </div>
+      </div>
+    </Show>
+  );
+}

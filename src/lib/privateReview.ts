@@ -1,0 +1,458 @@
+import { batch, createSignal } from "solid-js";
+import { reviewMediaUrl, reviewPortLive, type ReviewPort } from "../ipc/review";
+import type { Hex } from "../types/delayLoop";
+import type { ExportPrepared, ReviewReply, ReviewRequest, ReviewTakeDto } from "../types/review";
+
+type ExportReceipt = { filename: string; exportedDurationMs: number; trimmed: boolean; exportLocation: string };
+
+type Grant = Extract<ReviewReply, { kind: "media_grant" }>;
+type Availability = "unknown" | "initializing" | "ready" | "blocked" | "disabled";
+export const reviewSpeeds = [0.25, 0.5, 1] as const;
+
+// Saved two-track fMP4 uses AAC-LC and carries the encoder's profile in avcC.
+// The writer puts the video configuration first. Bound the header probe.
+export function reviewMime(data: ArrayBuffer) {
+  const init = new Uint8Array(data, 0, Math.min(data.byteLength, 4096));
+  const avc = init.findIndex((byte, i) => byte === 0x61 && init[i + 1] === 0x76 &&
+    init[i + 2] === 0x63 && init[i + 3] === 0x43 && init[i + 4] === 1);
+  if (avc < 0 || avc + 8 > init.length) throw new Error("Missing saved AVC configuration");
+  const codec = Array.from(init.subarray(avc + 5, avc + 8), byte => byte.toString(16).padStart(2, "0")).join("");
+  return `video/mp4; codecs="avc1.${codec},mp4a.40.2"`;
+}
+
+export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked?: (released: Promise<void>) => void) {
+  const [availability, setAvailability] = createSignal<Availability>("unknown");
+  const [savedCount, setSavedCount] = createSignal(0);
+  const [minTrimMs, setMinTrimMs] = createSignal(0);
+  const [blockMessage, setBlockMessage] = createSignal("");
+  const [takes, setTakes] = createSignal<ReviewTakeDto[]>([]);
+  const [selectedId, setSelectedId] = createSignal<Hex>();
+  const selectedIndex = () => takes().findIndex(t => t.take_id === selectedId());
+  const selectedTake = () => takes()[selectedIndex()] as ReviewTakeDto | undefined;
+  const [mediaGrant, setMediaGrant] = createSignal<Grant | null>(null);
+  const mediaUrl = () => {
+    const grant = mediaGrant();
+    return grant ? reviewMediaUrl(grant.media_token, grant.take_id) : undefined;
+  };
+  const [loading, setLoading] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [savingTrim, setSavingTrim] = createSignal(false);
+  const [trimNotice, setTrimNotice] = createSignal("");
+  const [autoAdvance, setAutoAdvance] = createSignal(true);
+  const [speed, setSpeed] = createSignal<typeof reviewSpeeds[number]>(1);
+  const [playing, setPlaying] = createSignal(false);
+  const [currentTimeMs, setCurrentTimeMs] = createSignal(0);
+  const [trimOpen, setTrimOpen] = createSignal(false);
+  const [draftStartMs, setStart] = createSignal(0);
+  const [draftEndMs, setEnd] = createSignal(0);
+  const activeStartMs = () => trimOpen() ? draftStartMs() : selectedTake()?.trim_start_ms ?? 0;
+  const activeEndMs = () => trimOpen() ? draftEndMs() : selectedTake()?.trim_end_ms ?? 0;
+  const hasUnsavedTrim = () => {
+    const take = selectedTake();
+    return !!take && (draftStartMs() !== take.trim_start_ms || draftEndMs() !== take.trim_end_ms);
+  };
+  const [preparedExport, setPreparedExport] = createSignal<ExportPrepared>();
+  const [consentChecked, setConsentChecked] = createSignal(false);
+  const [preparingExport, setPreparingExport] = createSignal(false);
+  const [exporting, setExporting] = createSignal(false);
+  const navigationDisabled = () => savingTrim() || exporting();
+  const [exportReceipt, setExportReceipt] = createSignal<ExportReceipt>();
+  const [exportError, setExportError] = createSignal("");
+  let exportSeq = 0;
+  let pendingPrepare: Promise<ReviewReply> | undefined;
+  let cancelling: Promise<void> | undefined;
+  let openSeq = 0, session = 0;
+  let availabilityTask: Promise<boolean> | undefined;
+  let galleryOpen = false;
+  let mediaTask: Promise<void> | undefined;
+
+  // Rust owns a single grant. Queue closes behind issued opens, and never let a
+  // subsequent session open until the preceding close has completed.
+  function queueMedia(run: () => Promise<void>) {
+    const task = mediaTask ? mediaTask.then(run) : run();
+    mediaTask = task;
+    void task.then(() => { if (mediaTask === task) mediaTask = undefined; });
+    return task;
+  }
+  const closeMedia = () => queueMedia(async () => {
+    const epoch = session;
+    const reply = await step({ op: "close_media" });
+    // A transport failure is not confirmation that the native grant was revoked.
+    if (epoch === session && reply.kind !== "closed") {
+      unavailable("blocked", "Could not confirm that private playback closed.", true);
+    }
+  });
+
+  function resetDraft(take?: ReviewTakeDto) {
+    setStart(take?.trim_start_ms ?? 0);
+    setEnd(take?.trim_end_ms ?? 0);
+  }
+  function select(take?: ReviewTakeDto) {
+    void cancelExport();
+    setMediaGrant(null);
+    setPlaying(false);
+    setSelectedId(take?.take_id);
+    setCurrentTimeMs(take?.trim_start_ms ?? 0);
+    setTrimOpen(false);
+    resetDraft(take);
+    setTrimNotice("");
+    setError("");
+  }
+  function clear(state: Availability, message = "") {
+    galleryOpen = false;
+    session++;
+    openSeq++;
+    availabilityTask = undefined;
+    batch(() => {
+      setAvailability(state);
+      setBlockMessage(message);
+      setSavedCount(0);
+      setMinTrimMs(0);
+      setTakes([]);
+      select();
+      setLoading(false);
+      setSavingTrim(false);
+    });
+  }
+
+  function unavailable(state: Availability, message = "", closing = false) {
+    const revoke = galleryOpen;
+    clear(state, message);
+    if (revoke) {
+      const released = releaseReview(closing);
+      onRevoked?.(released);
+    }
+  }
+  function revokePrivacy(code: "mirrored_display" | "playback_active" | "denied", message: string, closing = false) {
+    const fallback = code === "playback_active" ? "Stop playback before opening private review." :
+      "Private review is unavailable on this display.";
+    unavailable("blocked", message || fallback, closing);
+  }
+  async function step(request: ReviewRequest): Promise<ReviewReply> {
+    const epoch = session, seq = openSeq;
+    let reply: ReviewReply;
+    // Transport exceptions can contain a private URL or a local library path.
+    try { reply = await port.step(request); }
+    catch { return { kind: "rejected", code: "storage_error", message: "Could not reach the saved clips." }; }
+    if (epoch !== session) return reply;
+    // A superseded open can be denied for cancellation. Display-wide blocks
+    // still apply to every selection in this session.
+    const superseded = request.op === "open_media" && seq !== openSeq;
+    const closing = request.op === "close_media";
+    if (reply.kind === "disabled") unavailable("disabled", "", closing);
+    else if ((reply.kind === "blocked" || reply.kind === "rejected") &&
+        (reply.code === "mirrored_display" || reply.code === "playback_active" || (reply.code === "denied" && !superseded))) {
+      revokePrivacy(reply.code, reply.message, closing);
+    }
+    return reply;
+  }
+  function checkAvailability() {
+    if (availabilityTask) return availabilityTask;
+    const task = describe().finally(() => {
+      if (availabilityTask === task) availabilityTask = undefined;
+    });
+    availabilityTask = task;
+    return task;
+  }
+  async function describe() {
+    const epoch = session;
+    const reply = await step({ op: "describe" });
+    if (epoch !== session) return false;
+    // Busy is neither a new admission nor a loss of existing display evidence.
+    if (reply.kind === "rejected" && reply.code === "busy") return false;
+    if (reply.kind !== "ready" || !reply.library_ready) {
+      unavailable(reply.kind === "ready" ? "initializing" : "disabled");
+      return false;
+    }
+    setMinTrimMs(reply.min_trim_ms);
+    setSavedCount(reply.saved_count);
+    setBlockMessage("");
+    setAvailability("ready");
+    return true;
+  }
+  async function releaseReview(closing: boolean) {
+    await Promise.all([cancelling, closing ? undefined : closeMedia()]);
+  }
+  async function close() {
+    clear("unknown");
+    await releaseReview(false);
+  }
+  function clearSelection() {
+    if (!selectedId() || navigationDisabled() || hasUnsavedTrim()) return;
+    openSeq++;
+    batch(() => { select(); setLoading(false); });
+    return closeMedia();
+  }
+  async function selectTake(takeId: Hex) {
+    const take = takes().find(t => t.take_id === takeId);
+    if (!take || availability() !== "ready" || navigationDisabled()) return;
+    const id = ++openSeq;
+    batch(() => { select(take); setLoading(true); });
+    await queueMedia(async () => {
+      if (id !== openSeq) return;
+      const reply = await step({ op: "open_media", take_id: takeId });
+      if (id !== openSeq) return;
+      setLoading(false);
+      if (reply.kind !== "media_grant" || reply.take_id !== takeId || reply.duration_ms !== take.duration_ms || reply.bytes !== take.bytes) {
+        setError(reply.kind === "rejected" ? reply.message : "Could not open this clip.");
+        if (reply.kind === "media_grant") void closeMedia();
+        return;
+      }
+      setMediaGrant(reply);
+    });
+  }
+  async function list(preferred?: Hex) {
+    if (availability() !== "ready" || savingTrim()) return;
+    galleryOpen = true;
+    const id = ++openSeq;
+    batch(() => { select(); setTakes([]); setLoading(true); });
+    const reply = await step({ op: "list" });
+    if (id !== openSeq) return;
+    setLoading(false);
+    if (reply.kind !== "takes") {
+      setError(reply.kind === "rejected" ? reply.message : "Could not load saved clips.");
+      return;
+    }
+    const clips = updateTakes(reply.takes);
+    const first = preferred ? clips.find(t => t.take_id === preferred) : clips[0];
+    if (first) await selectTake(first.take_id);
+    else if (preferred) {
+      setError("This clip is no longer available. Your changes were not saved.");
+      void closeMedia();
+    }
+  }
+  const hasNext = () => selectedIndex() >= 0 && selectedIndex() + 1 < takes().length;
+  const hasPrev = () => selectedIndex() > 0;
+  const nextTake = () => hasNext() && selectTake(takes()[selectedIndex() + 1].take_id);
+  const prevTake = () => hasPrev() && selectTake(takes()[selectedIndex() - 1].take_id);
+  function playbackEnded(editorOpen = false, advance = nextTake) {
+    setPlaying(false);
+    if (autoAdvance() && !editorOpen && !trimOpen() && !preparingExport() && !preparedExport()) return advance();
+  }
+
+  function updateTakes(items: ReviewTakeDto[]) {
+    const clips = [...items].sort((a, b) => Date.parse(b.created_at_utc) - Date.parse(a.created_at_utc));
+    setTakes(clips);
+    setSavedCount(clips.length);
+    return clips;
+  }
+  function clearConfirmation() {
+    setPreparedExport(undefined);
+    setConsentChecked(false);
+    setPreparingExport(false);
+    setExporting(false);
+  }
+  const cancelExport = () => invalidateExport();
+  function invalidateExport(unverifiedToken = false) {
+    const pending = pendingPrepare;
+    const revoke = pending || preparedExport() || unverifiedToken;
+    pendingPrepare = undefined;
+    const id = ++exportSeq;
+    batch(() => {
+      clearConfirmation();
+      setExportReceipt(undefined);
+      setExportError("");
+    });
+    if (revoke) {
+      // Native admission can reverse IPC order. Cancel now, then fence any token
+      // that arrives late. Neither untargeted cancel may overtake the next prepare.
+      const cancel = async () => {
+        const immediate = step({ op: "cancel_export" });
+        const late = await pending;
+        // A lost or malformed reply maps to storage_error, not proof that
+        // preparation failed before minting a native token.
+        const mayHaveToken = late && (late.kind !== "rejected" || late.code === "storage_error");
+        const followup = mayHaveToken ? step({ op: "cancel_export" }) : undefined;
+        const [first, last] = await Promise.all([immediate, followup]);
+        const reply = last ?? first;
+        if (id === exportSeq && galleryOpen && !exportError() && reply.kind !== "export_cancelled" &&
+            !(reply.kind === "rejected" && reply.code === "stale_release")) {
+          setExportError("Could not confirm cancellation. Check the exports folder before exporting again.");
+        }
+      };
+      const task = cancel();
+      cancelling = task;
+      void task.then(() => { if (cancelling === task) cancelling = undefined; });
+    }
+    return cancelling;
+  }
+  async function exportFailed(reply: ReviewReply, take: ReviewTakeDto) {
+    // A busy or interrupted confirm may not have consumed the native token.
+    void cancelExport();
+    const id = exportSeq;
+    if (reply.kind === "rejected" && reply.code === "stale_revision") {
+      // Refresh metadata, not the player: the original grant is still valid.
+      setExportError("This clip changed. Check the latest trim before exporting again.");
+      const refreshed = await step({ op: "list" });
+      if (id !== exportSeq) return;
+      if (refreshed.kind !== "takes") {
+        setExportError("Could not refresh the trim. Reopen private review before exporting.");
+        return;
+      }
+      const latest = refreshed.takes.find(t => t.take_id === take.take_id);
+      batch(() => {
+        updateTakes(refreshed.takes);
+        if (!latest || latest.bytes !== take.bytes || latest.duration_ms !== take.duration_ms) {
+          select();
+          void closeMedia();
+          setExportError("This clip is no longer available for export.");
+        } else resetDraft(latest);
+      });
+    } else if (reply.kind === "rejected" && reply.code === "stale_release") {
+      setExportError("This confirmation expired. Choose Export to review a new copy.");
+    } else {
+      setExportError(reply.kind === "rejected" && reply.message ? reply.message :
+        "Could not confirm the export. Check the destination before trying again.");
+    }
+  }
+  async function prepareExport() {
+    const take = selectedTake();
+    if (!take || !mediaGrant() || availability() !== "ready" || savingTrim() || preparingExport() || exporting()) return;
+    const wait = cancelExport();
+    if (hasUnsavedTrim()) {
+      setExportError("Save or discard your trim changes before exporting.");
+      return;
+    }
+    const id = exportSeq;
+    setTrimOpen(false);
+    setPreparingExport(true);
+    if (wait) await wait;
+    if (id !== exportSeq) return;
+    pendingPrepare = step({ op: "prepare_export", take_id: take.take_id, expected_revision: take.trim_revision });
+    const reply = await pendingPrepare;
+    if (id !== exportSeq) return;
+    if (reply.kind !== "export_prepared") {
+      if (reply.kind === "rejected" && reply.code !== "storage_error") pendingPrepare = undefined;
+      return exportFailed(reply, take);
+    }
+    pendingPrepare = undefined;
+    if (reply.take_id !== take.take_id || reply.trim_revision !== take.trim_revision || reply.original_duration_ms !== take.duration_ms ||
+        reply.trim_start_ms !== take.trim_start_ms || reply.trim_end_ms !== take.trim_end_ms || reply.audio_origin !== take.audio_origin ||
+        reply.trimmed !== take.trimmed || !reply.suggested_filename.trim() || !reply.export_location.trim()) {
+      const cancelled = invalidateExport(true);
+      setExportError("Could not verify this copy. Reopen the clip before exporting.");
+      return cancelled;
+    }
+    batch(() => {
+      setPreparingExport(false);
+      setConsentChecked(false);
+      setPreparedExport(reply);
+    });
+  }
+  // A late receipt or list may predate a newer trim or release. Merge only
+  // advancing release history, never the selection, draft or playback grant.
+  function reconcileReleases(epoch: number, updates: ReviewTakeDto[]) {
+    if (epoch !== session || !galleryOpen) return;
+    const history = new Map(updates.map(t => [t.take_id, t]));
+    setTakes(items => items.map(t => {
+      const update = history.get(t.take_id);
+      return update && update.release_count > t.release_count
+        ? { ...t, release_count: update.release_count, release_authorized: update.release_authorized }
+        : t;
+    }));
+  }
+  async function confirmExport() {
+    const prepared = preparedExport(), take = selectedTake();
+    if (!prepared || !take || consentChecked() !== true || exporting() || savingTrim() || hasUnsavedTrim() ||
+        availability() !== "ready" || take.take_id !== prepared.take_id || take.trim_revision !== prepared.trim_revision) return;
+    const id = exportSeq, epoch = session;
+    setExporting(true);
+    const reply = await step({ op: "confirm_export", release_token: prepared.release_token, take_id: prepared.take_id,
+      expected_revision: prepared.trim_revision, consent_confirmed: true });
+    if (epoch !== session || !galleryOpen) return;
+    // step maps transport failures to storage_error. Publication can precede
+    // either failure, so a missing receipt is not proof that no copy exists.
+    if (reply.kind === "rejected" && (reply.code === "storage_error" || reply.code === "export_unavailable")) {
+      if (id === exportSeq) {
+        void cancelExport();
+        setExportError("A copy may already exist in the exports folder. Check there before exporting again.");
+      }
+      const refreshed = await step({ op: "list" });
+      if (refreshed.kind === "takes") reconcileReleases(epoch, refreshed.takes);
+      return;
+    }
+    if (reply.kind !== "exported" || reply.take.take_id !== take.take_id || reply.take.trim_revision !== take.trim_revision ||
+        reply.take.release_count <= take.release_count || reply.trim_start_ms !== prepared.trim_start_ms || reply.trim_end_ms !== prepared.trim_end_ms) {
+      if (id === exportSeq) await exportFailed(reply, take);
+      return;
+    }
+    batch(() => {
+      reconcileReleases(epoch, [reply.take]);
+      if (id !== exportSeq) return;
+      clearConfirmation();
+      setExportReceipt({ filename: reply.filename, exportedDurationMs: reply.exported_duration_ms,
+        trimmed: prepared.trimmed, exportLocation: prepared.export_location });
+    });
+  }
+
+  function toggleTrim() {
+    if (!selectedTake() || savingTrim() || exporting()) return;
+    void cancelExport();
+    resetDraft(selectedTake());
+    setTrimNotice("");
+    setTrimOpen(!trimOpen());
+  }
+  function setDraftStartMs(value: number) {
+    if (!selectedTake() || savingTrim() || exporting() || !Number.isFinite(value)) return;
+    void cancelExport();
+    setStart(Math.max(0, Math.min(Math.round(value), draftEndMs() - minTrimMs())));
+    setTrimNotice("");
+  }
+  function setDraftEndMs(value: number) {
+    const take = selectedTake();
+    if (!take || savingTrim() || exporting() || !Number.isFinite(value)) return;
+    void cancelExport();
+    setEnd(Math.min(take.duration_ms, Math.max(Math.round(value), draftStartMs() + minTrimMs())));
+    setTrimNotice("");
+  }
+  async function persistTrim(reset: boolean) {
+    const take = selectedTake();
+    if (!take || savingTrim() || exporting() || !mediaGrant() || availability() !== "ready") return;
+    void cancelExport();
+    if (!reset && draftEndMs() - draftStartMs() < minTrimMs()) return;
+    const id = openSeq;
+    setSavingTrim(true);
+    setError("");
+    setTrimNotice("");
+    const key = { take_id: take.take_id, expected_revision: take.trim_revision };
+    const reply = await step(reset ? { op: "reset_trim", ...key } :
+      { op: "set_trim", ...key, trim_start_ms: draftStartMs(), trim_end_ms: draftEndMs() });
+    if (id !== openSeq) return;
+    setSavingTrim(false);
+    if (reply.kind === "rejected" && reply.code === "stale_revision") {
+      await list(take.take_id);
+      if (availability() === "ready" && selectedId() === take.take_id && !error()) {
+        setTrimNotice("This clip changed. The latest trim is loaded. Your changes were not saved.");
+      }
+      return;
+    }
+    if (reply.kind !== "trimmed" || reply.take.take_id !== take.take_id || reply.take.duration_ms !== take.duration_ms ||
+        (reset && (reply.take.trim_start_ms !== 0 || reply.take.trim_end_ms !== take.duration_ms))) {
+      setError(reply.kind === "rejected" ? reply.message : "Could not update the trim.");
+      return;
+    }
+    // Use backend-confirmed bounds, not the requested slider positions.
+    batch(() => {
+      setTakes(items => items.map(t => t.take_id === take.take_id ? reply.take : t));
+      resetDraft(reply.take);
+      setTrimOpen(false);
+      setTrimNotice(reset ? "Original clip restored." : "Trim saved.");
+    });
+  }
+
+  return {
+    availability, savedCount, minTrimMs, blockMessage, checkAvailability, revokePrivacy, list, close,
+    takes, selectedId, selectedTake, selectTake, clearSelection, mediaGrant, mediaUrl, loading, error,
+    hasNext, hasPrev, navigationDisabled, nextTake, prevTake, playbackEnded, autoAdvance, setAutoAdvance, speed, setSpeed,
+    playing, setPlaying, currentTimeMs, setCurrentTimeMs, activeStartMs, activeEndMs,
+    trimOpen, toggleTrim, savingTrim, trimNotice, draftStartMs, draftEndMs, setDraftStartMs, setDraftEndMs,
+    nudgeStart: (delta: number) => setDraftStartMs(draftStartMs() + delta),
+    nudgeEnd: (delta: number) => setDraftEndMs(draftEndMs() + delta),
+    setInAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => setDraftStartMs(video ? Math.round(video.currentTime * 1000) : currentTimeMs()),
+    setOutAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => setDraftEndMs(video ? Math.round(video.currentTime * 1000) : currentTimeMs()),
+    saveTrim: () => persistTrim(false), resetTrim: () => persistTrim(true), hasUnsavedTrim,
+    preparedExport, consentChecked, setConsentChecked, preparingExport, exporting, exportReceipt, exportError,
+    prepareExport, confirmExport, cancelExport,
+  };
+}
+export type PrivateReviewController = ReturnType<typeof createPrivateReview>;

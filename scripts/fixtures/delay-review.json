@@ -1,0 +1,119 @@
+{
+  "requests": [
+    { "op": "describe" },
+    { "op": "list" },
+    { "op": "open_media", "take_id": "44444444444444444444444444444444" },
+    { "op": "close_media" },
+    {
+      "op": "set_trim",
+      "take_id": "44444444444444444444444444444444",
+      "expected_revision": "0",
+      "trim_start_ms": 1000,
+      "trim_end_ms": 5000
+    },
+    { "op": "reset_trim", "take_id": "44444444444444444444444444444444", "expected_revision": "1" },
+    { "op": "prepare_export", "take_id": "44444444444444444444444444444444", "expected_revision": "1" },
+    { "op": "confirm_export", "release_token": "66666666666666666666666666666666", "take_id": "44444444444444444444444444444444", "expected_revision": "1", "consent_confirmed": true },
+    { "op": "cancel_export" }
+  ],
+  "replies": [
+    { "kind": "disabled", "reason": "not_pilot" },
+    { "kind": "disabled", "reason": "library_unconfigured" },
+    { "kind": "disabled", "reason": "library_invalid" },
+    { "kind": "blocked", "code": "mirrored_display", "message": "Private review is unavailable on the mirrored display." },
+    { "kind": "blocked", "code": "playback_active", "message": "Stop playback before opening private review." },
+    { "kind": "ready", "saved_count": 1, "min_trim_ms": 500, "library_ready": true },
+    {
+      "kind": "takes",
+      "takes": [
+        {
+          "take_id": "44444444444444444444444444444444",
+          "created_at_utc": "2026-12-17T23:50:00Z",
+          "duration_ms": 6020,
+          "bytes": "4237694",
+          "audio_origin": "synthetic_silence",
+          "trim_start_ms": 0,
+          "trim_end_ms": 6020,
+          "trimmed": false,
+          "trim_revision": "0",
+          "release_authorized": false,
+          "release_count": 0
+        }
+      ]
+    },
+    {
+      "kind": "media_grant",
+      "take_id": "44444444444444444444444444444444",
+      "media_token": "55555555555555555555555555555555",
+      "bytes": "4237694",
+      "duration_ms": 6020
+    },
+    { "kind": "closed" },
+    {
+      "kind": "trimmed",
+      "take": {
+        "take_id": "44444444444444444444444444444444",
+        "created_at_utc": "2026-12-17T23:50:00Z",
+        "duration_ms": 6020,
+        "bytes": "4237694",
+        "audio_origin": "synthetic_silence",
+        "trim_start_ms": 1000,
+        "trim_end_ms": 5000,
+        "trimmed": true,
+        "trim_revision": "1",
+        "release_authorized": false,
+        "release_count": 0
+      }
+    },
+    { "kind": "rejected", "code": "mirrored_display", "message": "Private review is unavailable on the mirrored display." },
+    { "kind": "rejected", "code": "playback_active", "message": "Stop playback before opening private review." },
+    { "kind": "rejected", "code": "not_ready", "message": "The local library is starting up." },
+    { "kind": "rejected", "code": "not_found", "message": "This Take was not found." },
+    { "kind": "rejected", "code": "invalid_range", "message": "Keep at least 500 ms within the original Take." },
+    { "kind": "rejected", "code": "stale_revision", "message": "This trim has changed. Reload the Take and try again." },
+    { "kind": "rejected", "code": "busy", "message": "Review is busy. Try again shortly." },
+    { "kind": "rejected", "code": "storage_error", "message": "The local library could not verify or save this Take." },
+    { "kind": "rejected", "code": "denied", "message": "Private review is not available in this window." },
+    {
+      "kind": "export_prepared",
+      "release_token": "66666666666666666666666666666666",
+      "take_id": "44444444444444444444444444444444",
+      "trim_revision": "1",
+      "trim_start_ms": 1000,
+      "trim_end_ms": 5000,
+      "duration_ms": 4000,
+      "original_duration_ms": 6020,
+      "trimmed": true,
+      "audio_origin": "synthetic_silence",
+      "suggested_filename": "retakeforge-20261217-235000-44444444.mp4",
+      "export_location": "Local exports folder"
+    },
+    {
+      "kind": "exported",
+      "release_id": "77777777777777777777777777777777",
+      "take": {
+        "take_id": "44444444444444444444444444444444",
+        "created_at_utc": "2026-12-17T23:50:00Z",
+        "duration_ms": 6020,
+        "bytes": "4237694",
+        "audio_origin": "synthetic_silence",
+        "trim_start_ms": 1000,
+        "trim_end_ms": 5000,
+        "trimmed": true,
+        "trim_revision": "1",
+        "release_authorized": true,
+        "release_count": 1
+      },
+      "filename": "retakeforge-20261217-235000-44444444.mp4",
+      "exported_bytes": "2845691",
+      "exported_duration_ms": 4000,
+      "trim_start_ms": 1000,
+      "trim_end_ms": 5000,
+      "confirmed_at_utc": "2026-12-18T00:01:00Z"
+    },
+    { "kind": "export_cancelled" },
+    { "kind": "rejected", "code": "consent_required", "message": "Confirm that you want to export a copy before releasing this Take." },
+    { "kind": "rejected", "code": "stale_release", "message": "This export confirmation expired or changed. Start export again." },
+    { "kind": "rejected", "code": "export_unavailable", "message": "The local export folder is unavailable on this computer." }
+  ]
+}

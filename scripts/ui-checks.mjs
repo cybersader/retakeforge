@@ -1,0 +1,284 @@
+#!/usr/bin/env bun
+// ui-checks.mjs: consolidated Studio UI regression sections (timeline strip, chapter flags,
+// include-flash, theater, settings drag line, trick-play popup, design-style switching,
+// font axis, and Studio geometry/a11y/theme oracles). Run via `bun run verify:ui`.
+import { clickText, createSectionRunner, openProject, standalone, waitFor } from "./lib/browser.mjs";
+import {
+  assertAccessibleNames,
+  assertFocusSurvival,
+  assertThemeMediaInvariance,
+  assertViewportMatrix,
+  waitForSettledLayout,
+} from "./lib/uiOracles.mjs";
+
+if (import.meta.main) await standalone(uiChecks);
+
+export async function uiChecks(p, base) {
+  const { results, run: section } = createSectionRunner(p, "ui-checks");
+
+  await openProject(p, base);
+  await p.$eval('[data-rf-name="Start recording"]', el => el.click());
+  // Retry must have a non-empty take to demote; the new take must ship in the cut.
+  const growing = n => waitFor(p, count => {
+    const duration = document.querySelector('[data-rf-recording="true"] [data-rf-name="Take duration"]');
+    return document.querySelectorAll('[data-rf-name="Take row"]').length === count && /[1-9]/.test(duration?.textContent ?? "");
+  }, 15_000, n);
+  await growing(1);
+  await clickText(p, /^Retry/i);
+  await growing(2);
+
+  // Studio-wide geometry, accessibility, and media-plane invariance on Capture-Edit + Export-Prep
+  await section("studioOracles", async () => {
+    await waitForSettledLayout(p, { selectors: ['[data-module="action-bar"]'] });
+    const captureA11y = await assertAccessibleNames(p, { root: "body", strictIconLabels: false });
+    const captureTheme = await assertThemeMediaInvariance(p);
+    const captureMatrix = await assertViewportMatrix(p, {
+      cases: [
+        { name: "desktop", width: 1440, height: 900 },
+        { name: "standard", width: 1280, height: 860 },
+        { name: "compact", width: 1024, height: 768 },
+      ],
+      contain: ['[data-module="action-bar"]'],
+    });
+
+    await clickText(p, /^Export-Prep/i, "button", "title");
+    await p.waitForSelector('[data-rf-name="Assembled timeline"] button');
+    await waitForSettledLayout(p, { selectors: ['[data-rf-name="Assembled timeline"]'] });
+    const exportA11y = await assertAccessibleNames(p, { root: "body", strictIconLabels: false });
+    const exportOverflowX = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+    await clickText(p, /^Capture-Edit/i, "button", "title");
+    await p.waitForSelector('[data-module="action-bar"]', { visible: true });
+
+    return {
+      PASS:
+        captureA11y.PASS &&
+        captureTheme.PASS &&
+        captureMatrix.PASS &&
+        exportA11y.PASS &&
+        exportOverflowX <= 1,
+      matrixCases: captureMatrix.metrics.cases.length,
+      exportOverflowX,
+    };
+  });
+
+  // export split (#130): chevron opens a REAL menu (not just navigate); accent styling
+  await section("exportMenu", async () => {
+    await clickText(p, /export options/i, "button", "title");
+    await p.waitForSelector('[role="menuitem"]');
+    const menu = await p.evaluate(() => {
+      const items = [...document.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent || "").trim());
+      return { count: items.length, hasQuick: items.some((t) => /Quick export to MP4/i.test(t)), hasReview: items.some((t) => /Review in Export-Prep/i.test(t)) };
+    });
+    await clickText(p, /Review in Export-Prep/i, '[role="menuitem"]');
+    const switched = await waitFor(p, () => !!document.querySelector('[data-rf-name="Assembled timeline"]'));
+    // Compact layouts shorten the mode labels. The full name stays in the title.
+    await clickText(p, /^Capture-Edit/i, "button", "title");
+    await p.waitForSelector('[data-module="action-bar"]', { visible: true });
+    return { menu, switched, PASS: menu.count >= 2 && menu.hasQuick && menu.hasReview && switched };
+  });
+
+  // theater: opens via direct button, exit hittable, exits cleanly without trapping focus
+  await section("theater", async () => {
+    await clickText(p, /^Fullscreen/i, "button", "title");
+    await p.waitForSelector('button[title^="Exit theater"]', { visible: true });
+    const probe = await p.evaluate(() => {
+      const x = [...document.querySelectorAll("button")].find((e) => /exit theater/i.test(e.title || ""));
+      if (!x) return { exitBtn: false };
+      const r = x.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      // #128: viewport-options button + manual-resize handle must be gone in theater.
+      const vpControls = [...document.querySelectorAll("button")].some((e) => /viewport options/i.test(e.title || ""));
+      return { exitBtn: true, hitIsBtn: x === hit || x.contains(hit), vpControlsHidden: !vpControls, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    });
+    if (!probe.exitBtn || !probe.hitIsBtn || !probe.vpControlsHidden) return { PASS: false, probe };
+    const exitFocus = await assertFocusSurvival(
+      p,
+      async page => {
+        await page.mouse.click(probe.cx, probe.cy);
+      },
+      {
+        ready: () => !!document.querySelector('button[title="Viewport options"]'),
+        allowBodyFallback: true,
+      },
+    );
+    const after = await p.evaluate(() => ({
+      exitGone: ![...document.querySelectorAll("button")].some((e) => /exit theater/i.test(e.title || "")),
+      vpControlsBack: [...document.querySelectorAll("button")].some((e) => /viewport options/i.test(e.title || "")),
+    }));
+    return { PASS: after.exitGone && after.vpControlsBack && exitFocus.PASS, probe: { hitIsBtn: probe.hitIsBtn, vpControlsHidden: probe.vpControlsHidden }, after };
+  });
+
+  // export-prep: strip + chapter flag + include-flash + trick-play popup
+  await section("timelineStrip", async () => {
+    await clickText(p, /^Export-Prep/i, "button", "title");
+    await p.waitForSelector('[data-rf-name="Assembled timeline"] button');
+    const r = await p.evaluate(() => {
+      const strip = document.querySelector('[data-rf-name="Assembled timeline"]');
+      if (!strip) return { strip: false };
+      return {
+        strip: true,
+        chapterFlags: strip.querySelectorAll(".truncate").length,
+        blocks: strip.querySelectorAll("button").length,
+        playheadHidden: !strip.querySelector('[data-rf-name="Timeline playhead"]'),
+      };
+    });
+    return { ...r, PASS: r.strip && r.chapterFlags >= 1 && r.blocks >= 1 && r.playheadHidden };
+  });
+
+  await section("includeFlash", async () => {
+    // Solid applies the optimistic edit synchronously. Observe the pulse in the
+    // click turn, not after another CDP round trip that could outlast it.
+    const { before, after } = await waitFor(p, () => {
+      const include = [...document.querySelectorAll("button")].find(el => /\+ include/i.test(el.textContent));
+      if (!include) return false;
+      const selector = '[data-rf-name="Assembled timeline"] button';
+      const before = document.querySelectorAll(selector).length;
+      include.click();
+      const blocks = document.querySelectorAll(selector).length;
+      const flashing = document.querySelectorAll(`${selector}.animate-pulse`).length;
+      return { before, after: { blocks, flashing } };
+    });
+    // The next simulated GOP publishes an authoritative snapshot after the
+    // mutation promise reconciles. Capture stays mounted behind Export-Prep.
+    const duration = '[data-rf-recording="true"] [data-rf-name="Take duration"]';
+    const initial = await p.$eval(duration, el => el.textContent);
+    const { blocks: reconciledBlocks } = await waitFor(p, (selector, previous) => {
+      const current = document.querySelector(selector)?.textContent;
+      if (!current || current === previous) return false;
+      return { blocks: document.querySelectorAll('[data-rf-name="Assembled timeline"] button').length };
+    }, 10_000, duration, initial);
+    const PASS = after.blocks === before + 1 && after.flashing === 1 && reconciledBlocks === after.blocks;
+    return { before, after, reconciledBlocks, PASS };
+  });
+
+  await section("trickPlay", async () => {
+    const strip = await p.evaluate(() => {
+      const el = document.querySelector('[data-rf-name="Assembled timeline"] .relative');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    if (!strip) return { PASS: false, why: "no strip" };
+    await p.mouse.move(strip.x, strip.y);
+    const during = await waitFor(p, () => {
+      const t = document.querySelector('[data-rf-name="Trick-play thumb"]');
+      return t && { shown: true, hasTime: /\d+:\d+/.test(t.textContent) };
+    });
+    await p.mouse.move(strip.x, strip.y - 250);
+    const cleared = await waitFor(p, () => !document.querySelector('[data-rf-name="Trick-play thumb"]'));
+    return { during, cleared, PASS: during.shown && during.hasTime && cleared };
+  });
+
+  // settings: action-bar drag line follows + clears
+  await section("dragLine", async () => {
+    await clickText(p, /^Settings/i, "button", "title");
+    await clickText(p, /^Action bar$/);
+    await p.waitForSelector('[data-action-row] [title="Drag to reorder"]', { visible: true });
+    const grip = await p.evaluate(() => {
+      const g = document.querySelector('[data-action-row] [title="Drag to reorder"]');
+      if (!g) return null;
+      const r = g.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    if (!grip) return { PASS: false, why: "no grip" };
+    const lineTop = previous => waitFor(p, prev => {
+      const rows = document.querySelector("[data-action-row]")?.parentElement;
+      const line = rows?.querySelector(".pointer-events-none.absolute");
+      const top = line?.getBoundingClientRect().top;
+      return line && (prev == null || Math.abs(top - prev) > 10) && { top };
+    }, 10_000, previous);
+    // One drag (line follows + clears) AND a second drag right after to guard against stale listeners (#125).
+    const oneDrag = async () => {
+      await p.mouse.move(grip.x, grip.y);
+      await p.mouse.down();
+      await p.mouse.move(grip.x, grip.y + 40, { steps: 5 });
+      const { top: a } = await lineTop();
+      await p.mouse.move(grip.x, grip.y + 110, { steps: 5 });
+      const { top: b } = await lineTop(a);
+      await p.mouse.up();
+      const cleared = await waitFor(p, () => !document.querySelector("[data-action-row]")?.parentElement.querySelector(".pointer-events-none.absolute"));
+      return { a, b, cleared, ok: Math.abs(b - a) > 10 && cleared };
+    };
+    const d1 = await oneDrag();
+    const d2 = await oneDrag();
+    return { d1, d2, PASS: d1.ok && d2.ok };
+  });
+
+  // automation: browser fallback names KWin limits and exposes no package mutation
+  await section("automationFallback", async () => {
+    await clickText(p, /^Automation$/);
+    await waitFor(p, () => /Not available in this session/i.test(document.body.textContent));
+    const state = await p.evaluate(() => {
+      const text = document.body.textContent || "";
+      const labels = [...document.querySelectorAll("button")].map((e) => (e.textContent || "").trim());
+      return {
+        hasKwinSection: /KWin sensor/i.test(text),
+        honestSession: /Not available in this session/i.test(text),
+        mappingHeld: /Output mappings appear after the KWin sensor has a current handshake/i.test(text),
+        hasMutationControl: labels.some((label) => /Set up KWin sensor|Confirm remove|^Disable$/i.test(label)),
+        hasSceneCreationControl: labels.some((label) => /Create monitor scenes|Create scenes/i.test(label)),
+        horizontalOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      };
+    });
+    return {
+      ...state,
+      PASS: state.hasKwinSection && state.honestSession && state.mappingHeld &&
+        !state.hasMutationControl && !state.hasSceneCreationControl && !state.horizontalOverflow,
+    };
+  });
+
+  // design styles: paper + contrast apply tokens, forge restores (settings still open)
+  await section("designStyles", async () => {
+    const read = () => p.evaluate(() => ({
+      style: document.documentElement.getAttribute("data-style"),
+      accent: getComputedStyle(document.documentElement).getPropertyValue("--token-accent").trim().toLowerCase(),
+    }));
+    // the style picker is a gallery of cards (button title = full label); pick by title.
+    await clickText(p, /^Appearance$/);
+    const out = {};
+    for (const [btn, key] of [["Paper (editorial)", "paper"], ["Contrast (a11y)", "contrast"], ["Forge (orange)", "forge"]]) {
+      await p.waitForSelector(`button[title="${btn}"]`);
+      await p.$eval(`button[title="${btn}"]`, el => el.click());
+      await waitFor(p, style => document.documentElement.dataset.style === style, 10_000, key);
+      out[key] = await read();
+    }
+    const PASS = out.paper.style === "paper" && out.paper.accent === "#e05038" &&
+      out.contrast.style === "contrast" && out.contrast.accent === "#ffd400" &&
+      out.forge.style === "forge";
+    return { out, PASS };
+  });
+
+  // font axis: Inter applies and the vendored face loads
+  await section("fontAxis", async () => {
+    // match by prefix: labels carry a benefit suffix ("Inter (bundled)", "System (OS default)")
+    await clickText(p, /^Inter/);
+    await waitFor(p, () => document.documentElement.dataset.font === "inter");
+    const inter = await p.evaluate(async () => {
+      await document.fonts.ready;
+      return {
+        attr: document.documentElement.getAttribute("data-font"),
+        family: getComputedStyle(document.body).fontFamily,
+        loaded: document.fonts.check('14px "Inter Variable"'),
+      };
+    });
+    await clickText(p, /^System/);
+    const restored = await waitFor(p, () => !/Inter Variable/.test(getComputedStyle(document.body).fontFamily));
+    return { inter, restored, PASS: inter.attr === "inter" && /Inter Variable/.test(inter.family) && inter.loaded && restored };
+  });
+
+  const expected = [
+    "studioOracles",
+    "exportMenu",
+    "theater",
+    "timelineStrip",
+    "includeFlash",
+    "trickPlay",
+    "dragLine",
+    "automationFallback",
+    "designStyles",
+    "fontAxis",
+  ];
+  const PASS = expected.every(k => results[k]?.PASS);
+  return { PASS, results };
+}

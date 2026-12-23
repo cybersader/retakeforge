@@ -1,0 +1,131 @@
+<section class="not-content tester" aria-label="Remote Key Tester">
+  <noscript>Enable JavaScript to test buttons, or use the key reference below.</noscript>
+  <div id="remote-tester" hidden>
+    <div class="toolbar">
+      <button type="button" data-start>Start listening</button>
+      <button type="button" data-stop>Stop listening</button>
+      <strong data-state role="status">Not listening</strong>
+    </div>
+    <p id="remote-help">Focus the pad or select Start listening. Press Escape once to test it. Press it twice quickly, use Stop listening or tab away to stop.</p>
+    <div class="pad" tabindex="0" role="group" aria-label="Remote test pad" aria-describedby="remote-help">
+      <div role="status" aria-atomic="true">
+        <p class="result"><span data-match hidden></span><strong data-action>Waiting for a button</strong></p>
+        <p class="keys"><span>Key: <code data-key>None</code></span><span>Code: <code data-code>None</code></span></p>
+        <p data-tip hidden>Teach Flirc a key from the table below. Custom bindings are a Stage 2 proposal.</p>
+      </div>
+    </div>
+    <div class="toolbar">
+      <strong>Last 6 presses</strong>
+      <button type="button" data-clear>Clear log</button>
+    </div>
+    <ol aria-label="Recent presses, newest first"></ol>
+  </div>
+</section>
+
+<script>
+  import { matchGlobalShortcutKey, matchRemoteKey } from './remoteKeys';
+
+  const tester = document.querySelector<HTMLElement>('#remote-tester')!;
+  const pad = tester.querySelector<HTMLElement>('.pad')!;
+  const start = tester.querySelector<HTMLButtonElement>('[data-start]')!;
+  const state = tester.querySelector('[data-state]')!;
+  const match = tester.querySelector<HTMLElement>('[data-match]')!;
+  const action = tester.querySelector('[data-action]')!;
+  const key = tester.querySelector('[data-key]')!;
+  const code = tester.querySelector('[data-code]')!;
+  const tip = tester.querySelector<HTMLElement>('[data-tip]')!;
+  const log = tester.querySelector('ol')!;
+  let lastEscape = -Infinity;
+
+  // Only the pad receives test events. Tab and the surrounding controls stay native.
+  start.addEventListener('click', () => pad.focus());
+  tester.querySelector('[data-stop]')!.addEventListener('click', () => start.focus());
+  pad.addEventListener('focus', () => state.textContent = 'Listening');
+  pad.addEventListener('blur', () => {
+    lastEscape = -Infinity;
+    state.textContent = 'Not listening';
+  });
+  pad.addEventListener('keydown', event => {
+    if (event.key === 'Tab') return;
+    const focused = matchRemoteKey(event);
+    const unfocused = focused ? null : matchGlobalShortcutKey(event);
+    const mapped = focused ?? unfocused;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    if (event.key === 'Escape' && event.timeStamp - lastEscape < 700) {
+      start.focus();
+      return;
+    }
+    lastEscape = event.key === 'Escape' ? event.timeStamp : -Infinity;
+
+    key.textContent = event.key === ' ' ? 'Space' : event.key || 'Unknown';
+    code.textContent = event.code || 'Unknown';
+    match.textContent = focused ? 'Mapped' : (unfocused ? 'Global shortcut' : 'Unmapped');
+    match.classList.toggle('mapped', Boolean(mapped));
+    match.hidden = false;
+    action.textContent = mapped ?? 'No Room TV action';
+    tip.hidden = Boolean(mapped);
+
+    const row = document.createElement('li');
+    row.textContent = `${key.textContent} (${code.textContent}): ${mapped ?? 'Unmapped'}`;
+    log.prepend(row);
+    if (log.children.length > 6) log.lastElementChild!.remove();
+  });
+  tester.querySelector('[data-clear]')!.addEventListener('click', () => {
+    log.replaceChildren();
+    key.textContent = code.textContent = 'None';
+    match.hidden = tip.hidden = true;
+    action.textContent = 'Waiting for a button';
+  });
+  tester.hidden = false;
+</script>
+
+<style>
+  .tester {
+    margin-block: 1.25rem;
+    padding: clamp(.85rem, 3vw, 1.35rem);
+    background: var(--rf-surface-raised);
+    color: var(--sl-color-text);
+    border: 1px solid var(--rf-border);
+    border-radius: .8rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .tester :where(p, ol) { margin: 0; }
+  #remote-tester:not([hidden]) { display: grid; gap: .85rem; }
+  .toolbar, .keys, .result { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; }
+  .toolbar { justify-content: space-between; font-size: .925rem; }
+  button {
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    color: var(--rf-text-primary);
+    background: var(--rf-surface-raised);
+    min-height: 2.75rem;
+    padding: .5rem .85rem;
+    border-radius: .5rem;
+    border: 1px solid var(--rf-border);
+  }
+  [data-start] { background: var(--sl-color-accent); color: var(--sl-color-black); }
+  [data-state] { margin-inline-start: auto; }
+  button:hover { border-color: var(--sl-color-text-accent); }
+  .pad:focus, button:focus-visible { outline: 3px solid var(--sl-color-text-accent); outline-offset: 3px; }
+  .pad { cursor: pointer; background: var(--rf-surface-inset); padding: 1rem; border-radius: .5rem; }
+  .result { font-size: 1.1rem; color: var(--rf-text-primary); }
+  [data-match] {
+    font-size: .85rem;
+    font-weight: 600;
+    padding: .2rem .65rem;
+    border-radius: 2rem;
+    background: var(--sl-color-orange-low);
+    color: var(--sl-color-orange-high);
+  }
+  [data-match].mapped { background: var(--sl-color-green-low); color: var(--sl-color-green-high); }
+  .tester :is(.keys, [data-tip]) { margin-top: .55rem; }
+  .keys, [data-tip], ol, #remote-help { font-size: .925rem; }
+  code { color: var(--rf-text-primary); font-family: var(--sl-font-mono); }
+  ol { list-style: none; padding: 0; }
+  ol:empty { display: none; }
+  ol :global(li) { padding-block: .4rem; border-top: 1px solid var(--rf-border); }
+</style>

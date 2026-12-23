@@ -1,0 +1,151 @@
+[package]
+name = "retakeforge"
+version = "0.1.0-alpha.6"
+edition = "2021"
+description = "Curate and capture - edit while you record with OBS"
+authors = ["Cybersader"]
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/cybersader/retakeforge"
+default-run = "retakeforge"
+
+# CLI tool for rapid testing (no Tauri GUI dependency)
+[[bin]]
+name = "retakeforge-cli"
+path = "src/bin/rfcli.rs"
+
+[[bin]]
+name = "retakeforge-asr"
+path = "src/bin/retakeforge_asr.rs"
+required-features = ["native-transcription"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dependencies]
+# Tauri framework
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+# Single-instance guard: a second launch focuses the existing window instead of spawning a
+# duplicate instance that cannot bind RTMP port 1935. Registered first in main.rs.
+tauri-plugin-single-instance = "2"
+
+# Async runtime
+tokio = { version = "1", features = ["full", "test-util"] }
+
+# OBS WebSocket client
+obws = { version = "0.12", features = ["events"] }
+futures-util = "0.3"
+
+# Lock-free data structures
+crossbeam = "0.8"
+
+# RTMP server for receiving OBS stream
+rml_rtmp = "0.8"
+bytes = "1"
+
+# Error handling
+thiserror = "1"
+anyhow = "1"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Stable topology and local display-identity fingerprints
+sha2 = "0.10"
+
+# Bounded native sidecar supervision and no-follow model import on Unix.
+libc = "0.2"
+
+# Base64 encoding (for thumbnail data URIs and Minisign payload decoding)
+base64 = "0.22"
+
+# Pure-Rust Minisign/Ed25519 signature verification matching `tauri signer sign`
+minisign-verify = "0.2"
+
+# Pure-Rust audited E2EE primitives for Remote Clip Sharing
+chacha20poly1305 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+ed25519-dalek = "2"
+hkdf = "0.12"
+hmac = { version = "0.12", optional = true }
+zeroize = "1"
+
+# Explicit TLS backend: ring ships preassembled Windows objects; no AWS-LC/NASM.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"], optional = true }
+
+# URL parsing and strict LAN/Tailscale/HTTPS mirror validation
+url = "2"
+
+# Optional static HTTP client for opt-in remote update checks and venue LAN mirrors.
+# Feature-gated so air-gapped builds can compile with zero HTTP client code.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream"], optional = true }
+
+# OS entropy for persisted media source identity and the KWin sensor nonce
+getrandom = "0.3"
+
+# CLI argument parsing (for retakeforge-cli)
+clap = { version = "4", features = ["derive", "env"] }
+
+# Timestamp formatting
+chrono = "0.4"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+
+# Desktop media engines. The system FFmpeg program remains the runtime default.
+tempfile = "3"
+jpeg-encoder = { version = "0.7", optional = true }
+ffmpeg-next = { version = "=8.1.0", default-features = false, features = ["format"], optional = true }
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "443e13b0554908ee2e0ae8d3fa9b91cfd88c60b1", default-features = false, features = ["isobmff"], optional = true }
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "443e13b0554908ee2e0ae8d3fa9b91cfd88c60b1", default-features = false, features = ["h264-decode", "threads"], optional = true }
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "443e13b0554908ee2e0ae8d3fa9b91cfd88c60b1", default-features = false, features = ["aac-decode"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Session D-Bus receiver for the explicit KDE KWin sensor package
+zbus = { version = "5.16", default-features = false, features = ["tokio"] }
+# XDG desktop portals. Used for org.freedesktop.portal.GlobalShortcuts, the only
+# working global-hotkey path on Wayland (global-hotkey 0.7 is X11-only there).
+ashpd = { version = "0.13", default-features = false, features = [
+  "tokio",
+  "global_shortcuts",
+] }
+# Same webkit2gtk crate wry 0.54.1 pins (see its Cargo.toml: "=2.0.2", features ["v2_38"]),
+# so no second copy compiles. Used in main.rs setup to enable WebKitSettings
+# enable-media-stream and to attach a scoped permission-request handler for the OBS
+# virtual-camera live monitor (getUserMedia is unavailable without both).
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+
+[features]
+default = ["custom-protocol", "media-craft", "remote-updates"]
+remote-updates = ["dep:reqwest"]
+remote-share-iroh = ["dep:iroh", "dep:hmac"]
+media-craft = ["dep:craft-media", "dep:craft-video", "dep:craft-audio", "dep:jpeg-encoder"]
+media-libav = ["dep:ffmpeg-next", "dep:jpeg-encoder"]
+custom-protocol = ["tauri/custom-protocol"]
+# Linux x86_64 native ASR is opt-in; default builds and tests remain model-free.
+native-transcription = []
+# Synthetic qualification only: writes bounded seam traces under the repository .workspace tree.
+native-transcription-diagnostics = ["native-transcription"]
+
+[profile.dev]
+# Full debug info makes linking dev and test binaries slow and memory-heavy.
+# Line tables keep file and line backtraces for panics while reducing link
+# memory and time. Raise this to `debug = true` temporarily when a
+# variable-inspecting debugger session needs full DWARF.
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.release]
+# Optimize for size (optional)
+# lto = true
+# codegen-units = 1
+# strip = true

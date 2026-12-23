@@ -1,0 +1,58 @@
+---
+title: Alpha & Pilot Testing
+description: Current alpha release status, what works today versus what still needs physical hardware testing, and how to test RetakeForge and RetakeForge Replay.
+---
+
+RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agreement and no commercial license offer) and is entering **public alpha**. Prebuilt alpha installers are published on [GitHub Releases](https://github.com/cybersader/retakeforge/releases) starting with `v0.1.0-alpha.6`, and you can plan a Replay rig with the interactive [Replay Setup Planner](./replay/setup.mdx).
+
+## Important limits for v0.1.0-alpha.6
+
+- **Unsigned installers and Apple Silicon only:** Windows and macOS installers are not code-signed yet, so SmartScreen and Gatekeeper show warnings on first launch. The macOS build is Apple Silicon (`arm64`) only.
+- **Untested hardware and multi-machine paths:** Wired HDMI delay timing (12 and 45 seconds), physical Windows and macOS Replay capture, and Remote Clip Sharing between two real computers have not been tested yet.
+- **Included decoders and separate runtime tools:** Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle FFmpeg or OBS Studio; install FFmpeg on your `PATH` for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode.
+- **No direct peer transfer in installers:** Optional direct computer-to-computer clip transfer (`remote-share-iroh`) is left out of standard published installers.
+
+## What is ready to test today
+
+The `0.1.0-alpha.6` release line ships two separate desktop launchers that share one local engine:
+
+- **RetakeForge (creator recorder with OBS):** Rewind while recording over local RTMP, keep every take without overwriting earlier attempts, and export MP4 files without re-encoding on Windows, macOS, and Linux.
+- **RetakeForge Replay (delayed TV playback):** Run Live Delay, look back temporarily without saving, and explicitly save chosen clips to local storage. Linux (`x86_64`) is the primary pilot target.
+
+### Replay progress on each system
+
+Replay code builds across all three desktop systems, but automated tests do not qualify a real camera, computer, and TV together. Treat Windows and macOS Replay capture as experimental until physical hardware testing is finished.
+
+| Area | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Hardware H.264 encoding | NVENC, VA-API, and Quick Sync candidates | NVENC, Quick Sync, and AMF candidates (physical test pending) | VideoToolbox candidate (physical test pending) |
+| Private Library display check | Implemented, physical HDMI test pending | Implemented, physical test pending | Implemented, physical test pending |
+| 29.97 and 30 fps camera modes | Supported | Supported, physical test pending | Supported, physical test pending |
+
+Replay tests each encoder candidate with your camera before using it. If Replay cannot confirm that a display is private and not mirrored, it keeps the Private Library closed.
+
+Wired HDMI timing at 12 and 45 seconds of delay still needs to be measured with a witness camera filming a clock and the room TV on every system.
+
+## Signed alpha updates
+
+Alpha update bundles for Linux, Windows, and macOS carry a Minisign signature that RetakeForge verifies before staging an update. Updates are off by default, so the app never contacts an update server until you choose a channel and select **Check now**. Updates wait while you are recording, streaming, or running Live Delay.
+
+You can check against GitHub Releases, point the updater at an on-site local venue mirror, or verify an offline update bundle from a USB drive.
+
+These update signatures are separate from Windows Authenticode and Apple Developer ID code signing. Because alpha installers are unsigned, you will see [first-launch warnings](./getting-started/installation.md#first-launch-warnings) when installing a build.
+
+## Remote Clip Sharing (alpha, optional)
+
+Remote Clip Sharing is optional, and Replay works completely offline without it. Saving a clip never shares it. The default setting is **Local only**, which opens no remote sharing connections.
+
+- **Two-step release approval:** Choose the saved clip, enrolled devices, download permission, and expiry, then review and confirm the summary. A link alone never grants access.
+- **End-to-end encryption:** Clips are encrypted before leaving your computer so only the enrolled devices you selected can decrypt them. If encryption fails, nothing is sent.
+- **Choose the delivery path:** Use an encrypted remote mailbox on a server you control, local encrypted bundles (offline), or direct peer transfer when compiled with the opt-in `remote-share-iroh` feature (not included in standard published installers).
+- **Revocation:** You can revoke access for future pulls and stop in-flight mailbox uploads, though revocation cannot recall files already downloaded.
+
+Real two-machine field qualification of Remote Clip Sharing across venue networks has not been completed yet.
+
+## Sharing feedback or hardware notes
+
+1. **For a pool, gym, or studio Replay rig:** Walk through the [Replay Setup Planner](./replay/setup.mdx) and copy your Shareable Link or Checklist. Shared links contain only equipment choices (no personal data or footage).
+2. **Report bugs, hardware notes, or docs corrections:** Open an issue on [GitHub Issues](https://github.com/cybersader/retakeforge/issues) with your OS, app version, and setup notes.

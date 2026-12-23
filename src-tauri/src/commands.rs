@@ -1,0 +1,4056 @@
+//! Tauri IPC Commands
+//!
+//! These commands are called from the frontend via Tauri's invoke system.
+
+use crate::buffer::GopBuffer;
+use crate::media_backend::{self, MediaBackend};
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::Ordering;
+use std::sync::{OnceLock, RwLock};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Sequence-keyed thumbnails live in a separate cache from the legacy PTS-keyed timeline cache.
+/// Equal numeric values in the two coordinate systems must never alias to the same frame.
+static SEQ_THUMBNAIL_CACHE: OnceLock<RwLock<HashMap<(MediaBackend, u64), String>>> =
+    OnceLock::new();
+
+fn seq_thumbnail_cache() -> &'static RwLock<HashMap<(MediaBackend, u64), String>> {
+    SEQ_THUMBNAIL_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Status of the OBS connection
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConnectionStatus {
+    pub connected: bool,
+    pub recording: bool,
+    pub buffer_seconds: f32,
+}
+
+/// Buffer information for UI display
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BufferInfo {
+    pub duration_seconds: f32,
+    pub max_duration_seconds: f32,
+    pub gop_count: usize,
+    pub memory_bytes: usize,
+}
+
+/// Connect to OBS WebSocket server
+#[tauri::command]
+pub async fn connect_obs(
+    host: String,
+    port: u16,
+    _password: Option<String>,
+) -> Result<bool, String> {
+    tracing::info!("Connecting to OBS at {}:{}", host, port);
+
+    // Legacy no-op preserved until its frontend callers are removed in one coordinated change.
+
+    Ok(true)
+}
+
+/// Disconnect from OBS
+#[tauri::command]
+pub async fn disconnect_obs() -> Result<(), String> {
+    tracing::info!("Disconnecting from OBS");
+
+    // TODO: Implement disconnection
+
+    Ok(())
+}
+
+/// Get current status
+#[tauri::command]
+pub async fn get_status(state: State<'_, AppState>) -> Result<ConnectionStatus, String> {
+    let buffer = &state.buffer;
+    let duration = buffer.duration();
+    let is_receiving = buffer.len() > 0;
+
+    Ok(ConnectionStatus {
+        connected: is_receiving, // Show as "connected" if we have data in buffer
+        recording: is_receiving,
+        buffer_seconds: duration.as_secs_f32(),
+    })
+}
+
+/// Rewind result with detailed information
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RewindResult {
+    /// Seconds requested to rewind
+    pub requested_seconds: f32,
+    /// Actual seconds removed (may be more due to GOP boundaries)
+    pub actual_seconds: f32,
+    /// Number of GOPs removed
+    pub gops_removed: usize,
+    /// Remaining buffer duration after rewind
+    pub remaining_seconds: f32,
+    /// Warning message if actual differs significantly from requested
+    pub warning: Option<String>,
+}
+
+/// Rewind by specified seconds
+/// Auto-segments: ends the current take and creates a retry take in the same segment.
+#[tauri::command]
+pub async fn rewind(seconds: f32, state: State<'_, AppState>) -> Result<RewindResult, String> {
+    tracing::info!("Rewind requested: {} seconds", seconds);
+
+    if seconds <= 0.0 {
+        return Err("Rewind seconds must be positive".to_string());
+    }
+
+    let buffer = &state.buffer;
+    let stats = &state.stats;
+    let gops_before = buffer.len();
+
+    // Check rewind mode from settings
+    let is_destructive = {
+        let settings = state.settings.read().map_err(|e| e.to_string())?;
+        settings.rewind_mode == "destructive"
+    };
+
+    // End the current take at the rewind point
+    let rewind_pts_ms = {
+        let summaries = buffer.get_gop_summaries();
+        summaries.last().map(|s| s.pts_ms).unwrap_or(0)
+    };
+
+    let duration = std::time::Duration::from_secs_f32(seconds);
+    let (actual_seconds, gops_removed, remaining_seconds);
+
+    if is_destructive {
+        // Destructive mode: actually remove GOPs from buffer
+        let actual = buffer.rewind(duration);
+        let gops_after = buffer.len();
+        gops_removed = gops_before.saturating_sub(gops_after);
+        actual_seconds = actual.as_secs_f32();
+        remaining_seconds = buffer.duration().as_secs_f32();
+
+        if gops_after == 0 {
+            stats.first_timestamp_ms.store(u64::MAX, Ordering::SeqCst);
+            stats.last_timestamp_ms.store(0, Ordering::SeqCst);
+        }
+    } else {
+        // Non-destructive: keep all GOPs, just create a new take via metadata
+        actual_seconds = seconds;
+        gops_removed = 0;
+        remaining_seconds = buffer.duration().as_secs_f32();
+    }
+
+    // Create retry take in the current segment (both modes)
+    {
+        let mut session = state.session.write().map_err(|e| e.to_string())?;
+        session.end_current_take(rewind_pts_ms);
+        if let Some(seg_id) = session.current_segment_id() {
+            session.retry_take(seg_id);
+            tracing::info!(
+                "Rewind ({}): created retry take in segment {}",
+                if is_destructive {
+                    "destructive"
+                } else {
+                    "non-destructive"
+                },
+                seg_id
+            );
+        }
+    }
+
+    let warning = if is_destructive && actual_seconds > seconds * 1.5 && gops_removed > 0 {
+        Some(format!(
+            "Removed {:.1}s instead of {:.1}s (GOP boundaries). Consider reducing OBS keyframe interval.",
+            actual_seconds, seconds
+        ))
+    } else {
+        None
+    };
+
+    tracing::info!(
+        "Rewind complete ({}): requested {:.1}s, removed {:.1}s ({} GOPs), {:.1}s remaining",
+        if is_destructive {
+            "destructive"
+        } else {
+            "non-destructive"
+        },
+        seconds,
+        actual_seconds,
+        gops_removed,
+        remaining_seconds
+    );
+
+    Ok(RewindResult {
+        requested_seconds: seconds,
+        actual_seconds,
+        gops_removed,
+        remaining_seconds,
+        warning,
+    })
+}
+
+/// Get buffer information
+#[tauri::command]
+pub async fn get_buffer_info(state: State<'_, AppState>) -> Result<BufferInfo, String> {
+    let buffer = &state.buffer;
+
+    Ok(BufferInfo {
+        duration_seconds: buffer.duration().as_secs_f32(),
+        max_duration_seconds: 30.0, // TODO: Get from config
+        gop_count: buffer.len(),
+        memory_bytes: buffer.memory_usage(),
+    })
+}
+
+/// Export result information
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ExportResult {
+    pub success: bool,
+    pub output_path: Option<String>,
+    pub error: Option<String>,
+    pub gops_exported: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// Export the current buffer to a file
+#[tauri::command]
+pub async fn export_recording(
+    output_path: String,
+    state: State<'_, AppState>,
+) -> Result<ExportResult, String> {
+    tracing::info!("Export requested to: {}", output_path);
+
+    let buffer = &state.buffer;
+    // Get the excluded set from the edit state to filter out soft-deleted segments
+    let excluded = {
+        let edit = state.edit_state.read().map_err(|e| e.to_string())?;
+        edit.excluded_set().clone()
+    };
+    let gops = buffer.get_exportable_gops(&excluded);
+    let gop_count = gops.len();
+
+    // Get sequence headers (needed for decoder initialization)
+    let avc_header = buffer.get_avc_sequence_header();
+    let aac_header = buffer.get_aac_sequence_header();
+
+    if gops.is_empty() {
+        return Ok(ExportResult {
+            success: false,
+            output_path: None,
+            error: Some("No video data to export. Start streaming from OBS first.".to_string()),
+            gops_exported: 0,
+            warning: None,
+        });
+    }
+
+    if avc_header.is_none() {
+        tracing::warn!("No AVC sequence header stored - video may not play correctly");
+    }
+
+    tracing::info!(
+        "Exporting {} GOPs (AVC header: {}, AAC header: {})",
+        gop_count,
+        avc_header
+            .as_ref()
+            .map(|h| format!("{} bytes", h.len()))
+            .unwrap_or("none".to_string()),
+        aac_header
+            .as_ref()
+            .map(|h| format!("{} bytes", h.len()))
+            .unwrap_or("none".to_string())
+    );
+
+    let backend = state.media_backend();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::stitcher::export_to_file(
+            gops,
+            avc_header,
+            aac_header,
+            std::path::Path::new(&output_path),
+            backend,
+        )
+    })
+    .await
+    .map_err(|error| format!("Export worker failed: {error}"))?;
+    match result {
+        Ok(final_path) => {
+            tracing::info!("Export successful: {:?}", final_path.path);
+            Ok(ExportResult {
+                success: true,
+                output_path: Some(final_path.path.to_string_lossy().to_string()),
+                error: None,
+                gops_exported: gop_count,
+                warning: final_path.warning.map(str::to_owned),
+            })
+        }
+        Err(e) => {
+            tracing::error!("Export failed: {}", e);
+            Ok(ExportResult {
+                success: false,
+                output_path: None,
+                error: Some(e.to_string()),
+                gops_exported: 0,
+                warning: None,
+            })
+        }
+    }
+}
+
+/// Export the project's curated cut: derive the EDL from `Project` (every shipping take in
+/// segment and take order), resolve each take's `buffer_range`, concatenate, and remux with
+/// chapters from the EDL (segment starts and promoted markers).
+///
+/// Resolution reads from the in-memory ring window when still present (no disk IO) and falls
+/// back to the GOP disk spool for older footage so full recordings export. Unresolvable GOPs
+/// are counted and logged; a take is skipped only when none of its GOPs resolve.
+///
+/// `honor_trims` defaults to off (`None`/`Some(false)`) so callers get full take spans unless
+/// opted in. When `Some(true)`, `derive_edl_honoring_trims` computes outward GOP-snapped
+/// `(in_ms, out_ms)` bounds and `clip_buffer_range_to_trim` clips the muxed GOP range to match
+/// so exported footage and chapter timestamps stay aligned.
+#[tauri::command]
+pub async fn export_project(
+    output_path: String,
+    honor_trims: Option<bool>,
+    app: AppHandle,
+) -> Result<ExportResult, String> {
+    // The blocking pool may be busy while the user opens another project. Bind the
+    // destination to this edit list now; only resolve immutable GOP seqs on the worker.
+    let job = ProjectExport::capture(&app.state::<AppState>(), output_path, honor_trims)?;
+    tokio::task::spawn_blocking(move || export_project_core(job, &app.state::<AppState>()))
+        .await
+        .map_err(|error| format!("Export worker failed: {error}"))?
+}
+
+struct ProjectExport {
+    project: crate::types::Project,
+    output_path: String,
+    honor_trims: bool,
+    backend: MediaBackend,
+}
+
+impl ProjectExport {
+    fn capture(
+        state: &AppState,
+        output_path: String,
+        honor_trims: Option<bool>,
+    ) -> Result<Self, String> {
+        // Refuse an overlapping project switch, including one that finishes while
+        // we wait for the project read lock. Later switches cannot alter this clone.
+        const SWITCHING: &str = "Project changed during export setup. Check the project and retry.";
+        let sequence = state
+            .project_lifecycle
+            .stable_sequence()
+            .map_err(|_| SWITCHING)?;
+        let project = state.project.read().map_err(|e| e.to_string())?.clone();
+        if !state.project_lifecycle.is_still_stable(sequence) {
+            return Err(SWITCHING.into());
+        }
+        Ok(Self {
+            project,
+            output_path,
+            honor_trims: honor_trims.unwrap_or(false),
+            backend: state.media_backend(),
+        })
+    }
+}
+
+/// Plain core, called on a blocking worker for GOP collection and remux/validation.
+fn export_project_core(job: ProjectExport, state: &AppState) -> Result<ExportResult, String> {
+    export_project_core_with(job, state, crate::stitcher::export_gops_with_chapters)
+}
+
+fn export_project_core_with(
+    job: ProjectExport,
+    state: &AppState,
+    render: impl FnOnce(
+        Vec<crate::video::Gop>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        &[crate::stitcher::OutputChapter],
+        &std::path::Path,
+        MediaBackend,
+    )
+        -> Result<crate::stitcher::remux::ExportedFile, crate::stitcher::StitcherError>,
+) -> Result<ExportResult, String> {
+    let ProjectExport {
+        project,
+        output_path,
+        honor_trims,
+        backend,
+    } = job;
+    // Keep the legacy log format unchanged when `honor_trims` is false.
+    if honor_trims {
+        tracing::info!(
+            "Project export requested to: {} (honor_trims=true)",
+            output_path
+        );
+    } else {
+        tracing::info!("Project export requested to: {}", output_path);
+    }
+    let edl = if honor_trims {
+        crate::edl::derive_edl_honoring_trims(&project)
+    } else {
+        crate::edl::derive_edl(&project)
+    };
+    if edl.entries.is_empty() {
+        return Ok(ExportResult {
+            success: false,
+            output_path: None,
+            error: Some("Nothing ships: no Good takes in the project yet.".to_string()),
+            gops_exported: 0,
+            warning: None,
+        });
+    }
+
+    let mut gops: Vec<crate::video::Gop> = Vec::new();
+    let mut skipped_takes = 0usize;
+    let mut clamped_takes = 0usize;
+    let mut swept_retention_takes = 0usize;
+    let mut no_retention_record_takes = 0usize;
+    let mut spooled_gops = 0usize;
+    for entry in &edl.entries {
+        let matched_take = project
+            .segments
+            .iter()
+            .find(|s| s.id == entry.segment_ref.segment)
+            .and_then(|s| s.takes.iter().find(|t| t.id == entry.take_ref.take));
+        let Some(matched_take) = matched_take else {
+            skipped_takes += 1;
+            continue;
+        };
+        let full_range = matched_take.buffer_range.clone();
+        // When honoring trims, clip to the SAME (in_ms, out_ms) this entry's chapter math already
+        // used (derived once, in `derive_edl_honoring_trims`) — never recompute independently, so
+        // the muxed bytes and the chapter timestamps can't disagree.
+        let range =
+            if honor_trims {
+                let clipped =
+                    crate::edl::clip_buffer_range_to_trim(matched_take, entry.in_ms, entry.out_ms);
+                if clipped.first_gop_index != full_range.first_gop_index
+                    || clipped.last_gop_index != full_range.last_gop_index
+                {
+                    tracing::info!(
+                    "Project export: take {} clipped by trim (honor_trims=on) — dropped {} GOP(s) \
+                     from the head, {} from the tail",
+                    entry.take_ref.take,
+                    clipped.first_gop_index.saturating_sub(full_range.first_gop_index),
+                    full_range.last_gop_index.saturating_sub(clipped.last_gop_index),
+                );
+                }
+                clipped
+            } else {
+                full_range
+            };
+        let expected = (range.last_gop_index.saturating_sub(range.first_gop_index) + 1) as usize;
+        // Identity-keyed snapshots keep rewind-created holes absent. The spool may fill a hole
+        // only when that exact seq was assigned and persisted.
+        let mut got: std::collections::BTreeMap<u64, crate::video::Gop> = state
+            .buffer
+            .collect_seq_range(range.first_gop_index, range.last_gop_index)
+            .into_iter()
+            .map(|item| (item.seq, item.gop))
+            .collect();
+        let ring_resolved = got.len();
+
+        if got.len() < expected {
+            // Keep the active-spool lock confined to this read. Ingest needs it for every GOP,
+            // and the header fallback later acquires it independently.
+            let mut spool_guard = state.spool.lock().ok();
+            if let Some(sp) = spool_guard.as_deref_mut().and_then(|o| o.as_mut()) {
+                match sp.read_range(range.first_gop_index, range.last_gop_index) {
+                    Ok(read) => {
+                        for (seq, gop) in read {
+                            got.entry(seq).or_insert(gop);
+                        }
+                    }
+                    Err(e) => tracing::warn!(
+                        "Project export: spool read failed for seqs {}..={}: {}",
+                        range.first_gop_index,
+                        range.last_gop_index,
+                        e
+                    ),
+                }
+            }
+        }
+        if got.len() < expected {
+            if let Ok(mut archived) = state.archived_spools.lock() {
+                for sp in archived.iter_mut() {
+                    if got.len() >= expected {
+                        break;
+                    }
+                    match sp.read_range(range.first_gop_index, range.last_gop_index) {
+                        Ok(read) => {
+                            for (seq, gop) in read {
+                                got.entry(seq).or_insert(gop);
+                            }
+                        }
+                        Err(e) => tracing::warn!(
+                            "Project export: archived spool read failed for seqs {}..={}: {}",
+                            range.first_gop_index,
+                            range.last_gop_index,
+                            e
+                        ),
+                    }
+                }
+            }
+        }
+
+        spooled_gops += got.len().saturating_sub(ring_resolved);
+        let resolved = got.len();
+        if resolved < expected {
+            if crate::spool::swept_spool_identity_for_range(
+                &state.data_dir,
+                range.first_gop_index,
+                range.last_gop_index,
+            )
+            .is_some()
+            {
+                swept_retention_takes += 1;
+            } else {
+                no_retention_record_takes += 1;
+            }
+        }
+        gops.extend(got.into_values());
+        if resolved == 0 {
+            skipped_takes += 1; // nothing in ring OR spool — predates the spool / spool failed
+        } else if resolved < expected {
+            clamped_takes += 1; // partial — export what resolved
+        }
+    }
+    if skipped_takes > 0 || clamped_takes > 0 {
+        tracing::warn!(
+            "Project export: {} take(s) unresolvable (skipped), {} partial (clamped); retention evidence: {} swept by retention, {} no record",
+            skipped_takes,
+            clamped_takes,
+            swept_retention_takes,
+            no_retention_record_takes
+        );
+    }
+    if spooled_gops > 0 {
+        tracing::info!(
+            "Project export: {} GOP(s) resolved from the disk spool",
+            spooled_gops
+        );
+    }
+    if gops.is_empty() {
+        return Ok(ExportResult {
+            success: false,
+            output_path: None,
+            error: Some("None of the shipping takes could be resolved: they were recorded before this session's spool existed and have rolled out of the buffer window.".to_string()),
+            gops_exported: 0,
+            warning: None,
+        });
+    }
+
+    // EDL chapters → output chapters: each ends where the next begins; the last at total duration.
+    let total_ms: u64 = edl
+        .entries
+        .iter()
+        .map(|e| e.out_ms.saturating_sub(e.in_ms))
+        .sum();
+    let mut chapters: Vec<crate::stitcher::OutputChapter> = Vec::new();
+    for (i, c) in edl.chapters.iter().enumerate() {
+        let end = edl
+            .chapters
+            .get(i + 1)
+            .map(|n| n.position_ms)
+            .unwrap_or(total_ms)
+            .max(c.position_ms + 1);
+        chapters.push(crate::stitcher::OutputChapter {
+            start_ms: c.position_ms,
+            end_ms: end,
+            title: c.label.clone(),
+        });
+    }
+
+    // Same codec-header fallback as playback: after a restart the ring holds no headers,
+    // while spool sidecars still carry them so exported FLV stays decodable.
+    let (avc_header, aac_header) = export_sequence_headers(state);
+    let gop_count = gops.len();
+    let path = std::path::Path::new(&output_path);
+    match render(gops, avc_header, aac_header, &chapters, path, backend) {
+        Ok(final_path) => Ok(ExportResult {
+            success: true,
+            output_path: Some(final_path.path.to_string_lossy().to_string()),
+            error: None,
+            gops_exported: gop_count,
+            warning: final_path.warning.map(str::to_owned),
+        }),
+        Err(e) => {
+            tracing::error!("Project export failed: {}", e);
+            Ok(ExportResult {
+                success: false,
+                output_path: None,
+                error: Some(e.to_string()),
+                gops_exported: 0,
+                warning: None,
+            })
+        }
+    }
+}
+
+/// Clear the buffer and reset session data (keeps pause state unchanged)
+#[tauri::command]
+pub async fn clear_buffer(state: State<'_, AppState>) -> Result<(), String> {
+    let is_paused = state.is_paused.load(Ordering::SeqCst);
+    tracing::info!(
+        "Clearing buffer (pause_state={})",
+        if is_paused { "paused" } else { "ingesting" }
+    );
+
+    // Serialize allocation/publication and queued event application with the clear transaction.
+    // The lock order matches ingest publication: publisher first, then event application.
+    let _ingest_transaction = state.rtmp_server.lock_ingest_transaction().await;
+    let _event_apply_transaction = state.rtmp_server.lock_event_apply_transaction().await;
+
+    let mut high_water: Option<u64> = None;
+    if let Ok(sp) = state.spool.lock() {
+        if let Some(sp) = sp.as_ref() {
+            high_water = high_water.max(sp.max_seq());
+        }
+    }
+    if let Ok(archived) = state.archived_spools.lock() {
+        for sp in archived.iter() {
+            high_water = high_water.max(sp.max_seq());
+        }
+    }
+    let min_next = high_water.map(|seq| seq.saturating_add(1)).unwrap_or(0);
+    let (next_seq, generation) = state.buffer.clear_and_reseed(min_next);
+    state.stats.reset();
+    state.stats.gops_completed.store(next_seq, Ordering::SeqCst);
+    tracing::info!(
+        "clear_buffer: ring next seq {} at generation {} (spool high-water {:?})",
+        next_seq,
+        generation,
+        high_water
+    );
+    // Don't change pause state — if paused, stay paused so user sees empty buffer
+    // If ingesting, keep ingesting (buffer starts fresh)
+    // Clear markers
+    let mut markers = state.markers.write().map_err(|e| e.to_string())?;
+    let marker_count = markers.len();
+    markers.clear();
+    if marker_count > 0 {
+        tracing::info!("Cleared {} markers", marker_count);
+    }
+    // Clear edit state (exclusions, undo/redo history)
+    let mut edit = state.edit_state.write().map_err(|e| e.to_string())?;
+    edit.clear();
+    // Clear session metadata (segments, takes)
+    let mut session = state.session.write().map_err(|e| e.to_string())?;
+    session.clear();
+    // Clear both typed thumbnail namespaces.
+    let pts_thumb_count = {
+        let mut thumbs = state.thumbnail_cache.write().map_err(|e| e.to_string())?;
+        let count = thumbs.len();
+        thumbs.clear();
+        count
+    };
+    let seq_thumb_count = {
+        let mut thumbs = seq_thumbnail_cache().write().map_err(|e| e.to_string())?;
+        let count = thumbs.len();
+        thumbs.clear();
+        count
+    };
+    let thumb_count = pts_thumb_count + seq_thumb_count;
+    if thumb_count > 0 {
+        tracing::info!("Cleared {} thumbnails", thumb_count);
+    }
+    // Clear fMP4 fragments whose footage is no longer part of the live buffer. Sequence allocation
+    // remains forward-only, so this is lifecycle cleanup rather than collision prevention.
+    if let Ok(mut c) = state.fmp4_cache.lock() {
+        c.clear();
+    }
+    Ok(())
+}
+
+/// Real-time streaming statistics
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StreamStatsInfo {
+    /// Total bytes received since stream started
+    pub bytes_received: u64,
+    /// Total video frames received
+    pub video_frames: u64,
+    /// Total audio frames received
+    pub audio_frames: u64,
+    /// Streaming duration in milliseconds (from first to last timestamp)
+    pub streaming_duration_ms: u64,
+    /// Whether we're actively receiving data
+    pub is_streaming: bool,
+    /// Whether buffer ingestion is paused
+    pub is_paused: bool,
+    /// Buffer duration in seconds (completed GOPs only)
+    pub buffer_duration_seconds: f32,
+    /// Number of GOPs in buffer
+    pub gop_count: usize,
+    /// Estimated bitrate in kbps
+    pub bitrate_kbps: f32,
+    // Pipeline latency metrics (microseconds)
+    /// Last GOP assembly duration (us)
+    pub last_gop_assembly_us: u64,
+    /// Last buffer push duration (us)
+    pub last_buffer_push_us: u64,
+    /// Last fMP4 mux duration (us)
+    pub last_mux_us: u64,
+    /// Wall-clock epoch (us) when last GOP arrived
+    pub last_gop_arrival_epoch_us: u64,
+    /// Telemetry high-water: highest published GOP identity plus one
+    pub gops_completed: u64,
+    /// Clear-buffer generation used to reset consumers without overloading the high-water counter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingest_generation: Option<u64>,
+    /// Sticky fail-closed capture integrity state. Optional for older frontend/backend pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_integrity_error: Option<bool>,
+    /// Oldest immutable sequence identity currently stored in the live ring.
+    #[serde(
+        rename = "oldestRingSeq",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub oldest_ring_seq: Option<u64>,
+    /// Newest immutable sequence identity currently stored in the live ring.
+    #[serde(
+        rename = "newestRingSeq",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub newest_ring_seq: Option<u64>,
+    /// Wall-clock epoch (ms) of the last successful project autosave; 0 if never saved.
+    #[serde(default)]
+    pub last_autosave_epoch_ms: u64,
+    /// True when the RTMP server could not bind any port in its fallback range, driving a UI warning.
+    #[serde(default)]
+    pub rtmp_bind_failed: bool,
+    /// The port the RTMP server actually bound (usually 1935; higher if 1935 was busy and it fell
+    /// back). The OBS panel shows `rtmp://localhost:<this>/live` so the user points OBS correctly.
+    #[serde(default = "default_rtmp_port")]
+    pub rtmp_port: u16,
+    /// fMP4 segment-cache hits since launch.
+    #[serde(default)]
+    pub fmp4_cache_hits: u64,
+    /// fMP4 segment-cache misses since launch.
+    #[serde(default)]
+    pub fmp4_cache_misses: u64,
+    /// pts (ms) of the most recently completed GOP (the "now" edge of the ring buffer),
+    /// used by Delay Loop drift measurement (`measured_delay_ms = newest_ingest_pts_ms - displayed_pts_ms`).
+    #[serde(default)]
+    pub latest_gop_pts_ms: u64,
+}
+
+fn default_rtmp_port() -> u16 {
+    1935
+}
+
+/// Get real-time streaming statistics
+#[tauri::command]
+pub async fn get_stream_stats(state: State<'_, AppState>) -> Result<StreamStatsInfo, String> {
+    let stats = &state.stats;
+    let buffer = &state.buffer;
+
+    let bytes_received = stats.bytes_received.load(Ordering::SeqCst);
+    let streaming_duration_ms = stats.streaming_duration_ms();
+
+    // Calculate bitrate (bits per second -> kbps)
+    let bitrate_kbps = if streaming_duration_ms > 0 {
+        (bytes_received as f32 * 8.0) / (streaming_duration_ms as f32) // bits per ms = kbps
+    } else {
+        0.0
+    };
+
+    // Honest "are we receiving video RIGHT NOW" = lease-held video arrived within the last ~3s
+    // (`StreamStats::ingest_is_live`). Buffer length is deliberately NOT a term: it was the
+    // original defect (`flag || buffer.len() > 0` kept the chip green forever after Stop, because
+    // the ring still held ~30s of GOPs). Timing COMPLETED GOPs instead was the over-correction:
+    // GOP cadence is the keyframe interval, so at OBS's 8.3s "auto" keyframe a 3s window
+    // alternated live/dead every 8.3s while the stream was perfectly healthy.
+    //
+    // This is liveness, not playback readiness. `gop_count` and `last_gop_arrival_epoch_us` below
+    // are unchanged and remain the playback-ready / pipeline-timing evidence.
+    let now_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0);
+    let is_streaming = stats.ingest_is_live(now_us);
+
+    // P0 fMP4 cache counters (brief lock; poll cadence ~1/s so contention is negligible).
+    let (cache_hits, cache_misses) = state
+        .fmp4_cache
+        .lock()
+        .map(|c| (c.hits, c.misses))
+        .unwrap_or((0, 0));
+    let (oldest_ring_seq, newest_ring_seq) = buffer
+        .seq_bounds()
+        .map(|(oldest, newest)| (Some(oldest), Some(newest)))
+        .unwrap_or((None, None));
+
+    Ok(StreamStatsInfo {
+        bytes_received,
+        video_frames: stats.video_frames.load(Ordering::SeqCst),
+        audio_frames: stats.audio_frames.load(Ordering::SeqCst),
+        streaming_duration_ms,
+        is_streaming,
+        is_paused: state.is_paused.load(Ordering::SeqCst),
+        buffer_duration_seconds: buffer.duration().as_secs_f32(),
+        gop_count: buffer.len(),
+        bitrate_kbps,
+        last_gop_assembly_us: stats.last_gop_assembly_us.load(Ordering::SeqCst),
+        last_buffer_push_us: stats.last_buffer_push_us.load(Ordering::SeqCst),
+        last_mux_us: stats.last_mux_us.load(Ordering::SeqCst),
+        last_gop_arrival_epoch_us: stats.last_gop_arrival_epoch_us.load(Ordering::SeqCst),
+        gops_completed: stats.gops_completed.load(Ordering::SeqCst),
+        ingest_generation: Some(buffer.ingest_generation()),
+        recording_integrity_error: Some(state.recording_integrity_error.load(Ordering::SeqCst)),
+        oldest_ring_seq,
+        newest_ring_seq,
+        last_autosave_epoch_ms: state.last_autosave_epoch_ms.load(Ordering::SeqCst),
+        rtmp_bind_failed: stats.rtmp_bind_failed.load(Ordering::SeqCst),
+        rtmp_port: stats.rtmp_port.load(Ordering::SeqCst),
+        fmp4_cache_hits: cache_hits,
+        fmp4_cache_misses: cache_misses,
+        latest_gop_pts_ms: stats.latest_gop_pts_ms.load(Ordering::SeqCst),
+    })
+}
+
+/// Get list of GOP summaries for timeline display (with exclusion info)
+#[tauri::command]
+pub async fn get_gop_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::buffer::GopSummary>, String> {
+    let buffer = &state.buffer;
+    let mut summaries = buffer.get_gop_summaries();
+
+    // Mark excluded segments based on edit state
+    let edit = state.edit_state.read().map_err(|e| e.to_string())?;
+    for summary in &mut summaries {
+        summary.is_excluded = edit.is_excluded(summary.pts_ms);
+    }
+
+    Ok(summaries)
+}
+
+/// Rewind to a specific GOP index. The signature stays positional for legacy callers, but the
+/// selected snapshot entry is converted immediately to immutable sequence identity.
+#[tauri::command]
+pub async fn rewind_to_position(
+    gop_index: usize,
+    state: State<'_, AppState>,
+) -> Result<RewindResult, String> {
+    let buffer = &state.buffer;
+    let stats = &state.stats;
+
+    let is_destructive = {
+        let settings = state.settings.read().map_err(|e| e.to_string())?;
+        settings.rewind_mode == "destructive"
+    };
+
+    let summaries = buffer.get_gop_summaries();
+    let target_seq = summaries
+        .get(gop_index)
+        .map(|summary| summary.seq)
+        .ok_or_else(|| "Position is outside the buffer".to_string())?;
+    if gop_index + 1 >= summaries.len() {
+        return Err("Position is at or past the end of the buffer".to_string());
+    }
+
+    let gops_before = buffer.len();
+    let (gops_removed, gops_after);
+    if is_destructive {
+        buffer.rewind_to_seq(target_seq)?;
+        gops_after = buffer.len();
+        gops_removed = gops_before.saturating_sub(gops_after);
+    } else {
+        // Non-destructive: keep all GOPs, metadata handles the rest
+        gops_removed = 0;
+        gops_after = gops_before;
+    }
+
+    if is_destructive && gops_after == 0 {
+        stats.first_timestamp_ms.store(u64::MAX, Ordering::SeqCst);
+        stats.last_timestamp_ms.store(0, Ordering::SeqCst);
+    }
+
+    Ok(RewindResult {
+        requested_seconds: 0.0,
+        actual_seconds: 0.0,
+        gops_removed,
+        remaining_seconds: buffer.duration().as_secs_f32(),
+        warning: None,
+    })
+}
+
+/// Pause buffer ingestion (OBS keeps streaming, we stop buffering)
+/// Auto-segments: ends the current take in the current segment.
+#[tauri::command]
+pub async fn pause_buffer(state: State<'_, AppState>) -> Result<bool, String> {
+    // Drop any un-consumed resume-continue latch (e.g. resume→pause before a GOP landed) so it can't
+    // leak into a later resume and wrongly suppress an auto-split.
+    state.resume_pending.store(false, Ordering::SeqCst);
+    let was_already_paused = state.is_paused.swap(true, Ordering::SeqCst);
+    if was_already_paused {
+        tracing::warn!("pause_buffer called but already paused — no-op");
+    } else {
+        let gop_count = state.buffer.len();
+        let duration = state.buffer.duration();
+
+        // End the current take (set end_pts_ms)
+        let last_pts_ms = {
+            let summaries = state.buffer.get_gop_summaries();
+            summaries.last().map(|s| s.pts_ms).unwrap_or(0)
+        };
+        {
+            let mut session = state.session.write().map_err(|e| e.to_string())?;
+            session.end_current_take(last_pts_ms);
+        }
+
+        tracing::info!(
+            "Buffer ingestion paused | gops={} buffer_duration={:.2}s | ended current take at pts {}ms",
+            gop_count, duration.as_secs_f64(), last_pts_ms
+        );
+    }
+    Ok(true)
+}
+
+/// Resume buffer ingestion.
+/// Behavior depends on `pause_creates_segment` setting:
+/// - true (default): creates a new segment on resume (pause = segment boundary)
+/// - false: creates a new take in the current segment (continues same content section)
+#[tauri::command]
+pub async fn resume_buffer(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let creates_segment = {
+        let settings = state.settings.read().map_err(|e| e.to_string())?;
+        settings.pause_creates_segment
+    };
+
+    // Continue mode (default, `pause_creates_segment == false`): keep extending the current
+    // recording take across the pause. Arm the resume-continue latch before un-pausing so the
+    // first post-resume GOP skips discontinuity auto-splitting race-free. New-segment mode
+    // starts a fresh segment and take via `live_resume` below.
+    if !creates_segment {
+        state.resume_pending.store(true, Ordering::SeqCst);
+    }
+
+    let was_paused = state.is_paused.swap(false, Ordering::SeqCst);
+    if !was_paused {
+        state.resume_pending.store(false, Ordering::SeqCst); // un-arm: wasn't actually paused
+        tracing::warn!("resume_buffer called but was not paused — no-op");
+        return Ok(false);
+    }
+
+    // Legacy session model (unchanged).
+    {
+        let mut session = state.session.write().map_err(|e| e.to_string())?;
+        if creates_segment {
+            session.create_segment(None);
+            tracing::info!(
+                "Buffer resumed | gops={} | new segment created",
+                state.buffer.len()
+            );
+        } else if session.segments.is_empty() {
+            session.create_segment(None);
+            tracing::info!("Buffer resumed | no segments existed, created first");
+        } else {
+            session.reopen_current_take();
+            tracing::info!(
+                "Buffer resumed | gops={} | continuing current take",
+                state.buffer.len()
+            );
+        }
+    }
+
+    // NEW Project model. Continue mode = nothing to do (the take is unchanged; the next GOP continues
+    // it, and `resume_pending` keeps that GOP from auto-splitting). New-segment mode = start a fresh
+    // segment + take via `live_resume`.
+    if creates_segment {
+        let snap = {
+            let now = chrono::Utc::now().to_rfc3339();
+            let press_ms = crate::project_commands::press_stream_ms(&state);
+            let mut proj = state.project.write().map_err(|e| e.to_string())?;
+            let before = proj.clone();
+            crate::project_commands::live_resume(&mut proj, true, &now);
+            // New-segment resume is a structural boundary (unlike continue mode, which keeps
+            // growing the same take), so stamp the press boundary like other structural verbs.
+            crate::project_commands::stamp_press_boundary(&before, &mut proj, press_ms);
+            proj.clone()
+        };
+        crate::project_commands::autosave_project(&state, &snap);
+        let _ = app.emit("project-updated", &snap);
+    }
+
+    Ok(false)
+}
+
+/// Add a marker at the current buffer end position (backward compat — delegates to execute_marker("bookmark"))
+#[tauri::command]
+pub async fn add_marker(
+    label: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<crate::Marker, String> {
+    let result = execute_marker("bookmark".to_string(), state).await?;
+    Ok(result.marker)
+}
+
+/// Execute a marker by type ID — places the timestamp marker AND fires the behavior.
+/// This is the primary entry point for all marker/action buttons.
+#[tauri::command]
+pub async fn execute_marker(
+    marker_type_id: String,
+    state: State<'_, AppState>,
+) -> Result<crate::marker_types::ExecuteMarkerResult, String> {
+    use crate::marker_types::MarkerBehavior;
+
+    // Look up the marker type from settings
+    let marker_type = {
+        let settings = state.settings.read().map_err(|e| e.to_string())?;
+        settings
+            .marker_types
+            .iter()
+            .find(|mt| mt.id == marker_type_id)
+            .cloned()
+            .ok_or_else(|| format!("Unknown marker type: {}", marker_type_id))?
+    };
+
+    // Create the marker
+    let buffer = &state.buffer;
+    let timestamp_ms = (buffer.duration().as_millis()) as u64;
+    let id = state.next_marker_id.fetch_add(1, Ordering::SeqCst);
+
+    let marker = crate::Marker {
+        id,
+        timestamp_ms,
+        label: Some(marker_type.name.clone()),
+        marker_type_id: marker_type_id.clone(),
+    };
+
+    {
+        let mut markers = state.markers.write().map_err(|e| e.to_string())?;
+        markers.push(marker.clone());
+    }
+
+    // Execute the behavior
+    let mut side_effects: Vec<String> = Vec::new();
+
+    match &marker_type.behavior {
+        MarkerBehavior::None => {
+            // Pure marker — no side effects
+        }
+        MarkerBehavior::CreateSegment { label } => {
+            // End the current take before creating a new segment
+            let last_pts_ms = {
+                let summaries = state.buffer.get_gop_summaries();
+                summaries.last().map(|s| s.pts_ms).unwrap_or(0)
+            };
+            let mut session = state.session.write().map_err(|e| e.to_string())?;
+            session.end_current_take(last_pts_ms);
+            let segment = session.create_segment(label.clone());
+            side_effects.push(format!("Created segment {}", segment.id));
+        }
+        MarkerBehavior::RetryTake => {
+            // End the current take before superseding it so it retains its duration
+            let last_pts_ms = {
+                let summaries = state.buffer.get_gop_summaries();
+                summaries.last().map(|s| s.pts_ms).unwrap_or(0)
+            };
+            let mut session = state.session.write().map_err(|e| e.to_string())?;
+            session.end_current_take(last_pts_ms);
+            if let Some(last_seg) = session.segments.last() {
+                let seg_id = last_seg.id;
+                if let Some(take) = session.retry_take(seg_id) {
+                    side_effects.push(format!(
+                        "Retried: new take {} in segment {}",
+                        take.id, seg_id
+                    ));
+                }
+            } else {
+                return Err("No segment to retry in".to_string());
+            }
+        }
+        MarkerBehavior::SetTakeState { state: take_state } => {
+            let parsed = crate::segment::TakeState::from_str(take_state)
+                .ok_or_else(|| format!("Invalid take state: {}", take_state))?;
+            let mut session = state.session.write().map_err(|e| e.to_string())?;
+            // Find the current active take in the last segment
+            if let Some(last_seg) = session.segments.last() {
+                if let Some(active_take) = last_seg
+                    .takes
+                    .iter()
+                    .find(|t| t.state == crate::segment::TakeState::Active)
+                {
+                    // Skip no-op transitions (e.g., "Good Take" on already-active take)
+                    if active_take.state == parsed {
+                        side_effects.push(format!("Already {}", take_state));
+                    } else {
+                        let take_id = active_take.id;
+                        let seg_id = last_seg.id;
+                        if let Some(take) = session.set_take_state(take_id, parsed) {
+                            side_effects.push(format!("Set take {} to {}", take.id, take_state));
+                        }
+                        // If we just discarded the last active take, auto-create a replacement
+                        if parsed == crate::segment::TakeState::Discarded {
+                            let has_active = session
+                                .segments
+                                .iter()
+                                .find(|s| s.id == seg_id)
+                                .map(|s| {
+                                    s.takes
+                                        .iter()
+                                        .any(|t| t.state == crate::segment::TakeState::Active)
+                                })
+                                .unwrap_or(false);
+                            if !has_active {
+                                if let Some(new_take) = session.retry_take(seg_id) {
+                                    side_effects.push(format!(
+                                        "Auto-created take {} (no active take remaining)",
+                                        new_take.id
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        MarkerBehavior::LabelSegment { label } => {
+            let mut session = state.session.write().map_err(|e| e.to_string())?;
+            if let Some(last_seg) = session.segments.last() {
+                let seg_id = last_seg.id;
+                session.rename_segment(seg_id, Some(label.clone()));
+                side_effects.push(format!("Labeled segment {} as \"{}\"", seg_id, label));
+            }
+        }
+    }
+
+    tracing::info!(
+        "Executed marker type '{}' (id={}) at {}ms | effects: {:?}",
+        marker_type_id,
+        id,
+        timestamp_ms,
+        side_effects
+    );
+
+    Ok(crate::marker_types::ExecuteMarkerResult {
+        marker,
+        side_effects,
+    })
+}
+
+/// Remove a marker by ID
+#[tauri::command]
+pub async fn remove_marker(marker_id: u64, state: State<'_, AppState>) -> Result<(), String> {
+    let mut markers = state.markers.write().map_err(|e| e.to_string())?;
+    let before = markers.len();
+    markers.retain(|m| m.id != marker_id);
+
+    if markers.len() == before {
+        return Err(format!("Marker {} not found", marker_id));
+    }
+
+    tracing::info!("Marker {} removed", marker_id);
+    Ok(())
+}
+
+/// Get all markers
+#[tauri::command]
+pub async fn get_markers(state: State<'_, AppState>) -> Result<Vec<crate::Marker>, String> {
+    let markers = state.markers.read().map_err(|e| e.to_string())?;
+    Ok(markers.clone())
+}
+
+/// Rewind to a marker's position (find containing GOP, truncate after it)
+#[tauri::command]
+pub async fn rewind_to_marker(
+    marker_id: u64,
+    state: State<'_, AppState>,
+) -> Result<RewindResult, String> {
+    let buffer = &state.buffer;
+    let stats = &state.stats;
+
+    // Find the marker
+    let marker_ts_ms = {
+        let markers = state.markers.read().map_err(|e| e.to_string())?;
+        markers
+            .iter()
+            .find(|m| m.id == marker_id)
+            .map(|m| m.timestamp_ms)
+            .ok_or_else(|| format!("Marker {} not found", marker_id))?
+    };
+
+    // Resolve the marker's positional timestamp to immutable identity from one ring snapshot.
+    let summaries = buffer.get_gop_summaries();
+    let mut cumulative_ms: u64 = 0;
+    let mut target: Option<(usize, u64)> = None;
+
+    for (index, summary) in summaries.iter().enumerate() {
+        cumulative_ms += summary.duration_ms;
+        if cumulative_ms >= marker_ts_ms {
+            target = Some((index, summary.seq));
+            break;
+        }
+    }
+
+    let (target_index, target_seq) =
+        target.ok_or_else(|| "Marker position is at buffer boundary".to_string())?;
+    if target_index + 1 >= summaries.len() {
+        return Err("Marker position is at buffer boundary".to_string());
+    }
+
+    let is_destructive = {
+        let settings = state.settings.read().map_err(|e| e.to_string())?;
+        settings.rewind_mode == "destructive"
+    };
+
+    let gops_before = buffer.len();
+    let (gops_removed, gops_after);
+
+    if is_destructive {
+        buffer.rewind_to_seq(target_seq)?;
+        gops_after = buffer.len();
+        gops_removed = gops_before.saturating_sub(gops_after);
+
+        if gops_after == 0 {
+            stats.first_timestamp_ms.store(u64::MAX, Ordering::SeqCst);
+            stats.last_timestamp_ms.store(0, Ordering::SeqCst);
+        }
+
+        // Remove markers past buffer end (only in destructive mode)
+        {
+            let new_duration_ms = (buffer.duration().as_millis()) as u64;
+            let mut markers = state.markers.write().map_err(|e| e.to_string())?;
+            markers.retain(|m| m.timestamp_ms <= new_duration_ms);
+        }
+    } else {
+        gops_removed = 0;
+        gops_after = gops_before;
+    }
+
+    tracing::info!(
+        "Rewind to marker {} ({}): removed {} GOPs, {} remaining",
+        marker_id,
+        if is_destructive {
+            "destructive"
+        } else {
+            "non-destructive"
+        },
+        gops_removed,
+        gops_after
+    );
+
+    Ok(RewindResult {
+        requested_seconds: 0.0,
+        actual_seconds: 0.0,
+        gops_removed,
+        remaining_seconds: buffer.duration().as_secs_f32(),
+        warning: None,
+    })
+}
+
+/// Get a thumbnail of the latest GOP (for Viewport live preview)
+#[tauri::command]
+pub async fn get_latest_thumbnail(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let buffer = &state.buffer;
+    let summaries = buffer.get_gop_summaries();
+    match summaries.last() {
+        Some(latest) => {
+            // Reuse the existing thumbnail logic
+            get_gop_thumbnail(latest.pts_ms, state).await
+        }
+        None => Ok(None),
+    }
+}
+
+/// Get a thumbnail for a GOP segment (decode keyframe via FFmpeg -> JPEG -> base64)
+#[tauri::command]
+pub async fn get_gop_thumbnail(
+    gop_id: u64,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let backend = state.media_backend();
+    let key = (backend, gop_id);
+    // Check cache first
+    {
+        let cache = state.thumbnail_cache.read().map_err(|e| e.to_string())?;
+        if let Some(cached) = cache.get(&key) {
+            return Ok(Some(cached.clone()));
+        }
+    }
+
+    let buffer = &state.buffer;
+
+    // Get AVC sequence header (SPS/PPS — needed for decoding)
+    let avc_header = match buffer.get_avc_sequence_header() {
+        Some(h) => h,
+        None => return Ok(None), // Can't decode without SPS/PPS
+    };
+
+    // Get keyframe data for this GOP
+    let keyframe_data = match buffer.get_keyframe_data(gop_id) {
+        Some(d) => d,
+        None => return Ok(None), // GOP not found or no video frames
+    };
+
+    let jpg_data = tokio::task::spawn_blocking(move || {
+        generate_thumbnail_jpeg(backend, &avc_header, &keyframe_data)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(jpg_data) = legacy_thumbnail_result(gop_id, jpg_data)? else {
+        return Ok(None);
+    };
+
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&jpg_data);
+    let data_uri = format!("data:image/jpeg;base64,{}", b64);
+
+    // Cache the result
+    {
+        let mut cache = state.thumbnail_cache.write().map_err(|e| e.to_string())?;
+        cache.insert(key, data_uri.clone());
+    }
+
+    tracing::debug!(
+        "Generated thumbnail for gop_id={} ({} bytes)",
+        gop_id,
+        jpg_data.len()
+    );
+    Ok(Some(data_uri))
+}
+
+/// Trick-play thumbnail by absolute GOP sequence number.
+/// Unlike `get_gop_thumbnail` (pts-keyed, ring-only for the legacy timeline), this resolves
+/// via ring-with-spool-fallback so scrubber hovers reach older takes, falling back to spool
+/// codec sidecars for sequence headers from earlier sessions. Uses its own seq-keyed cache.
+#[tauri::command]
+pub async fn get_seq_thumbnail(
+    seq: u64,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let Some(gop) = resolve_playback_gop(&state, seq) else {
+        return Ok(None); // evicted-and-unspooled, or not yet pushed
+    };
+    let pts_ms = gop.pts.as_millis() as u64;
+    let backend = state.media_backend();
+    let key = (backend, seq);
+    // Sequence and PTS are distinct coordinate systems even when their numeric values happen to
+    // match. The separate map makes cross-namespace hits impossible.
+    {
+        let cache = seq_thumbnail_cache().read().map_err(|e| e.to_string())?;
+        if let Some(cached) = cache.get(&key) {
+            tracing::debug!(target: "retakeforge::commands", "thumbnail seq={seq} pts={pts_ms}ms cache-hit");
+            return Ok(Some(cached.clone()));
+        }
+    }
+    let avc_header = match state.buffer.get_avc_sequence_header() {
+        Some(h) => Some(h),
+        None => sequence_headers_from_spools(&state).0,
+    };
+    let Some(avc_header) = avc_header else {
+        return Ok(None); // no decoding context anywhere
+    };
+    let Some(keyframe) = gop
+        .frames
+        .iter()
+        .find(|f| f.is_video)
+        .map(|f| f.data.clone())
+    else {
+        return Ok(None);
+    };
+
+    // Run FFmpeg decoding on the blocking pool so bursts of filmstrip thumbnail requests
+    // never starve Tokio async workers serving GOP playback and muxing.
+    let gen = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        let jpg_data = generate_thumbnail_jpeg(backend, &avc_header, &keyframe)?;
+        use base64::Engine;
+        let uri = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&jpg_data)
+        );
+        tracing::debug!(target: "retakeforge::commands", "thumbnail seq={seq} pts={pts_ms}ms generated ({}b jpeg)", jpg_data.len());
+        Ok(uri)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let Ok(data_uri) = gen else {
+        tracing::debug!(target: "retakeforge::commands", seq, error = %gen.unwrap_err(), "Thumbnail unavailable");
+        return Ok(None);
+    };
+    {
+        let mut cache = seq_thumbnail_cache().write().map_err(|e| e.to_string())?;
+        cache.insert(key, data_uri.clone());
+    }
+    Ok(Some(data_uri))
+}
+
+/// Server-side cap on concurrent ffmpeg thumbnail decodes. The client-side ThumbScheduler caps
+/// its own invoke requests at 3, but the rfcache protocol path can fan out from parallel <img>
+/// loads with no client throttle — the browser's HTTP stack won't respect our scheduler. Tiny
+/// Condvar counting gate (std has no semaphore); panic-safe via a drop guard.
+struct DecodeGate {
+    lock: std::sync::Mutex<u32>,
+    cv: std::sync::Condvar,
+    max: u32,
+}
+
+impl DecodeGate {
+    const fn new(max: u32) -> Self {
+        Self {
+            lock: std::sync::Mutex::new(0),
+            cv: std::sync::Condvar::new(),
+            max,
+        }
+    }
+    fn run<T>(&self, f: impl FnOnce() -> T) -> T {
+        let mut n = self
+            .cv
+            .wait_while(self.lock.lock().unwrap(), |c| *c >= self.max)
+            .unwrap();
+        *n += 1;
+        drop(n);
+        struct Release<'a>(&'a DecodeGate);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                *self.0.lock.lock().unwrap() -= 1;
+                self.0.cv.notify_one();
+            }
+        }
+        let _release = Release(self);
+        f()
+    }
+}
+
+static THUMB_DECODE_GATE: DecodeGate = DecodeGate::new(3);
+
+/// Decode one 160x90 JPEG on a blocking thread. The gate covers both engines and fallback.
+fn generate_thumbnail_jpeg(
+    backend: MediaBackend,
+    avc_header: &[u8],
+    keyframe: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    THUMB_DECODE_GATE.run(|| {
+        media_backend::keyframe_thumbnail(backend, avc_header, keyframe, || {
+            generate_cli_thumbnail(
+                avc_header,
+                keyframe,
+                "ffmpeg".as_ref(),
+                &std::env::temp_dir(),
+            )
+        })
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("FFmpeg not available: {0}")]
+struct ThumbnailFfmpegNotFound(#[source] std::io::Error);
+
+fn legacy_thumbnail_result(
+    gop_id: u64,
+    result: anyhow::Result<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, String> {
+    match result {
+        Ok(jpeg) => Ok(Some(jpeg)),
+        Err(error) if error.is::<ThumbnailFfmpegNotFound>() => Err(error.to_string()),
+        Err(error) => {
+            tracing::debug!(target: "retakeforge::commands", gop_id, %error, "Thumbnail unavailable");
+            Ok(None)
+        }
+    }
+}
+
+fn generate_cli_thumbnail(
+    avc_header: &[u8],
+    keyframe: &[u8],
+    program: &std::ffi::OsStr,
+    temp_root: &std::path::Path,
+) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context;
+    use std::io::Write;
+    let temp_dir = tempfile::Builder::new()
+        .prefix("retake-thumbnail-")
+        .tempdir_in(temp_root)?;
+    let flv_path = temp_dir.path().join("input.flv");
+    let jpg_path = temp_dir.path().join("output.jpg");
+    {
+        let mut file = std::fs::File::create(&flv_path)?;
+        file.write_all(b"FLV\x01\x01\x00\x00\x00\x09\x00\x00\x00\x00")?;
+        write_flv_tag_simple(&mut file, 0x09, avc_header, 0)?;
+        write_flv_tag_simple(&mut file, 0x09, keyframe, 1)?;
+    }
+    let output = std::process::Command::new(program)
+        .args(["-y", "-i"])
+        .arg(&flv_path)
+        .args(["-frames:v", "1", "-s", "160x90", "-q:v", "8"])
+        .arg(&jpg_path)
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                ThumbnailFfmpegNotFound(error).into()
+            } else {
+                anyhow::Error::new(error).context("Could not start FFmpeg for a thumbnail")
+            }
+        })?;
+    anyhow::ensure!(
+        output.status.success(),
+        "FFmpeg thumbnail failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    std::fs::read(&jpg_path).context("FFmpeg did not produce a thumbnail JPEG")
+}
+
+/// Raw-JPEG thumbnail for the rfcache protocol (`/thumb/{seq}`). BLOCKING — the protocol
+/// handler already runs this on a blocking task. Shares the sequence-only data-uri cache with the
+/// invoke command (a hit decodes cached base64 back to bytes; a byte-native cache is a measured
+/// follow-up).
+pub(crate) fn seq_thumbnail_jpeg_blocking(
+    state: &AppState,
+    seq: u64,
+) -> Result<Option<Vec<u8>>, String> {
+    let backend = state.media_backend();
+    let key = (backend, seq);
+    {
+        let cache = seq_thumbnail_cache().read().map_err(|e| e.to_string())?;
+        if let Some(cached) = cache.get(&key) {
+            use base64::Engine;
+            if let Some(b64) = cached.strip_prefix("data:image/jpeg;base64,") {
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                    return Ok(Some(bytes));
+                }
+            }
+        }
+    }
+    let Some(gop) = resolve_playback_gop(state, seq) else {
+        return Ok(None);
+    };
+    let avc_header = state
+        .buffer
+        .get_avc_sequence_header()
+        .or_else(|| sequence_headers_from_spools(state).0);
+    let Some(avc_header) = avc_header else {
+        return Ok(None);
+    };
+    let Some(keyframe) = gop
+        .frames
+        .iter()
+        .find(|f| f.is_video)
+        .map(|f| f.data.clone())
+    else {
+        return Ok(None);
+    };
+    let jpg = match generate_thumbnail_jpeg(backend, &avc_header, &keyframe) {
+        Ok(jpg) => jpg,
+        Err(error) => {
+            tracing::debug!(target: "retakeforge::commands", seq, %error, "Thumbnail unavailable");
+            return Ok(None);
+        }
+    };
+    // Populate the shared cache (as a data-uri, the invoke commands' format) so the two
+    // transports never regenerate each other's work.
+    {
+        use base64::Engine;
+        let uri = format!(
+            "data:image/jpeg;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&jpg)
+        );
+        let mut cache = seq_thumbnail_cache().write().map_err(|e| e.to_string())?;
+        cache.insert(key, uri);
+    }
+    Ok(Some(jpg))
+}
+
+/// Write a simple FLV tag (used for thumbnail extraction)
+fn write_flv_tag_simple(
+    file: &mut std::fs::File,
+    tag_type: u8,
+    data: &[u8],
+    timestamp_ms: u32,
+) -> Result<(), std::io::Error> {
+    use std::io::Write;
+    let data_size = data.len() as u32;
+
+    file.write_all(&[tag_type])?;
+    file.write_all(&[
+        ((data_size >> 16) & 0xFF) as u8,
+        ((data_size >> 8) & 0xFF) as u8,
+        (data_size & 0xFF) as u8,
+    ])?;
+    file.write_all(&[
+        ((timestamp_ms >> 16) & 0xFF) as u8,
+        ((timestamp_ms >> 8) & 0xFF) as u8,
+        (timestamp_ms & 0xFF) as u8,
+        ((timestamp_ms >> 24) & 0xFF) as u8,
+    ])?;
+    file.write_all(&[0x00, 0x00, 0x00])?;
+    file.write_all(data)?;
+    let prev_tag_size = 11 + data_size;
+    file.write_all(&prev_tag_size.to_be_bytes())?;
+    Ok(())
+}
+
+/// Receive a log message from the frontend and emit it via tracing
+/// This puts frontend logs into the same log file as backend logs
+#[tauri::command]
+pub async fn log_frontend(level: String, message: String) -> Result<(), String> {
+    match level.as_str() {
+        "error" => tracing::error!(target: "frontend", "{}", message),
+        "warn" => tracing::warn!(target: "frontend", "{}", message),
+        "debug" => tracing::debug!(target: "frontend", "{}", message),
+        _ => tracing::info!(target: "frontend", "{}", message),
+    }
+    Ok(())
+}
+
+// --- Edit Decision List (EDL) Commands ---
+
+/// Exclude a range of segments by their PTS IDs
+#[tauri::command]
+pub async fn exclude_range(
+    start_gop_id: u64,
+    end_gop_id: u64,
+    state: State<'_, AppState>,
+) -> Result<crate::edit::EditResult, String> {
+    let buffer = &state.buffer;
+    let summaries = buffer.get_gop_summaries();
+
+    // Collect PTS IDs of segments in the range [start, end] inclusive
+    let gop_ids: Vec<u64> = summaries
+        .iter()
+        .filter(|s| s.pts_ms >= start_gop_id && s.pts_ms <= end_gop_id)
+        .map(|s| s.pts_ms)
+        .collect();
+
+    if gop_ids.is_empty() {
+        return Err("No segments found in the specified range".to_string());
+    }
+
+    let mut edit = state.edit_state.write().map_err(|e| e.to_string())?;
+    let result = edit.exclude(gop_ids);
+    tracing::info!(
+        "exclude_range: pts {}..={}, excluded_count={}",
+        start_gop_id,
+        end_gop_id,
+        result.excluded_count
+    );
+    Ok(result)
+}
+
+/// Re-include previously excluded segments by their PTS IDs
+#[tauri::command]
+pub async fn include_range(
+    start_gop_id: u64,
+    end_gop_id: u64,
+    state: State<'_, AppState>,
+) -> Result<crate::edit::EditResult, String> {
+    let buffer = &state.buffer;
+    let summaries = buffer.get_gop_summaries();
+
+    let gop_ids: Vec<u64> = summaries
+        .iter()
+        .filter(|s| s.pts_ms >= start_gop_id && s.pts_ms <= end_gop_id)
+        .map(|s| s.pts_ms)
+        .collect();
+
+    if gop_ids.is_empty() {
+        return Err("No segments found in the specified range".to_string());
+    }
+
+    let mut edit = state.edit_state.write().map_err(|e| e.to_string())?;
+    let result = edit.include(gop_ids);
+    tracing::info!(
+        "include_range: pts {}..={}, excluded_count={}",
+        start_gop_id,
+        end_gop_id,
+        result.excluded_count
+    );
+    Ok(result)
+}
+
+/// Undo the last edit operation
+#[tauri::command]
+pub async fn undo_edit(state: State<'_, AppState>) -> Result<crate::edit::EditResult, String> {
+    let mut edit = state.edit_state.write().map_err(|e| e.to_string())?;
+    match edit.undo() {
+        Some(result) => Ok(result),
+        None => Err("Nothing to undo".to_string()),
+    }
+}
+
+/// Redo the last undone operation
+#[tauri::command]
+pub async fn redo_edit(state: State<'_, AppState>) -> Result<crate::edit::EditResult, String> {
+    let mut edit = state.edit_state.write().map_err(|e| e.to_string())?;
+    match edit.redo() {
+        Some(result) => Ok(result),
+        None => Err("Nothing to redo".to_string()),
+    }
+}
+
+/// Get the current edit state (excluded segments, stack sizes)
+#[tauri::command]
+pub async fn get_edit_state(
+    state: State<'_, AppState>,
+) -> Result<crate::edit::EditStateInfo, String> {
+    let edit = state.edit_state.read().map_err(|e| e.to_string())?;
+    Ok(edit.info())
+}
+
+/// Clear all edit history
+#[tauri::command]
+pub async fn clear_edit_history(state: State<'_, AppState>) -> Result<(), String> {
+    let mut edit = state.edit_state.write().map_err(|e| e.to_string())?;
+    edit.clear();
+    Ok(())
+}
+
+/// Where RetakeForge keeps its files (projects/, spool/, autosave/, settings) — surfaced
+/// in Settings → General so the plain-file storage is discoverable (resiliency principle).
+#[tauri::command]
+pub async fn get_data_dir(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.data_dir.display().to_string())
+}
+
+// --- Settings Commands ---
+
+/// Get the current application settings
+#[tauri::command]
+pub async fn get_settings(
+    state: State<'_, AppState>,
+) -> Result<crate::settings::AppSettings, String> {
+    let settings = state.settings.read().map_err(|e| e.to_string())?;
+    Ok(settings.clone())
+}
+
+/// Update application settings and persist to disk
+#[tauri::command]
+pub async fn update_settings(
+    mut settings: crate::settings::AppSettings,
+    state: State<'_, AppState>,
+) -> Result<crate::settings::AppSettings, String> {
+    let mut current = state.settings.write().map_err(|e| e.to_string())?;
+    // Other settings surfaces may be holding a snapshot from before the backend changed.
+    // Only the dedicated field update owns this preference.
+    settings.media_backend = current.media_backend;
+    settings.save(&state.data_dir)?;
+    *current = settings.clone();
+
+    tracing::info!(
+        "Settings updated: rewind={}s, buffer={}s, thumbnails={}",
+        settings.default_rewind_seconds,
+        settings.max_buffer_seconds,
+        settings.show_thumbnails,
+    );
+
+    Ok(settings)
+}
+
+/// Persist only this global field without overwriting unrelated preferences.
+#[tauri::command]
+pub async fn set_media_backend(
+    backend: MediaBackend,
+    state: State<'_, AppState>,
+) -> Result<MediaBackend, String> {
+    let mut current = state.settings.write().map_err(|error| error.to_string())?;
+    let mut next = current.clone();
+    next.media_backend = backend;
+    next.save(&state.data_dir)?;
+    *current = next;
+    Ok(backend)
+}
+
+/// Refresh when opening the desktop settings section; probing PATH can block briefly.
+#[tauri::command]
+pub async fn media_backend_registry() -> Result<Vec<media_backend::BackendStatus>, String> {
+    tokio::task::spawn_blocking(|| {
+        media_backend::registry(crate::stitcher::remux::is_ffmpeg_available())
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+// --- Session (Segment + Take) Commands ---
+
+/// Get the full session metadata
+#[tauri::command]
+pub async fn get_session(
+    state: State<'_, AppState>,
+) -> Result<crate::segment::SessionMetadata, String> {
+    let session = state.session.read().map_err(|e| e.to_string())?;
+    Ok(session.clone())
+}
+
+/// Create a new segment with its first active take
+#[tauri::command]
+pub async fn create_segment(
+    label: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<crate::segment::Segment, String> {
+    // End the current take before starting a new segment
+    let last_pts_ms = {
+        let summaries = state.buffer.get_gop_summaries();
+        summaries.last().map(|s| s.pts_ms).unwrap_or(0)
+    };
+    let mut session = state.session.write().map_err(|e| e.to_string())?;
+    session.end_current_take(last_pts_ms);
+    let segment = session.create_segment(label).clone();
+    Ok(segment)
+}
+
+/// Retry: supersede the active take and create a new one in the same segment
+#[tauri::command]
+pub async fn retry_take(
+    segment_id: u64,
+    state: State<'_, AppState>,
+) -> Result<crate::segment::Take, String> {
+    // End the current take so it retains its duration before superseding
+    let last_pts_ms = {
+        let summaries = state.buffer.get_gop_summaries();
+        summaries.last().map(|s| s.pts_ms).unwrap_or(0)
+    };
+    let mut session = state.session.write().map_err(|e| e.to_string())?;
+    session.end_current_take(last_pts_ms);
+    match session.retry_take(segment_id) {
+        Some(take) => Ok(take.clone()),
+        None => Err(format!("Segment {} not found", segment_id)),
+    }
+}
+
+/// Change a take's state (Active, Superseded, Alternative, Discarded, Abandoned)
+#[tauri::command]
+pub async fn set_take_state(
+    take_id: u64,
+    take_state: String,
+    state: State<'_, AppState>,
+) -> Result<crate::segment::Take, String> {
+    let parsed_state = crate::segment::TakeState::from_str(&take_state)
+        .ok_or_else(|| format!("Invalid take state: {}", take_state))?;
+
+    let mut session = state.session.write().map_err(|e| e.to_string())?;
+    match session.set_take_state(take_id, parsed_state) {
+        Some(take) => Ok(take.clone()),
+        None => Err(format!("Take {} not found", take_id)),
+    }
+}
+
+/// Reorder segments by providing the full ordered list of IDs
+#[tauri::command]
+pub async fn reorder_segments(
+    segment_ids: Vec<u64>,
+    state: State<'_, AppState>,
+) -> Result<crate::segment::SessionMetadata, String> {
+    let mut session = state.session.write().map_err(|e| e.to_string())?;
+    session.reorder_segments(&segment_ids);
+    Ok(session.clone())
+}
+
+/// Move a take from one segment to another
+#[tauri::command]
+pub async fn move_take(
+    take_id: u64,
+    target_segment_id: u64,
+    state: State<'_, AppState>,
+) -> Result<crate::segment::SessionMetadata, String> {
+    let mut session = state.session.write().map_err(|e| e.to_string())?;
+    if session.move_take(take_id, target_segment_id) {
+        Ok(session.clone())
+    } else {
+        Err(format!(
+            "Failed to move take {} to segment {}",
+            take_id, target_segment_id
+        ))
+    }
+}
+
+/// Rename a segment (pass null/None to clear custom label)
+#[tauri::command]
+pub async fn rename_segment(
+    segment_id: u64,
+    label: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<crate::segment::Segment, String> {
+    let mut session = state.session.write().map_err(|e| e.to_string())?;
+    if session.rename_segment(segment_id, label) {
+        let segment = session
+            .segments
+            .iter()
+            .find(|s| s.id == segment_id)
+            .cloned()
+            .ok_or("Segment not found after rename")?;
+        Ok(segment)
+    } else {
+        Err(format!("Segment {} not found", segment_id))
+    }
+}
+
+/// Save the current session to disk
+#[tauri::command]
+pub async fn save_session(state: State<'_, AppState>) -> Result<String, String> {
+    let session = state.session.read().map_err(|e| e.to_string())?;
+    let sessions_dir = state.data_dir.join("sessions");
+    let filename = crate::segment::SessionFile::generate_filename();
+    let path = sessions_dir.join(format!("{}.json", filename));
+    let mut file = crate::segment::SessionFile::new(&session);
+    file.save(&path)?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// List all saved sessions
+#[tauri::command]
+pub async fn list_sessions(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::segment::SessionSummary>, String> {
+    let sessions_dir = state.data_dir.join("sessions");
+    Ok(crate::segment::SessionFile::list_sessions(&sessions_dir))
+}
+
+/// Load a saved session by filename
+#[tauri::command]
+pub async fn load_session(
+    session_name: String,
+    state: State<'_, AppState>,
+) -> Result<crate::segment::SessionMetadata, String> {
+    let sessions_dir = state.data_dir.join("sessions");
+    let file = crate::segment::SessionFile::load_named(&sessions_dir, &session_name)?;
+    let mut session = state.session.write().map_err(|e| e.to_string())?;
+    *session = file.metadata.clone();
+    tracing::info!(
+        "Loaded session '{}' ({} segments)",
+        session_name,
+        session.segments.len()
+    );
+    Ok(file.metadata)
+}
+
+// --- fMP4 (Fragmented MP4) Commands for MSE Live Preview ---
+
+/// fMP4 init segment result — base64-encoded binary + codec string for MSE.
+#[derive(serde::Serialize)]
+pub struct Fmp4InitResult {
+    pub data: String, // base64-encoded fMP4 init segment
+    pub codec: String,
+}
+
+/// Get the fMP4 initialization segment (ftyp + moov) plus the correct codec string.
+/// Must be appended to the MSE SourceBuffer before any media segments.
+#[tauri::command]
+pub async fn get_fmp4_init_segment(state: State<'_, AppState>) -> Result<Fmp4InitResult, String> {
+    let (raw, codec) = init_segment_parts(&state)?;
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(&raw);
+    tracing::debug!("fMP4 init: {}b raw → {}b base64", raw.len(), data.len());
+    Ok(Fmp4InitResult { data, codec })
+}
+
+/// Build the VIDEO init segment (raw bytes) + codec string — shared by the invoke command
+/// (which base64s it) and the rfcache protocol (which serves the bytes, codec in `x-rf-codec`).
+pub(crate) fn init_segment_parts(state: &AppState) -> Result<(Vec<u8>, String), String> {
+    let avc_header = state
+        .buffer
+        .get_avc_sequence_header()
+        .or_else(|| sequence_headers_from_spools(state).0) // fallback for restored footage
+        .ok_or_else(|| "No AVC sequence header available yet".to_string())?;
+
+    // Build codec string from AVC sequence header (RTMP wrapper is 5 bytes, then avcC)
+    let codec = if avc_header.len() >= 9 {
+        let profile = avc_header[6]; // AVCProfileIndication
+        let compat = avc_header[7]; // profile_compatibility
+        let level = avc_header[8]; // AVCLevelIndication
+        format!("avc1.{:02X}{:02X}{:02X}", profile, compat, level)
+    } else {
+        "avc1.42E01E".to_string()
+    };
+
+    tracing::info!("fMP4 init segment requested, codec={}", codec);
+    let raw = crate::stitcher::fmp4::create_init_segment(&avc_header)?;
+    Ok((raw, codec))
+}
+
+/// AUDIO twin of `init_segment_parts`.
+pub(crate) fn audio_init_segment_parts(state: &AppState) -> Result<(Vec<u8>, String), String> {
+    let hdr = state
+        .buffer
+        .get_aac_sequence_header()
+        .or_else(|| sequence_headers_from_spools(state).1) // fallback for restored footage
+        .ok_or_else(|| "No AAC sequence header (stream has no audio yet)".to_string())?;
+    let cfg = crate::stitcher::fmp4::parse_aac_config(&hdr)?;
+    let raw = crate::stitcher::fmp4::create_audio_init_segment(&hdr)?;
+    tracing::info!(
+        "fMP4 audio init requested: mp4a.40.{} @ {} Hz",
+        cfg.audio_object_type,
+        cfg.sample_rate
+    );
+    Ok((raw, format!("mp4a.40.{}", cfg.audio_object_type)))
+}
+
+/// Where a playback GOP was resolved from. Drives the cache's cfg-hash sourcing: a spool-resolved
+/// GOP's codec config comes from THAT spool's sidecar, not the live latch (which can hold a NEWER
+/// config than old footage — recording the wrong hash would poison cross-run serves).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GopSource {
+    Ring,
+    ActiveSpool,
+    ArchivedSpool(usize),
+}
+
+/// Resolve one GOP by global seq for playback: ring window first (no disk IO), then disk
+/// spool fallback so playback reaches any take recorded beyond the rolling ring window.
+/// Shared with `delay.rs` so Delay Loop uses the same ring-then-spool resolution path.
+pub(crate) fn resolve_playback_gop(state: &AppState, seq: u64) -> Option<crate::video::Gop> {
+    resolve_playback_gop_with_source(state, seq).map(|(g, _)| g)
+}
+
+fn retention_resolution_diagnostic(data_dir: &std::path::Path, first: u64, last: u64) -> String {
+    crate::spool::swept_spool_identity_for_range(data_dir, first, last)
+        .map(|identity| format!("swept by retention ({identity})"))
+        .unwrap_or_else(|| "no record".to_string())
+}
+
+fn resolve_playback_gop_with_source(
+    state: &AppState,
+    seq: u64,
+) -> Option<(crate::video::Gop, GopSource)> {
+    resolve_playback_gop_with_owner(state, seq).map(|(gop, source, _)| (gop, source))
+}
+
+/// `resolve_playback_gop_with_source`, additionally reporting WHO answered, captured at the same
+/// instant as the payload. A ring row's epoch, generation and source id come from the same read
+/// guard as its GOP, and a spool's identity is read while its lock is still held, so a later
+/// evidence pass can tell "the same source, still holding this media" apart from "something else
+/// is there now" without re-reading ownership that may already have moved.
+fn resolve_playback_gop_with_owner(
+    state: &AppState,
+    seq: u64,
+) -> Option<(crate::video::Gop, GopSource, ResolvedOwner)> {
+    // One guard yields the payload AND the row's identity, so an eviction cannot interleave
+    // between them. A poisoned ingest lock falls through to the durable sources instead of
+    // panicking the reading thread.
+    if let Ok(Some((observation, _live))) = state.buffer.observe_seq(seq) {
+        let identity = RingRowIdentity {
+            seq: observation.seq,
+            generation: observation.generation,
+            epoch_id: observation.epoch_id,
+            source_id: observation.source_id,
+        };
+        return Some((
+            observation.payload,
+            GopSource::Ring,
+            ResolvedOwner::Ring(identity),
+        ));
+    }
+    if let Ok(mut sp) = state.spool.lock() {
+        if let Some(sp) = sp.as_mut() {
+            match sp.read_range(seq, seq) {
+                Ok(mut v) if !v.is_empty() => {
+                    let identity = SpoolIdentity {
+                        source_id: sp.source_id(),
+                        first_seq: sp.first_seq(),
+                        last_seq: sp.last_seq(),
+                    };
+                    return Some((
+                        v.remove(0).1,
+                        GopSource::ActiveSpool,
+                        ResolvedOwner::Spool(identity),
+                    ));
+                }
+                Ok(_) => {} // never spooled (pre-arm / paused GOP)
+                Err(e) => tracing::warn!("Playback spool read failed for seq {}: {}", seq, e),
+            }
+        }
+    }
+    // Check archived spools from previous runs so restored takes resolve across restarts.
+    if let Ok(mut archived) = state.archived_spools.lock() {
+        for (i, sp) in archived.iter_mut().enumerate() {
+            let covers = sp
+                .first_seq()
+                .zip(sp.last_seq())
+                .map_or(false, |(f, l)| seq >= f && seq <= l);
+            if !covers {
+                continue;
+            }
+            match sp.read_range(seq, seq) {
+                Ok(mut v) if !v.is_empty() => {
+                    let identity = SpoolIdentity {
+                        source_id: sp.source_id(),
+                        first_seq: sp.first_seq(),
+                        last_seq: sp.last_seq(),
+                    };
+                    return Some((
+                        v.remove(0).1,
+                        GopSource::ArchivedSpool(i),
+                        ResolvedOwner::Spool(identity),
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("Archived spool read failed for seq {}: {}", seq, e),
+            }
+        }
+    }
+    None
+}
+
+/// Is `seq` inside the active or an archived spool's range? Covered identities are durable across a
+/// relaunch because startup forward-reseeds the ring past every spool high-water mark. Uncovered
+/// identities (ingest-only pre-arm / post-stop tails) remain process-lifetime unique but RAM-only.
+fn seq_spool_covered(state: &AppState, seq: u64) -> bool {
+    let in_range =
+        |f: Option<u64>, l: Option<u64>| f.zip(l).map_or(false, |(f, l)| seq >= f && seq <= l);
+    if let Ok(sp) = state.spool.lock() {
+        if let Some(sp) = sp.as_ref() {
+            if in_range(sp.first_seq(), sp.last_seq()) {
+                return true;
+            }
+        }
+    }
+    if let Ok(archived) = state.archived_spools.lock() {
+        for sp in archived.iter() {
+            if in_range(sp.first_seq(), sp.last_seq()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The codec sequence headers (avc, aac) in force for a GOP resolved from `source`: the live
+/// buffer latch for ring GOPs, that spool's codec sidecar for spool-resolved ones.
+fn headers_for_source(state: &AppState, source: GopSource) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    match source {
+        GopSource::Ring => (
+            state.buffer.get_avc_sequence_header(),
+            state.buffer.get_aac_sequence_header(),
+        ),
+        GopSource::ActiveSpool => state
+            .spool
+            .lock()
+            .ok()
+            .and_then(|mut sp| sp.as_mut().map(|s| s.read_codec_sidecar()))
+            .unwrap_or((None, None)),
+        GopSource::ArchivedSpool(i) => state
+            .archived_spools
+            .lock()
+            .ok()
+            .and_then(|mut a| a.get_mut(i).map(|s| s.read_codec_sidecar()))
+            .unwrap_or((None, None)),
+    }
+}
+
+/// The open project's id — the disk cache's namespace (janitor scoping + delete-with-project).
+fn current_project_id(state: &AppState) -> u64 {
+    state.project.read().map(|p| p.id).unwrap_or(0)
+}
+
+/// The open project's Good-take shipping ranges — the janitor never evicts these (the footage
+/// the user has decided ships must stay cheap to play). Active = Good in the current enum.
+fn good_take_ranges(state: &AppState) -> Vec<(u64, u64)> {
+    state
+        .project
+        .read()
+        .map(|p| {
+            p.segments
+                .iter()
+                .flat_map(|s| s.takes.iter())
+                .filter(|t| t.state == crate::types::TakeState::Active)
+                .map(|t| {
+                    (
+                        t.buffer_range.first_gop_index,
+                        t.buffer_range.last_gop_index,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Run the cache janitor when a `put` reported it due — computed OUTSIDE the cache lock, then
+/// the sweep re-locks (the sweep itself does directory IO; brief and throttled to ~1/64MB).
+fn maybe_run_cache_janitor(state: &AppState, due: bool, project_id: u64) {
+    if !due {
+        return;
+    }
+    let protected = good_take_ranges(state);
+    if let Ok(mut c) = state.fmp4_cache.lock() {
+        c.janitor(project_id, &protected);
+    }
+}
+
+/// Headers for a project export: ring first, then the spool sidecars. Split out so a unit
+/// test can prove the restart case (empty ring, headers only on disk) without FFmpeg.
+fn export_sequence_headers(state: &AppState) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    let avc = state.buffer.get_avc_sequence_header();
+    let aac = state.buffer.get_aac_sequence_header();
+    if avc.is_some() && aac.is_some() {
+        return (avc, aac);
+    }
+    let (spool_avc, spool_aac) = sequence_headers_from_spools(state);
+    (avc.or(spool_avc), aac.or(spool_aac))
+}
+
+/// Sequence-header fallback for restored takes: live headers are stream-scoped in memory,
+/// so fall back to codec sidecars persisted beside the active spool and archived spools
+/// (newest first). Returns `(avc, aac)`.
+fn sequence_headers_from_spools(state: &AppState) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    if let Ok(mut sp) = state.spool.lock() {
+        if let Some(sp) = sp.as_mut() {
+            let pair = sp.read_codec_sidecar();
+            if pair.0.is_some() || pair.1.is_some() {
+                return pair;
+            }
+        }
+    }
+    if let Ok(mut archived) = state.archived_spools.lock() {
+        for sp in archived.iter_mut().rev() {
+            let pair = sp.read_codec_sidecar();
+            if pair.0.is_some() || pair.1.is_some() {
+                return pair;
+            }
+        }
+    }
+    (None, None)
+}
+
+/// Return `(seq, duration_ms)` pairs for a seq range so assembled preview can build a
+/// continuous virtual timeline (`base_ms` per GOP). Unresolvable seqs are omitted.
+#[tauri::command]
+pub async fn get_gop_durations(
+    first_seq: u64,
+    last_seq: u64,
+    state: State<'_, AppState>,
+) -> Result<Vec<(u64, u64)>, String> {
+    let mut out = Vec::new();
+    for seq in first_seq..=last_seq.min(first_seq.saturating_add(10_000)) {
+        if let Some(gop) = resolve_playback_gop(&state, seq) {
+            out.push((seq, gop.duration.as_millis() as u64));
+        }
+    }
+    Ok(out)
+}
+
+/// Per-track header evidence for the SELECTED records of one source, plus the bounded, non-secret
+/// facts the diagnostic warning reports.
+struct SourceSelectionEvidence {
+    /// Stable, non-path kind label.
+    kind: &'static str,
+    /// Stable non-path identity token for correlating two reports, or `unproven`. Derived from the
+    /// source-session id; never a filename, directory, project name, or media content.
+    token: String,
+    /// Distinct ASSIGNED epoch IDs the selection covers (capped by the caller when reported).
+    assigned_epochs: Vec<u32>,
+    /// A selected record carries NO recorded epoch assignment (or no index entry at all). Settled
+    /// evidence of absent ownership.
+    unassigned_records: bool,
+    /// A selected record IS assigned, but the registry yields no usable definition for that epoch.
+    /// Kept separate from `unassigned_records` on purpose: the legacy epoch-zero licence answers
+    /// "which epoch owns this record", so it can never repair a missing DEFINITION.
+    definition_missing: bool,
+    /// The source's evidence could not be read at this moment, or the media left the source
+    /// between resolution and evidence. Transient, and reported as retryable.
+    unreadable: bool,
+    video: crate::playback_plan::TrackHeaderEvidence,
+    audio: crate::playback_plan::TrackHeaderEvidence,
+}
+
+/// One ring row's identity as observed under the SAME read guard that produced its GOP.
+///
+/// Playback resolution and codec evidence are two passes over a live ring, so an eviction between
+/// them used to erase the row and be read as unknown provenance. Capturing identity at resolution
+/// means the later pass only has to find the epoch DEFINITION, and a row that has since moved to
+/// the durable spool is reported as a transient read, never as absent ownership.
+#[derive(Debug, Clone, Copy)]
+struct RingRowIdentity {
+    seq: u64,
+    /// The clear-buffer generation stored ON THE ROW. A later snapshot disagreeing means the ring
+    /// was cleared and reseeded, so the same seq is no longer the same media.
+    generation: u64,
+    epoch_id: u32,
+    source_id: crate::buffer::SourceId,
+}
+
+/// The identity of the SPOOL that answered resolution, so the evidence pass can prove it is still
+/// reading the same source rather than whatever now sits at that index.
+#[derive(Debug, Clone, Copy)]
+struct SpoolIdentity {
+    /// `None` for a legacy spool that never recorded one; then coverage alone must match.
+    source_id: Option<crate::buffer::SourceId>,
+    first_seq: Option<u64>,
+    last_seq: Option<u64>,
+}
+
+/// What resolution proved about the source that answered ONE requested sequence.
+#[derive(Debug, Clone, Copy)]
+enum ResolvedOwner {
+    Ring(RingRowIdentity),
+    Spool(SpoolIdentity),
+}
+
+/// Resolve ONE track across the distinct assigned epochs, given each epoch's registered pair.
+/// Video and audio are resolved from their OWN member bytes: a codec epoch identifies the
+/// (AVC, AAC) PAIR, so two IDs can differ because only the audio configuration changed, and
+/// pair-id inequality alone must never block a track whose bytes are identical.
+fn track_from_pairs(
+    pairs: &[(Option<Vec<u8>>, Option<Vec<u8>>)],
+    video: bool,
+) -> crate::playback_plan::TrackHeaderEvidence {
+    let members: Vec<Option<Vec<u8>>> = pairs
+        .iter()
+        .map(|(avc, aac)| if video { avc.clone() } else { aac.clone() })
+        .collect();
+    crate::playback_plan::resolve_assigned_track(&members)
+}
+
+/// Selected-record evidence for one spool. Only the epochs the SELECTED records are assigned to
+/// are consulted, so a GOP an assembled plan excluded never contributes one.
+///
+/// An unassigned record is UNKNOWN provenance, not epoch zero: the v2 writer assigns on every
+/// evidenced append, and a lost checkpoint can drop a newly minted epoch definition together with
+/// its assignment. The single exception is a spool whose sidecar document is genuinely pre-v2,
+/// where epoch-zero ownership is provable from the document shape; that support is preserved
+/// exactly and nothing wider is inferred.
+fn spool_selection_evidence(
+    spool: &mut crate::spool::GopSpool,
+    runs: &[(u64, u64)],
+    kind: &'static str,
+) -> SourceSelectionEvidence {
+    use crate::playback_plan::TrackHeaderEvidence;
+    use crate::spool::CodecEpochEvidence;
+    let token = spool
+        .source_id()
+        .map(source_token)
+        .unwrap_or_else(|| "unproven".to_string());
+    let (assigned, mut unassigned_records) = spool.selected_epoch_assignments(runs);
+
+    let mut pairs: Vec<(Option<Vec<u8>>, Option<Vec<u8>>)> = Vec::new();
+    // Three outcomes, kept apart on purpose. An assigned epoch whose DEFINITION the registry
+    // cannot produce is not the same failure as a record with no assignment, and neither is the
+    // same as a registry that could not be read at all.
+    let mut definition_missing = false;
+    let mut unreadable = false;
+    for &id in &assigned {
+        match spool.read_codec_epoch_evidence(id) {
+            CodecEpochEvidence::Found(pair) => pairs.push(pair),
+            CodecEpochEvidence::Absent => definition_missing = true,
+            CodecEpochEvidence::Unreadable => unreadable = true,
+        }
+    }
+    if unassigned_records && spool.legacy_epoch_zero_authorized() {
+        // Positively justified legacy support, and only this: the pre-v2 writer recorded one
+        // configuration for the whole payload, so its unassigned records ARE epoch zero.
+        //
+        // It answers ownership ONLY. It is gated on `unassigned_records` alone and never clears
+        // `definition_missing`: an assigned epoch whose definition is gone stays unknown, because
+        // epoch zero is not that epoch and substituting it would assert the wrong configuration.
+        match spool.read_codec_epoch_evidence(0) {
+            CodecEpochEvidence::Found(pair) => {
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+                unassigned_records = false;
+            }
+            // A legacy document with no usable epoch zero authorizes nothing.
+            CodecEpochEvidence::Absent => {}
+            CodecEpochEvidence::Unreadable => unreadable = true,
+        }
+    }
+
+    let (video, audio) = if unassigned_records || definition_missing {
+        (TrackHeaderEvidence::Unknown, TrackHeaderEvidence::Unknown)
+    } else if unreadable {
+        (
+            TrackHeaderEvidence::Unreadable,
+            TrackHeaderEvidence::Unreadable,
+        )
+    } else {
+        (
+            track_from_pairs(&pairs, true),
+            track_from_pairs(&pairs, false),
+        )
+    };
+    SourceSelectionEvidence {
+        kind,
+        token,
+        assigned_epochs: assigned,
+        unassigned_records,
+        definition_missing,
+        unreadable,
+        video,
+        audio,
+    }
+}
+
+/// Selected-record evidence for RING records. The ring carries a per-record epoch id and its own
+/// registry, so the first/live sequence-header latch is NOT consulted: a selected GOP recorded in
+/// a different epoch than the latch would otherwise be initialised from an unrelated header.
+///
+/// Membership and epoch OWNERSHIP are not re-read here. They were observed under the same read
+/// guard that produced each GOP during resolution (`rows`), so an eviction in between cannot erase
+/// them. This pass only looks up the epoch DEFINITIONS, and it treats every disagreement with the
+/// resolution-time identity as CHANGED RESIDENCY rather than absent ownership:
+///
+/// - a poisoned ring lock is a failed read;
+/// - a row that has since left the ring (evicted, very likely already durable in the spool) is a
+///   failed read of the ring, not proof the record has no configuration;
+/// - a row whose stored clear-buffer generation changed is a different medium under the same seq,
+///   so its evidence is refused rather than adopted.
+///
+/// All three report `Unreadable`, which reaches the user as retryable: the next attempt resolves
+/// the same sequences from the durable spool and answers properly. Nothing is re-resolved here,
+/// no ownership is silently switched, and the ring registry and its storage are untouched.
+fn ring_selection_evidence(
+    state: &AppState,
+    runs: &[(u64, u64)],
+    rows: &[RingRowIdentity],
+) -> SourceSelectionEvidence {
+    use crate::playback_plan::TrackHeaderEvidence;
+    use std::collections::HashMap;
+
+    let mut assigned: Vec<u32> = Vec::new();
+    for row in rows {
+        if !assigned.contains(&row.epoch_id) {
+            assigned.push(row.epoch_id);
+        }
+    }
+    // One ring session answered these rows, or resolution crossed a boundary it must not cross.
+    let mut sources = rows.iter().map(|row| row.source_id);
+    let token = match sources.next() {
+        Some(first) if sources.all(|id| id == first) => source_token(first),
+        Some(_) => "mixed".to_string(),
+        None => "ring".to_string(),
+    };
+    if token == "mixed" {
+        // Settled: these rows were read, and they do not belong to one recording session.
+        return SourceSelectionEvidence {
+            kind: "ring",
+            token,
+            assigned_epochs: assigned,
+            unassigned_records: true,
+            definition_missing: false,
+            unreadable: false,
+            video: TrackHeaderEvidence::Unknown,
+            audio: TrackHeaderEvidence::Unknown,
+        };
+    }
+
+    // Definitions come from the ring's own registry, gathered per RUN so no excluded record is
+    // swept in. A row still resident also re-proves its generation from that same guard.
+    let mut definitions: HashMap<u32, Option<(Option<Vec<u8>>, Option<Vec<u8>>)>> = HashMap::new();
+    let mut resident: HashMap<u64, u64> = HashMap::new();
+    let mut unreadable = false;
+    for &(first, last) in runs {
+        match state.buffer.snapshot_seq_range(first, last) {
+            Ok(snapshot) => {
+                for entry in &snapshot.entries {
+                    resident.insert(entry.seq, entry.generation);
+                }
+                for epoch in &snapshot.codec_epochs {
+                    definitions
+                        .entry(epoch.epoch_id)
+                        .or_insert_with(|| epoch.header_bytes());
+                }
+            }
+            Err(_) => unreadable = true,
+        }
+    }
+
+    let mut pairs: Vec<(Option<Vec<u8>>, Option<Vec<u8>>)> = Vec::new();
+    let mut definition_missing = false;
+    for row in rows {
+        match resident.get(&row.seq) {
+            // Still the same medium: its definition is authoritative.
+            Some(&generation) if generation == row.generation => {}
+            // Evicted, or cleared and reseeded under the same seq. Changed residency.
+            _ => {
+                unreadable = true;
+                continue;
+            }
+        }
+        match definitions.get(&row.epoch_id) {
+            // Read successfully, and the registry itself records no usable definition.
+            Some(None) => definition_missing = true,
+            Some(Some(pair)) => {
+                if !pairs.contains(pair) {
+                    pairs.push(pair.clone());
+                }
+            }
+            // Resident row whose epoch the snapshot did not carry: a read gap, not absent
+            // ownership. `snapshot_seq_range` only returns epochs for rows it saw.
+            None => unreadable = true,
+        }
+    }
+
+    let (video, audio) = if definition_missing {
+        (TrackHeaderEvidence::Unknown, TrackHeaderEvidence::Unknown)
+    } else if unreadable {
+        (
+            TrackHeaderEvidence::Unreadable,
+            TrackHeaderEvidence::Unreadable,
+        )
+    } else {
+        (
+            track_from_pairs(&pairs, true),
+            track_from_pairs(&pairs, false),
+        )
+    };
+    SourceSelectionEvidence {
+        kind: "ring",
+        token,
+        assigned_epochs: assigned,
+        // Ring ownership is stamped on every row at push, so a resolved row is never unassigned.
+        unassigned_records: false,
+        definition_missing,
+        unreadable,
+        video,
+        audio,
+    }
+}
+
+/// A stable, non-path correlation token for one source session. A short digest prefix of the
+/// identity: enough to tell two sources apart across two reports, and it carries no filename,
+/// directory, project name, or media content.
+fn source_token(id: crate::buffer::SourceId) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(id.to_hex().as_bytes());
+    format!("{:x}", digest)[..12].to_string()
+}
+
+/// `headers_for_source`, narrowed to the SELECTED records and resolved per track.
+///
+/// Every failure to REACH the source that answered resolution (a poisoned lock, a slot that has
+/// since been emptied, an archived index that no longer holds the same spool) is reported as
+/// transient and retryable, never as proof that ownership was not recorded. The spool's identity
+/// is re-validated before its evidence is used, so an index that shifted underneath is refused
+/// rather than silently read as a different recording.
+fn selection_evidence(
+    state: &AppState,
+    source: GopSource,
+    runs: &[(u64, u64)],
+    owner: Option<&ResolvedOwner>,
+    ring_rows: &[RingRowIdentity],
+) -> SourceSelectionEvidence {
+    use crate::playback_plan::TrackHeaderEvidence;
+    let unreadable = |kind: &'static str| SourceSelectionEvidence {
+        kind,
+        token: "unreadable".to_string(),
+        assigned_epochs: Vec::new(),
+        unassigned_records: false,
+        definition_missing: false,
+        unreadable: true,
+        video: TrackHeaderEvidence::Unreadable,
+        audio: TrackHeaderEvidence::Unreadable,
+    };
+    let expected = match owner {
+        Some(ResolvedOwner::Spool(identity)) => Some(*identity),
+        _ => None,
+    };
+    // Same session, and STILL covering what it answered for. A legacy spool records no source id,
+    // so coverage alone must carry it; that is the pre-v2 limit, not a new inference.
+    //
+    // Identity is the source and the start, not the end. A recording that is still capturing
+    // appends while an older take is being resolved, which advances `last_seq` with no bearing on
+    // the selected records; demanding the exact end made an ordinary concurrent append look like a
+    // vanished source and refused a perfectly readable old take. Growth past the selection is
+    // therefore allowed, while a different source, a moved start, or a spool that no longer spans
+    // the selection is still refused. Holes INSIDE the selection are not an identity question:
+    // `selected_epoch_assignments` consults every selected sequence individually and reports a gap
+    // as unassigned, so this check must not convert one into a transient read failure.
+    let still_the_same = |spool: &crate::spool::GopSpool| match expected {
+        None => false,
+        Some(identity) => {
+            if spool.source_id() != identity.source_id || spool.first_seq() != identity.first_seq {
+                return false;
+            }
+            match (spool.first_seq(), spool.last_seq()) {
+                (Some(first), Some(last)) => runs
+                    .iter()
+                    .all(|&(run_first, run_last)| run_first >= first && run_last <= last),
+                _ => false,
+            }
+        }
+    };
+    match source {
+        GopSource::Ring => ring_selection_evidence(state, runs, ring_rows),
+        GopSource::ActiveSpool => match state.spool.lock() {
+            Ok(mut slot) => match slot.as_mut() {
+                Some(spool) if still_the_same(spool) => {
+                    spool_selection_evidence(spool, runs, "spool")
+                }
+                _ => unreadable("spool"),
+            },
+            Err(_) => unreadable("spool"),
+        },
+        GopSource::ArchivedSpool(i) => match state.archived_spools.lock() {
+            Ok(mut spools) => match spools.get_mut(i) {
+                Some(spool) if still_the_same(spool) => {
+                    spool_selection_evidence(spool, runs, "archived-spool")
+                }
+                _ => unreadable("archived-spool"),
+            },
+            Err(_) => unreadable("archived-spool"),
+        },
+    }
+}
+
+/// Build the VIDEO init segment from the SELECTED media's own AVC header. Same builder and same
+/// codec-string derivation as `init_segment_parts`, but the bytes come from the selection instead
+/// of the live latch, and an unreadable header is an explicit verdict - never a guessed default.
+fn selected_video_init(
+    header: &[u8],
+) -> Result<crate::playback_plan::InitSegment, crate::playback_plan::HeaderState> {
+    use base64::Engine;
+    if header.len() < 9 {
+        return Err(crate::playback_plan::HeaderState::Unreadable);
+    }
+    // RTMP wrapper is 5 bytes, then avcC: profile / compatibility / level.
+    let codec = format!("avc1.{:02X}{:02X}{:02X}", header[6], header[7], header[8]);
+    let raw = crate::stitcher::fmp4::create_init_segment(header)
+        .map_err(|_| crate::playback_plan::HeaderState::Unreadable)?;
+    Ok(crate::playback_plan::InitSegment {
+        data: base64::engine::general_purpose::STANDARD.encode(&raw),
+        codec,
+    })
+}
+
+/// AUDIO twin of `selected_video_init`.
+fn selected_audio_init(
+    header: &[u8],
+) -> Result<crate::playback_plan::InitSegment, crate::playback_plan::HeaderState> {
+    use base64::Engine;
+    let cfg = crate::stitcher::fmp4::parse_aac_config(header)
+        .map_err(|_| crate::playback_plan::HeaderState::Unreadable)?;
+    let raw = crate::stitcher::fmp4::create_audio_init_segment(header)
+        .map_err(|_| crate::playback_plan::HeaderState::Unreadable)?;
+    Ok(crate::playback_plan::InitSegment {
+        data: base64::engine::general_purpose::STANDARD.encode(&raw),
+        codec: format!("mp4a.40.{}", cfg.audio_object_type),
+    })
+}
+
+/// Read-only playback evidence and scoped initialization for an exact selected sequence list.
+/// One resolution pass per requested position yields each GOP's duration and whether it carries
+/// audio packets, so callers neither scan spools twice nor infer missing audio from init errors.
+///
+/// The returned init segments are built from the SELECTED records' own codec headers, resolved
+/// per source and per codec epoch. Nothing global participates: not the live latch of a later
+/// recording, not a neighbouring spool's sidecar, not a default codec string. A selected source
+/// or epoch with no recorded header fails closed as `missing`.
+///
+/// Membership and order follow the request exactly: assembled plans pass their own sequence list,
+/// so excluded GOPs between two selected ones are never resolved, never planned, and never
+/// consulted for codec evidence. The legacy `get_gop_durations`, init and fragment endpoints are
+/// unchanged.
+#[tauri::command]
+pub async fn get_playback_plan_evidence(
+    seqs: Vec<u64>,
+    state: State<'_, AppState>,
+) -> Result<crate::playback_plan::PlaybackPlanEvidence, String> {
+    use crate::playback_plan as plan;
+    plan::validate_request(&seqs)?;
+
+    let mut resolved: Vec<Option<(u64, bool)>> = Vec::with_capacity(seqs.len());
+    // The SELECTED seqs each source answered - grouped into contiguous runs below, never a
+    // min..max span that would sweep in excluded records. Each group also carries the owner
+    // identity observed AT RESOLUTION, so the evidence pass can prove it is still reading the
+    // same media instead of re-deriving ownership that may since have moved.
+    let mut sources: Vec<(GopSource, Vec<u64>, ResolvedOwner, Vec<RingRowIdentity>)> = Vec::new();
+    for &seq in &seqs {
+        match resolve_playback_gop_with_owner(&state, seq) {
+            Some((gop, source, owner)) => {
+                let row = match owner {
+                    ResolvedOwner::Ring(identity) => Some(identity),
+                    ResolvedOwner::Spool(_) => None,
+                };
+                match sources.iter_mut().find(|(s, ..)| *s == source) {
+                    Some((_, selected, _, rows)) => {
+                        selected.push(seq);
+                        rows.extend(row);
+                    }
+                    None => sources.push((source, vec![seq], owner, row.into_iter().collect())),
+                }
+                resolved.push(Some((
+                    gop.duration.as_millis() as u64,
+                    plan::has_audio_packets(&gop.frames),
+                )));
+            }
+            None => resolved.push(None),
+        }
+    }
+
+    let mut per_source: Vec<SourceSelectionEvidence> = Vec::new();
+    for (source, selected, owner, rows) in &sources {
+        let runs = plan::contiguous_runs(selected);
+        per_source.push(selection_evidence(
+            &state,
+            *source,
+            &runs,
+            Some(owner),
+            rows,
+        ));
+    }
+
+    // Each track is combined from its OWN member bytes across the selected sources, so the same
+    // AVC under two epoch IDs stays usable while only the changed track is blocked.
+    let video_parts: Vec<_> = per_source.iter().map(|s| s.video.clone()).collect();
+    let audio_parts: Vec<_> = per_source.iter().map(|s| s.audio.clone()).collect();
+
+    let (video_header, video_init) =
+        match plan::track_verdict(plan::combine_track_evidence(&video_parts)) {
+            Err(verdict) => (verdict, None),
+            Ok(header) => match selected_video_init(&header) {
+                Ok(init) => (plan::HeaderState::Usable, Some(init)),
+                Err(verdict) => (verdict, None),
+            },
+        };
+    let (audio_header, audio_init) =
+        match plan::track_verdict(plan::combine_track_evidence(&audio_parts)) {
+            Err(verdict) => (verdict, None),
+            Ok(header) => match selected_audio_init(&header) {
+                Ok(init) => (plan::HeaderState::Usable, Some(init)),
+                Err(verdict) => (verdict, None),
+            },
+        };
+
+    let evidence = plan::build(
+        &seqs,
+        &resolved,
+        audio_header,
+        video_header,
+        video_init,
+        audio_init,
+    );
+    log_plan_evidence(&seqs, &per_source, &evidence);
+    Ok(evidence)
+}
+
+/// Bounded diagnostics for one plan request. A fully usable plan stays at `debug` (this runs once
+/// per take load, not per frame, but there is no reason to log a success at `info`). Any verdict a
+/// user can be refused on is reported once at `warn`, because the refusal was previously invisible
+/// at the default `info` filter.
+///
+/// Privacy bound, deliberate: request size and seq BOUNDS only, source kind plus a stable non-path
+/// token, capped epoch-id and unknown summaries with the omitted count stated, per-track verdicts,
+/// and header LENGTH plus a short digest prefix. No raw header or media bytes, no file paths, no
+/// project or take names, no transcript text, and no secrets.
+fn log_plan_evidence(
+    seqs: &[u64],
+    per_source: &[SourceSelectionEvidence],
+    evidence: &crate::playback_plan::PlaybackPlanEvidence,
+) {
+    use crate::playback_plan::HeaderState;
+    const EPOCH_SUMMARY_LIMIT: usize = 8;
+    const SOURCE_SUMMARY_LIMIT: usize = 4;
+
+    let usable = evidence.video_header == HeaderState::Usable
+        && (evidence.audio_header == HeaderState::Usable
+            || evidence.audio != Some(crate::playback_plan::AudioLayout::Required));
+    let bounds = match (seqs.iter().min(), seqs.iter().max()) {
+        (Some(first), Some(last)) => format!("{first}..{last}"),
+        _ => "none".to_string(),
+    };
+    let shown = per_source.len().min(SOURCE_SUMMARY_LIMIT);
+    let summary = per_source[..shown]
+        .iter()
+        .map(|source| {
+            let ids = source
+                .assigned_epochs
+                .iter()
+                .take(EPOCH_SUMMARY_LIMIT)
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            let omitted = source
+                .assigned_epochs
+                .len()
+                .saturating_sub(EPOCH_SUMMARY_LIMIT);
+            format!(
+                "{}#{}[epochs={}{} unassigned={} no_definition={} unreadable={}]",
+                source.kind,
+                source.token,
+                if ids.is_empty() { "none" } else { &ids },
+                if omitted > 0 {
+                    format!("+{omitted} omitted")
+                } else {
+                    String::new()
+                },
+                source.unassigned_records,
+                source.definition_missing,
+                source.unreadable,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let omitted_sources = per_source.len().saturating_sub(shown);
+    let digest = |init: &Option<crate::playback_plan::InitSegment>| match init {
+        Some(init) => format!("codec={} init_b64_len={}", init.codec, init.data.len()),
+        None => "none".to_string(),
+    };
+
+    if usable {
+        tracing::debug!(
+            "playback plan evidence: {} requested (seqs {}), {} resolved, {} missing, audio={:?}, headers v={:?} a={:?}, sources: {}{}",
+            seqs.len(), bounds, evidence.items.len(), evidence.missing.len(),
+            evidence.audio, evidence.video_header, evidence.audio_header, summary,
+            if omitted_sources > 0 { format!(" (+{omitted_sources} sources omitted)") } else { String::new() },
+        );
+        return;
+    }
+    tracing::warn!(
+        "playback plan refused: {} requested (seqs {}), {} resolved, {} missing, audio={:?}, video={:?} ({}), audio_header={:?} ({}), sources: {}{}",
+        seqs.len(), bounds, evidence.items.len(), evidence.missing.len(),
+        evidence.audio,
+        evidence.video_header, digest(&evidence.video_init),
+        evidence.audio_header, digest(&evidence.audio_init),
+        summary,
+        if omitted_sources > 0 { format!(" (+{omitted_sources} sources omitted)") } else { String::new() },
+    );
+}
+
+/// Get the AUDIO fMP4 init segment (mp4a track, track_id 2) for take playback. Errors
+/// when the stream has no audio (no AAC sequence header) -- the player then degrades to
+/// video-only instead of failing the preview.
+#[tauri::command]
+pub async fn get_fmp4_audio_init_segment(
+    state: State<'_, AppState>,
+) -> Result<Fmp4InitResult, String> {
+    let (raw, codec) = audio_init_segment_parts(&state)?;
+    use base64::Engine;
+    Ok(Fmp4InitResult {
+        data: base64::engine::general_purpose::STANDARD.encode(&raw),
+        codec,
+    })
+}
+
+/// Get an AUDIO-ONLY fMP4 media segment for a GOP (by GLOBAL seq). Empty string when
+/// the GOP is unresolvable or carries no audio frames (skip, not an error).
+/// `base_ms`: optional VIRTUAL-timeline override (see get_fmp4_media_segment) — the
+/// audio base keeps the GOP's real audio-vs-video offset on top of it, so the AV sync
+/// inside each GOP is preserved on the assembled timeline.
+#[tauri::command]
+pub async fn get_fmp4_audio_segment(
+    gop_index: usize,
+    base_ms: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let raw = serve_audio_fragment(&state, gop_index as u64, base_ms)?;
+    use base64::Engine;
+    Ok(if raw.is_empty() {
+        String::new()
+    } else {
+        base64::engine::general_purpose::STANDARD.encode(&raw)
+    })
+}
+
+/// Serve an audio fMP4 fragment for `seq`: on cache hit, patch `tfdt` on a copy; on miss,
+/// mux once at the canonical base (first audio frame timestamp), cache, and patch to the
+/// requested base. Any patch failure falls back to a direct re-mux.
+pub(crate) fn serve_audio_fragment(
+    state: &AppState,
+    seq: u64,
+    base_ms: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    use crate::cache::{self, FragKind, FragMeta};
+    let project_id = current_project_id(state);
+    // Hit path — lock briefly for get only (never across resolve/mux: no spool-lock nesting).
+    let hit = state
+        .fmp4_cache
+        .lock()
+        .ok()
+        .and_then(|mut c| c.get(project_id, seq, FragKind::Audio));
+    if let Some((bytes, meta)) = hit {
+        // Cross-config guard (audio only): the bdt recompute uses meta.sample_rate from mux time.
+        // If the audio config in force NOW differs from the fragment's recorded one (a disk hit
+        // from an older run), bypass the cache and re-mux with the live header — degrading to
+        // exactly today's behavior instead of introducing a new drift flavor. Empty recorded
+        // hash (RAM-only fill) skips the check — same run, same config in practice.
+        let cfg_ok = meta.cfg_hash.is_empty() || {
+            let current = state
+                .buffer
+                .get_aac_sequence_header()
+                .or_else(|| sequence_headers_from_spools(state).1);
+            match current {
+                Some(c) => cache::cfg_hash(&c) == meta.cfg_hash,
+                // No header resolvable AT ALL (spool swept) → serve the cache: the cached
+                // bytes are self-consistent with their meta, and the miss path would only
+                // hard-error on the same missing header. Strictly better than bypassing.
+                None => true,
+            }
+        };
+        if cfg_ok {
+            match base_ms {
+                None => return Ok(bytes.to_vec()), // canonical — bit-identical to a direct mux
+                Some(_) => {
+                    let mut copy = bytes.to_vec();
+                    match cache::patch_tfdt(&mut copy, cache::audio_bdt(base_ms, &meta)) {
+                        Ok(()) => return Ok(copy),
+                        Err(e) => tracing::warn!(
+                            "fmp4 cache: audio tfdt patch failed ({:?}) at seq {} — re-muxing",
+                            e,
+                            seq
+                        ), // fall through to the miss path
+                    }
+                }
+            }
+        } else {
+            // debug, not warn: this fires per fragment (~1/s + seek bursts) for mismatched-
+            // config footage — correct behavior, not an anomaly worth log spam.
+            tracing::debug!(
+                "fmp4 cache: audio config changed since seq {} was cached — bypassing",
+                seq
+            );
+        }
+    }
+    let Some((gop, _source)) = resolve_playback_gop_with_source(state, seq) else {
+        return Ok(Vec::new());
+    };
+    let hdr = state
+        .buffer
+        .get_aac_sequence_header()
+        .or_else(|| sequence_headers_from_spools(state).1) // fallback for restored footage
+        .ok_or_else(|| "No AAC sequence header".to_string())?;
+    let cfg = crate::stitcher::fmp4::parse_aac_config(&hdr)?;
+    // Canonical AUDIO anchor: the FIRST raw AAC frame's own timestamp, NOT the GOP's video
+    // pts — audio and video pts differ by tens of ms, and using the video pts put a timing
+    // seam at every GOP boundary (~1s cadence — the live "tiny pops/clipping" report). The
+    // plan override re-applies that skew on top (audio_bdt), so in-GOP AV sync survives.
+    let first_audio_ms = gop
+        .frames
+        .iter()
+        .find(|f| !f.is_video && f.data.len() > 2 && f.data[1] == 0x01)
+        .map(|f| f.timestamp_ms as u64)
+        .unwrap_or_else(|| gop.pts.as_millis() as u64);
+    // cfg_hash records the header ACTUALLY USED for this mux (the serve-time resolution) — the
+    // meta (sample_rate) and the bytes must describe the same config, and the hit-side guard
+    // compares against this. (Video differs: its header isn't used in the mux, so its hash is
+    // provenance-informational for init pairing.)
+    let meta = FragMeta {
+        kind: FragKind::Audio,
+        pts_ms: gop.pts.as_millis() as u64,
+        first_audio_ms,
+        sample_rate: cfg.sample_rate,
+        cfg_hash: cache::cfg_hash(&hdr),
+    };
+    // The fragment's durations are baked at mux time, so the non-overlap clamp must be too:
+    // budget = this GOP's own durationMs converted to audio ticks — the exact slot the
+    // playback plan allots this fragment (the plan advances bases by durationMs). 46-47
+    // nominal 1024-tick AAC frames (981-1003 ms) otherwise overflow a ~967 ms GOP slot and
+    // stall WebKitGTK's GStreamer MSE on overlapping decode times.
+    let audio_slot_ticks = gop.duration.as_micros() as u64 * u64::from(cfg.sample_rate) / 1_000_000;
+    let canonical = crate::stitcher::fmp4::create_audio_media_segment(
+        &gop.frames,
+        (seq + 1) as u32,
+        cache::audio_bdt(None, &meta),
+        cfg.sample_rate,
+        Some(audio_slot_ticks),
+    )?;
+    if canonical.is_empty() {
+        return Ok(Vec::new()); // no audio frames — skip, don't cache
+    }
+    let bytes = bytes::Bytes::from(canonical);
+    let persist = base_ms.is_some() && seq_spool_covered(state, seq);
+    let janitor_due = state
+        .fmp4_cache
+        .lock()
+        .map(|mut c| {
+            c.put(
+                project_id,
+                seq,
+                FragKind::Audio,
+                bytes.clone(),
+                meta.clone(),
+                persist,
+            )
+        })
+        .unwrap_or(false);
+    maybe_run_cache_janitor(state, janitor_due, project_id);
+    if persist {
+        if let Ok(init) = crate::stitcher::fmp4::create_audio_init_segment(&hdr) {
+            if let Ok(mut c) = state.fmp4_cache.lock() {
+                c.ensure_init(project_id, FragKind::Audio, &meta.cfg_hash, &init);
+            }
+        }
+    }
+    match base_ms {
+        None => Ok(bytes.to_vec()),
+        Some(_) => {
+            let mut copy = bytes.to_vec();
+            match cache::patch_tfdt(&mut copy, cache::audio_bdt(base_ms, &meta)) {
+                Ok(()) => Ok(copy),
+                Err(e) => {
+                    tracing::warn!(
+                        "fmp4 cache: fresh audio patch failed ({:?}) at seq {} — direct mux",
+                        e,
+                        seq
+                    );
+                    crate::stitcher::fmp4::create_audio_media_segment(
+                        &gop.frames,
+                        (seq + 1) as u32,
+                        cache::audio_bdt(base_ms, &meta),
+                        cfg.sample_rate,
+                        Some(audio_slot_ticks),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Get an fMP4 media segment (moof + mdat) for a specific GOP by index.
+/// `gop_index` is the zero-based position in the current buffer.
+/// `base_ms`: optional virtual-timeline override for the segment's base decode time
+/// (used by assembled-cut preview to play shipping takes continuously); `None` uses real pts.
+#[tauri::command]
+pub async fn get_fmp4_media_segment(
+    gop_index: usize,
+    base_ms: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let raw = serve_video_fragment(&state, gop_index as u64, base_ms)?;
+    // Return base64 instead of raw bytes — ~4x smaller IPC payload
+    use base64::Engine;
+    if raw.is_empty() {
+        Ok(String::new())
+    } else {
+        Ok(base64::engine::general_purpose::STANDARD.encode(&raw))
+    }
+}
+
+/// Serve a VIDEO fMP4 fragment (moof + mdat) for `seq`: cache hit → patch the tfdt on a copy;
+/// miss → mux ONCE at the canonical base (the GOP's real pts — exactly the old `base_ms = None`
+/// output), cache, patch to the requested base. Patch surprises fall back to a direct re-mux.
+/// (Phase-0 cache; the P1 custom-protocol handler will reuse this same helper.)
+pub(crate) fn serve_video_fragment(
+    state: &AppState,
+    seq: u64,
+    base_ms: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    use crate::cache::{self, FragKind, FragMeta};
+    let project_id = current_project_id(state);
+    // Hit path — lock briefly for get only (never across resolve/mux: no spool-lock nesting).
+    // No cfg validation on video hits: the fragment carries raw NALUs (the codec config is not
+    // baked in), so a cached fragment equals a re-mux byte-for-byte regardless of config drift.
+    let hit = state
+        .fmp4_cache
+        .lock()
+        .ok()
+        .and_then(|mut c| c.get(project_id, seq, FragKind::Video));
+    if let Some((bytes, meta)) = hit {
+        match base_ms {
+            None => return Ok(bytes.to_vec()), // canonical — bit-identical to a direct mux
+            Some(_) => {
+                let mut copy = bytes.to_vec();
+                match cache::patch_tfdt(&mut copy, cache::video_bdt(base_ms, meta.pts_ms)) {
+                    Ok(()) => return Ok(copy),
+                    Err(e) => tracing::warn!(
+                        "fmp4 cache: video tfdt patch failed ({:?}) at seq {} — re-muxing",
+                        e,
+                        seq
+                    ), // fall through to the miss path
+                }
+            }
+        }
+    }
+
+    let mux_start = std::time::Instant::now();
+
+    // `seq` is an absolute monotonic sequence number assigned at push time, not a buffer index.
+    // Resolves from the ring window first, then falls back to disk spools; unresolvable seqs
+    // return empty so the frontend can skip or retry.
+    let total = state.stats.gops_completed.load(Ordering::SeqCst);
+    let Some((gop, source)) = resolve_playback_gop_with_source(state, seq) else {
+        // Log resolution failures with ring bounds and spool coverage so missing GOPs are diagnosable.
+        let kept_len = state.buffer.len();
+        let ring_bounds = state.buffer.seq_bounds();
+        let active = state
+            .spool
+            .lock()
+            .ok()
+            .and_then(|sp| sp.as_ref().map(|s| (s.first_seq(), s.last_seq())));
+        let archived: Vec<(Option<u64>, Option<u64>)> = state
+            .archived_spools
+            .lock()
+            .map(|a| a.iter().map(|s| (s.first_seq(), s.last_seq())).collect())
+            .unwrap_or_default();
+        let retention = retention_resolution_diagnostic(&state.data_dir, seq, seq);
+        tracing::warn!(
+            target: "retakeforge::video",
+            "playback seq {} UNRESOLVABLE; ring bounds={:?} kept={} total={}; active spool={:?}; archived spools={:?}; retention={}",
+            seq, ring_bounds, kept_len, total, active, archived, retention
+        );
+        return Ok(Vec::new());
+    };
+
+    // fMP4 moof sequence number is 1-based; absolute seq keeps it monotonic across the window.
+    let sequence_number = (seq + 1) as u32;
+    let pts_ms = gop.pts.as_millis() as u64;
+
+    // Mux ONCE at the canonical base (the GOP's real pts, 90kHz).
+    let canonical = crate::stitcher::fmp4::create_media_segment(
+        &gop.frames,
+        sequence_number,
+        cache::video_bdt(None, pts_ms),
+    )?;
+
+    // Record mux timing (miss path only — hits never mux)
+    let mux_us = mux_start.elapsed().as_micros() as u64;
+    state.stats.last_mux_us.store(mux_us, Ordering::SeqCst);
+    if mux_us > 50_000 {
+        tracing::warn!(
+            "Slow fMP4 mux: {}us for GOP {} ({}b)",
+            mux_us,
+            seq,
+            canonical.len()
+        );
+    } else if mux_us > 10_000 {
+        tracing::debug!(
+            "fMP4 mux: {}us for GOP {} ({}b)",
+            mux_us,
+            seq,
+            canonical.len()
+        );
+    }
+
+    if canonical.is_empty() {
+        return Ok(Vec::new()); // sequence-headers-only / audio-only GOP — skip, don't cache
+    }
+    let bytes = bytes::Bytes::from(canonical);
+    // Disk-persist only on a PLAYBACK fetch (base_ms present — the live monitor's base-less
+    // ~1/s fill stays RAM-only, keeping recording-time disk writes = spool only) of a
+    // SPOOL-COVERED seq (un-covered seqs can be reused after a relaunch — poisoning gate).
+    let persist = base_ms.is_some() && seq_spool_covered(state, seq);
+    // cfg_hash from the GOP's PROVENANCE (spool sidecar for spool footage, live latch for ring):
+    // it pairs the fragment with the init segment for ITS config across runs.
+    let avc_hdr = if persist {
+        headers_for_source(state, source).0
+    } else {
+        None
+    };
+    let cfg = avc_hdr.as_deref().map(cache::cfg_hash).unwrap_or_default();
+    let janitor_due = state
+        .fmp4_cache
+        .lock()
+        .map(|mut c| {
+            c.put(
+                project_id,
+                seq,
+                FragKind::Video,
+                bytes.clone(),
+                FragMeta {
+                    kind: FragKind::Video,
+                    pts_ms,
+                    first_audio_ms: 0,
+                    sample_rate: 0,
+                    cfg_hash: cfg.clone(),
+                },
+                persist,
+            )
+        })
+        .unwrap_or(false);
+    maybe_run_cache_janitor(state, janitor_due, project_id);
+    if !cfg.is_empty() {
+        if let Some(hdr) = &avc_hdr {
+            if let Ok(init) = crate::stitcher::fmp4::create_init_segment(hdr) {
+                if let Ok(mut c) = state.fmp4_cache.lock() {
+                    c.ensure_init(project_id, FragKind::Video, &cfg, &init);
+                }
+            }
+        }
+    }
+    match base_ms {
+        None => Ok(bytes.to_vec()),
+        Some(_) => {
+            let mut copy = bytes.to_vec();
+            match cache::patch_tfdt(&mut copy, cache::video_bdt(base_ms, pts_ms)) {
+                Ok(()) => Ok(copy),
+                Err(e) => {
+                    // Never serve suspect bytes: direct re-mux at the requested base.
+                    tracing::warn!(
+                        "fmp4 cache: fresh video patch failed ({:?}) at seq {} — direct mux",
+                        e,
+                        seq
+                    );
+                    crate::stitcher::fmp4::create_media_segment(
+                        &gop.frames,
+                        sequence_number,
+                        cache::video_bdt(base_ms, pts_ms),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Debug: dump fMP4 init + first media segment to temp files for inspection.
+/// Returns paths to the files. Use ffprobe or mp4box to analyze.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn debug_dump_fmp4(state: State<'_, AppState>) -> Result<String, String> {
+    let buffer = &state.buffer;
+    let avc_header = buffer
+        .get_avc_sequence_header()
+        .ok_or_else(|| "No AVC sequence header".to_string())?;
+
+    let gops = buffer.get_kept_gops();
+    if gops.is_empty() {
+        return Err("No GOPs in buffer".into());
+    }
+
+    let temp_dir = crate::media_backend::export_scratch_dir("retake-fmp4-debug-", None)
+        .map_err(|e| e.to_string())?
+        .keep();
+
+    // Write init segment
+    let init_data = crate::stitcher::fmp4::create_init_segment(&avc_header)?;
+    let init_path = temp_dir.join("init.mp4");
+    std::fs::write(&init_path, &init_data).map_err(|e| e.to_string())?;
+
+    // Log frame byte headers for debugging
+    let gop = &gops[0];
+    for (i, f) in gop.frames.iter().take(3).enumerate() {
+        let preview: Vec<u8> = f.data.iter().take(10).cloned().collect();
+        tracing::info!(
+            "fMP4 dump GOP[0] frame[{}]: is_video={} len={} bytes={:02x?}",
+            i,
+            f.is_video,
+            f.data.len(),
+            preview
+        );
+    }
+
+    // Write first media segment
+    let seg_data = crate::stitcher::fmp4::create_media_segment(
+        &gop.frames,
+        1,
+        gop.pts.as_millis() as u64 * 90,
+    )?;
+    let seg_path = temp_dir.join("seg1.mp4");
+    std::fs::write(&seg_path, &seg_data).map_err(|e| e.to_string())?;
+
+    // Write combined (init + segment) for easier analysis
+    let mut combined = init_data.clone();
+    combined.extend_from_slice(&seg_data);
+    let combined_path = temp_dir.join("combined.mp4");
+    std::fs::write(&combined_path, &combined).map_err(|e| e.to_string())?;
+
+    // Also dump frame header diagnostics
+    let frame_info: Vec<String> = gop
+        .frames
+        .iter()
+        .take(5)
+        .map(|f| {
+            let preview: Vec<u8> = f.data.iter().take(8).cloned().collect();
+            format!(
+                "is_video={} len={} bytes={:02x?}",
+                f.is_video,
+                f.data.len(),
+                preview
+            )
+        })
+        .collect();
+
+    let msg = format!(
+        "Dumped to {}:\n  init.mp4 ({} bytes)\n  seg1.mp4 ({} bytes)\n  combined.mp4 ({} bytes)\n  First 5 frames: {:?}\n\nAnalyze: ffprobe -v trace combined.mp4",
+        temp_dir.display(), init_data.len(), seg_data.len(), combined.len(), frame_info
+    );
+    tracing::info!("fMP4 debug dump: {}", msg);
+    Ok(msg)
+}
+
+/// Get a preview of what the export will produce
+#[tauri::command]
+pub async fn get_export_preview(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::segment::ExportSegmentInfo>, String> {
+    let session = state.session.read().map_err(|e| e.to_string())?;
+    let buffer = &state.buffer;
+    let summaries = buffer.get_gop_summaries();
+
+    let mut preview = Vec::new();
+    for segment in &session.segments {
+        let active_take = segment
+            .takes
+            .iter()
+            .find(|t| t.state == crate::segment::TakeState::Active);
+
+        let (duration_ms, gop_count, is_complete) = if let Some(take) = active_take {
+            // Count GOPs that fall within this take's range
+            let start = take.start_pts_ms.unwrap_or(0);
+            let end = take.end_pts_ms.unwrap_or(u64::MAX);
+            let matching: Vec<_> = summaries
+                .iter()
+                .filter(|g| g.pts_ms >= start && g.pts_ms <= end)
+                .collect();
+            let dur: u64 = matching.iter().map(|g| g.duration_ms).sum();
+            let complete = take.start_pts_ms.is_some();
+            (dur, matching.len(), complete)
+        } else {
+            (0, 0, false)
+        };
+
+        preview.push(crate::segment::ExportSegmentInfo {
+            segment_id: segment.id,
+            label: crate::segment::SessionMetadata::segment_display_label(segment),
+            active_take_id: active_take.map(|t| t.id),
+            duration_ms,
+            gop_count,
+            is_complete,
+        });
+    }
+
+    Ok(preview)
+}
+
+// Camera mirror (backend live-monitor input on Linux)
+//
+// Monitor-only: never touches ingest, the ring buffer, or any take. The handle lock is held
+// only for start/stop/status/frame-snapshot, never across the capture read loop in mirror.rs.
+// Errors map to named states (missing device vs missing ffmpeg) for clear UI reporting.
+
+/// Take the mirror slot out, dropping the old handle (kills its process group).
+fn mirror_take(state: &AppState) -> Option<crate::mirror::MirrorHandle> {
+    state.mirror.lock().ok().and_then(|mut slot| slot.take())
+}
+
+#[tauri::command]
+pub async fn mirror_status(
+    state: State<'_, AppState>,
+) -> Result<crate::mirror::MirrorStatus, String> {
+    let handle = state.mirror.lock().map_err(|e| e.to_string())?;
+    Ok(match handle.as_ref() {
+        Some(h) => h.status(),
+        None => crate::mirror::idle_status(None),
+    })
+}
+
+#[tauri::command]
+pub async fn mirror_start(
+    state: State<'_, AppState>,
+) -> Result<crate::mirror::MirrorStatus, String> {
+    // Idempotent: an alive handle is returned as-is; a dead one (ffmpeg exited) is replaced.
+    if let Some(h) = state.mirror.lock().map_err(|e| e.to_string())?.as_ref() {
+        let s = h.status();
+        if s.running {
+            return Ok(s);
+        }
+    }
+    let _old = mirror_take(&state);
+    // Spawn is blocking-ish (sysfs scan + exec) but fast; off the async worker regardless.
+    let started = tauri::async_runtime::spawn_blocking(|| crate::mirror::MirrorHandle::start())
+        .await
+        .map_err(|e| format!("mirror start task failed: {e}"))?;
+    match started {
+        Ok(h) => {
+            let s = h.status();
+            *state.mirror.lock().map_err(|e| e.to_string())? = Some(h);
+            Ok(s)
+        }
+        Err(e) => {
+            tracing::warn!(target: "retakeforge::mirror", "mirror start failed: {e}");
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn mirror_stop(state: State<'_, AppState>) -> Result<(), String> {
+    let old = mirror_take(&state);
+    if old.is_some() {
+        tracing::info!(target: "retakeforge::mirror", "mirror stopped by request");
+    }
+    Ok(())
+}
+
+/// Latest mirror frame (invoke fallback — the `media-transport` axis defaults to `invoke`).
+/// Returns the frame's seq WITH the bytes: the frontend's stall watch keys on seq advancing,
+/// so a bare payload would read as a permanent stall. Empty jpeg = no frame yet (skip).
+#[derive(serde::Serialize)]
+pub struct MirrorFrameB64 {
+    pub seq: u64,
+    pub jpeg: String,
+}
+
+#[tauri::command]
+pub async fn get_mirror_frame(state: State<'_, AppState>) -> Result<MirrorFrameB64, String> {
+    let snapshot = {
+        let handle = state.mirror.lock().map_err(|e| e.to_string())?;
+        handle.as_ref().and_then(|h| h.latest_frame())
+    };
+    match snapshot {
+        Some(frame) => {
+            use base64::Engine;
+            Ok(MirrorFrameB64 {
+                seq: frame.seq,
+                jpeg: base64::engine::general_purpose::STANDARD.encode(&frame.jpeg),
+            })
+        }
+        None => Ok(MirrorFrameB64 {
+            seq: 0,
+            jpeg: String::new(),
+        }),
+    }
+}
+
+/// Serve the latest mirror frame over the rfcache protocol (protocol.rs /mirror/frame).
+/// Ok(None) = not running or no frame yet → 404 (the frontend keeps polling).
+pub(crate) fn mirror_frame_jpeg_blocking(
+    state: &AppState,
+) -> Result<Option<(u64, Vec<u8>)>, String> {
+    let snapshot = {
+        let handle = state.mirror.lock().map_err(|e| e.to_string())?;
+        handle.as_ref().and_then(|h| h.latest_frame())
+    };
+    Ok(snapshot.map(|f| (f.seq, f.jpeg)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::video::{Gop, MediaFrame};
+    use std::time::Duration;
+
+    fn gop(seq: u64) -> Gop {
+        Gop {
+            frames: vec![MediaFrame {
+                data: vec![seq as u8; 16],
+                timestamp_ms: 0,
+                is_video: true,
+            }],
+            pts: Duration::from_millis(seq * 1000),
+            dts: Duration::from_millis(seq * 1000),
+            duration: Duration::from_millis(1000),
+            video_codec: Default::default(),
+            audio_codec: Default::default(),
+            arrival_time_us: 0,
+        }
+    }
+
+    #[test]
+    fn missing_thumbnail_ffmpeg_cleans_request_scratch_and_returns_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent-ffmpeg");
+        let backend = if cfg!(feature = "media-craft") {
+            MediaBackend::Artcraft
+        } else {
+            MediaBackend::FfmpegCli
+        };
+        let error = media_backend::keyframe_thumbnail(backend, &[], &[], || {
+            generate_cli_thumbnail(&[], &[], missing.as_os_str(), dir.path())
+        })
+        .unwrap_err();
+        assert!(error.is::<ThumbnailFfmpegNotFound>());
+        assert!(legacy_thumbnail_result(42, Err(error))
+            .unwrap_err()
+            .starts_with("FFmpeg not available:"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(
+            legacy_thumbnail_result(42, Err(anyhow::anyhow!("Bad frame"))).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn pts_thumbnail_entry_never_hits_sequence_namespace() {
+        let dir = std::env::temp_dir().join(format!("rf-thumb-namespace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        let key = (MediaBackend::FfmpegCli, u64::MAX - 17);
+        seq_thumbnail_cache().write().unwrap().remove(&key);
+        app.thumbnail_cache
+            .write()
+            .unwrap()
+            .insert(key, "pts-entry".to_string());
+
+        assert_eq!(
+            app.thumbnail_cache
+                .read()
+                .unwrap()
+                .get(&key)
+                .map(String::as_str),
+            Some("pts-entry")
+        );
+        assert!(seq_thumbnail_cache().read().unwrap().get(&key).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// End-to-end spool restart test: when a previous run leaves a spool on disk, a fresh
+    /// AppState must continue the global seq from its high-water mark and resolve restored seqs.
+    #[test]
+    fn playback_resolves_from_archived_previous_run_spool() {
+        let dir = std::env::temp_dir().join(format!("rf-archived-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spool_dir = dir.join("spool");
+        std::fs::create_dir_all(&spool_dir).unwrap();
+        {
+            let mut sp =
+                crate::spool::GopSpool::create(&spool_dir.join("session-100.gopspool")).unwrap();
+            for seq in 5..8u64 {
+                sp.append(seq, &gop(seq)).unwrap();
+            }
+        } // previous run ends
+
+        let app = crate::AppState::new(dir.clone());
+        // (a) the global seq resumes ABOVE the archived high-water mark — no collisions.
+        assert_eq!(app.stats.gops_completed.load(Ordering::SeqCst), 8);
+        // (b) a restored take's seq resolves to its actual footage.
+        let g = resolve_playback_gop(&app, 6).expect("archived seq must resolve");
+        assert_eq!(g.frames[0].data, vec![6u8; 16]);
+        // Unknown seqs still come back None (the honest-error UX path).
+        assert!(resolve_playback_gop(&app, 99).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolution_diagnostic_distinguishes_retention_sweep_from_no_record() {
+        let dir =
+            std::env::temp_dir().join(format!("rf-retention-diagnostic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spool_dir = dir.join("spool");
+        std::fs::create_dir_all(&spool_dir).unwrap();
+        let path = spool_dir.join("session-100.gopspool");
+        let epoch = crate::buffer::CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+        let mut spool = crate::spool::GopSpool::create(&path).unwrap();
+        spool.append_evidenced(42, 0, &gop(42), &epoch).unwrap();
+        spool.flush_codec_sidecar().unwrap();
+        drop(spool);
+        crate::spool::GopSpool::sweep_keep_newest_pinned(&dir, 0, &[]);
+
+        assert_eq!(
+            retention_resolution_diagnostic(&dir, 42, 42),
+            "swept by retention (session-100.gopspool)"
+        );
+        assert_eq!(retention_resolution_diagnostic(&dir, 99, 99), "no record");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn playback_ring_lookup_never_aliases_across_rewind_holes() {
+        let dir = std::env::temp_dir().join(format!("rf-ring-hole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        app.buffer.reseed_next(10);
+        for seq in 10..15u64 {
+            assert_eq!(app.buffer.push_next(gop(seq)).seq, seq);
+        }
+        app.stats.gops_completed.store(15, Ordering::SeqCst);
+        app.buffer.rewind_to_index(3);
+        assert_eq!(app.buffer.push_next(gop(15)).seq, 15);
+        assert_eq!(app.buffer.push_next(gop(16)).seq, 16);
+        app.stats.gops_completed.store(17, Ordering::SeqCst);
+
+        assert_eq!(
+            resolve_playback_gop(&app, 12).unwrap().frames[0].data,
+            vec![12u8; 16]
+        );
+        assert!(resolve_playback_gop(&app, 13).is_none());
+        assert!(resolve_playback_gop(&app, 14).is_none());
+        assert_eq!(
+            resolve_playback_gop(&app, 15).unwrap().frames[0].data,
+            vec![15u8; 16]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ── selected-media codec evidence: residency changes vs proven absent ownership ────────────
+    //
+    // Playback resolution and codec evidence are two passes over a LIVE ring. These exercise the
+    // production resolver and the production evidence path against a real `AppState`, so the
+    // window between them is the real one.
+
+    /// Regression: a ring row evicted between resolution and evidence must be reported as a
+    /// transient read failure, not as proof that its configuration was never recorded. The media
+    /// is almost certainly durable in the spool by then, and the next attempt resolves it there.
+    #[test]
+    fn a_ring_row_evicted_after_resolution_is_transient_not_unknown() {
+        use crate::buffer::GopBuffer;
+        use crate::playback_plan::{self as plan, HeaderState, TrackHeaderEvidence};
+
+        let dir = std::env::temp_dir().join(format!("rf-evict-toctou-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+
+        let pushed = app.buffer.push_next(gop(1));
+        let seq = pushed.seq;
+        let (_, source, owner) =
+            resolve_playback_gop_with_owner(&app, seq).expect("the row was just pushed");
+        assert_eq!(source, GopSource::Ring);
+        let rows = match owner {
+            ResolvedOwner::Ring(row) => vec![row],
+            ResolvedOwner::Spool(_) => panic!("a resident row must resolve from the ring"),
+        };
+
+        // While resident, the row's own epoch answers, and nothing is unknown or unreadable.
+        let before = selection_evidence(&app, source, &[(seq, seq)], Some(&owner), &rows);
+        assert!(!before.unreadable, "resident row reported unreadable");
+        assert!(!before.unassigned_records && !before.definition_missing);
+        assert_eq!(before.assigned_epochs, vec![rows[0].epoch_id]);
+        assert!(matches!(before.video, TrackHeaderEvidence::Agreed(_)));
+
+        // Push past the ring's retention window so the resolved row is evicted. Generation is
+        // untouched: this is ordinary eviction, not a clear-and-reseed.
+        for _ in 0..200 {
+            app.buffer.push_next(gop(2));
+        }
+        assert!(
+            app.buffer.get_gop_by_seq(seq).is_none(),
+            "the fixture did not actually evict the row"
+        );
+
+        let after = selection_evidence(&app, source, &[(seq, seq)], Some(&owner), &rows);
+        assert!(
+            after.unreadable,
+            "changed residency must read as unreadable"
+        );
+        assert!(
+            !after.unassigned_records && !after.definition_missing,
+            "eviction must never be reported as absent ownership"
+        );
+        assert_eq!(after.video, TrackHeaderEvidence::Unreadable);
+        assert_ne!(after.video, TrackHeaderEvidence::Unknown);
+        // And it reaches the frontend as the RETRYABLE verdict, not the settled one.
+        assert_eq!(
+            plan::track_verdict(plan::combine_track_evidence(&[after.video.clone()])),
+            Err(HeaderState::Unreadable)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A row whose stored clear-buffer generation no longer matches is a different medium under
+    /// the same sequence number. Its evidence is refused, never adopted.
+    #[test]
+    fn a_reseeded_ring_row_is_refused_rather_than_adopted() {
+        use crate::buffer::GopBuffer;
+        use crate::playback_plan::TrackHeaderEvidence;
+
+        let dir = std::env::temp_dir().join(format!("rf-reseed-fence-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        let pushed = app.buffer.push_next(gop(3));
+        let seq = pushed.seq;
+        let (_, source, owner) = resolve_playback_gop_with_owner(&app, seq).unwrap();
+        let ResolvedOwner::Ring(row) = owner else {
+            panic!("a resident row must resolve from the ring");
+        };
+
+        let stale = [RingRowIdentity {
+            generation: row.generation.wrapping_add(1),
+            ..row
+        }];
+        let evidence = selection_evidence(&app, source, &[(seq, seq)], Some(&owner), &stale);
+        assert!(evidence.unreadable);
+        assert_eq!(evidence.video, TrackHeaderEvidence::Unreadable);
+        assert!(!evidence.unassigned_records && !evidence.definition_missing);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ring rows from two different recording sessions is a SUCCESSFUL read proving the selection
+    /// does not belong to one source. That is settled, so it stays unknown and is not retried.
+    #[test]
+    fn ring_rows_from_two_sessions_are_settled_unknown_not_a_retry() {
+        use crate::buffer::GopBuffer;
+        use crate::playback_plan::TrackHeaderEvidence;
+
+        let dir = std::env::temp_dir().join(format!("rf-mixed-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        let first = app.buffer.push_next(gop(4));
+        let second = app.buffer.push_next(gop(5));
+        let owner = ResolvedOwner::Ring(RingRowIdentity {
+            seq: first.seq,
+            generation: first.generation,
+            epoch_id: first.epoch_id,
+            source_id: first.source_id,
+        });
+        let other = crate::buffer::SourceId::mint().expect("test entropy");
+        let rows = [
+            RingRowIdentity {
+                seq: first.seq,
+                generation: first.generation,
+                epoch_id: first.epoch_id,
+                source_id: first.source_id,
+            },
+            RingRowIdentity {
+                seq: second.seq,
+                generation: second.generation,
+                epoch_id: second.epoch_id,
+                source_id: other,
+            },
+        ];
+        let evidence = selection_evidence(
+            &app,
+            GopSource::Ring,
+            &[(first.seq, second.seq)],
+            Some(&owner),
+            &rows,
+        );
+        assert!(evidence.unassigned_records);
+        assert!(!evidence.unreadable);
+        assert_eq!(evidence.video, TrackHeaderEvidence::Unknown);
+        assert_eq!(evidence.token, "mixed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A spool that is no longer reachable, or is no longer the SAME spool, is an unavailable
+    /// read. It must not be read as a different recording, and it must not claim absent ownership.
+    #[test]
+    fn an_unreachable_or_changed_spool_is_unreadable_never_unknown() {
+        use crate::playback_plan::TrackHeaderEvidence;
+
+        let dir = std::env::temp_dir().join(format!("rf-spool-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        // No spool is mounted, so the source that answered resolution is simply not there.
+        let owner = ResolvedOwner::Spool(SpoolIdentity {
+            source_id: None,
+            first_seq: Some(10),
+            last_seq: Some(20),
+        });
+        for source in [GopSource::ActiveSpool, GopSource::ArchivedSpool(0)] {
+            let evidence = selection_evidence(&app, source, &[(10, 12)], Some(&owner), &[]);
+            assert!(evidence.unreadable);
+            assert!(!evidence.unassigned_records && !evidence.definition_missing);
+            assert_eq!(evidence.video, TrackHeaderEvidence::Unreadable);
+            assert_eq!(evidence.audio, TrackHeaderEvidence::Unreadable);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Mount an ACTIVE spool holding `seqs` under one source, with its registry flushed.
+    fn mount_active_spool(
+        app: &crate::AppState,
+        name: &str,
+        source: crate::buffer::SourceId,
+        seqs: &[u64],
+    ) {
+        let spool_dir = app.data_dir.join("spool");
+        std::fs::create_dir_all(&spool_dir).unwrap();
+        let epoch = crate::buffer::CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+        let mut spool =
+            crate::spool::GopSpool::create_with_source(&spool_dir.join(name), source).unwrap();
+        for &seq in seqs {
+            spool
+                .append_evidenced_from_source(seq, 0, &gop(seq), &epoch, source)
+                .unwrap();
+        }
+        spool.flush_codec_sidecar().unwrap();
+        *app.spool.lock().unwrap() = Some(spool);
+    }
+
+    /// Regression: capture keeps appending while an older take is resolved, so the active spool's
+    /// `last_seq` advances between attribution and evidence. Growth past the selection is ordinary
+    /// recording, not a source that went away, and the old take must stay usable.
+    #[test]
+    fn an_active_spool_that_grows_during_resolution_still_answers_for_the_old_take() {
+        use crate::playback_plan::TrackHeaderEvidence;
+
+        let dir = std::env::temp_dir().join(format!("rf-spool-growth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        let source = crate::buffer::SourceId::mint().expect("test entropy");
+        mount_active_spool(&app, "session-300.gopspool", source, &[10, 11, 12]);
+
+        let (_, kind, owner) =
+            resolve_playback_gop_with_owner(&app, 11).expect("the spool holds seq 11");
+        assert_eq!(kind, GopSource::ActiveSpool);
+        assert!(matches!(owner, ResolvedOwner::Spool(_)));
+
+        let runs = [(10u64, 12u64)];
+        let before = selection_evidence(&app, kind, &runs, Some(&owner), &[]);
+        assert!(!before.unreadable && !before.unassigned_records && !before.definition_missing);
+        assert!(matches!(before.video, TrackHeaderEvidence::Agreed(_)));
+
+        // A normal append lands AFTER attribution and BEFORE the evidence lookup.
+        {
+            let mut slot = app.spool.lock().unwrap();
+            let spool = slot.as_mut().unwrap();
+            let epoch = crate::buffer::CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+            for seq in 13..=14u64 {
+                spool
+                    .append_evidenced_from_source(seq, 0, &gop(seq), &epoch, source)
+                    .unwrap();
+            }
+            assert_eq!(
+                spool.last_seq(),
+                Some(14),
+                "the fixture did not actually grow"
+            );
+        }
+
+        let after = selection_evidence(&app, kind, &runs, Some(&owner), &[]);
+        assert!(
+            !after.unreadable,
+            "a concurrent append must not read as an unreachable source"
+        );
+        assert!(!after.unassigned_records && !after.definition_missing);
+        assert_eq!(after.video, before.video);
+        assert_eq!(after.audio, before.audio);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The other side of the same rule. Growth is allowed; a different source, a spool that no
+    /// longer spans the selection, and a hole inside the selection are each still caught, and the
+    /// hole stays SETTLED unknown rather than becoming a transient read failure.
+    #[test]
+    fn a_replaced_or_shrunken_spool_is_refused_while_an_interior_gap_stays_unknown() {
+        use crate::playback_plan::TrackHeaderEvidence;
+
+        let dir = std::env::temp_dir().join(format!("rf-spool-shrink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        let source = crate::buffer::SourceId::mint().expect("test entropy");
+        mount_active_spool(&app, "session-400.gopspool", source, &[10, 11, 12]);
+        let runs = [(10u64, 12u64)];
+        let (_, kind, owner) =
+            resolve_playback_gop_with_owner(&app, 11).expect("the spool holds seq 11");
+
+        // (a) Replacement: same sequences, a different recording.
+        let other = crate::buffer::SourceId::mint().expect("test entropy");
+        mount_active_spool(&app, "session-401.gopspool", other, &[10, 11, 12]);
+        let replaced = selection_evidence(&app, kind, &runs, Some(&owner), &[]);
+        assert!(replaced.unreadable, "a different source must be refused");
+        assert!(!replaced.unassigned_records && !replaced.definition_missing);
+        assert_eq!(replaced.video, TrackHeaderEvidence::Unreadable);
+
+        // (b) Shrink that loses selected coverage: same source, same start, short of the run.
+        mount_active_spool(&app, "session-402.gopspool", source, &[10, 11]);
+        let shrunk = selection_evidence(&app, kind, &runs, Some(&owner), &[]);
+        assert!(shrunk.unreadable, "lost selected coverage must be refused");
+        assert!(!shrunk.unassigned_records && !shrunk.definition_missing);
+
+        // (c) A hole INSIDE the selection is not an identity question: the evidence layer consults
+        // every selected sequence and reports it as unassigned, which is settled, not retryable.
+        mount_active_spool(&app, "session-403.gopspool", source, &[10, 12]);
+        let gapped = selection_evidence(&app, kind, &runs, Some(&owner), &[]);
+        assert!(
+            !gapped.unreadable,
+            "an interior gap must not be reported as an unreachable source"
+        );
+        assert!(gapped.unassigned_records);
+        assert_eq!(gapped.video, TrackHeaderEvidence::Unknown);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // export_project_core and honor_trims wiring tests
+    //
+    // Exercises export_project_core against an AppState up to the FFmpeg remux boundary;
+    // GOP clipping and trim derivation are covered further in `edl.rs` unit tests.
+
+    fn take_with_press(
+        id: crate::types::TakeId,
+        dur: u64,
+        first_gop: u64,
+        last_gop: u64,
+        press_started_ms: Option<u64>,
+        press_ended_ms: Option<u64>,
+    ) -> crate::types::Take {
+        crate::types::Take {
+            id,
+            segment_id: 1,
+            state: crate::types::TakeState::Active,
+            duration_ms: dur,
+            buffer_range: crate::types::BufferRange {
+                first_gop_index: first_gop,
+                last_gop_index: last_gop,
+                start_timestamp_ms: 0,
+                end_timestamp_ms: dur,
+            },
+            markers: vec![],
+            notes: vec![],
+            tags: vec![],
+            moved_from: None,
+            recorded_at: "2026-05-26T00:00:00.000Z".into(),
+            modified_at: "2026-05-26T00:00:00.000Z".into(),
+            press_started_ms,
+            press_ended_ms,
+            media_source_id: None,
+            media_generation: None,
+            take_ownership_id: None,
+        }
+    }
+
+    fn one_take_project(take: crate::types::Take) -> crate::types::Project {
+        crate::types::Project {
+            id: 1,
+            workspace_id: "w".into(),
+            name: "p".into(),
+            description: None,
+            segments: vec![crate::types::Segment {
+                id: 1,
+                label: Some("Intro".into()),
+                takes: vec![take],
+                notes: vec![],
+                tags: vec![],
+                order: 0,
+                created_at: "2026-05-26T00:00:00.000Z".into(),
+                modified_at: "2026-05-26T00:00:00.000Z".into(),
+            }],
+            status: crate::types::ProjectStatus::Culled,
+            export_targets: vec![],
+            settings: crate::types::ScopedSettings::default(),
+            created_at: "2026-05-26T00:00:00.000Z".into(),
+            modified_at: "2026-05-26T00:00:00.000Z".into(),
+            last_opened_at: "2026-05-26T00:00:00.000Z".into(),
+            recording_segment_id: None,
+            recording_take_id: None,
+            recording_insert_after: None,
+            pending_press_started_ms: None,
+        }
+    }
+
+    /// Neither flag state crashes or mis-threads when NOTHING resolves (seqs referenced by the
+    /// take were never pushed to the ring buffer or a spool) — both hit the SAME honest
+    /// "unresolvable" error, proving `honor_trims` is accepted end-to-end in the real wrapper
+    /// (compiles + the new param doesn't disturb the pre-existing unresolvable-take path).
+    #[test]
+    fn export_project_core_honor_trims_flag_is_accepted_in_both_states_when_unresolvable() {
+        let dir =
+            std::env::temp_dir().join(format!("rf-export-honor-trims-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        // Take references GOPs 500..504 — never pushed to the buffer, no spool configured, so
+        // nothing resolves regardless of clipping.
+        let take = take_with_press(1, 5000, 500, 504, Some(1400), Some(3400));
+        *app.project.write().unwrap() = one_take_project(take);
+
+        for honor_trims in [None, Some(false), Some(true)] {
+            let job = ProjectExport::capture(&app, "out.mp4".into(), honor_trims).unwrap();
+            let res = export_project_core(job, &app).unwrap();
+            assert!(
+                !res.success,
+                "honor_trims={honor_trims:?} should hit the unresolvable path"
+            );
+            assert_eq!(res.gops_exported, 0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn export_refuses_snapshot_during_project_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let lock = app.project_lifecycle.lock_exclusive().await;
+        let _transition = lock.begin_transition().unwrap();
+        assert!(ProjectExport::capture(&app, "a.mp4".into(), None).is_err());
+    }
+
+    #[test]
+    fn queued_export_uses_original_project_after_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let a = app.buffer.push_next(gop(11)).seq;
+        let b = app.buffer.push_next(gop(22)).seq;
+        *app.project.write().unwrap() =
+            one_take_project(take_with_press(1, 1000, a, a, None, None));
+        let queued = ProjectExport::capture(&app, "a.mp4".into(), None).unwrap();
+
+        // Simulate opening B before the worker gets a slot. Both takes are resolvable
+        // and have identical segment/take IDs but refer to different footage.
+        let mut other = one_take_project(take_with_press(1, 1000, b, b, None, None));
+        other.id = 2;
+        *app.project.write().unwrap() = other;
+        let result = export_project_core_with(queued, &app, |gops, _, _, _, path, _| {
+            assert_eq!(path, std::path::Path::new("a.mp4"));
+            assert_eq!(gops.len(), 1);
+            assert_eq!(gops[0].frames[0].data, vec![11; 16]);
+            Ok(crate::stitcher::remux::ExportedFile {
+                path: path.into(),
+                warning: None,
+            })
+        })
+        .unwrap();
+        assert!(result.success);
+    }
+
+    /// After a restart, the ring has no stream-scoped sequence headers, so export must load
+    /// them from the previous run's spool sidecar to avoid writing an undecodable headerless FLV.
+    #[test]
+    fn export_headers_fall_back_to_archived_spool_sidecar_after_restart() {
+        let dir = std::env::temp_dir().join(format!("rf-export-headers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spool_dir = dir.join("spool");
+        std::fs::create_dir_all(&spool_dir).unwrap();
+        {
+            let epoch = crate::buffer::CodecEpoch::from_headers(0, Some(&[1, 2, 3]), Some(&[4, 5]));
+            let mut sp =
+                crate::spool::GopSpool::create(&spool_dir.join("session-100.gopspool")).unwrap();
+            sp.append_evidenced(7, 0, &gop(7), &epoch).unwrap();
+            sp.flush_codec_sidecar().unwrap();
+        } // previous run ends
+
+        let app = crate::AppState::new(dir.clone());
+        assert!(
+            app.buffer.get_avc_sequence_header().is_none(),
+            "fresh ring has no headers"
+        );
+
+        let (avc, aac) = export_sequence_headers(&app);
+        assert_eq!(avc.as_deref(), Some(&[1u8, 2, 3][..]));
+        assert_eq!(aac.as_deref(), Some(&[4u8, 5][..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_export_resolves_archived_headers_without_holding_spool_during_render() {
+        let (done, outcome) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let spool_dir = dir.path().join("spool");
+            std::fs::create_dir_all(&spool_dir).unwrap();
+            {
+                let epoch =
+                    crate::buffer::CodecEpoch::from_headers(0, Some(&[1, 2, 3]), Some(&[4, 5]));
+                let mut spool =
+                    crate::spool::GopSpool::create(&spool_dir.join("session-100.gopspool"))
+                        .unwrap();
+                spool.append_evidenced(7, 0, &gop(7), &epoch).unwrap();
+                spool.flush_codec_sidecar().unwrap();
+            }
+            let app = crate::AppState::new(dir.path().to_path_buf());
+            assert!(app.buffer.get_avc_sequence_header().is_none());
+            *app.project.write().unwrap() =
+                one_take_project(take_with_press(1, 1000, 7, 7, None, None));
+            let result = export_project_core_with(
+                ProjectExport::capture(&app, "out.mp4".into(), None).unwrap(),
+                &app,
+                |gops, avc, aac, _, output, _| {
+                    assert_eq!(gops.len(), 1);
+                    assert_eq!(avc.as_deref(), Some(&[1, 2, 3][..]));
+                    assert_eq!(aac.as_deref(), Some(&[4, 5][..]));
+                    assert!(
+                        app.spool.try_lock().is_ok(),
+                        "render holds ingest's spool lock"
+                    );
+                    assert!(
+                        app.archived_spools.try_lock().is_ok(),
+                        "render holds archived spool lock"
+                    );
+                    Ok(crate::stitcher::remux::ExportedFile {
+                        path: output.into(),
+                        warning: None,
+                    })
+                },
+            )
+            .unwrap();
+            done.send(result.success).unwrap();
+        });
+        assert!(outcome
+            .recv_timeout(Duration::from_secs(5))
+            .expect("export deadlocked in header fallback"));
+        worker.join().unwrap();
+    }
+
+    /// An empty project (nothing ships) short-circuits identically before AND after this
+    /// increment, with the new param defaulted.
+    #[test]
+    fn export_project_core_nothing_ships_short_circuits_regardless_of_flag() {
+        let dir =
+            std::env::temp_dir().join(format!("rf-export-nothing-ships-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let app = crate::AppState::new(dir.clone());
+        // Default empty project from AppState::new has no segments/takes.
+        let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+        let res = export_project_core(job, &app).unwrap();
+        assert!(!res.success);
+        assert_eq!(
+            res.error.as_deref(),
+            Some("Nothing ships: no Good takes in the project yet.")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

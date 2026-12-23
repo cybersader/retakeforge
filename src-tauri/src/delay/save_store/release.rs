@@ -1,0 +1,641 @@
+//! A release receipt records one confirmed copy, never authority for the next.
+use super::*;
+use crate::buffer::SourceId;
+use crate::delay::review_wire::{Code as Reject, Reply as ReviewReply};
+use crate::stitcher::fmp4::slice_codec_copy_fmp4;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+struct Release {
+    schema_version: u32,
+    #[serde(deserialize_with = "wire::session")]
+    release_id: String,
+    #[serde(deserialize_with = "wire::session")]
+    take_id: String,
+    #[serde(deserialize_with = "wire::digest")]
+    object_sha256: String,
+    #[serde(with = "wire::decimal")]
+    trim_revision: u64,
+    #[serde(deserialize_with = "wire::ms")]
+    trim_start_ms: u64,
+    #[serde(deserialize_with = "wire::ms")]
+    trim_end_ms: u64,
+    #[serde(deserialize_with = "wire::ms")]
+    exported_duration_ms: u64,
+    #[serde(with = "wire::decimal")]
+    exported_bytes: u64,
+    #[serde(deserialize_with = "wire::digest")]
+    exported_sha256: String,
+    filename: String,
+    consent_confirmed: bool,
+    confirmed_at_utc: String,
+}
+wire::object_only!(Release);
+
+pub(super) fn stem(created: &str, id: &str) -> io::Result<String> {
+    let utc = chrono::DateTime::parse_from_rfc3339(created).map_err(|_| invalid())?;
+    Ok(format!(
+        "retakeforge-{}-{}",
+        utc.format("%Y%m%d-%H%M%S"),
+        id.get(..8).ok_or_else(invalid)?
+    ))
+}
+
+impl Release {
+    fn valid_for(&self, m: &Manifest, stem: &str) -> bool {
+        let full = self.trim_start_ms == 0 && self.trim_end_ms == m.duration_ms;
+        self.schema_version == SCHEMA
+            && self.consent_confirmed
+            && self.object_sha256 == m.object_sha256
+            && self.take_id == m.take_id
+            && self.confirmed_at_utc.ends_with('Z')
+            && chrono::DateTime::parse_from_rfc3339(&self.confirmed_at_utc).is_ok()
+            && (1..=MAX_OBJECT_BYTES).contains(&self.exported_bytes)
+            && self.trim_end_ms.checked_sub(self.trim_start_ms) == Some(self.exported_duration_ms)
+            && if full {
+                self.exported_sha256 == m.object_sha256 && self.exported_bytes == m.bytes
+            } else {
+                self.trim_revision > 0
+                    && valid_trim(self.trim_start_ms, self.trim_end_ms, m.duration_ms)
+            }
+            && self
+                .filename
+                .strip_prefix(stem)
+                .and_then(|s| s.strip_suffix(".mp4"))
+                .is_some_and(|s| {
+                    s.is_empty()
+                        || s.strip_prefix('-').is_some_and(|n| {
+                            n.parse::<u32>().is_ok_and(|v| v >= 2 && v.to_string() == n)
+                        })
+                })
+    }
+}
+
+// The sole writer owns this cache for the lifetime of the library lock.
+// A replaced manifest cannot inherit the original object's consent history.
+#[derive(Clone, Default)]
+pub(super) struct Releases(HashMap<String, (String, u32)>);
+impl Releases {
+    pub(super) fn count(&self, m: &Manifest) -> u32 {
+        self.0
+            .get(&m.take_id)
+            .filter(|(hash, _)| hash == &m.object_sha256)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    fn record(&mut self, r: &Release) -> io::Result<u32> {
+        let (hash, count) = self.0.entry(r.take_id.clone()).or_default();
+        if hash != &r.object_sha256 {
+            *hash = r.object_sha256.clone();
+            *count = 0;
+        }
+        *count = count.checked_add(1).ok_or_else(invalid)?;
+        Ok(*count)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::delay) struct DestinationIdentity {
+    export_dir_path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReleaseIntent {
+    created_at_utc: String,
+    // Legacy intents without identity cannot prove absence or publication.
+    destination: Option<DestinationIdentity>,
+    #[serde(flatten)]
+    receipt: Release,
+}
+
+#[derive(Default)]
+pub(super) struct Journal {
+    counts: Arc<Releases>,
+    pending: Vec<ReleaseIntent>,
+    // A failed abort is not a candidate for promotion in this process.
+    reserved_filenames: HashSet<String>,
+}
+
+impl Store {
+    fn valid_receipt(&self, r: &Release, id: &str) -> bool {
+        r.release_id == id
+            && self.committed(&r.take_id).is_ok_and(|m| {
+                stem(&m.created_at_utc, &m.take_id).is_ok_and(|base| r.valid_for(&m, &base))
+            })
+    }
+
+    pub(super) fn load_releases(&self) -> io::Result<()> {
+        let mut journal = self.release_writer.lock().map_err(|_| invalid())?;
+        File::open(&self.releases)?.sync_all()?;
+        for entry in fs::read_dir(&self.releases)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
+                continue;
+            };
+            if let Some(id) = stem.strip_suffix(".pending") {
+                let Ok(intent) = json::<ReleaseIntent>(&entry.path()) else {
+                    continue;
+                };
+                let r = &intent.receipt;
+                if !self.valid_receipt(r, id) || intent.created_at_utc != r.confirmed_at_utc {
+                    journal.reserved_filenames.insert(r.filename.clone());
+                    continue;
+                }
+                // A crash after receipt sync but before unlink leaves both names.
+                if json::<Release>(&self.releases.join(format!("{id}.json")))
+                    .is_ok_and(|done| done == *r)
+                {
+                    self.retire_intent(&mut journal.reserved_filenames, r);
+                } else {
+                    journal.pending.push(intent);
+                }
+            } else if let Ok(r) = json::<Release>(&entry.path()) {
+                if self.valid_receipt(&r, stem) {
+                    Arc::make_mut(&mut journal.counts).record(&r)?;
+                }
+            }
+        }
+        self.reconcile(&mut journal);
+        Ok(())
+    }
+
+    fn clear_intent(&self, id: &str) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_next_unlink.swap(false, Relaxed) {
+            return Err(io::Error::other("injected intent unlink failure"));
+        }
+        fs::remove_file(self.releases.join(format!("{id}.pending.json")))?;
+        File::open(&self.releases)?.sync_all()
+    }
+
+    fn retire_intent(&self, reserved: &mut HashSet<String>, r: &Release) -> bool {
+        if self.clear_intent(&r.release_id).is_err() {
+            reserved.insert(r.filename.clone());
+            return false;
+        }
+        true
+    }
+
+    fn commit_receipt(&self, counts: &mut Arc<Releases>, r: &Release) -> io::Result<u32> {
+        let name = format!("{}.json", r.release_id);
+        match publish_json_unsynced(&self.releases, &name, r) {
+            Ok(()) => (),
+            Err(e)
+                if e.kind() == ErrorKind::AlreadyExists
+                    && json::<Release>(&self.releases.join(&name))? == *r =>
+            {
+                ()
+            }
+            Err(e) => return Err(e),
+        }
+        self.sync_receipt(counts, r)
+    }
+
+    fn sync_receipt(&self, counts: &mut Arc<Releases>, r: &Release) -> io::Result<u32> {
+        self.sync_dir(&self.releases)?;
+        Arc::make_mut(counts).record(r)
+    }
+
+    fn reconcile(&self, journal: &mut Journal) {
+        journal.pending.retain(|intent| {
+            let r = &intent.receipt;
+            // A receipt rename may have succeeded just before a failed sync.
+            // A released copy can be moved at any time, even before this retry.
+            match json::<Release>(&self.releases.join(format!("{}.json", r.release_id))) {
+                Ok(done) if done == *r && self.valid_receipt(&done, &r.release_id) => {
+                    if self.sync_receipt(&mut journal.counts, r).is_err() {
+                        return true;
+                    }
+                    self.retire_intent(&mut journal.reserved_filenames, r);
+                    return false;
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                _ => return true,
+            }
+            // Never create the path or consult a cached descriptor here. Only
+            // absence in the original directory proves a link did not survive.
+            let Some(original) = &intent.destination else {
+                return true;
+            };
+            if self.export_path.as_ref() != Some(&original.export_dir_path) {
+                return true;
+            }
+            let Ok(dir) = self.destination(false) else {
+                return true;
+            };
+            if dir.identity != *original {
+                return true;
+            }
+            match verify_object(
+                &dir.path.join(&r.filename),
+                &r.exported_sha256,
+                r.exported_bytes,
+            ) {
+                Ok(()) => {
+                    if dir
+                        .file
+                        .sync_all()
+                        .and_then(|_| self.commit_receipt(&mut journal.counts, r))
+                        .is_err()
+                    {
+                        return true;
+                    }
+                    self.retire_intent(&mut journal.reserved_filenames, r);
+                    false
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    self.clear_intent(&r.release_id).is_err()
+                }
+                Err(_) => true,
+            }
+        });
+    }
+
+    pub(super) fn release_index(&self) -> io::Result<Arc<Releases>> {
+        let mut journal = self.release_writer.lock().map_err(|_| invalid())?;
+        self.reconcile(&mut journal);
+        Ok(journal.counts.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::delay) fn destination(&self, create: bool) -> Result<Destination, Reject> {
+        use std::os::unix::fs::MetadataExt;
+        let err = Reject::ExportUnavailable;
+        let mut pin = self.export_dir.lock().map_err(|_| err)?;
+        let path = self.export_path.as_deref().ok_or(err)?;
+        // Only provision on first use. A cached descriptor still works after
+        // rename, so walk the configured path again without creating it.
+        let dir = self
+            .backing
+            .open_dir(path, true, create && pin.is_none())
+            .map_err(|_| err)?;
+        let meta = dir.metadata().map_err(|_| err)?;
+        if self._dirs.iter().any(|d| {
+            d.metadata()
+                .map_or(true, |m| (m.dev(), m.ino()) == (meta.dev(), meta.ino()))
+        }) {
+            return Err(err);
+        }
+        let file = Arc::new(dir);
+        if create {
+            let pinned = pin.get_or_insert_with(|| file.clone());
+            let original = pinned.metadata().map_err(|_| err)?;
+            if (original.dev(), original.ino()) != (meta.dev(), meta.ino()) {
+                return Err(err);
+            }
+        }
+        if meta.nlink() == 0 || meta.mode() & 0o777 != 0o700 {
+            return Err(err);
+        }
+        Ok(Destination {
+            identity: DestinationIdentity {
+                export_dir_path: path.to_owned(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+            },
+            path: fd_path(&file),
+            file,
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn destination(&self, _create: bool) -> Result<Destination, Reject> {
+        Err(Reject::ExportUnavailable)
+    }
+
+    pub(in crate::delay) fn export_details(
+        &self,
+        id: &str,
+        revision: u64,
+    ) -> Result<(ReviewTake, String, String), Reject> {
+        self.destination(true)?;
+        let (take, hash) = self.review_take(id).map_err(ReviewStoreError::from)?;
+        if take.trim_revision != revision {
+            return Err(Reject::StaleRevision);
+        }
+        let base = stem(&take.created_at_utc, id).map_err(|_| Reject::StorageError)?;
+        Ok((take, format!("{base}.mp4"), hash))
+    }
+
+    pub(in crate::delay) fn stage_export(
+        &self,
+        approved: &ReviewTake,
+        approved_hash: &str,
+    ) -> Result<PendingExport<'_>, Reject> {
+        let dir = self.destination(true)?;
+        // Serialize against edits, not capture or Stage. Read and hash the exact
+        // bytes we will slice, even if Review already populated its cache.
+        let trim = self.trim_writer.lock().map_err(|_| Reject::StorageError)?;
+        let m = self
+            .committed(&approved.take_id)
+            .map_err(ReviewStoreError::from)?;
+        if m.object_sha256 != approved_hash {
+            return Err(Reject::StaleRelease);
+        }
+        let mut file = self.object(&m).map_err(|_| Reject::StaleRelease)?;
+        let mut source = vec![0; m.bytes as usize];
+        file.read_exact(&mut source)
+            .map_err(|_| Reject::StorageError)?;
+        if format!("{:x}", Sha256::digest(&source)) != approved_hash {
+            return Err(Reject::StaleRelease);
+        }
+        let hash = m.object_sha256.clone();
+        let index = self.release_index().map_err(|_| Reject::StorageError)?;
+        let take = self
+            .describe(m, None, &index)
+            .map_err(|_| Reject::StorageError)?;
+        if &take != approved {
+            return Err(Reject::StaleRelease);
+        }
+        let sliced = slice_codec_copy_fmp4(
+            &source,
+            take.trim_start_ms,
+            take.trim_end_ms,
+            take.duration_ms,
+        )
+        .map_err(|_| Reject::StorageError)?;
+        let mut tmp = self
+            .stage_file(&dir)
+            .map_err(|_| Reject::ExportUnavailable)?;
+        let staged = tmp.file();
+        staged
+            .write_all(&sliced.bytes)
+            .and_then(|_| staged.sync_all())
+            .map_err(|_| Reject::ExportUnavailable)?;
+        let base = stem(&take.created_at_utc, &take.take_id).map_err(|_| Reject::StorageError)?;
+        let receipt = Release {
+            schema_version: SCHEMA,
+            release_id: SourceId::mint().map_err(|_| Reject::StorageError)?.to_hex(),
+            take_id: take.take_id.clone(),
+            object_sha256: hash,
+            trim_revision: take.trim_revision,
+            trim_start_ms: take.trim_start_ms,
+            trim_end_ms: take.trim_end_ms,
+            exported_duration_ms: sliced.exported_duration_ms,
+            exported_bytes: sliced.bytes.len() as u64,
+            exported_sha256: sliced.exported_sha256,
+            filename: format!("{base}.mp4"),
+            consent_confirmed: true,
+            confirmed_at_utc: chrono::Utc::now()
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        };
+        Ok(PendingExport {
+            store: self,
+            _trim: trim,
+            journal: self
+                .release_writer
+                .lock()
+                .map_err(|_| Reject::StorageError)?,
+            tmp,
+            dir,
+            base,
+            suffix: 1,
+            receipt,
+            take,
+        })
+    }
+}
+
+pub(in crate::delay) struct Destination {
+    pub(in crate::delay) identity: DestinationIdentity,
+    pub(in crate::delay) path: PathBuf,
+    pub(in crate::delay) file: Arc<File>,
+}
+
+pub(in crate::delay) enum Stage {
+    #[cfg(target_os = "linux")]
+    Unnamed(File),
+    Private(tempfile::NamedTempFile),
+}
+
+impl Stage {
+    fn file(&mut self) -> &mut File {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Unnamed(file) => file,
+            Self::Private(tmp) => tmp.as_file_mut(),
+        }
+    }
+
+    pub(in crate::delay) fn link(&self, dir: &Destination, filename: &str) -> io::Result<()> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Unnamed(file) => {
+                use std::ffi::CString;
+                use std::os::fd::AsRawFd;
+                let source = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+                let name = CString::new(filename)?;
+                // SAFETY: both descriptors and NUL-terminated names live across
+                // linkat. Only the process-owned source descriptor is followed.
+                let result = unsafe {
+                    libc::linkat(
+                        libc::AT_FDCWD,
+                        source.as_ptr(),
+                        dir.file.as_raw_fd(),
+                        name.as_ptr(),
+                        libc::AT_SYMLINK_FOLLOW,
+                    )
+                };
+                if result != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            }
+            Self::Private(tmp) => fs::hard_link(tmp.path(), dir.path.join(filename)),
+        }
+    }
+}
+
+impl Store {
+    #[cfg(target_os = "linux")]
+    pub(in crate::delay) fn stage_bytes(
+        &self,
+        dir: &Destination,
+        bytes: &[u8],
+    ) -> io::Result<(Stage, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let mut staged = self.stage_file(dir)?;
+        let file = staged.file();
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        let inode = file.metadata()?.ino();
+        Ok((staged, inode))
+    }
+
+    fn stage_file(&self, dir: &Destination) -> io::Result<Stage> {
+        #[cfg(test)]
+        let fallback = self.force_private_staging.load(Relaxed);
+        #[cfg(not(test))]
+        let fallback = false;
+        #[cfg(target_os = "linux")]
+        if !fallback {
+            use std::os::unix::fs::OpenOptionsExt;
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .custom_flags(libc::O_TMPFILE)
+                .open(&dir.path)
+            {
+                Ok(file) => return Ok(Stage::Unnamed(file)),
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
+                    ) =>
+                {
+                    ()
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(Stage::Private(
+            tempfile::Builder::new()
+                .prefix(".export-")
+                .suffix(".part")
+                .tempfile_in(&self.staging)?,
+        ))
+    }
+}
+
+pub(in crate::delay) struct PendingExport<'a> {
+    store: &'a Store,
+    _trim: MutexGuard<'a, ()>,
+    journal: MutexGuard<'a, Journal>,
+    tmp: Stage,
+    dir: Destination,
+    base: String,
+    suffix: u32,
+    receipt: Release,
+    take: ReviewTake,
+}
+
+impl PendingExport<'_> {
+    pub(in crate::delay) fn advance(&mut self) -> Result<(), Reject> {
+        self.suffix = self
+            .suffix
+            .checked_add(1)
+            .ok_or(Reject::ExportUnavailable)?;
+        self.receipt.filename = format!("{}-{}.mp4", self.base, self.suffix);
+        Ok(())
+    }
+
+    // Never journal a known collision: a crash must not turn an earlier
+    // byte-identical export into a second receipt. linkat still checks races.
+    pub(in crate::delay) fn prepare_link(&mut self) -> Result<(), Reject> {
+        loop {
+            if self
+                .journal
+                .reserved_filenames
+                .contains(&self.receipt.filename)
+                || self
+                    .journal
+                    .pending
+                    .iter()
+                    .any(|i| i.receipt.filename == self.receipt.filename)
+            {
+                self.advance()?;
+                continue;
+            }
+            match fs::symlink_metadata(self.dir.path.join(&self.receipt.filename)) {
+                Ok(_) => self.advance()?,
+                Err(e) if e.kind() == ErrorKind::NotFound => break,
+                Err(_) => return Err(Reject::ExportUnavailable),
+            }
+        }
+        let intent = self.intent();
+        publish_json_unsynced(
+            &self.store.releases,
+            &format!("{}.pending.json", self.receipt.release_id),
+            &intent,
+        )
+        .map_err(|_| Reject::StorageError)?;
+        if self
+            .store
+            .sync_phase(&self.store.releases, "intent")
+            .is_err()
+        {
+            // Never let an aborted attempt match a later copy with the same name.
+            self.abort_link()?;
+            return Err(Reject::StorageError);
+        }
+        Ok(())
+    }
+
+    fn intent(&self) -> ReleaseIntent {
+        ReleaseIntent {
+            created_at_utc: self.receipt.confirmed_at_utc.clone(),
+            destination: Some(self.dir.identity.clone()),
+            receipt: self.receipt.clone(),
+        }
+    }
+
+    pub(in crate::delay) fn abort_link(&mut self) -> Result<(), Reject> {
+        if !self
+            .store
+            .retire_intent(&mut self.journal.reserved_filenames, &self.receipt)
+        {
+            return Err(Reject::StorageError);
+        }
+        Ok(())
+    }
+
+    // Only the irreversible operation runs under playback and access locks.
+    pub(in crate::delay) fn link(&mut self) -> Result<bool, Reject> {
+        let link = || self.tmp.link(&self.dir, &self.receipt.filename);
+        #[cfg(test)]
+        let link = || match self.store.fail_next_link.lock().unwrap().take() {
+            Some(error) => Err(error),
+            None => link(),
+        };
+        match link() {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+            // EXDEV is not recoverable: copying after the fence would expose
+            // media without a single authorized, atomic publication point.
+            Err(_) => Err(Reject::ExportUnavailable),
+        }
+    }
+
+    pub(in crate::delay) fn finish(mut self) -> Result<ReviewReply, Reject> {
+        // Once linked, even a directory-sync or receipt failure must leave
+        // recovery evidence for the next gallery read and for a cold restart.
+        let intent = self.intent();
+        self.journal.pending.push(intent);
+        let r = self.receipt;
+        #[cfg(test)]
+        if let Some(hook) = self.store.after_export_link.lock().unwrap().take() {
+            hook().map_err(|_| Reject::StorageError)?;
+        }
+        self.dir
+            .file
+            .sync_all()
+            .map_err(|_| Reject::ExportUnavailable)?;
+        self.take.release_count = self
+            .store
+            .commit_receipt(&mut self.journal.counts, &r)
+            .map_err(|_| Reject::StorageError)?;
+        self.journal.pending.pop();
+        self.store
+            .retire_intent(&mut self.journal.reserved_filenames, &r);
+        self.take.release_authorized = true;
+        Ok(ReviewReply::Exported {
+            release_id: r.release_id,
+            take: self.take,
+            filename: r.filename,
+            exported_bytes: r.exported_bytes,
+            exported_duration_ms: r.exported_duration_ms,
+            trim_start_ms: r.trim_start_ms,
+            trim_end_ms: r.trim_end_ms,
+            confirmed_at_utc: r.confirmed_at_utc,
+        })
+    }
+}

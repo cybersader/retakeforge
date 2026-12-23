@@ -1,0 +1,127 @@
+import { isHex, isU64, type Hex, type Ms, type U64 } from "./delayLoop";
+
+export interface ReviewTakeDto {
+  take_id: Hex;
+  created_at_utc: string;
+  duration_ms: Ms;
+  bytes: U64;
+  audio_origin: "real_paired" | "synthetic_silence";
+  trim_start_ms: Ms;
+  trim_end_ms: Ms;
+  trimmed: boolean;
+  trim_revision: U64;
+  release_authorized: boolean;
+  release_count: number;
+}
+
+export interface ExportPrepared {
+  kind: "export_prepared";
+  release_token: Hex;
+  take_id: Hex;
+  trim_revision: U64;
+  trim_start_ms: Ms;
+  trim_end_ms: Ms;
+  duration_ms: Ms;
+  original_duration_ms: Ms;
+  trimmed: boolean;
+  audio_origin: ReviewTakeDto["audio_origin"];
+  suggested_filename: string;
+  export_location: string;
+}
+
+export type ReviewRequest =
+  | { op: "describe" }
+  | { op: "list" }
+  | { op: "open_media"; take_id: Hex }
+  | { op: "close_media" }
+  | { op: "set_trim"; take_id: Hex; expected_revision: U64; trim_start_ms: Ms; trim_end_ms: Ms }
+  | { op: "reset_trim"; take_id: Hex; expected_revision: U64 }
+  | { op: "prepare_export"; take_id: Hex; expected_revision: U64 }
+  | { op: "confirm_export"; release_token: Hex; take_id: Hex; expected_revision: U64; consent_confirmed: boolean }
+  | { op: "cancel_export" };
+
+const reasons = ["not_pilot", "library_unconfigured", "library_invalid"] as const;
+const blocks = ["mirrored_display", "playback_active"] as const;
+const codes = [...blocks, "not_ready", "not_found", "invalid_range", "stale_revision", "busy", "storage_error", "denied",
+  "consent_required", "stale_release", "export_unavailable"] as const;
+export type ReviewCode = typeof codes[number];
+export type ReviewReply =
+  | { kind: "disabled"; reason: typeof reasons[number] }
+  | { kind: "blocked"; code: typeof blocks[number]; message: string }
+  | { kind: "ready"; saved_count: number; min_trim_ms: number; library_ready: boolean }
+  | { kind: "takes"; takes: ReviewTakeDto[] }
+  | { kind: "media_grant"; take_id: Hex; media_token: Hex; bytes: U64; duration_ms: Ms }
+  | { kind: "closed" }
+  | { kind: "trimmed"; take: ReviewTakeDto }
+  | ExportPrepared
+  | { kind: "exported"; release_id: Hex; take: ReviewTakeDto; filename: string; exported_bytes: U64;
+      exported_duration_ms: Ms; trim_start_ms: Ms; trim_end_ms: Ms; confirmed_at_utc: string }
+  | { kind: "export_cancelled" }
+  | { kind: "rejected"; code: ReviewCode; message: string };
+
+type Check = (value: unknown) => boolean;
+function exact<T>(fields: Record<keyof T, Check>) {
+  const keys = Object.keys(fields) as (keyof T)[];
+  return (v: unknown): v is T => typeof v === "object" && v !== null && !Array.isArray(v) &&
+    Object.keys(v).length === keys.length && keys.every(k =>
+      Object.prototype.hasOwnProperty.call(v, k) && fields[k]((v as T)[k]));
+}
+const oneOf = (...values: readonly unknown[]): Check => v => values.includes(v);
+const count: Check = v => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const positive: Check = v => count(v) && v !== 0;
+const bool: Check = v => typeof v === "boolean";
+const text: Check = v => typeof v === "string";
+const bytes: Check = v => isU64(v) && v !== "0";
+
+type Op<K extends ReviewRequest["op"]> = Extract<ReviewRequest, { op: K }>;
+const requests = [
+  exact<Op<"describe">>({ op: oneOf("describe") }),
+  exact<Op<"list">>({ op: oneOf("list") }),
+  exact<Op<"open_media">>({ op: oneOf("open_media"), take_id: isHex }),
+  exact<Op<"close_media">>({ op: oneOf("close_media") }),
+  exact<Op<"reset_trim">>({ op: oneOf("reset_trim"), take_id: isHex, expected_revision: isU64 }),
+  exact<Op<"prepare_export">>({ op: oneOf("prepare_export"), take_id: isHex, expected_revision: isU64 }),
+  exact<Op<"confirm_export">>({ op: oneOf("confirm_export"), release_token: isHex, take_id: isHex,
+    expected_revision: isU64, consent_confirmed: bool }),
+  exact<Op<"cancel_export">>({ op: oneOf("cancel_export") }),
+];
+const setTrim = exact<Op<"set_trim">>({ op: oneOf("set_trim"), take_id: isHex, expected_revision: isU64,
+  trim_start_ms: count, trim_end_ms: count });
+
+export function parseReviewRequest(v: unknown): ReviewRequest {
+  for (const check of requests) if (check(v)) return v;
+  if (setTrim(v) && v.trim_start_ms < v.trim_end_ms) return v;
+  throw new Error("Invalid review_step request");
+}
+
+const clipFields = { take_id: isHex, duration_ms: positive, audio_origin: oneOf("real_paired", "synthetic_silence"),
+  trim_start_ms: count, trim_end_ms: count, trimmed: bool, trim_revision: isU64 };
+const u32: Check = n => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 0xffff_ffff;
+const takeShape = exact<ReviewTakeDto>({ ...clipFields, created_at_utc: text, bytes, release_authorized: bool, release_count: u32 });
+const take: Check = v => takeShape(v) && v.trim_start_ms < v.trim_end_ms && v.trim_end_ms <= v.duration_ms &&
+  v.release_authorized === (v.release_count > 0);
+type Variant<K extends ReviewReply["kind"]> = Extract<ReviewReply, { kind: K }>;
+const prepared = exact<ExportPrepared>({ ...clipFields, kind: oneOf("export_prepared"), release_token: isHex,
+  original_duration_ms: positive, suggested_filename: text, export_location: text });
+const exported = exact<Variant<"exported">>({ kind: oneOf("exported"), release_id: isHex, take, filename: text,
+  exported_bytes: bytes, exported_duration_ms: positive, trim_start_ms: count, trim_end_ms: count, confirmed_at_utc: text });
+const replies = [
+  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...reasons) }),
+  exact<Variant<"blocked">>({ kind: oneOf("blocked"), code: oneOf(...blocks), message: text }),
+  exact<Variant<"ready">>({ kind: oneOf("ready"), saved_count: count, min_trim_ms: positive, library_ready: bool }),
+  exact<Variant<"takes">>({ kind: oneOf("takes"), takes: v => Array.isArray(v) && v.every(take) }),
+  exact<Variant<"media_grant">>({ kind: oneOf("media_grant"), take_id: isHex, media_token: isHex, bytes, duration_ms: positive }),
+  exact<Variant<"closed">>({ kind: oneOf("closed") }),
+  exact<Variant<"trimmed">>({ kind: oneOf("trimmed"), take }),
+  exact<Variant<"export_cancelled">>({ kind: oneOf("export_cancelled") }),
+  exact<Variant<"rejected">>({ kind: oneOf("rejected"), code: oneOf(...codes), message: text }),
+];
+
+export function parseReviewReply(v: unknown): ReviewReply {
+  for (const check of replies) if (check(v)) return v;
+  if (prepared(v) && v.trim_end_ms <= v.original_duration_ms && v.duration_ms === v.trim_end_ms - v.trim_start_ms &&
+      v.trimmed === (v.duration_ms < v.original_duration_ms)) return v;
+  if (exported(v) && v.take.release_authorized && v.exported_duration_ms === v.trim_end_ms - v.trim_start_ms &&
+      v.trim_start_ms === v.take.trim_start_ms && v.trim_end_ms === v.take.trim_end_ms) return v;
+  throw new Error("Invalid review_step reply");
+}

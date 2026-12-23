@@ -1,0 +1,394 @@
+/*
+ * RetakeForge Docs: shared design-system layer
+ *
+ * Extends the app's 3-tier design token system onto Starlight's --sl-* custom
+ * properties, so the whole site inherits the "forge" palette: near-black and
+ * molten orange in dark mode, and a clean warm-neutral paper in light mode.
+ * Color is reserved for meaning rather than decoration, so Starlight's default
+ * rainbow-cycling Card/CardGrid palette is neutralized below for the same
+ * reason.
+ *
+ * Both themes are first-class. Starlight's own light-mode color block lives at
+ * `:root[data-theme='light']` (higher specificity than a bare `:root`), so any
+ * override here MUST be theme-scoped under `[data-theme='dark']` /
+ * `[data-theme='light']`. A bare `:root` rule would apply to both themes at
+ * once, which previously made light mode inherit dark `--sl-color-black`.
+ */
+
+/* ============================================================
+   THEME-INVARIANT
+   ============================================================ */
+
+:root {
+  --sl-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
+
+  /* A couple of display sizes bigger than Starlight's own scale, for
+     hero-grade headlines on the homepage/roadmap mastheads. */
+  --rf-text-display: clamp(2.25rem, 1.4rem + 3.6vw, 4.25rem);
+  --rf-text-display-lg: clamp(2.75rem, 1.6rem + 4.8vw, 5.25rem);
+
+  /* Round-2 polish: a shared "premium developer site" easing + a tracking
+     scale modeled on Tailwind CSS's tracking-tighter (see round2 research:
+     Linear/Vercel/Tailwind all clamp letter-spacing down as size goes up). */
+  --rf-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --rf-tracking-tight: -0.015em;
+  --rf-tracking-tighter: -0.03em;
+}
+
+/* ============================================================
+   DARK THEME: near-black + molten orange (matches the app)
+   ============================================================ */
+
+[data-theme='dark'] {
+  --sl-color-accent-low: #451a03;
+  --sl-color-accent: #f97316;
+  --sl-color-accent-high: #fed7aa;
+
+  --sl-color-gray-1: #c0c0cc;
+  --sl-color-gray-2: #8a8a9a;
+  --sl-color-gray-3: #4a4a5a;
+  --sl-color-gray-4: #2a2a3a;
+  --sl-color-gray-5: #1a1a28;
+  --sl-color-gray-6: #0f0f18;
+  --sl-color-gray-7: #0a0a10;
+  --sl-color-white: #e8e8f0;
+  --sl-color-black: #050508;
+
+  --sl-color-text: #c0c0cc;
+  --sl-color-text-accent: #fb923c;
+
+  --sl-color-bg: #050508;
+  --sl-color-bg-nav: #0a0a10;
+  --sl-color-bg-sidebar: #0a0a10;
+  --sl-color-bg-inline-code: #1a1a28;
+  --sl-color-hairline-light: rgba(255, 120, 50, 0.08);
+  --sl-color-hairline: #1a1a28;
+  --sl-color-hairline-shade: rgba(0, 0, 0, 0.4);
+
+  /* RetakeForge take-state colors (green marks Good takes),
+     reused by the homepage's live-operation mockup. */
+  --rf-take-good: #22c55e;
+  --rf-take-active: #f97316;
+  --rf-take-alt: #8a8a9a;
+  --rf-surface: #050508;
+  --rf-surface-raised: #0f0f18;
+  --rf-surface-inset: #1a1a28;
+  --rf-border: #2a2a3a;
+  --rf-text-primary: #e8e8f0;
+  --rf-text-secondary: #8a8a9a;
+}
+
+/* ============================================================
+   LIGHT THEME: clean warm-neutral paper, same orange family
+   tuned for AA contrast on white (orange-700 #c2410c ≈ 5:1 on
+   white/paper; orange-600 stays for large graphical elements only)
+   ============================================================ */
+
+[data-theme='light'] {
+  --sl-color-accent-low: #ffedd5;
+  --sl-color-accent: #c2410c;
+  --sl-color-accent-high: #9a3412;
+
+  --sl-color-gray-1: #111827;
+  --sl-color-gray-2: #374151;
+  --sl-color-gray-3: #6b7280;
+  --sl-color-gray-4: #9ca3af;
+  --sl-color-gray-5: #e5e7eb;
+  --sl-color-gray-6: #f3f4f6;
+  --sl-color-gray-7: #f9fafb;
+  --sl-color-white: #111827;
+  --sl-color-black: #ffffff;
+
+  --sl-color-text: #374151;
+  --sl-color-text-accent: #c2410c;
+
+  --sl-color-bg: #f9fafb;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #ffffff;
+  --sl-color-bg-inline-code: #f3f4f6;
+  --sl-color-hairline-light: #e5e7eb;
+  --sl-color-hairline: #e5e7eb;
+  --sl-color-hairline-shade: #e5e7eb;
+
+  --rf-take-good: #16a34a;
+  --rf-take-active: #ea580c;
+  --rf-take-alt: #9ca3af;
+  --rf-surface: #f9fafb;
+  --rf-surface-raised: #ffffff;
+  --rf-surface-inset: #f3f4f6;
+  --rf-border: #e5e7eb;
+  --rf-text-primary: #111827;
+  --rf-text-secondary: #4b5563;
+}
+
+/* ============================================================
+   SPACE BACKGROUND: subtle star field, dark mode only
+   ============================================================ */
+
+[data-theme='dark'] body {
+  background-color: #050508;
+  background-image:
+    radial-gradient(1px 1px at 10% 15%, rgba(255,255,255,0.04) 1px, transparent 0),
+    radial-gradient(1px 1px at 30% 60%, rgba(255,255,255,0.03) 1px, transparent 0),
+    radial-gradient(1px 1px at 55% 25%, rgba(255,255,255,0.04) 1px, transparent 0),
+    radial-gradient(1px 1px at 70% 80%, rgba(255,255,255,0.03) 1px, transparent 0),
+    radial-gradient(1px 1px at 90% 45%, rgba(255,255,255,0.04) 1px, transparent 0),
+    radial-gradient(1.5px 1.5px at 40% 90%, rgba(249,115,22,0.06) 1px, transparent 0),
+    radial-gradient(1.5px 1.5px at 85% 10%, rgba(59,130,246,0.05) 1px, transparent 0);
+  background-size: 180px 180px, 250px 250px, 200px 200px, 300px 300px, 220px 220px, 400px 400px, 350px 350px;
+}
+
+[data-theme='light'] body {
+  background-color: #f9fafb;
+}
+
+/* ============================================================
+   HEADER: sticky glass nav (Linear/Vercel/Raycast all float a
+   translucent, blurred bar over content rather than a flat opaque one)
+   ============================================================ */
+
+header.header {
+  background-color: color-mix(in srgb, var(--sl-color-bg-nav) 82%, transparent);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+}
+
+[data-theme='dark'] header.header {
+  border-bottom-color: var(--rf-border);
+}
+
+/* Brand wordmark gets the same tight tracking as the rest of the display
+   type, so the nav reads as part of the same type system as the hero. */
+header.header .site-title {
+  font-weight: 700;
+  letter-spacing: var(--rf-tracking-tight);
+}
+
+/* ============================================================
+   FOCUS STATES: a visible, on-brand focus ring everywhere
+   (premium sites are crisp here; Starlight's default outline is
+   serviceable but not distinctive)
+   ============================================================ */
+
+a:focus-visible,
+button:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* ============================================================
+   ANCHOR / SCROLL POLISH
+   ============================================================ */
+
+.rf-band,
+h1, h2, h3 {
+  scroll-margin-top: 5.5rem;
+}
+
+/* ============================================================
+   SIDEBAR: forge-inspired hover effects (dark only; the glow
+   reads as noise on a light background)
+   ============================================================ */
+
+[data-theme='dark'] nav a[aria-current='page'] {
+  border-color: var(--sl-color-accent) !important;
+  text-shadow: 0 0 12px rgba(249, 115, 22, 0.2);
+}
+
+[data-theme='dark'] nav a:hover {
+  text-shadow: 0 0 8px rgba(249, 115, 22, 0.15);
+}
+
+/* ============================================================
+   CODE BLOCKS: dark forge aesthetic / clean light aesthetic
+   ============================================================ */
+
+[data-theme='dark'] .expressive-code {
+  --ec-codeBg: #0a0a14;
+  --ec-codeSelBg: rgba(249, 115, 22, 0.12);
+  --ec-codeBrdCol: #1a1a28;
+  --ec-frm-edActTabBg: #0f0f18;
+  --ec-frm-edActTabBrdCol: var(--sl-color-accent);
+  --ec-frm-edTabBg: #0a0a10;
+}
+
+[data-theme='light'] .expressive-code {
+  --ec-codeBg: #ffffff;
+  --ec-codeSelBg: rgba(194, 65, 12, 0.12);
+  --ec-codeBrdCol: #e5e7eb;
+  --ec-frm-edActTabBg: #f9fafb;
+  --ec-frm-edActTabBrdCol: var(--sl-color-accent);
+  --ec-frm-edTabBg: #f3f4f6;
+}
+
+/* ============================================================
+   HERO: landing-page styling (index.mdx today)
+   ============================================================ */
+
+[data-theme='dark'] .hero {
+  background: linear-gradient(180deg, #0a0a10 0%, #050508 100%);
+}
+
+[data-theme='light'] .hero {
+  background: linear-gradient(180deg, #ffffff 0%, #f9fafb 100%);
+}
+
+/* A soft directional wash behind the hero only (Linear/Vercel technique:
+   a large, heavily-blurred radial sits at the top of the page and fades out
+   by ~60% of the hero's height). Orange-only, so it stays inside the
+   monochrome+accent rule; kept off .hero itself (which already carries the
+   dark/light gradient above) and layered on the wrapping element instead so
+   the two backgrounds combine without one clobbering the other. */
+[data-theme='dark'] .hero {
+  background:
+    radial-gradient(ellipse 60% 55% at 82% 0%, color-mix(in srgb, var(--sl-color-accent) 10%, transparent) 0%, transparent 70%),
+    linear-gradient(180deg, #0a0a10 0%, #050508 100%);
+}
+
+[data-theme='light'] .hero {
+  background:
+    radial-gradient(ellipse 60% 55% at 82% 0%, color-mix(in srgb, var(--sl-color-accent) 7%, transparent) 0%, transparent 70%),
+    linear-gradient(180deg, #ffffff 0%, #f9fafb 100%);
+}
+
+/* Hero headline: promoted to the display scale (was sitting unused in the
+   token block) with tighter tracking, heavier weight, and balanced line
+   wraps -- the single biggest lever for "premium developer site" per the
+   round-2 reference audit (Tailwind CSS/Linear/Vercel all run their hero H1
+   bigger + tighter than body copy would suggest, not just "big"). */
+.hero h1 {
+  font-size: var(--rf-text-display-lg);
+  font-weight: 700;
+  letter-spacing: var(--rf-tracking-tighter);
+  text-wrap: balance;
+}
+
+.hero .tagline {
+  text-wrap: pretty;
+  line-height: 1.6;
+}
+
+/* Small trust row under the tagline (Stripe/Vercel-style social-proof
+   placement, scoped to real facts about the project rather than logos). */
+.rf-hero-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem 1.5rem;
+  margin-top: 1.25rem;
+  font-size: var(--sl-text-xs);
+  color: var(--rf-text-secondary);
+}
+
+.rf-hero-chips span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.rf-hero-chips span::before {
+  content: '';
+  width: 0.3rem;
+  height: 0.3rem;
+  border-radius: 50%;
+  background: var(--sl-color-accent);
+  opacity: 0.7;
+}
+
+@media (min-width: 50rem) {
+  .rf-hero-chips {
+    justify-content: flex-start;
+  }
+}
+
+/* ============================================================
+   CALLOUTS / ASIDES: ember-tinted
+   ============================================================ */
+
+.starlight-aside--tip {
+  border-color: var(--sl-color-accent);
+}
+
+.starlight-aside--caution {
+  border-color: #dc2626;
+}
+
+/* ============================================================
+   SCROLLBAR: themed
+   ============================================================ */
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+[data-theme='dark'] ::-webkit-scrollbar-track { background: #0a0a10; }
+[data-theme='dark'] ::-webkit-scrollbar-thumb { background: #2a2a3a; border-radius: 3px; }
+[data-theme='dark'] ::-webkit-scrollbar-thumb:hover { background: #3a3a4a; }
+
+[data-theme='light'] ::-webkit-scrollbar-track { background: #f3f4f6; }
+[data-theme='light'] ::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 3px; }
+[data-theme='light'] ::-webkit-scrollbar-thumb:hover { background: #9ca3af; }
+
+/* ============================================================
+   TYPOGRAPHY
+   ============================================================ */
+
+/* (font vars set in the theme-invariant block above) */
+
+/* ============================================================
+   PAGE FOOTER: edit-page link + pagination layout
+   ============================================================ */
+
+.sl-container footer .meta {
+  justify-content: flex-end;
+  margin-bottom: 2rem;
+}
+
+.sl-container footer .pagination-links {
+  margin-top: 0.5rem;
+}
+
+/* The homepage ships its own full-bleed <footer class="rf-site-footer">
+   (see homepage.css) inside .rf-home. Starlight's default per-page footer
+   ("Edit page" link) is a docs artifact that reads oddly under a marketing
+   splash page, so it's suppressed there and only there. */
+body:has(.rf-home) .sl-container > footer {
+  display: none;
+}
+
+/* ============================================================
+   MISC: polish
+   ============================================================ */
+
+a, button {
+  transition: color 0.15s, background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+
+table {
+  border-color: var(--sl-color-hairline);
+}
+
+th {
+  background: var(--sl-color-bg-nav);
+  color: var(--sl-color-accent);
+}
+
+/* Neutralize Starlight's default rainbow Card/CardGrid cycling everywhere
+   (monochromatic-by-default; color stays reserved for meaning). Pages that
+   want a colored card can still set --sl-card-border/--sl-card-bg locally. */
+.card {
+  --sl-card-border: var(--sl-color-hairline) !important;
+  --sl-card-bg: var(--sl-color-bg-nav) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

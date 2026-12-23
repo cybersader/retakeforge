@@ -1,0 +1,504 @@
+---
+/**
+ * CaptureLoopDemo: a pure CSS/SVG, self-looping mockup of RetakeForge doing
+ * its core job: a take grows, a stumble happens, Retry demotes it to
+ * Alternative and starts a fresh take, a marker gets dropped, the fresh take
+ * finishes Good, and Export assembles only the Good takes into one clean
+ * strip. No video, no JS, no external assets; it teaches the product in one
+ * loop. Every element's non-animated (reduced-motion) state is the finished
+ * frame, so the fallback is still self-explanatory as a static image.
+ */
+---
+
+<div class="rf-demo-frame">
+<div
+  class="rf-demo"
+  role="img"
+  aria-label="Animated diagram of RetakeForge: a take records, a stumble happens, Retry marks it an Alternative and starts a fresh take, a marker is dropped, the fresh take finishes Good, and Export assembles only the Good takes into one clean file."
+>
+  <div class="rf-demo__scene">
+    <div class="rf-demo__titlebar">
+      <span class="rf-demo__dot rf-demo__dot--r" aria-hidden="true"></span>
+      <span class="rf-demo__dot rf-demo__dot--y" aria-hidden="true"></span>
+      <span class="rf-demo__dot rf-demo__dot--g" aria-hidden="true"></span>
+      <span class="rf-demo__titletext">RetakeForge Capture</span>
+      <span class="rf-demo__rec" aria-hidden="true"><span class="rf-demo__rec-dot"></span>REC</span>
+    </div>
+
+    <div class="rf-demo__buffer" aria-hidden="true">
+      <span class="rf-demo__small-label">Buffer</span>
+      <div class="rf-demo__buffer-track">
+        <div class="rf-demo__buffer-ticks"></div>
+      </div>
+    </div>
+
+    <div class="rf-demo__segment" aria-hidden="true">
+      <span class="rf-demo__small-label">Segment: Intro</span>
+      <div class="rf-demo__row">
+        <div class="rf-demo__take rf-demo__take--a"><span class="rf-demo__take-tag">Good</span></div>
+        <div class="rf-demo__take rf-demo__take--b">
+          <span class="rf-demo__flash"></span>
+          <span class="rf-demo__take-tag">Alt</span>
+        </div>
+        <div class="rf-demo__take rf-demo__take--c">
+          <span class="rf-demo__pin">&#9873;</span>
+          <span class="rf-demo__take-tag">Good</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="rf-demo__actions" aria-hidden="true">
+      <span class="rf-demo__btn rf-demo__btn--retry">&#8635; Retry</span>
+      <span class="rf-demo__btn rf-demo__btn--marker">&#9873; Marker</span>
+      <span class="rf-demo__btn rf-demo__btn--good">&#10003; Good</span>
+    </div>
+
+    <div class="rf-demo__export" aria-hidden="true">
+      <span class="rf-demo__small-label">Export</span>
+      <div class="rf-demo__export-track">
+        <div class="rf-demo__export-fill rf-demo__export-fill--a"></div>
+        <div class="rf-demo__export-fill rf-demo__export-fill--c"></div>
+      </div>
+      <span class="rf-demo__export-check">&#10003; Clean export ready</span>
+    </div>
+  </div>
+</div>
+</div>
+
+<style>
+  /* Framed like a real product window (Linear/Vercel treat their product
+     screenshots this way): a layered shadow stack -- close/tight, mid, and
+     a soft far-throw -- reads as more "lifted off the page" than one big
+     blur, plus a hairline border to keep the edge crisp at 1x. A relative
+     wrapper carries an ambient accent glow behind the window so the demo
+     visually rhymes with the hero mark's glow instead of sitting alone. */
+  .rf-demo-frame {
+    position: relative;
+    max-width: 44rem;
+    margin-inline: auto;
+  }
+
+  .rf-demo-frame::before {
+    content: '';
+    position: absolute;
+    inset: -12%;
+    background: radial-gradient(closest-side, color-mix(in srgb, var(--sl-color-accent) 16%, transparent) 0%, transparent 72%);
+    filter: blur(32px);
+    z-index: 0;
+  }
+
+  .rf-demo {
+    position: relative;
+    z-index: 1;
+    border: 1px solid var(--rf-border);
+    border-radius: 1rem;
+    background: var(--rf-surface-raised);
+    padding: 1.25rem 1.25rem 1.5rem;
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--rf-text-primary) 6%, transparent),
+      0 2px 6px -2px rgba(0, 0, 0, 0.3),
+      0 16px 32px -12px rgba(0, 0, 0, 0.35),
+      0 48px 96px -32px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+  }
+
+  .rf-demo__scene {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    opacity: 1;
+  }
+
+  @media not (prefers-reduced-motion: reduce) {
+    .rf-demo__scene {
+      animation: rf-scene-fade 22s ease-in-out infinite;
+    }
+  }
+
+  @keyframes rf-scene-fade {
+    0% { opacity: 0; }
+    4% { opacity: 1; }
+    96% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  /* ---------- title bar ---------- */
+
+  .rf-demo__titlebar {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid var(--rf-border);
+  }
+
+  .rf-demo__dot {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    opacity: 0.6;
+  }
+  .rf-demo__dot--r { background: #ef4444; }
+  .rf-demo__dot--y { background: #f59e0b; }
+  .rf-demo__dot--g { background: #22c55e; }
+
+  .rf-demo__titletext {
+    margin-left: 0.5rem;
+    font-size: var(--sl-text-xs);
+    color: var(--rf-text-secondary);
+    font-weight: 600;
+  }
+
+  .rf-demo__rec {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: var(--sl-text-2xs);
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: #ef4444;
+  }
+
+  .rf-demo__rec-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: #ef4444;
+  }
+
+  @media not (prefers-reduced-motion: reduce) {
+    .rf-demo__rec-dot {
+      animation: rf-rec-pulse 1.4s ease-in-out infinite;
+    }
+  }
+
+  @keyframes rf-rec-pulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+    50% { opacity: 0.55; box-shadow: 0 0 0 4px rgba(239, 68, 68, 0); }
+  }
+
+  /* ---------- buffer strip (ambient, always ingesting) ---------- */
+
+  .rf-demo__small-label {
+    display: block;
+    font-size: var(--sl-text-2xs);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--rf-text-secondary);
+    margin-bottom: 0.35rem;
+  }
+
+  .rf-demo__buffer-track {
+    height: 0.9rem;
+    border-radius: 0.35rem;
+    background: var(--rf-surface-inset);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .rf-demo__buffer-ticks {
+    position: absolute;
+    inset: 0;
+    background-image: repeating-linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--sl-color-accent) 45%, transparent) 0px,
+      color-mix(in srgb, var(--sl-color-accent) 45%, transparent) 6px,
+      transparent 6px,
+      transparent 14px
+    );
+    background-size: 200% 100%;
+  }
+
+  @media not (prefers-reduced-motion: reduce) {
+    .rf-demo__buffer-ticks {
+      animation: rf-buffer-scroll 2.6s linear infinite;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rf-demo__buffer-ticks {
+      background-position: 40% 0;
+    }
+  }
+
+  @keyframes rf-buffer-scroll {
+    from { background-position: 0% 0; }
+    to { background-position: -100% 0; }
+  }
+
+  /* ---------- segment / take row ---------- */
+
+  .rf-demo__row {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    height: 2.5rem;
+    border-radius: 0.4rem;
+    background: var(--rf-surface-inset);
+    padding: 0.3rem;
+  }
+
+  .rf-demo__take {
+    /* No padding here: padding on a `width: 0%`-animated flex item still
+       paints (it's added to the box regardless of content width), which
+       showed up as a persistent sliver while a take was still "empty". The
+       tag's own margin creates the same inset without that bleed, since a
+       child's margin never enlarges its parent's own painted box. */
+    position: relative;
+    height: 100%;
+    min-width: 0;
+    border-radius: 0.3rem;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    overflow: visible;
+    flex: 0 0 auto;
+  }
+
+  .rf-demo__take-tag {
+    font-size: 0.6rem;
+    font-weight: 700;
+    color: rgba(0, 0, 0, 0.55);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    margin-right: 0.4rem;
+    opacity: 0;
+  }
+
+  /* Take A: already shipped, static */
+  .rf-demo__take--a {
+    width: 22%;
+    background: var(--rf-take-good);
+  }
+  .rf-demo__take--a .rf-demo__take-tag { opacity: 1; }
+
+  /* Take B: grows, stumbles, becomes Alternative (reduced-motion default = finished state) */
+  .rf-demo__take--b {
+    width: 26%;
+    background: var(--rf-take-alt);
+  }
+
+  .rf-demo__flash {
+    position: absolute;
+    inset: 0;
+    border-radius: 0.3rem;
+    background: #ef4444;
+    opacity: 0;
+  }
+
+  /* Take C: appears after retry, grows, finishes Good */
+  .rf-demo__take--c {
+    width: 30%;
+    background: var(--rf-take-good);
+  }
+
+  /* B/C tags stay hidden until each take has settled into its final state,
+     otherwise the label overflows a near-zero-width block while it's still
+     growing and overlaps its neighbor (only Take A is static from the start,
+     so only its tag is on by default). */
+  .rf-demo__take--b .rf-demo__take-tag,
+  .rf-demo__take--c .rf-demo__take-tag {
+    opacity: 0;
+  }
+
+  @media not (prefers-reduced-motion: reduce) {
+    .rf-demo__take--b .rf-demo__take-tag {
+      animation: rf-tag-b 22s ease-in-out infinite;
+    }
+    .rf-demo__take--c .rf-demo__take-tag {
+      animation: rf-tag-c 22s ease-in-out infinite;
+    }
+  }
+
+  @keyframes rf-tag-b {
+    0%, 38% { opacity: 0; }
+    40%, 96% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  @keyframes rf-tag-c {
+    0%, 76% { opacity: 0; }
+    78%, 96% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rf-demo__take--b .rf-demo__take-tag,
+    .rf-demo__take--c .rf-demo__take-tag {
+      opacity: 1;
+    }
+  }
+
+  .rf-demo__pin {
+    position: absolute;
+    top: -1.1rem;
+    left: 55%;
+    font-size: 0.85rem;
+    color: var(--sl-color-accent);
+    opacity: 1;
+  }
+
+  @media not (prefers-reduced-motion: reduce) {
+    .rf-demo__take--b {
+      animation: rf-take-b 22s ease-in-out infinite;
+    }
+    .rf-demo__flash {
+      animation: rf-flash 22s ease-in-out infinite;
+    }
+    .rf-demo__take--c {
+      animation: rf-take-c 22s ease-in-out infinite;
+    }
+    .rf-demo__pin {
+      animation: rf-pin 22s ease-in-out infinite;
+    }
+  }
+
+  @keyframes rf-take-b {
+    0%, 4% { width: 0%; background: var(--rf-take-active); }
+    34% { width: 26%; background: var(--rf-take-active); }
+    38% { width: 26%; background: var(--rf-take-active); }
+    39% { width: 26%; background: var(--rf-take-alt); }
+    96% { width: 26%; background: var(--rf-take-alt); }
+    100% { width: 0%; background: var(--rf-take-active); }
+  }
+
+  @keyframes rf-flash {
+    0%, 34% { opacity: 0; }
+    35% { opacity: 0.55; }
+    36% { opacity: 0; }
+    37% { opacity: 0.4; }
+    38%, 100% { opacity: 0; }
+  }
+
+  @keyframes rf-take-c {
+    0%, 39% { width: 0%; background: var(--rf-take-active); }
+    39.5% { width: 0%; }
+    68% { width: 30%; background: var(--rf-take-active); }
+    72% { width: 30%; background: var(--rf-take-good); }
+    96% { width: 30%; background: var(--rf-take-good); }
+    100% { width: 0%; background: var(--rf-take-active); }
+  }
+
+  @keyframes rf-pin {
+    0%, 53% { opacity: 0; transform: translateY(4px); }
+    56% { opacity: 1; transform: translateY(0); }
+    96% { opacity: 1; transform: translateY(0); }
+    100% { opacity: 0; transform: translateY(4px); }
+  }
+
+  /* Reduced motion: finished-story static frame */
+  @media (prefers-reduced-motion: reduce) {
+    .rf-demo__take--b { width: 26%; background: var(--rf-take-alt); }
+    .rf-demo__take--c { width: 30%; background: var(--rf-take-good); }
+    .rf-demo__pin { opacity: 1; transform: none; }
+    .rf-demo__flash { opacity: 0; }
+  }
+
+  /* ---------- action buttons ---------- */
+
+  .rf-demo__actions {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .rf-demo__btn {
+    font-size: var(--sl-text-2xs);
+    font-weight: 600;
+    padding: 0.3rem 0.6rem;
+    border-radius: 999rem;
+    border: 1px solid var(--rf-border);
+    color: var(--rf-text-secondary);
+    background: var(--rf-surface);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    transform: scale(1);
+  }
+
+  @media not (prefers-reduced-motion: reduce) {
+    .rf-demo__btn--retry { animation: rf-btn-press 22s ease-in-out infinite; }
+    .rf-demo__btn--marker { animation: rf-btn-press-marker 22s ease-in-out infinite; }
+    .rf-demo__btn--good { animation: rf-btn-press-good 22s ease-in-out infinite; }
+  }
+
+  @keyframes rf-btn-press {
+    0%, 37%, 41%, 100% { transform: scale(1); border-color: var(--rf-border); color: var(--rf-text-secondary); }
+    39% { transform: scale(0.92); border-color: var(--sl-color-accent); color: var(--sl-color-accent); }
+  }
+
+  @keyframes rf-btn-press-marker {
+    0%, 54%, 58%, 100% { transform: scale(1); border-color: var(--rf-border); color: var(--rf-text-secondary); }
+    56% { transform: scale(0.92); border-color: var(--sl-color-accent); color: var(--sl-color-accent); }
+  }
+
+  @keyframes rf-btn-press-good {
+    0%, 70%, 74%, 100% { transform: scale(1); border-color: var(--rf-border); color: var(--rf-text-secondary); }
+    72% { transform: scale(0.92); border-color: var(--rf-take-good); color: var(--rf-take-good); }
+  }
+
+  /* ---------- export strip ---------- */
+
+  .rf-demo__export-track {
+    display: flex;
+    gap: 0.15rem;
+    height: 0.9rem;
+    border-radius: 0.35rem;
+    border: 1px dashed var(--rf-border);
+    padding: 2px;
+    overflow: hidden;
+  }
+
+  .rf-demo__export-fill {
+    height: 100%;
+    border-radius: 0.2rem;
+    background: var(--rf-take-good);
+    width: 0%;
+  }
+
+  @media not (prefers-reduced-motion: reduce) {
+    .rf-demo__export-fill--a { animation: rf-export-a 22s ease-in-out infinite; }
+    .rf-demo__export-fill--c { animation: rf-export-c 22s ease-in-out infinite; }
+  }
+
+  @keyframes rf-export-a {
+    0%, 76% { width: 0%; }
+    82%, 100% { width: 42%; }
+  }
+
+  @keyframes rf-export-c {
+    0%, 82% { width: 0%; }
+    88%, 100% { width: 55%; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rf-demo__export-fill--a { width: 42%; }
+    .rf-demo__export-fill--c { width: 55%; }
+  }
+
+  .rf-demo__export-check {
+    display: block;
+    margin-top: 0.5rem;
+    font-size: var(--sl-text-xs);
+    font-weight: 600;
+    color: var(--rf-take-good);
+    opacity: 0;
+  }
+
+  @media not (prefers-reduced-motion: reduce) {
+    .rf-demo__export-check {
+      animation: rf-check-in 22s ease-in-out infinite;
+    }
+  }
+
+  @keyframes rf-check-in {
+    0%, 89% { opacity: 0; transform: translateY(2px); }
+    92%, 96% { opacity: 1; transform: translateY(0); }
+    100% { opacity: 0; transform: translateY(2px); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rf-demo__export-check { opacity: 1; transform: none; }
+  }
+</style>

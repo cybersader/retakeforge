@@ -1,0 +1,172 @@
+# Run frontend fast checks and the full UI regression suite in one job.
+# verify:fast runs before Playwright installs so unit/type/token failures exit fast
+# without paying a second runner boot, checkout, and bun install.
+# Weekly cron acts as an anti-rot check even when no PR touches frontend files.
+name: sim-test
+
+on:
+  push:
+    branches: [main]
+    paths: &sim-paths
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "bun.lock"
+      - "bun.lockb"
+      - "vite.config.*"
+      - "tsconfig*.json"
+      - "scripts/*.test.ts"
+      - "scripts/bun-test.d.ts"
+      - "scripts/lib/**"
+      - "scripts/fixtures/**"
+      - "scripts/ui-regression.mjs"
+      - "scripts/sim-capture-test.mjs"
+      - "scripts/ui-checks.mjs"
+      - "scripts/oneoff-*.mjs"
+      - "scripts/monitor-scene-wizard-test.mjs"
+      - "scripts/library-shell-test.mjs"
+      - "scripts/capture-stage-test.mjs"
+      - "scripts/remote-control-test.mjs"
+      - "scripts/remote-share-ui-test.mjs"
+      - "scripts/diag-flight-recorder-test.mjs"
+      - "scripts/tv-satellite-test.mjs"
+      - "scripts/responsive-layout-oracles-test.mjs"
+      - "scripts/diving-forge-smoke.mjs"
+      - "scripts/hdmi-delay-proof.mjs"
+      - "scripts/dev-startup-contract.mjs"
+      - "scripts/install-hooks.sh"
+      - "scripts/alignment-excerpt.mjs"
+      - "scripts/pilot-hdmi-launch.sh"
+      - "scripts/tauri-release-build.mjs"
+      - "scripts/release-assets.mjs"
+      - "scripts/alpha-mirror.mjs"
+      # The Bun contract tests also read launcher, updater and packaging inputs.
+      - "scripts/generate-desktop-entries.mjs"
+      - "scripts/launch-retakeforge.sh"
+      - "scripts/rfbug-inspect.ts"
+      - "src-tauri/resources/launchers/*.desktop"
+      - "src-tauri/src/launcher.rs"
+      - "src-tauri/src/main.rs"
+      - "src-tauri/src/updater/mod.rs"
+      - "src-tauri/src/updater/verify.rs"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - ".github/actions/build-release-target/action.yml"
+      - ".claude/hooks/**"
+      - "knowledge-base/03-reference/first-principles.md"
+      - ".github/workflows/*.yml"
+  pull_request:
+    paths: *sim-paths
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUN_VERSION: "1.3.14"
+  PLAYWRIGHT_VERSION: "1.66.1"
+
+jobs:
+  sim:
+    name: Fast verify + full UI regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-${{ env.BUN_VERSION }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Run verify:fast (contract, tsc, typecheck:tests, unit, design tokens, workflow ratchets)
+        run: bun run verify:fast
+
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install Playwright Chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: bunx playwright@${{ env.PLAYWRIGHT_VERSION }} install chromium
+
+      - name: Install Chromium OS dependencies
+        run: sudo env "PATH=$PATH" bunx playwright@${{ env.PLAYWRIGHT_VERSION }} install-deps chromium
+
+      - name: Locate Chromium binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHROME=$(find ~/.cache/ms-playwright -maxdepth 4 -type f -name chrome -path "*chrome-linux*" | sort | tail -1)
+          echo "Found: $CHROME"
+          test -x "$CHROME"
+          echo "PUPPETEER_EXECUTABLE_PATH=$CHROME" >> "$GITHUB_ENV"
+
+      - name: Build frontend
+        run: bunx --no-install vite build
+
+      - name: Run full UI regression suite
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+          RF_UI_CONCURRENCY: "2"
+          RF_UI_REPORT_DIR: ${{ runner.temp }}/rf-ui-report
+        run: |
+          set -o pipefail
+          bun run verify:ui 2>&1 | tee "$RUNNER_TEMP/ui-regression.log"
+
+      - name: Run Diving Forge synthetic smoke test
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -o pipefail
+          bun scripts/diving-forge-smoke.mjs 2>&1 | tee "$RUNNER_TEMP/diving-forge-smoke.log"
+
+      - name: Publish UI timing summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/rf-ui-report/report.md" ]; then
+            cat "$RUNNER_TEMP/rf-ui-report/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ui-regression-failure
+          path: |
+            ${{ runner.temp }}/rf-ui-report/**
+            ${{ runner.temp }}/rf-sim-capture-*/*
+            ${{ runner.temp }}/ui-regression.log
+            ${{ runner.temp }}/diving-forge-smoke.log
+          if-no-files-found: ignore

@@ -1,0 +1,97 @@
+import { createSignal, onCleanup, onMount, Show } from "solid-js";
+import { LibraryShell, type LibraryViewMode } from "../components/library/LibraryShell";
+import type { RemoteShareTransportMode } from "../ipc/remoteShare";
+import { createReviewSim } from "../ipc/reviewSim";
+import { createFixtureRemoteShare, type FixtureRemoteShareHandle } from "../lib/fixtureRemoteShare";
+import type { LibrarySourceKind } from "../lib/librarySource";
+import { createPrivateReview } from "../lib/privateReview";
+
+declare global {
+  interface Window {
+    __RF_REMOTE_SHARE_FIXTURE__?: FixtureRemoteShareHandle;
+  }
+}
+
+function parseTransportMode(raw: string | null): RemoteShareTransportMode {
+  if (raw === "iroh" || raw === "http_mailbox") return raw;
+  return "local_only";
+}
+
+export function LibraryFixture(props: { params: URLSearchParams }) {
+  const rawSource = props.params.get("source");
+  const kind: LibrarySourceKind = rawSource === "creator" ? "creator" : "dvr";
+  const rawMode = props.params.get("mode");
+  const initialMode: LibraryViewMode =
+    rawMode === "watch" || rawMode === "forge" ? rawMode : "library";
+  const damagedTakeIds =
+    props.params.get("damaged") === "1" ? ["66666666666666666666666666666666"] : undefined;
+  const shortTwoGopTake = props.params.get("short") === "1";
+
+  const source = createReviewSim(kind, { damagedTakeIds, shortTwoGopTake });
+  const remoteShare = createFixtureRemoteShare({
+    initialTransportMode: parseTransportMode(props.params.get("remoteTransport")),
+    initialIrohListenerActive: props.params.get("irohListener") === "active",
+    seedRetryableIrohRelease: props.params.get("seedIrohRetry") === "1",
+    irohCompiled: props.params.get("irohCompiled") !== "0",
+  });
+  const controller = createPrivateReview(source.reviewPort);
+  const [ready, setReady] = createSignal(false);
+  const [exited, setExited] = createSignal(false);
+
+  async function open() {
+    setExited(false);
+    const ok = await controller.checkAvailability();
+    if (ok) {
+      setReady(true);
+      await controller.list();
+    }
+  }
+
+  onMount(() => {
+    if (remoteShare) {
+      window.__RF_REMOTE_SHARE_FIXTURE__ = remoteShare;
+    }
+    void open();
+    onCleanup(() => {
+      if (remoteShare && window.__RF_REMOTE_SHARE_FIXTURE__ === remoteShare) {
+        delete window.__RF_REMOTE_SHARE_FIXTURE__;
+      }
+    });
+  });
+
+  return (
+    <Show
+      when={ready() && !exited()}
+      fallback={
+        <main class="grid h-dvh place-items-center bg-surface p-6 text-text-primary rf-shell-surface">
+          <div class="space-y-3 text-center">
+            <p role="status" class="text-sm text-text-secondary">
+              {exited() ? `Returned from Library (${kind}).` : "Loading Library…"}
+            </p>
+            <Show when={exited()}>
+              <button
+                type="button"
+                onClick={() => void open()}
+                class="rounded-lg border border-hairline-strong bg-surface-subtle px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-surface-hover"
+              >
+                Reopen Library
+              </button>
+            </Show>
+          </div>
+        </main>
+      }
+    >
+      <LibraryShell
+        controller={controller}
+        source={source}
+        initialMode={initialMode}
+        remoteSharePort={remoteShare?.port}
+        onBack={() => {
+          void controller.close();
+          setReady(false);
+          setExited(true);
+        }}
+      />
+    </Show>
+  );
+}

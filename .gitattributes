@@ -1,0 +1,2 @@
+# Preserve exact pinned upstream bytes while ignoring upstream-only blank lines at EOF.
+src-tauri/native/transcription/vendor/** whitespace=-blank-at-eof

@@ -1,0 +1,36 @@
+RetakeForge Replay | Flirc USB IR teaching sheet
+Linux pilot, Stage 1: keep the Room TV window in focus.
+
+This is a manual key map, not an importable Flirc configuration.
+Plug Flirc into the Replay computer, not the TV. In the Flirc desktop
+app, select a keyboard key, then aim the infrared remote at Flirc and
+press the button to teach. Use a different button for each action.
+
+ROOM TV ACTION                         KEY TO TEACH
+Play / pause                           Space (or MediaPlayPause)
+Play only                              MediaPlay, if offered
+Pause only                             MediaPause, if offered
+Jump back 10 seconds                    J
+Scrub back / forward 1 second          Left / Right
+Scrub back / forward 5 seconds         Shift+Left / Shift+Right
+Open / close filmstrip                 Up / Down
+Cycle speed: 1x, 0.5x, 0.25x, 1x      V
+Return to Live Delay                   Esc
+Jump to oldest buffered frame          Home
+One-button Save, even controls hidden  S (or F13, if offered)
+
+Use the media controller for media keys if available. Space and Enter
+activate a focused button instead of toggling playback. For a small
+remote, start with Space, J, Esc and S. Use a distinct button for Save.
+
+VERIFY
+1. In the RetakeForge docs, open User Guide > Physical Remotes.
+2. Select Start listening in the Remote Key Tester. Try each button
+   once. Compare the Mapped action with this sheet. Esc should show
+   Return to Live Delay. Two quick Esc presses stop the test.
+3. If a key is Unmapped, erase that binding in Flirc and teach it
+   again. If nothing appears, check line of sight and try a normal
+   keyboard key instead of a media key. Select Stop listening.
+4. Test in Replay with non-sensitive practice footage. Focus Room TV,
+   start playback, then try J and Esc. Let controls hide and press Save
+   once. Check for the Saved clip receipt. The tester never saves video.

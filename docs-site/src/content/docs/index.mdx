@@ -1,0 +1,294 @@
+---
+title: RetakeForge
+description: RetakeForge. Less post, more publish. Rewind and re-record live, curate your takes as you capture them, and export one clean file. No post-production editing.
+template: splash
+hero:
+  title: Less post, more publish.
+  tagline: |
+    Rewind and re-record during live recording sessions. Curate takes as you capture them, then export one clean, seamless file, ready to ship.
+    <div class="rf-hero-chips">
+      <span>Public Alpha (v0.1.0-alpha.6)</span>
+      <span>OBS Studio, runs locally</span>
+      <span>Open source, AGPL-3.0-or-later</span>
+    </div>
+  image:
+    html: |
+      <div class="rf-hero-mark">
+        <div class="rf-hero-glow"></div>
+        <svg class="rf-hero-mark-svg" viewBox="0 0 1376 768" fill="currentColor" aria-hidden="true" focusable="false">
+          <path d="M750.532 151.369C753.406 151.221 761.27 151.005 763.613 151.913C780.934 158.626 803.5 173.445 819.742 183.006L898.713 229.552L1035.46 309.723C1059.23 323.656 1082.89 337.371 1106.62 351.665C1120.17 359.831 1125.5 371.33 1122.36 387.483C1121.42 392.293 1117.3 399.889 1113.27 402.875C1098.14 414.088 1080.78 423.355 1064.46 432.975L972.567 487.533C928.132 515.27 879.059 543.182 833.809 570.094L795.091 593.4C787.289 598.104 768.451 610.473 760.006 611.56C734.246 614.876 720.48 594.024 722.257 570.267C722.896 561.729 722.261 547.744 722.264 538.543L722.254 445.148L722.244 273.694L722.217 217.068C722.21 190.166 716.439 159.082 750.532 151.369Z"/>
+          <path d="M252.465 151.24L677.188 151.131C677.662 170.599 677.351 191.337 677.377 210.877L677.356 331.574L677.21 612.055C639.188 611.076 598.252 611.747 560.008 611.766L447.422 611.708C447.464 584.699 446.876 555.469 447.739 528.654C451.191 528.136 454.622 527.492 458.027 526.723C493.953 518.852 526.83 498.292 546.776 467.002C561.823 443.277 566.78 414.529 560.548 387.134C552.804 352.947 524.009 324.444 490.589 314.844C481.728 312.299 472.641 310.778 463.619 308.882C452.84 306.596 442.176 303.804 431.659 300.518C401.762 291.279 373.146 278.316 346.485 261.935C308.159 237.871 262.876 196.838 252.465 151.24Z"/>
+        </svg>
+      </div>
+---
+
+import { LinkButton } from '@astrojs/starlight/components';
+import CaptureLoopDemo from '../../components/CaptureLoopDemo.astro';
+
+<div class="rf-cta-row">
+  <LinkButton href={`${import.meta.env.BASE_URL}getting-started/installation/`} variant="primary" icon="right-arrow">
+    Get Started
+  </LinkButton>
+  <LinkButton href={`${import.meta.env.BASE_URL}replay/`} variant="secondary" icon="right-arrow">
+    Explore Replay (TV Delay)
+  </LinkButton>
+  <LinkButton href={`${import.meta.env.BASE_URL}early-access/`} variant="minimal" icon="right-arrow">
+    Alpha & Pilot Status
+  </LinkButton>
+</div>
+
+<div class="rf-home">
+
+<div class="rf-band">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">RetakeForge in operation</span>
+
+<CaptureLoopDemo />
+
+</div>
+</div>
+
+<div class="rf-band rf-band--raised">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">The problem</span>
+
+## Hours lost to editing you shouldn't need
+
+A stumble, a cough, a mic bump, needing to re-explain something more clearly.
+None of that should cost you an evening in an editor.
+
+<div class="rf-compare">
+<div class="rf-compare-card rf-compare-card--before">
+
+### The old way
+
+- Record the whole take, mistakes and all
+- Open an editor after the session ends
+- Scrub through footage hunting for the good parts
+- Cut, trim, and re-export before you can publish
+
+</div>
+<div class="rf-compare-card rf-compare-card--after">
+
+### The RetakeForge way
+
+- Rewind 5 to 30 seconds and re-record, right in the moment
+- The bad take becomes an Alternative, never lost, never blocking
+- Segments and takes organize themselves as you go
+- Export ships a single clean file the moment you stop
+
+</div>
+</div>
+
+</div>
+</div>
+
+<div class="rf-band">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">How it works</span>
+<h2>OBS in, clean file out</h2>
+<p class="rf-band-lede">RetakeForge sits between OBS and your published video, buffering, curating, and stitching in real time.</p>
+
+<div class="rf-flow">
+<div class="rf-flow-step">
+<span class="rf-flow-step-num">01</span>
+<span class="rf-flow-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="1.5"></circle><circle cx="12" cy="12" r="3" fill="currentColor"></circle></svg></span>
+
+### Stream from OBS
+
+RTMP from OBS Studio flows straight into RetakeForge. No new gear, no new habits.
+
+</div>
+<div class="rf-flow-step">
+<span class="rf-flow-step-num">02</span>
+<span class="rf-flow-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="4" width="16" height="4" rx="1" stroke="currentColor" stroke-width="1.5" /><rect x="4" y="10" width="16" height="4" rx="1" stroke="currentColor" stroke-width="1.5" /><rect x="4" y="16" width="16" height="4" rx="1" stroke="currentColor" stroke-width="1.5" /></svg></span>
+
+### Roll a live buffer
+
+Video lands in a rolling buffer of H.264 GOPs, ready to rewind at any moment.
+
+</div>
+<div class="rf-flow-step">
+<span class="rf-flow-step-num">03</span>
+<span class="rf-flow-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3" width="18" height="18" rx="3" stroke="currentColor" stroke-width="1.5" /><path d="M7 12l3 3 7-7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+
+### Curate as you capture
+
+Retry, mark, and tag takes live. Segments and takes track every decision automatically.
+
+</div>
+<div class="rf-flow-step">
+<span class="rf-flow-step-num">04</span>
+<span class="rf-flow-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M13 4l6 8-6 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /><path d="M5 12h13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg></span>
+
+### Export, clean
+
+Only the Good takes ship, stitched into one seamless file with chapter markers.
+
+</div>
+</div>
+
+</div>
+</div>
+
+<div class="rf-band rf-band--raised">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">Built for the moment, not the timeline</span>
+<h2>Everything you need mid-recording</h2>
+
+<div class="rf-features">
+<div class="rf-feature-card">
+<span class="rf-feature-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12a8 8 0 1 1 3 6.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><path d="M4 8v4h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+
+### Rewind and re-record
+
+Jump back 5 to 30 seconds and keep rolling. The bad moment never makes it to the timeline.
+
+</div>
+<div class="rf-feature-card">
+<span class="rf-feature-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="5" width="18" height="3" rx="1" fill="currentColor" /><rect x="3" y="10.5" width="12" height="3" rx="1" fill="currentColor" /><rect x="3" y="16" width="15" height="3" rx="1" fill="currentColor" /></svg></span>
+
+### Takes and segments
+
+Every retry becomes a new take in the same segment. Nothing is overwritten, nothing is lost.
+
+</div>
+<div class="rf-feature-card">
+<span class="rf-feature-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 3v18" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><path d="M6 4h11l-3 4 3 4H6" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg></span>
+
+### Markers and tags
+
+Drop a marker without breaking your flow. An extensible taxonomy grows with your workflow.
+
+</div>
+<div class="rf-feature-card">
+<span class="rf-feature-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 3h10a1 1 0 0 1 1 1v16l-6-4-6 4V4a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg></span>
+
+### Chapters on export
+
+Exports carry chapter metadata out of the box, ready for YouTube, DaVinci Resolve, or any editor.
+
+</div>
+<div class="rf-feature-card">
+<span class="rf-feature-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /><path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></span>
+
+### Non-destructive, always
+
+Every take stays on disk unless you say otherwise. Rewind is a decision, never a deletion.
+
+</div>
+<div class="rf-feature-card">
+<span class="rf-feature-icon"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="4" width="18" height="13" rx="2" stroke="currentColor" stroke-width="1.5" /><path d="M8 21h8M12 17v4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg></span>
+
+### The Forge workspace
+
+A four-mode workspace with viewport, segment browser, action bar, and export prep.
+
+</div>
+</div>
+
+</div>
+</div>
+
+<div class="rf-band">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">Two launchers, one local engine</span>
+<h2>Open the app that fits the job</h2>
+<p class="rf-band-lede">Both apps run on your own computer and share one recorder engine. Neither needs an account or an internet connection to capture, replay, or save.</p>
+
+<div class="rf-linkout">
+  <a class="rf-linkout-card" href={`${import.meta.env.BASE_URL}getting-started/first-recording/`}>
+    <strong>RetakeForge <span class="rf-arrow">&rarr;</span></strong>
+    <span>The creator recorder. Stream from OBS, rewind after a stumble, keep the good takes, and export one clean file.</span>
+  </a>
+  <a class="rf-linkout-card" href={`${import.meta.env.BASE_URL}replay/`}>
+    <strong>RetakeForge Replay <span class="rf-arrow">&rarr;</span></strong>
+    <span>Delayed playback on a TV for practice. Watch each attempt, look back when you need to, and save only what you choose.</span>
+  </a>
+</div>
+
+</div>
+</div>
+
+<div class="rf-band rf-band--raised">
+<div class="rf-band-inner rf-closing">
+
+## Ready to stop editing after the fact?
+
+Point OBS at RetakeForge and start capturing clean takes from your very first recording.
+
+<div class="rf-cta-row">
+  <LinkButton href={`${import.meta.env.BASE_URL}getting-started/installation/`} variant="primary" icon="right-arrow">
+    Get Started
+  </LinkButton>
+  <LinkButton href={`${import.meta.env.BASE_URL}replay/`} variant="secondary" icon="right-arrow">
+    Explore Replay (TV Delay)
+  </LinkButton>
+</div>
+
+<div class="rf-linkout">
+  <a class="rf-linkout-card" href={`${import.meta.env.BASE_URL}getting-started/installation/`}>
+    <strong>Documentation <span class="rf-arrow">&rarr;</span></strong>
+    <span>Install, connect OBS, and record your first clean take.</span>
+  </a>
+  <a class="rf-linkout-card" href={`${import.meta.env.BASE_URL}replay/`}>
+    <strong>RetakeForge Replay <span class="rf-arrow">&rarr;</span></strong>
+    <span>Setting up a camera and TV delay? Plan gear, hardware routes, and remotes.</span>
+  </a>
+  <a class="rf-linkout-card" href={`${import.meta.env.BASE_URL}replay/setup/`}>
+    <strong>Replay Setup Planner <span class="rf-arrow">&rarr;</span></strong>
+    <span>Choose Replay gear, estimate costs, and share a checklist with your team.</span>
+  </a>
+</div>
+
+</div>
+</div>
+
+<footer class="rf-footer">
+<div class="rf-footer-inner">
+
+<div class="rf-footer-brand">
+<span class="rf-footer-brand-mark">
+<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Zm0 2.3 6.5 3.6L12 11.5 5.5 7.9 12 4.3ZM5 9.6l6 3.3v6.8l-6-3.3V9.6Zm14 0v6.8l-6 3.3v-6.8l6-3.3Z"></path></svg>
+RetakeForge
+</span>
+<p>Rewind, re-record, and curate takes live in OBS, then export one clean file. Less post, more publish.</p>
+</div>
+
+<div class="rf-footer-col">
+<h3>Product</h3>
+<ul>
+  <li><a href={`${import.meta.env.BASE_URL}replay/`}>RetakeForge Replay</a></li>
+  <li><a href={`${import.meta.env.BASE_URL}replay/setup/`}>Setup Planner</a></li>
+  <li><a href={`${import.meta.env.BASE_URL}getting-started/installation/`}>Getting Started</a></li>
+  <li><a href={`${import.meta.env.BASE_URL}roadmap/`}>Roadmap</a></li>
+</ul>
+</div>
+
+<div class="rf-footer-col">
+<h3>Resources</h3>
+<ul>
+  <li><a href={`${import.meta.env.BASE_URL}guides/workflows-overview/`}>User Guide</a></li>
+  <li><a href={`${import.meta.env.BASE_URL}architecture/overview/`}>Architecture</a></li>
+  <li><a href={`${import.meta.env.BASE_URL}reference/terminology/`}>Terminology</a></li>
+  <li><a href={`${import.meta.env.BASE_URL}early-access/`}>Alpha Status</a></li>
+</ul>
+</div>
+
+</div>
+<div class="rf-footer-bottom">
+<span>&copy; 2026 RetakeForge. Open source under AGPL-3.0-or-later.</span>
+<span class="rf-footer-bottom-links">
+<a href={`${import.meta.env.BASE_URL}replay/`}>Replay</a>
+<a href={`${import.meta.env.BASE_URL}roadmap/`}>Roadmap</a>
+<a href={`${import.meta.env.BASE_URL}early-access/`}>Alpha Status</a>
+</span>
+</div>
+</footer>
+
+</div>

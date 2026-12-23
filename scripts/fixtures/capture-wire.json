@@ -1,0 +1,77 @@
+{
+  "requests": [
+    { "op": "list" },
+    { "op": "start", "catalog_epoch": "18446744073709551615", "device_id": "cam1", "mode_id": "h264-1920x1080-30-1", "audio_mode": "silent_synthetic", "source_kind": "direct" },
+    { "op": "start", "catalog_epoch": "18446744073709551615", "device_id": "", "mode_id": "", "audio_mode": "real_paired", "source_kind": "obs_backup" },
+    { "op": "status" },
+    { "op": "stop", "run_id": "9007199254740993" },
+    { "op": "probe_start", "catalog_epoch": "18446744073709551615", "device_id": "cam1", "mode_id": "h264-1920x1080-30-1", "duration_secs": 60 },
+    { "op": "probe_status" },
+    { "op": "probe_cancel", "probe_id": "9007199254740995" }
+  ],
+  "replies": [
+    { "kind": "disabled" },
+    {
+      "kind": "devices", "catalog_epoch": "18446744073709551615", "obs_backup_available": true,
+      "devices": [{
+        "device_id": "cam1", "name": "Front camera", "subtitle": "No camera audio",
+        "modes": [
+          { "mode_id": "h264-1920x1080-30-1", "label": "1920 x 1080, 30 fps, h264", "width": 1920, "height": 1080, "fps_num": 30, "fps_den": 1, "pixel_format": "h264", "copy_eligible": true, "supported": true, "unsupported_reason": null },
+          { "mode_id": "mjpeg-1280x720-25-1", "label": "1280 x 720, 25 fps, mjpeg", "width": 1280, "height": 720, "fps_num": 25, "fps_den": 1, "pixel_format": "mjpeg", "copy_eligible": false, "supported": false, "unsupported_reason": "Choose a camera mode with exactly 30 fps." }
+        ]
+      }]
+    },
+    { "kind": "status", "state": "idle", "run_id": null, "source_kind": null, "device_name": null, "mode_label": null, "audio_provenance": "none", "encoder": null, "detail": null },
+    { "kind": "status", "state": "opening", "run_id": "9007199254740993", "source_kind": "direct", "device_name": "Front camera", "mode_label": "1920 x 1080, 30 fps, h264", "audio_provenance": "silent_synthetic", "encoder": null, "detail": "Checking camera timing" },
+    { "kind": "status", "state": "streaming", "run_id": "9007199254740993", "source_kind": "direct", "device_name": "Front camera", "mode_label": "1920 x 1080, 30 fps, h264", "audio_provenance": "silent_synthetic", "encoder": "copy", "detail": "No camera audio" },
+    { "kind": "status", "state": "opening", "run_id": "9007199254740994", "source_kind": "obs_backup", "device_name": "OBS", "mode_label": null, "audio_provenance": "real_paired", "encoder": null, "detail": null },
+    { "kind": "status", "state": "lost", "run_id": "9007199254740993", "source_kind": "direct", "device_name": "Front camera", "mode_label": "1920 x 1080, 30 fps, h264", "audio_provenance": "silent_synthetic", "encoder": null, "detail": "Camera disconnected. Retrying the same camera." },
+    { "kind": "status", "state": "stopped", "run_id": "9007199254740993", "source_kind": "direct", "device_name": "Front camera", "mode_label": "1920 x 1080, 30 fps, h264", "audio_provenance": "silent_synthetic", "encoder": null, "detail": "Could not confirm the same camera. Choose your camera again." },
+    { "kind": "rejected", "reason": "stale_catalog", "detail": null },
+    { "kind": "rejected", "reason": "busy", "detail": "Camera in use" },
+    {
+      "kind": "probe", "probe_id": null, "state": "idle", "device_name": null, "mode_label": null,
+      "target_secs": 0, "elapsed_secs": 0, "verdict": null, "selected_encoder": null, "fallback_used": false,
+      "measured_fps_x100": null, "min_gop_ms": null, "max_gop_ms": null, "sealed_gops": 0, "dropped_or_gap_events": 0,
+      "hdmi_mirror_ready": null, "attempts": [], "issues": [], "summary": null, "report_json": null
+    },
+    {
+      "kind": "probe", "probe_id": "9007199254740995", "state": "running", "device_name": "Front camera", "mode_label": "1080p 30 fps",
+      "target_secs": 60, "elapsed_secs": 18, "verdict": null, "selected_encoder": "copy", "fallback_used": false,
+      "measured_fps_x100": 2997, "min_gop_ms": 999, "max_gop_ms": 1000, "sealed_gops": 17, "dropped_or_gap_events": 0,
+      "hdmi_mirror_ready": null, "attempts": [], "issues": [], "summary": null, "report_json": null
+    },
+    {
+      "kind": "probe", "probe_id": "9007199254740995", "state": "passed", "device_name": "Front camera", "mode_label": "1080p 30 fps",
+      "target_secs": 60, "elapsed_secs": 60, "verdict": "pass", "selected_encoder": "copy", "fallback_used": false,
+      "measured_fps_x100": 3000, "min_gop_ms": 999, "max_gop_ms": 1000, "sealed_gops": 59, "dropped_or_gap_events": 0,
+      "hdmi_mirror_ready": true, "attempts": [{ "encoder": "copy", "outcome": "passed", "reason": null }],
+      "issues": [], "summary": "Camera ready", "report_json": "{\"verdict\":\"pass\",\"measured_fps_x100\":3000}"
+    },
+    {
+      "kind": "probe", "probe_id": "9007199254740995", "state": "fallback", "device_name": "Front camera", "mode_label": "1080p 30 fps",
+      "target_secs": 60, "elapsed_secs": 60, "verdict": "fallback", "selected_encoder": "libx264", "fallback_used": true,
+      "measured_fps_x100": 2997, "min_gop_ms": 1000, "max_gop_ms": 1000, "sealed_gops": 59, "dropped_or_gap_events": 0,
+      "hdmi_mirror_ready": false,
+      "attempts": [
+        { "encoder": "copy", "outcome": "skipped", "reason": "Unsupported format" },
+        { "encoder": "hardware", "outcome": "failed", "reason": "Unavailable" },
+        { "encoder": "libx264", "outcome": "passed", "reason": null }
+      ],
+      "issues": ["hdmi_not_mirrored"], "summary": "Software video available", "report_json": "{\"verdict\":\"fallback\"}"
+    },
+    {
+      "kind": "probe", "probe_id": "9007199254740995", "state": "failed", "device_name": "Front camera", "mode_label": "1080p 30 fps",
+      "target_secs": 60, "elapsed_secs": 23, "verdict": "fail", "selected_encoder": null, "fallback_used": false,
+      "measured_fps_x100": 2012, "min_gop_ms": 1000, "max_gop_ms": 1980, "sealed_gops": 20, "dropped_or_gap_events": 2,
+      "hdmi_mirror_ready": null, "attempts": [{ "encoder": "copy", "outcome": "failed", "reason": "Timing mismatch" }],
+      "issues": ["frame_rate_drop", "gop_too_long"], "summary": "Timing mismatch", "report_json": "{\"verdict\":\"fail\"}"
+    },
+    {
+      "kind": "probe", "probe_id": "9007199254740995", "state": "cancelled", "device_name": "Front camera", "mode_label": "1080p 30 fps",
+      "target_secs": 60, "elapsed_secs": 18, "verdict": null, "selected_encoder": null, "fallback_used": false,
+      "measured_fps_x100": null, "min_gop_ms": null, "max_gop_ms": null, "sealed_gops": 17, "dropped_or_gap_events": 0,
+      "hdmi_mirror_ready": null, "attempts": [], "issues": [], "summary": null, "report_json": null
+    }
+  ]
+}

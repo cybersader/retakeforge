@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=RetakeForge Replay
+GenericName=Delayed Video Replay Client
+Comment=Dedicated Live Delay, Look-Back, selective Save, and Private Review client
+Exec=retakeforge --launcher replay
+TryExec=retakeforge
+Icon=retakeforge
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=retakeforge;replay;dvr;live delay;look-back;video;
+StartupNotify=true
+StartupWMClass=com.retakeforge.replay

@@ -1,0 +1,216 @@
+{
+  "wire": [
+    {
+      "events": [],
+      "request": {"op":"describe"},
+      "reply": {"kind":"described","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"}}
+    },
+    {
+      "events": [],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"probe","delay_ms":0},
+      "reply": {"kind":"rejected","reason":"invalid_delay"}
+    },
+    {
+      "events": [],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"stage","delay_ms":1000},
+      "reply": {"kind":"rejected","reason":"invalid_mode"}
+    },
+    {
+      "events": [],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"probe","delay_ms":1000},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"stop","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"stopped","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"2"}}
+    }
+  ],
+  "zero": [
+    {
+      "events": [],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"probe","delay_ms":1000},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": ["publish","seal"],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":0,"edge_pts_ms":1000,"edge_arrival_ms":0,"node_ms":0,"state":{"kind":"warming","buffered_ms":0,"required_ms":1000},"consecutive_underruns":0}
+    },
+    {
+      "events": ["seal"],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":0,"state":{"kind":"ready","plan":{"plan_id":"1","range":{"axis":{"station_id":"local-program","session_id":"22222222222222222222222222222222","fence":{"source_id":"33333333333333333333333333333333","ring_generation":"1","publisher_epoch":"1","codec_epoch":"0"}},"start_ms":0,"end_ms":1000},"first_seq":"0","target_seq":"0","last_seq":"0","planned_target_ms":0,"expires_node_ms":1000,"avc_sha256":"c28be26d6c6d934686778ac0f764d50a2c09600a856d563a10a01f86f604e75b","aac_sha256":"17cd00fcf8dd62e7646dbff9bebb644ab7f3ace53a2080730991666e2cc904e0","pair_sha256":"e91b85f0b1c7f6abd75505817a0cdaf966e403dc5607cfa98cb26218bc4de615","stage":null}},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"1"},
+      "reply": {"kind":"read_ok","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"1","seq":"0"}
+    },
+    {
+      "events": [],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"1"},
+      "reply": {"kind":"rejected","reason":"stale_plan"}
+    },
+    {
+      "events": [],
+      "request": {"op":"stop","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"stopped","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"2"}}
+    }
+  ],
+  "epochs": [
+    {
+      "events": ["publish","seal","seal"],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"probe","delay_ms":1000},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":0,"state":{"kind":"ready","plan":{"plan_id":"1","range":{"axis":{"station_id":"local-program","session_id":"22222222222222222222222222222222","fence":{"source_id":"33333333333333333333333333333333","ring_generation":"1","publisher_epoch":"1","codec_epoch":"0"}},"start_ms":0,"end_ms":1000},"first_seq":"0","target_seq":"0","last_seq":"0","planned_target_ms":0,"expires_node_ms":1000,"avc_sha256":"c28be26d6c6d934686778ac0f764d50a2c09600a856d563a10a01f86f604e75b","aac_sha256":"17cd00fcf8dd62e7646dbff9bebb644ab7f3ace53a2080730991666e2cc904e0","pair_sha256":"e91b85f0b1c7f6abd75505817a0cdaf966e403dc5607cfa98cb26218bc4de615","stage":null}},"consecutive_underruns":0}
+    },
+    {
+      "events": ["disconnect","publish","seal","seal"],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":0,"state":{"kind":"discontinuity","reason":"publisher_changed"},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"1"},
+      "reply": {"kind":"rejected","reason":"stale_plan"}
+    },
+    {
+      "events": [],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":0,"state":{"kind":"ready","plan":{"plan_id":"2","range":{"axis":{"station_id":"local-program","session_id":"22222222222222222222222222222222","fence":{"source_id":"33333333333333333333333333333333","ring_generation":"3","publisher_epoch":"3","codec_epoch":"0"}},"start_ms":0,"end_ms":1000},"first_seq":"2","target_seq":"2","last_seq":"2","planned_target_ms":0,"expires_node_ms":1000,"avc_sha256":"c28be26d6c6d934686778ac0f764d50a2c09600a856d563a10a01f86f604e75b","aac_sha256":"17cd00fcf8dd62e7646dbff9bebb644ab7f3ace53a2080730991666e2cc904e0","pair_sha256":"e91b85f0b1c7f6abd75505817a0cdaf966e403dc5607cfa98cb26218bc4de615","stage":null}},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"2"},
+      "reply": {"kind":"read_ok","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"2","seq":"2"}
+    }
+  ],
+  "mount_race": [
+    {
+      "events": [],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"probe","delay_ms":1000},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","delay_ms":1000},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-2","revision":"2"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"stop","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"rejected","reason":"stale_view"}
+    },
+    {
+      "events": [],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"1"},
+      "reply": {"kind":"rejected","reason":"stale_view"}
+    },
+    {
+      "events": [],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-2","revision":"2"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-2","revision":"2"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"stop","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-2","revision":"2"}},
+      "reply": {"kind":"stopped","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"3"}}
+    }
+  ],
+  "read_failure": [
+    {
+      "events": ["publish","seal","seal"],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"probe","delay_ms":1000},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":0,"state":{"kind":"ready","plan":{"plan_id":"1","range":{"axis":{"station_id":"local-program","session_id":"22222222222222222222222222222222","fence":{"source_id":"33333333333333333333333333333333","ring_generation":"1","publisher_epoch":"1","codec_epoch":"0"}},"start_ms":0,"end_ms":1000},"first_seq":"0","target_seq":"0","last_seq":"0","planned_target_ms":0,"expires_node_ms":1000,"avc_sha256":"c28be26d6c6d934686778ac0f764d50a2c09600a856d563a10a01f86f604e75b","aac_sha256":"17cd00fcf8dd62e7646dbff9bebb644ab7f3ace53a2080730991666e2cc904e0","pair_sha256":"e91b85f0b1c7f6abd75505817a0cdaf966e403dc5607cfa98cb26218bc4de615","stage":null}},"consecutive_underruns":0}
+    },
+    {
+      "events": ["expire"],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"1"},
+      "reply": {"kind":"read_failed","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"1","reason":"expired"}
+    },
+    {
+      "events": [],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":1000,"state":{"kind":"ready","plan":{"plan_id":"2","range":{"axis":{"station_id":"local-program","session_id":"22222222222222222222222222222222","fence":{"source_id":"33333333333333333333333333333333","ring_generation":"1","publisher_epoch":"1","codec_epoch":"0"}},"start_ms":0,"end_ms":1000},"first_seq":"0","target_seq":"0","last_seq":"0","planned_target_ms":0,"expires_node_ms":2000,"avc_sha256":"c28be26d6c6d934686778ac0f764d50a2c09600a856d563a10a01f86f604e75b","aac_sha256":"17cd00fcf8dd62e7646dbff9bebb644ab7f3ace53a2080730991666e2cc904e0","pair_sha256":"e91b85f0b1c7f6abd75505817a0cdaf966e403dc5607cfa98cb26218bc4de615","stage":null}},"consecutive_underruns":1}
+    },
+    {
+      "events": ["expire"],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"2"},
+      "reply": {"kind":"read_failed","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"2","reason":"expired"}
+    },
+    {
+      "events": [],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":2000,"state":{"kind":"ready","plan":{"plan_id":"3","range":{"axis":{"station_id":"local-program","session_id":"22222222222222222222222222222222","fence":{"source_id":"33333333333333333333333333333333","ring_generation":"1","publisher_epoch":"1","codec_epoch":"0"}},"start_ms":0,"end_ms":1000},"first_seq":"0","target_seq":"0","last_seq":"0","planned_target_ms":0,"expires_node_ms":3000,"avc_sha256":"c28be26d6c6d934686778ac0f764d50a2c09600a856d563a10a01f86f604e75b","aac_sha256":"17cd00fcf8dd62e7646dbff9bebb644ab7f3ace53a2080730991666e2cc904e0","pair_sha256":"e91b85f0b1c7f6abd75505817a0cdaf966e403dc5607cfa98cb26218bc4de615","stage":null}},"consecutive_underruns":2}
+    },
+    {
+      "events": [],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":2000,"state":{"kind":"ready","plan":{"plan_id":"4","range":{"axis":{"station_id":"local-program","session_id":"22222222222222222222222222222222","fence":{"source_id":"33333333333333333333333333333333","ring_generation":"1","publisher_epoch":"1","codec_epoch":"0"}},"start_ms":0,"end_ms":1000},"first_seq":"0","target_seq":"0","last_seq":"0","planned_target_ms":0,"expires_node_ms":3000,"avc_sha256":"c28be26d6c6d934686778ac0f764d50a2c09600a856d563a10a01f86f604e75b","aac_sha256":"17cd00fcf8dd62e7646dbff9bebb644ab7f3ace53a2080730991666e2cc904e0","pair_sha256":"e91b85f0b1c7f6abd75505817a0cdaf966e403dc5607cfa98cb26218bc4de615","stage":null}},"consecutive_underruns":2}
+    },
+    {
+      "events": [],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"3"},
+      "reply": {"kind":"rejected","reason":"stale_plan"}
+    },
+    {
+      "events": [],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"4"},
+      "reply": {"kind":"read_ok","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"4","seq":"0"}
+    },
+    {
+      "events": [],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":1000,"edge_pts_ms":2000,"edge_arrival_ms":0,"node_ms":2000,"state":{"kind":"ready","plan":{"plan_id":"5","range":{"axis":{"station_id":"local-program","session_id":"22222222222222222222222222222222","fence":{"source_id":"33333333333333333333333333333333","ring_generation":"1","publisher_epoch":"1","codec_epoch":"0"}},"start_ms":0,"end_ms":1000},"first_seq":"0","target_seq":"0","last_seq":"0","planned_target_ms":0,"expires_node_ms":3000,"avc_sha256":"c28be26d6c6d934686778ac0f764d50a2c09600a856d563a10a01f86f604e75b","aac_sha256":"17cd00fcf8dd62e7646dbff9bebb644ab7f3ace53a2080730991666e2cc904e0","pair_sha256":"e91b85f0b1c7f6abd75505817a0cdaf966e403dc5607cfa98cb26218bc4de615","stage":null}},"consecutive_underruns":0}
+    }
+  ],
+  "precision": [
+    {
+      "events": [],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"probe","delay_ms":1000},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"read","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"plan_id":"9007199254740993"},
+      "reply": {"kind":"rejected","reason":"stale_plan"}
+    },
+    {
+      "events": [],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-9007199254740993","revision":"9007199254740993"}},
+      "reply": {"kind":"rejected","reason":"stale_view"}
+    },
+    {
+      "events": [],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":1000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    }
+  ],
+  "presentation": [
+    {
+      "events": [],
+      "request": {"op":"start","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"0"},"mode":"probe","delay_ms":12000},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":12000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": ["drift"],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":12000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": ["freeze"],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":12000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": ["resume"],
+      "request": {"op":"query","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"snapshot","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"},"mode":"probe","configured_delay_ms":12000,"buffer_sufficient":true,"completed_start_ms":null,"edge_pts_ms":null,"edge_arrival_ms":null,"node_ms":0,"state":{"kind":"waiting_for_source"},"consecutive_underruns":0}
+    },
+    {
+      "events": [],
+      "request": {"op":"stop","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":"11111111111111111111111111111111-1","revision":"1"}},
+      "reply": {"kind":"stopped","target":{"station_id":"local-program","session_id":"22222222222222222222222222222222","binding_epoch":"1","reader":null,"revision":"2"}}
+    }
+  ]
+}

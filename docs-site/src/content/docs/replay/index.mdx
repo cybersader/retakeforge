@@ -1,0 +1,103 @@
+---
+title: RetakeForge Replay
+description: Hands-free delayed TV playback, temporary Look-Back, and one-button local Save for pools, gyms, and training rooms.
+template: splash
+prev: false
+next: false
+hero:
+  title: RetakeForge Replay
+  tagline: Hands-free delayed playback on any HDMI TV. Watch the attempt, scrub back for a closer look, and save only the clips worth keeping, completely offline.
+  actions:
+    - text: Plan your setup
+      link: ./setup/
+      icon: right-arrow
+      variant: primary
+    - text: Alpha status and downloads
+      link: ../early-access/
+      icon: right-arrow
+      variant: secondary
+---
+
+<div class="rf-home">
+
+<div class="rf-band rf-band--raised">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">How it works on deck or on the floor</span>
+
+## Built for wet decks, loud gyms, and zero internet
+
+RetakeForge Replay has its own desktop launcher, separate from the RetakeForge creator recorder, and uses the same offline engine. Plug a camera into a local computer, run HDMI to a regular TV kept off Wi-Fi, and practice without touching a keyboard.
+
+<div class="rf-feature-grid">
+<div class="rf-feature-card">
+
+### Hands-free Live Delay
+
+Set your delay (for example, 12 seconds or 45 seconds) and walk away. Athletes finish an attempt, look at the Room TV, and watch it replay automatically with no operator required.
+
+</div>
+<div class="rf-feature-card">
+
+### Temporary Look-Back
+
+Pick up a remote, waterproof button, or local Phone Remote to pause, step frame-by-frame, or slow down to 0.25x. Watching never saves anything by accident, and the TV returns to Live Delay on its own.
+
+</div>
+<div class="rf-feature-card">
+
+### Selective local Save &amp; Room TV privacy
+
+Press **Save** once to keep a Take to local storage without waking menus or breaking the delay loop. Private Library review stays off the public Room TV by default.
+
+</div>
+</div>
+
+</div>
+</div>
+
+<div class="rf-band">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">Start planning</span>
+
+## Everything you need to build a station
+
+<div class="rf-linkout">
+  <a class="rf-linkout-card" href={`${import.meta.env.BASE_URL}replay/setup/`}>
+    <strong>Replay Setup Planner <span class="rf-arrow">&rarr;</span></strong>
+    <span>Pick your venue, computer, camera, TV, and controls to get an itemized BYO checklist and shareable Blueprint.</span>
+  </a>
+  <a class="rf-linkout-card" href={`${import.meta.env.BASE_URL}replay/hardware/`}>
+    <strong>Hardware Routes &amp; Buying Guide <span class="rf-arrow">&rarr;</span></strong>
+    <span>Compare $80 refurb micro-PCs, N100 mini-PCs, 3G-SDI coax runs, HDMI splitters, and pool safety rules.</span>
+  </a>
+  <a class="rf-linkout-card" href={`${import.meta.env.BASE_URL}replay/remotes/`}>
+    <strong>Physical Remotes &amp; Key Tester <span class="rf-arrow">&rarr;</span></strong>
+    <span>Test your 2.4 GHz remote, Flirc IR receiver, foot pedal, or poolside Save button live in your browser.</span>
+  </a>
+</div>
+
+</div>
+</div>
+
+<div class="rf-band rf-band--raised">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">Current pilot status &amp; domain packs</span>
+
+## Honest readiness today
+
+- **Linux is the first pilot target:** Hardware encoding and private display checks are in place on Linux (x86_64). Testing with a physical wired HDMI TV is still pending.
+- **Windows and macOS software has caught up:** Replay can now check whether a display is mirrored before opening the Private Library, and it can try hardware H.264 encoders on both systems. If it cannot confirm that the display is private, the Private Library stays closed. Both systems remain experimental until we test them on physical hardware.
+- **Common camera rates work:** Direct Capture accepts 30 fps and 29.97 fps (NTSC) camera modes up to 1920x1080.
+- **HDMI timing still needs measuring:** Our top hardware task is to film a wired TV and confirm the delay at 12 and 45 seconds before general release.
+- **Sharing is optional and separate from Save:** Saved clips stay on your computer. [Remote Clip Sharing](../early-access/#remote-clip-sharing-alpha-optional) is optional in alpha, defaults to Local only, requires two confirmations before releasing a clip to an enrolled device, and has not yet been tested between two real computers.
+- **Sport-agnostic core, optional packs:** RetakeForge Replay stays general-purpose for any movement or training floor. **Diving Forge for RetakeForge Replay** is our flagship vertical Domain Pack adding dive codes, presets, and venue guides without forking the recorder.
+
+Want to test Replay at your pool, gym, or studio? Build your gear checklist in the [Replay Setup Planner](./setup/) and check [Alpha and Pilot Testing](../early-access/). Looking for the creator recorder that works with OBS? Go to [RetakeForge](../).
+
+</div>
+</div>
+
+</div>

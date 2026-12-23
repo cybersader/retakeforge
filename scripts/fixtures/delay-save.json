@@ -1,0 +1,51 @@
+{
+  "requests": [
+    { "op": "describe" },
+    {
+      "op": "save",
+      "operation_id": "9ccdd3e4c157bc657db480e8f1c86ea4f4a5d229663eb13975e8545f7d31d67e",
+      "nonce": "11111111111111111111111111111111",
+      "station_id": "local-program",
+      "session_id": "22222222222222222222222222222222",
+      "source_id": "33333333333333333333333333333333",
+      "start_ms": 16000,
+      "end_ms": 22000,
+      "source_mode": "live_delay",
+      "revision": "9007199254740993",
+      "plan_id": "00000000000000000020000000000001"
+    },
+    { "op": "status", "operation_id": "9ccdd3e4c157bc657db480e8f1c86ea4f4a5d229663eb13975e8545f7d31d67e" }
+  ],
+  "replies": [
+    { "kind": "disabled", "reason": "not_pilot" },
+    { "kind": "disabled", "reason": "library_unconfigured" },
+    { "kind": "disabled", "reason": "library_invalid" },
+    {
+      "kind": "ready",
+      "default_duration_ms": 6000,
+      "max_duration_ms": 12000,
+      "max_concurrent": 2,
+      "active_saves": 0,
+      "library_ready": true,
+      "saved_count": 1
+    },
+    {
+      "kind": "saved",
+      "operation_id": "9ccdd3e4c157bc657db480e8f1c86ea4f4a5d229663eb13975e8545f7d31d67e",
+      "take_id": "44444444444444444444444444444444",
+      "object_sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "requested_start_ms": 16000,
+      "requested_end_ms": 22000,
+      "actual_start_ms": 15980,
+      "actual_end_ms": 22000,
+      "duration_ms": 6020,
+      "bytes": "18446744073709551615",
+      "audio_origin": "synthetic_silence",
+      "reused": false
+    },
+    { "kind": "in_progress", "operation_id": "9ccdd3e4c157bc657db480e8f1c86ea4f4a5d229663eb13975e8545f7d31d67e" },
+    { "kind": "not_found", "operation_id": "9ccdd3e4c157bc657db480e8f1c86ea4f4a5d229663eb13975e8545f7d31d67e" },
+    { "kind": "rejected", "code": "expired", "message": "Range expired", "earliest_ms": 23000, "wall_ms": 28000 },
+    { "kind": "rejected", "code": "busy", "message": "Busy", "earliest_ms": null, "wall_ms": null }
+  ]
+}

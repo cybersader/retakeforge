@@ -1,0 +1,181 @@
+import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import type { DelayPort } from "../../ipc/delayLoop";
+import {
+  createSaveClient,
+  observeSaveSource,
+  saveFrozenIntent,
+  saveRange,
+  type SaveBasis,
+  type SaveSource,
+  type SaveState,
+  type SaveStep,
+} from "../../lib/delaySave";
+import type { PublicPlayback } from "../../lib/publicPlayback";
+import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
+
+export const saveStepLive: SaveStep = async request => {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke("save_step", { request });
+};
+
+// The intent belongs to the room, not to a decoder or a transient playback overlay.
+export function createRoomSave(port: DelayPort, playing: () => boolean, step: SaveStep = saveStepLive) {
+  const [state, setState] = createSignal<SaveState>({ kind: "hidden" });
+  const [source, setSource] = createSignal<SaveSource>();
+  const [continuity, setContinuity] = createSignal<string>();
+  const [visible, setVisible] = createSignal(false);
+  const [remoteWatching, setRemoteWatching] = createSignal(false);
+  const watching = () => visible() || remoteWatching();
+  let active: SaveBasis | undefined;
+  const currentBasis = () => (playing() ? active : undefined);
+  const client = createSaveClient(step, setState, currentBasis);
+  onMount(() => void client.describe());
+  onCleanup(client.close);
+  const playbackPort = observeSaveSource(port, watching, setSource, next => {
+    if (next?.continuity !== active?.continuity || next?.session_id !== active?.session_id || next?.source_id !== active?.source_id) {
+      setSource(undefined);
+    }
+    active = next;
+    if (next) setContinuity(next.continuity ?? `${next.station_id}:${next.session_id}:${next.source_id}`);
+  });
+  async function runFrozenIntent(intent: RemoteSaveAction): Promise<RemoteSaveStatus> {
+    return saveFrozenIntent(step, intent, currentBasis);
+  }
+  return {
+    client,
+    state,
+    source,
+    continuity,
+    playbackPort,
+    peekSource: playbackPort.peek,
+    saveFrozenIntent: runFrozenIntent,
+    watch(value: boolean) {
+      setVisible(value);
+      if (!value && !remoteWatching()) setSource(undefined);
+    },
+    watchRemote(value: boolean) {
+      setRemoteWatching(value);
+      if (!value && !visible()) setSource(undefined);
+    },
+  };
+}
+export type RoomSave = ReturnType<typeof createRoomSave>;
+
+export function saveLabel(span: { start_ms: number; end_ms: number }) {
+  const ms = span.end_ms - span.start_ms;
+  return `Save ${Math.round(ms / 100) / 10}s`;
+}
+
+export function shouldWatchSave(hidden: boolean, player: Pick<PublicPlayback, "shield">, state: SaveState): boolean {
+  return !hidden && !player.shield() && state.kind !== "hidden";
+}
+
+function saveRangeFromSource(
+  source: SaveSource | undefined,
+  player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
+) {
+  if (!source || player.shield() || player.mode() !== (source.mode === "live_delay" ? "live" : "replay")) return;
+  return saveRange(source, player.cursor());
+}
+
+export function currentSaveRange(
+  room: Pick<RoomSave, "source">,
+  player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
+) {
+  return saveRangeFromSource(room.source(), player);
+}
+
+const blindSavePending = new WeakSet<object>();
+
+export function triggerRoomSave(
+  room: Pick<RoomSave, "state" | "source" | "client" | "peekSource">,
+  player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
+): boolean | Promise<boolean> {
+  const kind = room.state().kind;
+  if (kind === "hidden" || kind === "saving" || kind === "retry") return false;
+  if (player.shield()) return false;
+  const mode = player.mode();
+  if (mode !== "live" && mode !== "replay") return false;
+  const cached = currentSaveRange(room, player);
+  if (cached) {
+    void room.client.save(cached);
+    return true;
+  }
+  if (blindSavePending.has(room)) return false;
+  blindSavePending.add(room);
+  return room.peekSource().then(peeked => {
+    const nextKind = room.state().kind;
+    if (nextKind === "hidden" || nextKind === "saving" || nextKind === "retry") return false;
+    const span = saveRangeFromSource(peeked, player);
+    if (!span) return false;
+    void room.client.save(span);
+    return true;
+  }).catch(() => false).finally(() => {
+    blindSavePending.delete(room);
+  });
+}
+
+export function SaveControl(props: { room: RoomSave; player: PublicPlayback; hidden: boolean }) {
+  const { room, player } = props;
+  createEffect(() => room.watch(shouldWatchSave(props.hidden, player, room.state())));
+  onCleanup(() => room.watch(false));
+  const range = () => currentSaveRange(room, player);
+  // The slot keeps its width while the Save range is still resolving, so the
+  // rest of the dock does not shift under the pointer.
+  return <Show when={room.state().kind !== "hidden"}>
+    <div class="lb-save-slot" data-fr="lb-save">
+      <Show when={range()} fallback={<button class="lb-save-ghost" disabled tabindex={-1} aria-hidden="true">Save</button>}>{span =>
+        <button class="lb-save rf-num" disabled={room.state().kind === "saving" || room.state().kind === "retry"}
+          onClick={() => void room.client.save(span())}>{saveLabel(span())}</button>
+      }</Show>
+    </div>
+  </Show>;
+}
+
+export function receiptMessage(state: SaveState, activeKey?: string) {
+  if (!("source_id" in state)) return;
+  const previous = activeKey !== undefined && activeKey !== state.continuity && activeKey !== state.source_id;
+  if (state.kind === "saving") return previous ? "Saving previous clip..." : "Saving clip...";
+  if (state.kind === "saved") return previous ? "Saved previous clip" : "Saved clip";
+  if (state.kind === "retry") return previous ? "Previous save unconfirmed" : state.message;
+  if (state.kind === "failed") return previous ? "Previous clip not saved" : state.message;
+}
+
+// Keep receipts visible even after the playback dock tucks away.
+export function SaveReceipt(props: { room: RoomSave }) {
+  const { room } = props;
+  createEffect(() => {
+    const kind = room.state().kind;
+    if (kind !== "saved" && kind !== "failed") return;
+    const timeout = setTimeout(room.client.dismiss, 3000);
+    onCleanup(() => clearTimeout(timeout));
+  });
+  const message = () => receiptMessage(room.state(), room.continuity());
+  return <Show when={message()}>
+    <div class="rf-save-receipt rf-num" data-fr="rf-save-receipt">
+      <Show when={room.state().kind === "saving"}>
+        <svg class="rf-save-receipt-spin" viewBox="0 0 20 20" aria-hidden="true">
+          <circle cx="10" cy="10" r="7" fill="none" stroke="var(--token-media-ring-track)" stroke-width="2.2" />
+          <circle cx="10" cy="10" r="7" fill="none" stroke="var(--token-media-ring-fill)" stroke-width="2.2"
+            stroke-linecap="round" stroke-dasharray="14 44" />
+        </svg>
+      </Show>
+      <Show when={room.state().kind === "saved"}>
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4"
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+        </svg>
+      </Show>
+      <Show when={room.state().kind === "retry"}>
+        <span class="rf-save-receipt-dot rf-save-receipt-dot--retry" aria-hidden="true" />
+      </Show>
+      <Show when={room.state().kind === "failed"}>
+        <span class="rf-save-receipt-dot rf-save-receipt-dot--failed" aria-hidden="true" />
+      </Show>
+      <span role="status">{message()}</span>
+      <Show when={room.state().kind === "retry"}>
+        <button class="rf-save-receipt-retry" onClick={room.client.retry}>Check / Retry</button>
+      </Show>
+    </div>
+  </Show>;
+}

@@ -1,0 +1,441 @@
+name: Release (signed multi-channel installers)
+
+# Tag-driven static release pipeline for RetakeForge and RetakeForge Replay.
+# Channels:
+#   vX.Y.Z-alpha.N -> channel-alpha / latest-alpha.json (prerelease, not latest)
+#   vX.Y.Z-beta.N  -> channel-beta  / latest-beta.json  (prerelease, not latest)
+#   vX.Y.Z         -> channel-stable / latest-stable.json (GitHub Latest, cascades to beta/alpha when newer)
+#
+# Manual workflow_dispatch builds unsigned dry-run workflow artifacts and never touches the release environment or publishes a GitHub Release.
+# The signing-gate and publish jobs bind to the protected `release` GitHub Environment (restricted to v* tags). Build jobs stay outside it because they never need the key.
+# All jobs run only on GitHub-hosted ephemeral runners.
+# Compilation jobs build with --no-sign and never receive signing secrets or shared caches; only the dedicated post-build signing step in `publish` reads the minisign key.
+# Note: Tauri updater signatures (minisign/Ed25519) authenticate update payloads; they do not replace
+# OS Authenticode or Apple notarization certificates.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  BUN_VERSION: "1.3.14"
+
+jobs:
+  validate:
+    name: Validate tag and manifest version alignment
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      manifest_filename: ${{ steps.meta.outputs.manifest_filename }}
+      holder_tag: ${{ steps.meta.outputs.holder_tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      make_latest: ${{ steps.meta.outputs.make_latest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Validate release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == push && "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "is_tag=true" >> "$GITHUB_OUTPUT"
+            node scripts/release-assets.mjs parse-tag \
+              --tag "${GITHUB_REF_NAME}" \
+              --check-version \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            VERSION=$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json","utf8")).version')
+            echo "is_tag=false" >> "$GITHUB_OUTPUT"
+            echo "tag=dry-run" >> "$GITHUB_OUTPUT"
+            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+            echo "channel=dry-run" >> "$GITHUB_OUTPUT"
+            echo "manifest_filename=" >> "$GITHUB_OUTPUT"
+            echo "holder_tag=" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+            echo "Dry-run dispatch detected: building unsigned workflow artifacts only; no GitHub Release will be created."
+          fi
+
+  signing-gate:
+    name: Verify release environment signing key
+    needs: validate
+    if: needs.validate.outputs.is_tag == 'true'
+    environment: release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail closed if signing key is missing in release environment
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "${HAS_SIGNING_KEY}" != "true" ]]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY secret is required inside the 'release' GitHub Environment for tagged releases (fail-closed)."
+            exit 1
+          fi
+          echo "Signing key verified in release environment."
+
+  build:
+    name: Build release bundles (${{ matrix.target }})
+    needs: [validate, signing-gate]
+    if: needs.validate.outputs.is_tag == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: linux-x86_64
+            bundles: "appimage,deb"
+          - os: windows-latest
+            target: windows-x86_64
+            bundles: "nsis"
+          - os: macos-latest
+            target: darwin-aarch64
+            bundles: "app,dmg"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build unsigned platform artifacts
+        uses: ./.github/actions/build-release-target
+        with:
+          target: ${{ matrix.target }}
+          bundles: ${{ matrix.bundles }}
+          release-build: "true"
+          bun-version: ${{ env.BUN_VERSION }}
+
+  dry-run:
+    name: Build dry-run (${{ matrix.target }})
+    needs: validate
+    if: needs.validate.outputs.is_tag == 'false'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: linux-x86_64
+            bundles: "appimage,deb"
+          - os: windows-latest
+            target: windows-x86_64
+            bundles: "nsis"
+          - os: macos-latest
+            target: darwin-aarch64
+            bundles: "app,dmg"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build unsigned dry-run artifacts
+        uses: ./.github/actions/build-release-target
+        with:
+          target: ${{ matrix.target }}
+          bundles: ${{ matrix.bundles }}
+          release-build: "false"
+          bun-version: ${{ env.BUN_VERSION }}
+
+  publish:
+    name: Sign payloads, assemble manifest, and publish channel
+    needs: [validate, build]
+    if: needs.validate.outputs.is_tag == 'true'
+    environment: release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: release-channel-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Install Tauri CLI for signing
+        shell: bash
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-assets-*
+          path: dist-release
+          merge-multiple: false
+
+      # Only this step receives the minisign signing key and passphrase.
+      # It runs on a fresh runner that never executed cargo build, build.rs, or vite build.
+      - name: Sign updater payloads
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { spawnSync } = require("node:child_process");
+
+            const rootDir = path.resolve("dist-release");
+            const cli = require.resolve("@tauri-apps/cli/tauri.js");
+            const tauriConf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+            const expectedPubkey = String(tauriConf?.plugins?.updater?.pubkey ?? "").trim();
+            if (!expectedPubkey) {
+              throw new Error("Missing plugins.updater.pubkey in src-tauri/tauri.conf.json.");
+            }
+
+            const decodeMinisignKeyId = (b64) => {
+              const text = Buffer.from(b64, "base64").toString("utf8");
+              const line = text.split(/\r?\n/).map(l => l.trim()).find(l => l.startsWith("RW") || l.startsWith("RU"));
+              if (!line) throw new Error("Unrecognized minisign payload format.");
+              return Buffer.from(line, "base64").subarray(2, 10).toString("hex");
+            };
+            const expectedKeyId = decodeMinisignKeyId(expectedPubkey);
+
+            // Matches Tauri CLI bundle.rs update_enabled_bundles for our release matrix.
+            const signable = [
+              /\.AppImage$/,
+              /\.deb$/,
+              /-setup\.exe$/,
+              /\.nsis\.zip$/,
+              /\.app\.tar\.gz$/
+            ];
+
+            const targets = [];
+            function walk(dir) {
+              for (const entry of fs.readdirSync(dir)) {
+                const full = path.join(dir, entry);
+                const st = fs.lstatSync(full);
+                if (st.isSymbolicLink()) {
+                  throw new Error("Refusing symlink in downloaded artifacts: " + full);
+                }
+                if (st.isDirectory()) {
+                  walk(full);
+                } else if (st.isFile() && signable.some(rx => rx.test(entry))) {
+                  targets.push(full);
+                }
+              }
+            }
+            walk(rootDir);
+            targets.sort();
+
+            if (targets.length === 0) {
+              throw new Error("No signable release payloads found in dist-release.");
+            }
+
+            for (const filePath of targets) {
+              const sigPath = filePath + ".sig";
+              if (fs.existsSync(sigPath)) {
+                throw new Error("Refusing pre-existing .sig file before signing: " + sigPath);
+              }
+              const res = spawnSync(process.execPath, [cli, "signer", "sign", filePath], {
+                stdio: ["ignore", "inherit", "inherit"],
+                env: process.env,
+              });
+              if (res.status !== 0) {
+                throw new Error("tauri signer sign failed for " + path.basename(filePath));
+              }
+              if (!fs.existsSync(sigPath)) {
+                throw new Error("Missing .sig after signing: " + path.basename(sigPath));
+              }
+              const sigText = fs.readFileSync(sigPath, "utf8").trim();
+              if (!sigText) {
+                throw new Error("Empty .sig after signing: " + path.basename(sigPath));
+              }
+              const sigKeyId = decodeMinisignKeyId(sigText);
+              if (sigKeyId !== expectedKeyId) {
+                throw new Error(
+                  "Signing key ID mismatch for " + path.basename(filePath) +
+                  ": expected " + expectedKeyId + ", got " + sigKeyId
+                );
+              }
+            }
+            console.log("Signed and key-ID verified payloads:", targets.map(p => path.basename(p)));
+          '
+
+      - name: Assemble signed channel manifest and SHA256SUMS.txt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+        run: |
+          set -euo pipefail
+          # Only a missing holder permits bootstrap. A failed read must not skip the downgrade check.
+          mkdir current-channel
+          gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' --jq '.[] | select(.draft | not) | .tag_name' > current-channel/holders
+          channels=("${CHANNEL}")
+          if [[ "${CHANNEL}" == stable ]]; then
+            channels+=(beta alpha)
+          fi
+          for ch in "${channels[@]}"; do
+            if grep -Fxq "channel-${ch}" current-channel/holders; then
+              manifest="latest-${ch}.json"
+              gh release download "channel-${ch}" --pattern "${manifest}" --dir current-channel
+              jq -er '.version | strings | select(length > 0)' "current-channel/${manifest}" > "current-channel/${ch}.version"
+            fi
+          done
+          CURRENT_VERSION=""
+          if [[ -f "current-channel/${CHANNEL}.version" ]]; then
+            CURRENT_VERSION=$(<"current-channel/${CHANNEL}.version")
+          fi
+
+          ARGS=(
+            assemble
+            --tag "${TAG}"
+            --dir dist-release
+            --out dist-publish
+            --repo "${GITHUB_REPOSITORY}"
+          )
+          if [[ -n "${CURRENT_VERSION}" ]]; then
+            ARGS+=(--current-version "${CURRENT_VERSION}")
+          fi
+          node scripts/release-assets.mjs "${ARGS[@]}"
+
+      - name: Publish immutable versioned GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+          MANIFEST_FILE: ${{ needs.validate.outputs.manifest_filename }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          MAKE_LATEST: ${{ needs.validate.outputs.make_latest }}
+        run: |
+          set -euo pipefail
+          NOTES=$(printf '%s\n' \
+            "RetakeForge ${TAG} (${CHANNEL} channel) includes both the RetakeForge (default) and RetakeForge Replay (--launcher replay) launchers in one binary." \
+            "" \
+            "Important release notes:" \
+            "- Windows and macOS installers are not signed by Microsoft or Apple, so Windows SmartScreen or macOS Gatekeeper may show a warning on first launch. The .sig files are Minisign updater signatures for in-app update verification and do not replace OS code signing." \
+            "- The macOS build is Apple Silicon (arm64) only; Intel Macs are not built in this release." \
+            "- Installers do not bundle FFmpeg or OBS Studio. Install FFmpeg on your PATH for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode." \
+            "- Default installers include the experimental pure-Rust ArtCraft backend, which contains H.264 and AAC decoders (craft-video and craft-audio)." \
+            "- Direct computer-to-computer transfer (the optional remote-share-iroh feature) is not included in these builds." \
+            "- Capture on physical Windows and Mac hardware is untested, and wired HDMI delay timing (12s and 45s) and Remote Clip Sharing between two real computers have not been tested yet. Treat those workflows as experimental until verified on physical hardware." \
+            "- Licensed under AGPL-3.0-or-later. Matching source code for this build is at https://github.com/${GITHUB_REPOSITORY}/tree/${TAG}." \
+            "" \
+            "Verify downloads against SHA256SUMS.txt. First-launch steps for each operating system are at https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs-site/src/content/docs/getting-started/installation.md.")
+
+          # Create as draft first so no tester ever sees a half-uploaded release.
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            CREATE_ARGS=(
+              release create "${TAG}"
+              --title "RetakeForge ${TAG}"
+              --notes "${NOTES}"
+              --draft
+              --latest="${MAKE_LATEST}"
+            )
+            if [[ "${PRERELEASE}" == "true" ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh "${CREATE_ARGS[@]}"
+          fi
+
+          # Upload binaries, .sig files, and SHA256SUMS.txt before the channel manifest.
+          shopt -s nullglob
+          PRE_FILES=()
+          for f in dist-publish/*; do
+            base=$(basename "$f")
+            if [[ "$base" != "${MANIFEST_FILE}" ]]; then
+              PRE_FILES+=("$f")
+            fi
+          done
+          gh release upload "${TAG}" "${PRE_FILES[@]}" --clobber
+          gh release upload "${TAG}" "dist-publish/${MANIFEST_FILE}" --clobber
+          gh release edit "${TAG}" --draft=false --latest="${MAKE_LATEST}"
+
+      - name: Update permanent channel holder manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+          HOLDER_TAG: ${{ needs.validate.outputs.holder_tag }}
+          MANIFEST_FILE: ${{ needs.validate.outputs.manifest_filename }}
+        run: |
+          set -euo pipefail
+          # gh keeps a new release as a draft until its files are uploaded, so a visible holder always has a manifest.
+          publish_manifest() {
+            local holder="$1"
+            local ch="$2"
+            local file="$3"
+            local drafts
+            # A failed request stops the job here, so an error is never mistaken for a missing holder.
+            drafts=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' --jq ".[] | select(.tag_name == \"${holder}\") | .draft")
+            if grep -Fxq false <<< "${drafts}"; then
+              gh release upload "${holder}" "${file}" --clobber
+            elif [[ -n "${drafts}" ]]; then
+              # An interrupted first run left a draft: finish it.
+              gh release upload "${holder}" "${file}" --clobber
+              gh release edit "${holder}" --draft=false --prerelease --latest=false
+            else
+              gh release create "${holder}" "${file}" \
+                --title "RetakeForge ${ch} channel manifest" \
+                --notes "Permanent static manifest pointer for the ${ch} release channel." \
+                --prerelease \
+                --latest=false
+            fi
+          }
+
+          publish_manifest "${HOLDER_TAG}" "${CHANNEL}" "dist-publish/${MANIFEST_FILE}"
+
+          # When stable ships, advance beta and alpha pointers if stable is strictly newer.
+          if [[ "${CHANNEL}" == "stable" ]]; then
+            for target_ch in beta alpha; do
+              target_holder="channel-${target_ch}"
+              target_manifest="latest-${target_ch}.json"
+              target_current=""
+              mkdir -p cascade-tmp
+              if [[ -f "current-channel/${target_ch}.version" ]]; then
+                target_current=$(<"current-channel/${target_ch}.version")
+              fi
+              should_advance=$(node scripts/release-assets.mjs should-cascade --tag "${TAG}" --current "${target_current}")
+              if [[ "${should_advance}" == "true" ]]; then
+                cp "dist-publish/${MANIFEST_FILE}" "cascade-tmp/${target_manifest}"
+                publish_manifest "${target_holder}" "${target_ch}" "cascade-tmp/${target_manifest}"
+                echo "Cascaded stable ${TAG} to ${target_holder}/${target_manifest}."
+              fi
+            done
+          fi

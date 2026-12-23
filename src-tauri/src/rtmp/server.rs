@@ -1,0 +1,1384 @@
+//! RTMP Server Implementation
+//!
+//! Uses rml_rtmp for protocol handling, tokio for networking.
+//! Receives video/audio data from OBS and feeds it into the ring buffer.
+
+use super::{dvr::DvrPublisher, DvrFeed};
+use crate::buffer::{GopBuffer, PushedGop};
+use crate::video::{Gop, GopBuilder};
+use crate::StreamStats;
+use bytes::Bytes;
+use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
+use rml_rtmp::sessions::{
+    ServerSession, ServerSessionConfig, ServerSessionEvent, ServerSessionResult,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use thiserror::Error;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::sync::{broadcast, Mutex};
+use tracing::{debug, error, info, warn};
+
+#[derive(Debug, Error)]
+pub enum RtmpError {
+    #[error("IO error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("Handshake failed: {0}")]
+    Handshake(String),
+
+    #[error("Session error: {0}")]
+    Session(String),
+
+    #[error("Server not running")]
+    NotRunning,
+}
+
+#[derive(Debug, Clone)]
+pub enum RtmpEvent {
+    ClientConnected {
+        app_name: String,
+    },
+    ClientDisconnected,
+    StreamStarted {
+        stream_key: String,
+    },
+    /// Stream ended. last_pts_ms is the most recent video frame timestamp seen,
+    /// used by the session handler to close (end_current_take) any active take.
+    StreamStopped {
+        last_pts_ms: u64,
+    },
+    VideoDataReceived {
+        timestamp_ms: u32,
+        size: usize,
+    },
+    AudioDataReceived {
+        timestamp_ms: u32,
+        size: usize,
+    },
+    /// A complete GOP was pushed to the buffer. Identity and evidence are captured at the ring
+    /// insertion site; consumers must not derive them from telemetry or current headers.
+    GopPushed {
+        seq: u64,
+        generation: u64,
+        epoch_id: u32,
+        /// Persistent source identity stamped at the ring insertion site.
+        source_id: crate::buffer::SourceId,
+        pts_ms: u64,
+        gop: crate::video::Gop,
+    },
+}
+
+pub struct RtmpServer<B: GopBuffer + Send + Sync + 'static> {
+    port: u16,
+    buffer: Arc<B>,
+    stats: Arc<StreamStats>,
+    is_paused: Arc<std::sync::atomic::AtomicBool>,
+    event_tx: broadcast::Sender<RtmpEvent>,
+    running: Arc<std::sync::atomic::AtomicBool>,
+    /// Serializes ring insertion and event publication across concurrent RTMP clients. Clear-buffer
+    /// takes the same gate before advancing the generation.
+    ingest_transaction: Arc<Mutex<()>>,
+    /// Serializes queued GOP application against clear-buffer without blocking ring insertion.
+    event_apply_transaction: Arc<Mutex<()>>,
+    /// RetakeForge has one global ring/codec timeline, so only one publisher may own it at a time.
+    active_publisher: Arc<AtomicBool>,
+    dvr: Option<Arc<DvrFeed>>,
+}
+
+impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
+    pub fn new(
+        port: u16,
+        buffer: Arc<B>,
+        stats: Arc<StreamStats>,
+        is_paused: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        let (event_tx, _) = broadcast::channel(100);
+        Self {
+            port,
+            buffer,
+            stats,
+            is_paused,
+            event_tx,
+            running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ingest_transaction: Arc::new(Mutex::new(())),
+            event_apply_transaction: Arc::new(Mutex::new(())),
+            active_publisher: Arc::new(AtomicBool::new(false)),
+            dvr: None,
+        }
+    }
+
+    pub fn with_dvr(mut self, feed: Arc<DvrFeed>) -> Self {
+        self.dvr = Some(feed);
+        self
+    }
+
+    pub async fn lock_ingest_transaction(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.ingest_transaction).lock_owned().await
+    }
+
+    pub async fn lock_event_apply_transaction(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.event_apply_transaction).lock_owned().await
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<RtmpEvent> {
+        self.event_tx.subscribe()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub async fn start(&self) -> Result<(), RtmpError> {
+        // Bind the RTMP listener, falling back through consecutive ports if the configured
+        // port is busy (for example, a stale or stuck socket on 1935), and report the actual
+        // bound port in `stats.rtmp_port` so the UI shows where to point OBS. SO_REUSEADDR
+        // allows rebinding over stale non-exclusive sockets where permitted by the OS, while
+        // the single-instance guard prevents live double-binds.
+        const PORT_TRIES: u16 = 6;
+        let mut bound: Option<(TcpListener, u16)> = None;
+        let mut last_err: Option<std::io::Error> = None;
+        for offset in 0..if self.dvr.is_some() { 1 } else { PORT_TRIES } {
+            let port = self.port.saturating_add(offset);
+            let addr = format!("127.0.0.1:{}", port);
+            let sockaddr: std::net::SocketAddr = match addr.parse() {
+                Ok(a) => a,
+                Err(e) => {
+                    last_err = Some(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("invalid RTMP bind addr {addr}: {e}"),
+                    ));
+                    continue;
+                }
+            };
+            let socket = match TcpSocket::new_v4() {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let _ = socket.set_reuseaddr(true);
+            if let Err(e) = socket.bind(sockaddr) {
+                tracing::warn!("RTMP port {} busy ({}); trying next port", port, e);
+                last_err = Some(e);
+                continue;
+            }
+            match socket.listen(1024) {
+                Ok(l) => {
+                    bound = Some((l, port));
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            }
+        }
+        let (listener, bound_port) = match bound {
+            Some(b) => b,
+            None => {
+                return Err(last_err
+                    .unwrap_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::AddrInUse, "no free RTMP port")
+                    })
+                    .into());
+            }
+        };
+
+        if bound_port == self.port {
+            info!("RTMP server listening on 127.0.0.1:{}", bound_port);
+        } else {
+            tracing::warn!(
+                "RTMP server listening on 127.0.0.1:{} — configured port {} was busy. Point OBS to rtmp://localhost:{}/live",
+                bound_port,
+                self.port,
+                bound_port
+            );
+        }
+        // Record the actual bound port + clear any prior bind-failure flag (the UI reads both).
+        self.stats
+            .rtmp_port
+            .store(bound_port, std::sync::atomic::Ordering::SeqCst);
+        self.stats
+            .rtmp_bind_failed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.running
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        while self.running.load(std::sync::atomic::Ordering::SeqCst) {
+            match listener.accept().await {
+                Ok((stream, addr)) => {
+                    info!("New RTMP connection from {}", addr);
+                    let buffer = Arc::clone(&self.buffer);
+                    let event_tx = self.event_tx.clone();
+                    let stats = Arc::clone(&self.stats);
+                    let is_paused = Arc::clone(&self.is_paused);
+                    let ingest_transaction = Arc::clone(&self.ingest_transaction);
+                    let active_publisher = Arc::clone(&self.active_publisher);
+                    let dvr = self.dvr.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = handle_client(
+                            stream,
+                            buffer,
+                            stats,
+                            is_paused,
+                            event_tx,
+                            ingest_transaction,
+                            active_publisher,
+                            dvr,
+                        )
+                        .await
+                        {
+                            error!("Client handler error: {}", e);
+                        }
+                    });
+                }
+                Err(e) => {
+                    error!("Accept error: {}", e);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        self.running
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        info!("RTMP server stopping");
+    }
+}
+
+fn mirror_gops_completed(stats: &StreamStats, seq: u64) {
+    stats
+        .gops_completed
+        .fetch_max(seq.saturating_add(1), Ordering::SeqCst);
+}
+
+pub fn gop_generation_is_current(event_generation: u64, current_generation: u64) -> bool {
+    event_generation == current_generation
+}
+
+struct PublisherLease {
+    active: Arc<AtomicBool>,
+    held: bool,
+    feed: Option<Arc<DvrFeed>>,
+    publisher: Option<DvrPublisher>,
+}
+
+impl PublisherLease {
+    fn new(active: Arc<AtomicBool>) -> Self {
+        Self {
+            active,
+            held: false,
+            feed: None,
+            publisher: None,
+        }
+    }
+
+    fn try_acquire(&mut self) -> bool {
+        if self.held {
+            return false;
+        }
+        if self
+            .active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.held = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_held(&self) -> bool {
+        self.held
+    }
+
+    fn release(&mut self) {
+        if self.held {
+            // Revoke even on task cancellation, before another connection can win.
+            drop(self.publisher.take());
+            self.active.store(false, Ordering::SeqCst);
+            self.held = false;
+        }
+    }
+}
+
+impl Drop for PublisherLease {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[derive(Debug)]
+struct CompletedClientGop {
+    gop: Gop,
+    builder_generation: u64,
+}
+
+#[derive(Debug)]
+struct GenerationTrackedGopBuilder {
+    builder: GopBuilder,
+    partial_generation: Option<u64>,
+}
+
+impl GenerationTrackedGopBuilder {
+    fn new() -> Self {
+        Self {
+            builder: GopBuilder::new(),
+            partial_generation: None,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.builder.is_empty()
+    }
+
+    fn push_video_data(
+        &mut self,
+        data: &Bytes,
+        timestamp: Duration,
+        generation_sample: u64,
+    ) -> Option<CompletedClientGop> {
+        let was_empty = self.builder.is_empty();
+        let completed_generation = self.partial_generation;
+        let completed = self.builder.push_video_data(data, timestamp);
+
+        if completed.is_some() {
+            // A keyframe completed the old partial GOP and became the first frame of the next one.
+            self.partial_generation = (!self.builder.is_empty()).then_some(generation_sample);
+        } else if was_empty && !self.builder.is_empty() {
+            // Sample before feeding the first retained frame. A concurrent clear can only make this
+            // generation stale, never stamp a pre-clear frame with the new generation.
+            self.partial_generation = Some(generation_sample);
+        }
+
+        completed.map(|gop| CompletedClientGop {
+            gop,
+            builder_generation: completed_generation
+                .expect("a completed GOP always had a sampled partial generation"),
+        })
+    }
+
+    fn push_audio_data(&mut self, data: &Bytes, timestamp: Duration) {
+        self.builder.push_audio_data(data, timestamp);
+    }
+
+    fn reset(&mut self) {
+        self.builder.reset();
+        self.partial_generation = None;
+    }
+
+    fn flush(&mut self) -> Option<CompletedClientGop> {
+        let generation = self.partial_generation?;
+        let gop = self.builder.flush()?;
+        self.partial_generation = None;
+        Some(CompletedClientGop {
+            gop,
+            builder_generation: generation,
+        })
+    }
+}
+
+fn avc_sequence_header(data: &Bytes) -> Option<Vec<u8>> {
+    (data.len() >= 2 && data[0] == 0x17 && data[1] == 0x00).then(|| data.to_vec())
+}
+
+fn aac_sequence_header(data: &Bytes) -> Option<Vec<u8>> {
+    (data.len() >= 2 && (data[0] & 0xF0) == 0xA0 && data[1] == 0x00).then(|| data.to_vec())
+}
+
+/// Called only while the server-wide ingest transaction is held.
+fn push_completed_if_current<B: GopBuffer + Send + Sync>(
+    buffer: &B,
+    completed: CompletedClientGop,
+) -> Option<(PushedGop, Gop)> {
+    let current_generation = buffer.ingest_generation();
+    if !gop_generation_is_current(completed.builder_generation, current_generation) {
+        warn!(
+            "Discarding completed GOP from builder generation {} after ring advanced to {}",
+            completed.builder_generation, current_generation
+        );
+        return None;
+    }
+    let gop = completed.gop;
+    let pushed = buffer.push_next(gop.clone());
+    debug_assert_eq!(pushed.generation, current_generation);
+    Some((pushed, gop))
+}
+
+async fn publish_completed_gop<B: GopBuffer + Send + Sync>(
+    completed: CompletedClientGop,
+    buffer: &Arc<B>,
+    stats: &Arc<StreamStats>,
+    event_tx: &broadcast::Sender<RtmpEvent>,
+    ingest_transaction: &Arc<Mutex<()>>,
+) {
+    let gop_pts_ms = completed.gop.pts.as_millis() as u64;
+    let gop_duration_us = completed.gop.duration.as_micros() as u64;
+    let _ingest = ingest_transaction.lock().await;
+    let push_start = std::time::Instant::now();
+    let Some((pushed, gop)) = push_completed_if_current(buffer.as_ref(), completed) else {
+        return;
+    };
+    let push_us = push_start.elapsed().as_micros() as u64;
+    mirror_gops_completed(stats, pushed.seq);
+
+    let now_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64;
+    stats
+        .last_gop_assembly_us
+        .store(gop_duration_us, Ordering::SeqCst);
+    stats.last_buffer_push_us.store(push_us, Ordering::SeqCst);
+    stats
+        .last_gop_arrival_epoch_us
+        .store(now_us, Ordering::SeqCst);
+    stats.latest_gop_pts_ms.store(gop_pts_ms, Ordering::SeqCst);
+
+    if pushed.seq % 10 == 0 {
+        debug!(
+            "Pipeline timing | gop_assembly={}us buffer_push={}us total_gops={}",
+            gop_duration_us,
+            push_us,
+            pushed.seq.saturating_add(1)
+        );
+    }
+
+    let _ = event_tx.send(RtmpEvent::GopPushed {
+        seq: pushed.seq,
+        generation: pushed.generation,
+        epoch_id: pushed.epoch_id,
+        source_id: pushed.source_id,
+        pts_ms: gop_pts_ms,
+        gop,
+    });
+}
+
+/// Wall-clock microseconds since the epoch, matching the existing inline computation in
+/// `publish_completed_gop` and `get_stream_stats` (same clock, same fallback on a clock error).
+fn epoch_now_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64
+}
+
+/// Record that a lease-held video message was accepted.
+///
+/// Ordering is load-bearing: the freshness stamp is written BEFORE the live flag, so an observer
+/// that sees `is_streaming == true` can never read a stale stamp left over from a previous
+/// session. `StreamStats::ingest_is_live` reads them in the opposite order (flag first), which
+/// makes the pair safe in both directions without a lock.
+///
+/// Called from the `VideoDataReceived` arm only: after the publisher-lease check (a rejected or
+/// lease-less client never reaches here) and before the pause branch (so pausing assignment does
+/// not make a live stream read dead).
+fn mark_video_arrival(stats: &StreamStats, now_us: u64) {
+    stats
+        .last_video_arrival_epoch_us
+        .store(now_us, Ordering::SeqCst);
+    stats.is_streaming.store(true, Ordering::SeqCst);
+}
+
+async fn finish_publisher<B: GopBuffer + Send + Sync>(
+    lease: &mut PublisherLease,
+    gop_builder: &Arc<Mutex<GenerationTrackedGopBuilder>>,
+    buffer: &Arc<B>,
+    stats: &Arc<StreamStats>,
+    event_tx: &broadcast::Sender<RtmpEvent>,
+    ingest_transaction: &Arc<Mutex<()>>,
+) {
+    if !lease.is_held() {
+        return;
+    }
+    if lease.feed.is_some() {
+        lease.release();
+        return;
+    }
+    stats.is_streaming.store(false, Ordering::SeqCst);
+    let completed = gop_builder.lock().await.flush();
+    if let Some(completed) = completed {
+        publish_completed_gop(completed, buffer, stats, event_tx, ingest_transaction).await;
+    }
+    let last_pts_ms = stats.last_timestamp_ms.load(Ordering::SeqCst);
+    let _ = event_tx.send(RtmpEvent::StreamStopped { last_pts_ms });
+    lease.release();
+}
+
+async fn handle_client<B: GopBuffer + Send + Sync>(
+    mut stream: TcpStream,
+    buffer: Arc<B>,
+    stats: Arc<StreamStats>,
+    is_paused: Arc<std::sync::atomic::AtomicBool>,
+    event_tx: broadcast::Sender<RtmpEvent>,
+    ingest_transaction: Arc<Mutex<()>>,
+    active_publisher: Arc<AtomicBool>,
+    dvr: Option<Arc<DvrFeed>>,
+) -> Result<(), RtmpError> {
+    // Perform RTMP handshake
+    let mut handshake = Handshake::new(PeerType::Server);
+    let mut handshake_complete = false;
+    let mut read_buf = vec![0u8; 4096];
+    let mut leftover_bytes: Vec<u8> = Vec::new();
+
+    while !handshake_complete {
+        let bytes_read = stream.read(&mut read_buf).await?;
+        if bytes_read == 0 {
+            return Err(RtmpError::Handshake(
+                "Connection closed during handshake".into(),
+            ));
+        }
+
+        let result = handshake
+            .process_bytes(&read_buf[..bytes_read])
+            .map_err(|e| RtmpError::Handshake(format!("{:?}", e)))?;
+
+        match result {
+            HandshakeProcessResult::InProgress { response_bytes } => {
+                stream.write_all(&response_bytes).await?;
+            }
+            HandshakeProcessResult::Completed {
+                response_bytes,
+                remaining_bytes,
+            } => {
+                stream.write_all(&response_bytes).await?;
+                handshake_complete = true;
+                leftover_bytes = remaining_bytes;
+                debug!(
+                    "RTMP handshake complete, {} remaining bytes",
+                    leftover_bytes.len()
+                );
+            }
+        }
+    }
+
+    info!("RTMP handshake completed successfully");
+
+    // Create RTMP session
+    let config = ServerSessionConfig::new();
+    let (mut session, initial_results) =
+        ServerSession::new(config).map_err(|e| RtmpError::Session(format!("{:?}", e)))?;
+
+    // Send initial results
+    for result in initial_results {
+        handle_session_result(&mut stream, result).await?;
+    }
+
+    // GOP builder for assembling video frames, paired with the generation sampled at its first frame.
+    let gop_builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new()));
+    let mut publisher_lease = PublisherLease::new(active_publisher);
+    publisher_lease.feed = dvr;
+    let mut session_buf = vec![0u8; 65536];
+    // Track pause state transitions to reset builder after resume
+    let mut was_paused = false;
+
+    // Once a client can own the publisher lease, every error path must flush/release it too. `?`
+    // returns from this inner block so terminal cleanup runs below for EOF, protocol errors, and I/O
+    // errors alike.
+    let client_result: Result<(), RtmpError> = async {
+        // Process any leftover bytes from handshake FIRST
+        if !leftover_bytes.is_empty() {
+            debug!(
+                "Processing {} leftover bytes from handshake",
+                leftover_bytes.len()
+            );
+            let results = session
+                .handle_input(&leftover_bytes)
+                .map_err(|e| RtmpError::Session(format!("{:?}", e)))?;
+
+            for result in results {
+                match &result {
+                    ServerSessionResult::OutboundResponse(packet) => {
+                        debug!("Sending outbound response: {} bytes", packet.bytes.len());
+                        handle_session_result(&mut stream, result).await?;
+                    }
+                    ServerSessionResult::RaisedEvent(event) => {
+                        debug!("Raised event: {:?}", event);
+                        handle_session_event(
+                            event,
+                            &mut stream,
+                            &mut session,
+                            &buffer,
+                            &gop_builder,
+                            &stats,
+                            &is_paused,
+                            &mut was_paused,
+                            &event_tx,
+                            &ingest_transaction,
+                            &mut publisher_lease,
+                        )
+                        .await?;
+                    }
+                    ServerSessionResult::UnhandleableMessageReceived(msg) => {
+                        if matches!(msg.type_id, 8 | 9) {
+                            if let Some(publisher) = publisher_lease.publisher.as_mut() {
+                                publisher
+                                    .packet_lost()
+                                    .map_err(|_| RtmpError::Session("DVR unavailable".into()))?;
+                            }
+                        }
+                        debug!("Unhandleable message: {:?}", msg);
+                    }
+                }
+            }
+        }
+
+        loop {
+            let bytes_read = stream.read(&mut session_buf).await?;
+            if bytes_read == 0 {
+                info!("Client disconnected");
+                finish_publisher(
+                    &mut publisher_lease,
+                    &gop_builder,
+                    &buffer,
+                    &stats,
+                    &event_tx,
+                    &ingest_transaction,
+                )
+                .await;
+                if publisher_lease.feed.is_none() {
+                    let _ = event_tx.send(RtmpEvent::ClientDisconnected);
+                }
+                break;
+            }
+
+            // Pass raw bytes to session - it handles chunk parsing internally
+            let results = session
+                .handle_input(&session_buf[..bytes_read])
+                .map_err(|e| RtmpError::Session(format!("{:?}", e)))?;
+
+            debug!("Processing {} results from session", results.len());
+            for result in results {
+                match &result {
+                    ServerSessionResult::OutboundResponse(packet) => {
+                        debug!("Sending outbound response: {} bytes", packet.bytes.len());
+                        handle_session_result(&mut stream, result).await?;
+                    }
+                    ServerSessionResult::RaisedEvent(event) => {
+                        debug!("Raised event: {:?}", event);
+                        handle_session_event(
+                            event,
+                            &mut stream,
+                            &mut session,
+                            &buffer,
+                            &gop_builder,
+                            &stats,
+                            &is_paused,
+                            &mut was_paused,
+                            &event_tx,
+                            &ingest_transaction,
+                            &mut publisher_lease,
+                        )
+                        .await?;
+                    }
+                    ServerSessionResult::UnhandleableMessageReceived(msg) => {
+                        if matches!(msg.type_id, 8 | 9) {
+                            if let Some(publisher) = publisher_lease.publisher.as_mut() {
+                                publisher
+                                    .packet_lost()
+                                    .map_err(|_| RtmpError::Session("DVR unavailable".into()))?;
+                            }
+                        }
+                        debug!("Unhandleable message: {:?}", msg);
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+    .await;
+    finish_publisher(
+        &mut publisher_lease,
+        &gop_builder,
+        &buffer,
+        &stats,
+        &event_tx,
+        &ingest_transaction,
+    )
+    .await;
+    client_result
+}
+
+async fn handle_session_result(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    result: ServerSessionResult,
+) -> Result<(), RtmpError> {
+    if let ServerSessionResult::OutboundResponse(data) = result {
+        stream.write_all(&data.bytes).await?;
+    }
+    Ok(())
+}
+
+// rml_rtmp dispatches type 8/9 messages as ordinary media events even when
+// their FLV envelopes are truncated. A missing envelope is a lost packet, not
+// an ignorable sample or a trustworthy codec change.
+fn dispatch_dvr(
+    publisher: &mut DvrPublisher,
+    video: bool,
+    ms: u32,
+    data: &[u8],
+) -> Result<(), RtmpError> {
+    if data.len() < if video { 5 } else { 2 } {
+        publisher.packet_lost()
+    } else {
+        publisher.packet(video, ms, data)
+    }
+    .map_err(|_| RtmpError::Session("DVR unavailable".into()))
+}
+
+async fn handle_session_event<B: GopBuffer + Send + Sync>(
+    event: &ServerSessionEvent,
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    session: &mut ServerSession,
+    buffer: &Arc<B>,
+    gop_builder: &Arc<Mutex<GenerationTrackedGopBuilder>>,
+    stats: &Arc<StreamStats>,
+    is_paused: &Arc<std::sync::atomic::AtomicBool>,
+    was_paused: &mut bool,
+    event_tx: &broadcast::Sender<RtmpEvent>,
+    ingest_transaction: &Arc<Mutex<()>>,
+    publisher_lease: &mut PublisherLease,
+) -> Result<(), RtmpError> {
+    match event {
+        ServerSessionEvent::ConnectionRequested {
+            request_id,
+            app_name,
+        } => {
+            info!("Connection requested for app: {}", app_name);
+            let results = session
+                .accept_request(*request_id)
+                .map_err(|e| RtmpError::Session(format!("{:?}", e)))?;
+
+            for result in results {
+                handle_session_result(stream, result).await?;
+            }
+
+            if publisher_lease.feed.is_some() {
+                return Ok(());
+            }
+            let _ = event_tx.send(RtmpEvent::ClientConnected {
+                app_name: app_name.clone(),
+            });
+        }
+
+        ServerSessionEvent::PublishStreamRequested {
+            request_id,
+            app_name,
+            stream_key,
+            mode: _,
+        } => {
+            info!("Publish requested: app={}, key={}", app_name, stream_key);
+            if !publisher_lease.try_acquire() {
+                warn!(
+                    "Rejecting RTMP publisher app={} key={}: another publisher is active",
+                    app_name, stream_key
+                );
+                let results = session
+                    .reject_request(
+                        *request_id,
+                        "NetStream.Publish.BadName",
+                        "RetakeForge accepts one active publisher",
+                    )
+                    .map_err(|e| RtmpError::Session(format!("{:?}", e)))?;
+                for result in results {
+                    handle_session_result(stream, result).await?;
+                }
+                return Ok(());
+            }
+
+            let results = match session.accept_request(*request_id) {
+                Ok(results) => results,
+                Err(error) => {
+                    publisher_lease.release();
+                    return Err(RtmpError::Session(format!("{:?}", error)));
+                }
+            };
+            if let Some(feed) = &publisher_lease.feed {
+                publisher_lease.publisher = Some(
+                    feed.publish_with_audio(super::dvr::AudioOrigin::RealPaired)
+                        .map_err(|_| RtmpError::Session("DVR unavailable".into()))?,
+                );
+            }
+            for result in results {
+                handle_session_result(stream, result).await?;
+            }
+            if publisher_lease.feed.is_some() {
+                return Ok(());
+            }
+            let _ = event_tx.send(RtmpEvent::StreamStarted {
+                stream_key: stream_key.clone(),
+            });
+        }
+
+        ServerSessionEvent::VideoDataReceived {
+            app_name: _,
+            stream_key: _,
+            data,
+            timestamp,
+        } => {
+            if !publisher_lease.is_held() {
+                warn!("Ignoring video data from a client without the publisher lease");
+                return Ok(());
+            }
+            if let Some(publisher) = publisher_lease.publisher.as_mut() {
+                return dispatch_dvr(publisher, true, timestamp.value, data);
+            }
+            let timestamp_ms = timestamp.value;
+            let data_len = data.len();
+            let new_avc_header = avc_sequence_header(data);
+
+            debug!(
+                "Video data received: {} bytes at {}ms",
+                data_len, timestamp_ms
+            );
+
+            // Always update stats (so UI shows stream is alive even when paused)
+            stats
+                .bytes_received
+                .fetch_add(data_len as u64, Ordering::SeqCst);
+            stats.video_frames.fetch_add(1, Ordering::SeqCst);
+            stats
+                .last_timestamp_ms
+                .store(timestamp_ms as u64, Ordering::SeqCst);
+            mark_video_arrival(stats, epoch_now_us());
+
+            let _ = stats.first_timestamp_ms.compare_exchange(
+                u64::MAX,
+                timestamp_ms as u64,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+
+            // Only feed data to GOP builder when NOT paused.
+            let currently_paused = is_paused.load(Ordering::SeqCst);
+            if currently_paused {
+                *was_paused = true;
+            } else {
+                // If we just resumed from pause, discard partial builder data.
+                // Partial GOPs (mid-keyframe-interval) cause decode artifacts at boundaries.
+                if *was_paused {
+                    let mut builder = gop_builder.lock().await;
+                    let had_data = !builder.is_empty();
+                    builder.reset();
+                    *was_paused = false;
+                    if had_data {
+                        info!("Discarded partial pre-pause GOP (prevents boundary artifacts)");
+                    }
+                    info!("Builder reset after pause/resume transition");
+                }
+
+                // Sample before the packet can become the first frame of a partial GOP.
+                let generation_sample = buffer.ingest_generation();
+                let completed = gop_builder.lock().await.push_video_data(
+                    data,
+                    Duration::from_millis(timestamp_ms as u64),
+                    generation_sample,
+                );
+                if let Some(completed) = completed {
+                    let video_frames = completed
+                        .gop
+                        .frames
+                        .iter()
+                        .filter(|frame| frame.is_video)
+                        .count();
+                    let audio_frames = completed
+                        .gop
+                        .frames
+                        .iter()
+                        .filter(|frame| !frame.is_video)
+                        .count();
+                    info!(
+                        "GOP complete: {} video + {} audio frames, {} bytes, {:?} duration",
+                        video_frames,
+                        audio_frames,
+                        completed.gop.total_size(),
+                        completed.gop.duration
+                    );
+                    publish_completed_gop(completed, buffer, stats, event_tx, ingest_transaction)
+                        .await;
+                }
+            }
+
+            // Boundary ordering invariant: complete and publish the pre-packet GOP first. Only then
+            // can this header alter the codec registry used by the next GOP.
+            if let Some(header) = new_avc_header {
+                info!("AVC sequence header detected ({} bytes)", header.len());
+                buffer.set_avc_sequence_header(header);
+            }
+
+            let _ = event_tx.send(RtmpEvent::VideoDataReceived {
+                timestamp_ms,
+                size: data_len,
+            });
+        }
+
+        ServerSessionEvent::AudioDataReceived {
+            app_name: _,
+            stream_key: _,
+            data,
+            timestamp,
+        } => {
+            if !publisher_lease.is_held() {
+                warn!("Ignoring audio data from a client without the publisher lease");
+                return Ok(());
+            }
+            if let Some(publisher) = publisher_lease.publisher.as_mut() {
+                return dispatch_dvr(publisher, false, timestamp.value, data);
+            }
+            let timestamp_ms = timestamp.value;
+            let data_len = data.len();
+            let new_aac_header = aac_sequence_header(data);
+
+            debug!(
+                "Audio data received: {} bytes at {}ms",
+                data_len, timestamp_ms
+            );
+
+            // Always update stats.
+            stats
+                .bytes_received
+                .fetch_add(data_len as u64, Ordering::SeqCst);
+            stats.audio_frames.fetch_add(1, Ordering::SeqCst);
+
+            // Feed the packet before observing codec evidence, matching payload order.
+            if !is_paused.load(Ordering::SeqCst) && !*was_paused {
+                gop_builder
+                    .lock()
+                    .await
+                    .push_audio_data(data, Duration::from_millis(timestamp_ms as u64));
+            }
+            if let Some(header) = new_aac_header {
+                info!("AAC sequence header detected ({} bytes)", header.len());
+                buffer.set_aac_sequence_header(header);
+            }
+
+            let _ = event_tx.send(RtmpEvent::AudioDataReceived {
+                timestamp_ms,
+                size: data_len,
+            });
+        }
+
+        ServerSessionEvent::PublishStreamFinished {
+            app_name,
+            stream_key,
+        } => {
+            info!("Stream finished: app={}, key={}", app_name, stream_key);
+            finish_publisher(
+                publisher_lease,
+                gop_builder,
+                buffer,
+                stats,
+                event_tx,
+                ingest_transaction,
+            )
+            .await;
+        }
+
+        _ => {
+            debug!("Unhandled session event: {:?}", event);
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn both_tracks_route_before_pause_and_truncated_media_revokes_pilot_history() {
+        use super::super::dvr::tests::sample;
+        use crate::buffer::{BufferConfig, RingBuffer, SourceId};
+        use rml_rtmp::time::RtmpTimestamp;
+        for pilot in [false, true] {
+            let id = SourceId::from_u128(1).unwrap();
+            let buffer = Arc::new(RingBuffer::with_source(BufferConfig::default(), id));
+            let stats = Arc::new(StreamStats::new());
+            let paused = Arc::new(AtomicBool::new(false));
+            let feed = Arc::new(
+                DvrFeed::new(
+                    SourceId::from_u128(2).unwrap(),
+                    Arc::new(super::super::dvr::tests::Zero),
+                )
+                .unwrap(),
+            );
+            let mut server = RtmpServer::new(1935, buffer.clone(), stats.clone(), paused.clone());
+            if pilot {
+                server = server.with_dvr(feed.clone());
+            }
+            let mut rx = server.subscribe();
+            let mut lease = PublisherLease::new(server.active_publisher.clone());
+            lease.feed = server.dvr.clone();
+            assert!(lease.try_acquire());
+            if pilot {
+                lease.publisher = Some(feed.publish().unwrap());
+            }
+            let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
+            let builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new()));
+            let mut was_paused = false;
+            let mut packets = vec![
+                (true, 0, sample(&[0x17, 0])),
+                (false, 0, sample(&[0xaf, 0])),
+            ];
+            for t in (0..=3000).step_by(200) {
+                packets.push((
+                    true,
+                    t,
+                    sample(&[if t % 1000 == 0 { 0x17 } else { 0x27 }, 1]),
+                ));
+                packets.push((false, t, sample(&[0xaf, 1])));
+            }
+            for (video, t, data) in packets {
+                paused.store((1200..2000).contains(&t), Ordering::SeqCst);
+                let timestamp = RtmpTimestamp::new(t);
+                let data = Bytes::from_static(data);
+                let event = if video {
+                    ServerSessionEvent::VideoDataReceived {
+                        app_name: String::new(),
+                        stream_key: String::new(),
+                        data,
+                        timestamp,
+                    }
+                } else {
+                    ServerSessionEvent::AudioDataReceived {
+                        app_name: String::new(),
+                        stream_key: String::new(),
+                        data,
+                        timestamp,
+                    }
+                };
+                handle_session_event(
+                    &event,
+                    &mut tokio::io::sink(),
+                    &mut session,
+                    &buffer,
+                    &builder,
+                    &stats,
+                    &paused,
+                    &mut was_paused,
+                    &server.event_tx,
+                    &server.ingest_transaction,
+                    &mut lease,
+                )
+                .await
+                .unwrap();
+            }
+            if pilot {
+                assert_eq!(feed.view().unwrap().snapshot().unwrap().len(), 3);
+                assert_eq!(buffer.len(), 0);
+                assert!(buffer.get_avc_sequence_header().is_none());
+                assert_eq!(stats.audio_frames.load(Ordering::SeqCst), 0);
+                let generation = feed.view().unwrap().generation();
+                let truncated = ServerSessionEvent::AudioDataReceived {
+                    app_name: String::new(),
+                    stream_key: String::new(),
+                    data: Bytes::from_static(&[0xaf]),
+                    timestamp: RtmpTimestamp::new(3010),
+                };
+                handle_session_event(
+                    &truncated,
+                    &mut tokio::io::sink(),
+                    &mut session,
+                    &buffer,
+                    &builder,
+                    &stats,
+                    &paused,
+                    &mut was_paused,
+                    &server.event_tx,
+                    &server.ingest_transaction,
+                    &mut lease,
+                )
+                .await
+                .unwrap();
+                {
+                    let view = feed.view().unwrap();
+                    assert_eq!(view.generation(), generation + 1);
+                    assert_eq!(view.last_break(), Some(super::super::dvr::ReadError::Gap));
+                    assert!(view.snapshot().unwrap().is_empty());
+                }
+                finish_publisher(
+                    &mut lease,
+                    &builder,
+                    &buffer,
+                    &stats,
+                    &server.event_tx,
+                    &server.ingest_transaction,
+                )
+                .await;
+                assert!(rx.try_recv().is_err());
+                assert!(feed.view().unwrap().snapshot().unwrap().is_empty());
+            } else {
+                let rows = buffer.snapshot_seq_range(0, u64::MAX).unwrap().entries;
+                assert!(rows.len() >= 2);
+                assert!(rows.windows(2).all(|pair| pair[0].seq + 1 == pair[1].seq));
+                assert!(buffer
+                    .get_kept_gops()
+                    .iter()
+                    .flat_map(|g| &g.frames)
+                    .all(|f| !(1200..2000).contains(&f.timestamp_ms)));
+                assert!(rx.try_recv().is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn test_server_creation() {
+        use crate::buffer::RingBuffer;
+
+        let buffer = Arc::new(RingBuffer::with_defaults());
+        let stats = Arc::new(crate::StreamStats::new());
+        let is_paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server = RtmpServer::new(1935, buffer, stats, is_paused);
+
+        assert_eq!(server.port, 1935);
+        assert!(!server.is_running());
+    }
+
+    #[test]
+    fn second_client_cannot_overlap_an_active_publisher() {
+        let active = Arc::new(AtomicBool::new(false));
+        let mut first = PublisherLease::new(Arc::clone(&active));
+        let mut second = PublisherLease::new(Arc::clone(&active));
+
+        assert!(first.try_acquire());
+        assert!(!second.try_acquire());
+        assert!(active.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn video_arrival_stamps_freshness_before_raising_the_live_flag() {
+        // Ordering invariant: an observer that sees the flag set can never read a stale stamp from
+        // a previous session, so `ingest_is_live` cannot report a stale session as live.
+        let stats = crate::StreamStats::new();
+        stats
+            .last_video_arrival_epoch_us
+            .store(10, Ordering::SeqCst);
+        stats.is_streaming.store(false, Ordering::SeqCst);
+
+        mark_video_arrival(&stats, 5_000_000);
+
+        assert_eq!(
+            stats.last_video_arrival_epoch_us.load(Ordering::SeqCst),
+            5_000_000
+        );
+        assert!(stats.is_streaming.load(Ordering::SeqCst));
+        assert!(stats.ingest_is_live(5_000_000));
+    }
+
+    #[test]
+    fn video_arrival_leaves_completed_gop_metrics_untouched() {
+        // Liveness and playback-ready evidence stay separate signals.
+        let stats = crate::StreamStats::new();
+        stats.last_gop_arrival_epoch_us.store(777, Ordering::SeqCst);
+        stats
+            .last_gop_assembly_us
+            .store(8_300_000, Ordering::SeqCst);
+
+        mark_video_arrival(&stats, 5_000_000);
+
+        assert_eq!(stats.last_gop_arrival_epoch_us.load(Ordering::SeqCst), 777);
+        assert_eq!(stats.last_gop_assembly_us.load(Ordering::SeqCst), 8_300_000);
+    }
+
+    #[test]
+    fn a_rejected_second_publisher_cannot_mark_ingest_live() {
+        // The publish-request arm rejects and returns before any stats store, and the video arm
+        // drops payload from a lease-less client. Reproduce that ordering against the lease.
+        let active = Arc::new(AtomicBool::new(false));
+        let mut first = PublisherLease::new(Arc::clone(&active));
+        let mut second = PublisherLease::new(Arc::clone(&active));
+        assert!(first.try_acquire());
+        assert!(!second.try_acquire());
+
+        let stats = crate::StreamStats::new();
+        if second.is_held() {
+            mark_video_arrival(&stats, 5_000_000);
+        }
+        assert!(!stats.is_streaming.load(Ordering::SeqCst));
+        assert!(!stats.ingest_is_live(5_000_000));
+
+        // The lease holder's video does mark it live.
+        if first.is_held() {
+            mark_video_arrival(&stats, 5_000_000);
+        }
+        assert!(stats.ingest_is_live(5_000_000));
+    }
+
+    #[test]
+    fn publisher_disconnect_drop_releases_lease_for_next_client() {
+        let active = Arc::new(AtomicBool::new(false));
+        {
+            let mut disconnected = PublisherLease::new(Arc::clone(&active));
+            assert!(disconnected.try_acquire());
+        }
+        let mut next = PublisherLease::new(Arc::clone(&active));
+        assert!(next.try_acquire());
+    }
+
+    fn process_video_packet(
+        builder: &mut GenerationTrackedGopBuilder,
+        buffer: &crate::buffer::RingBuffer,
+        data: Bytes,
+        timestamp_ms: u64,
+    ) -> Option<(PushedGop, Gop)> {
+        let generation = buffer.ingest_generation();
+        let completed =
+            builder.push_video_data(&data, Duration::from_millis(timestamp_ms), generation);
+        let published = completed.and_then(|gop| push_completed_if_current(buffer, gop));
+        if let Some(header) = avc_sequence_header(&data) {
+            buffer.set_avc_sequence_header(header);
+        }
+        published
+    }
+
+    #[test]
+    fn avc_a_to_b_boundary_keeps_preceding_gop_on_epoch_a() {
+        use crate::buffer::RingBuffer;
+
+        let buffer = RingBuffer::with_defaults();
+        let mut builder = GenerationTrackedGopBuilder::new();
+        let avc_a = Bytes::from_static(&[0x17, 0x00, 0, 0, 0, 0xAA]);
+        let avc_b = Bytes::from_static(&[0x17, 0x00, 0, 0, 0, 0xBB]);
+        let keyframe = Bytes::from_static(&[0x17, 0x01, 0, 0, 0, 0xA1]);
+        let inter = Bytes::from_static(&[0x27, 0x01, 0, 0, 0, 0xA2]);
+
+        assert!(process_video_packet(&mut builder, &buffer, avc_a.clone(), 0).is_none());
+        let header_only_a =
+            process_video_packet(&mut builder, &buffer, keyframe.clone(), 1).unwrap();
+        assert_eq!(header_only_a.0.epoch_id, 0);
+        assert!(process_video_packet(&mut builder, &buffer, inter, 33).is_none());
+
+        let preceding_a = process_video_packet(&mut builder, &buffer, avc_b.clone(), 1_000)
+            .expect("B header completes the preceding A GOP");
+        assert_eq!(preceding_a.0.epoch_id, 0);
+        assert!(preceding_a
+            .1
+            .frames
+            .iter()
+            .any(|frame| frame.data.ends_with(&[0xA1])));
+        assert_eq!(
+            buffer.codec_headers_for_epoch(0),
+            Some((Some(avc_a.to_vec()), None))
+        );
+
+        let following_b = process_video_packet(&mut builder, &buffer, keyframe, 1_001)
+            .expect("next keyframe completes the B-header GOP");
+        assert_eq!(following_b.0.epoch_id, 1);
+        assert_eq!(
+            buffer.codec_headers_for_epoch(1),
+            Some((Some(avc_b.to_vec()), None))
+        );
+    }
+
+    #[test]
+    fn clear_discards_completed_pre_clear_partial_gop() {
+        use crate::buffer::RingBuffer;
+
+        let buffer = RingBuffer::with_defaults();
+        let mut builder = GenerationTrackedGopBuilder::new();
+        let keyframe = Bytes::from_static(&[0x17, 0x01, 0, 0, 0, 1]);
+        let inter = Bytes::from_static(&[0x27, 0x01, 0, 0, 0, 2]);
+        let generation = buffer.ingest_generation();
+        assert!(builder
+            .push_video_data(&keyframe, Duration::ZERO, generation)
+            .is_none());
+        assert!(builder
+            .push_video_data(&inter, Duration::from_millis(33), generation)
+            .is_none());
+
+        buffer.clear_and_reseed(0);
+        let completed = builder
+            .push_video_data(
+                &keyframe,
+                Duration::from_secs(1),
+                buffer.ingest_generation(),
+            )
+            .expect("post-clear keyframe completes the stale partial GOP");
+        assert!(push_completed_if_current(&buffer, completed).is_none());
+        assert!(buffer.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_publishers_emit_in_ring_sequence_order() {
+        use crate::buffer::RingBuffer;
+        use crate::video::Gop;
+
+        let buffer = Arc::new(RingBuffer::with_defaults());
+        let transaction = Arc::new(Mutex::new(()));
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let barrier = Arc::new(tokio::sync::Barrier::new(3));
+        let mut tasks = Vec::new();
+        for pts in [10u64, 20] {
+            let buffer = Arc::clone(&buffer);
+            let transaction = Arc::clone(&transaction);
+            let events = Arc::clone(&events);
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let _guard = transaction.lock().await;
+                let pushed = buffer.push_next(Gop::new(
+                    Duration::from_millis(pts),
+                    Duration::from_millis(pts),
+                    Duration::from_secs(1),
+                ));
+                events.lock().unwrap().push(pushed.seq);
+            }));
+        }
+        barrier.wait().await;
+        for task in tasks {
+            task.await.unwrap();
+        }
+
+        let event_seqs = events.lock().unwrap().clone();
+        let ring_seqs = buffer
+            .collect_seq_range(0, u64::MAX)
+            .into_iter()
+            .map(|item| item.seq)
+            .collect::<Vec<_>>();
+        assert_eq!(event_seqs, vec![0, 1]);
+        assert_eq!(ring_seqs, event_seqs);
+    }
+
+    #[test]
+    fn pre_clear_generation_event_is_rejected_after_clear() {
+        use crate::buffer::RingBuffer;
+
+        let buffer = RingBuffer::with_defaults();
+        let gop = crate::video::Gop::new(
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let pushed = buffer.push_next(gop.clone());
+        let event = RtmpEvent::GopPushed {
+            seq: pushed.seq,
+            generation: pushed.generation,
+            epoch_id: pushed.epoch_id,
+            source_id: pushed.source_id,
+            pts_ms: 1_000,
+            gop,
+        };
+        assert!(gop_generation_is_current(
+            pushed.generation,
+            buffer.ingest_generation()
+        ));
+
+        buffer.clear_and_reseed(0);
+        let RtmpEvent::GopPushed { generation, .. } = event else {
+            unreachable!();
+        };
+        assert!(!gop_generation_is_current(
+            generation,
+            buffer.ingest_generation()
+        ));
+    }
+}

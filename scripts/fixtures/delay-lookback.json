@@ -1,0 +1,598 @@
+{
+  "requests": [
+    {
+      "op": "replay_bounds",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-1",
+        "revision": "1"
+      }
+    },
+    {
+      "op": "look_back",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-1",
+        "revision": "1"
+      },
+      "switch_id": "44444444444444444444444444444444",
+      "axis": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "fence": {
+          "source_id": "33333333333333333333333333333333",
+          "ring_generation": "0",
+          "publisher_epoch": "9007199254740993",
+          "codec_epoch": "18446744073709551615"
+        }
+      },
+      "cursor_ms": 12200
+    },
+    {
+      "op": "replay_window",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "cursor_ms": 12200,
+      "visible_ms": 12200,
+      "seek": false
+    },
+    {
+      "op": "replay_window",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "cursor_ms": 21500,
+      "visible_ms": null,
+      "seek": true
+    },
+    {
+      "op": "return_live",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "switch_id": "55555555555555555555555555555555"
+    },
+    {
+      "op": "cancel_switch",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-1",
+        "revision": "1"
+      },
+      "switch_id": "44444444444444444444444444444444"
+    },
+    {
+      "op": "frames",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "basis_plan_id": "9007199254740993",
+      "generation": "9007199254740993",
+      "visible": [
+        {
+          "seq": "9007199254740993"
+        },
+        {
+          "seq": "9007199254740995"
+        }
+      ]
+    },
+    {
+      "op": "frames",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "basis_plan_id": null,
+      "generation": "18446744073709551615",
+      "visible": []
+    }
+  ],
+  "replies": [
+    {
+      "kind": "replay_bounds",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-1",
+        "revision": "1"
+      },
+      "node_ms": 100,
+      "bounds": {
+        "axis": {
+          "station_id": "local-program",
+          "session_id": "22222222222222222222222222222222",
+          "fence": {
+            "source_id": "33333333333333333333333333333333",
+            "ring_generation": "0",
+            "publisher_epoch": "9007199254740993",
+            "codec_epoch": "18446744073709551615"
+          }
+        },
+        "wall_ms": 22000,
+        "oldest_ms": 10000,
+        "safe_end_ms": 21000,
+        "keys": [
+          {
+            "seq": "9007199254740993",
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          {
+            "seq": "9007199254740994",
+            "start_ms": 11000,
+            "end_ms": 12000
+          },
+          {
+            "seq": "9007199254740995",
+            "start_ms": 12000,
+            "end_ms": 13000
+          },
+          {
+            "seq": "9007199254740996",
+            "start_ms": 13000,
+            "end_ms": 14000
+          },
+          {
+            "seq": "9007199254740997",
+            "start_ms": 14000,
+            "end_ms": 15000
+          },
+          {
+            "seq": "9007199254740998",
+            "start_ms": 15000,
+            "end_ms": 16000
+          },
+          {
+            "seq": "9007199254740999",
+            "start_ms": 16000,
+            "end_ms": 17000
+          },
+          {
+            "seq": "9007199254741000",
+            "start_ms": 17000,
+            "end_ms": 18000
+          },
+          {
+            "seq": "9007199254741001",
+            "start_ms": 18000,
+            "end_ms": 19000
+          },
+          {
+            "seq": "9007199254741002",
+            "start_ms": 19000,
+            "end_ms": 20000
+          },
+          {
+            "seq": "9007199254741003",
+            "start_ms": 20000,
+            "end_ms": 21000
+          }
+        ]
+      }
+    },
+    {
+      "kind": "replay_window",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "node_ms": 100,
+      "configured_delay_ms": 12000,
+      "cursor_ms": 12200,
+      "bounds": {
+        "axis": {
+          "station_id": "local-program",
+          "session_id": "22222222222222222222222222222222",
+          "fence": {
+            "source_id": "33333333333333333333333333333333",
+            "ring_generation": "0",
+            "publisher_epoch": "9007199254740993",
+            "codec_epoch": "18446744073709551615"
+          }
+        },
+        "wall_ms": 22000,
+        "oldest_ms": 10000,
+        "safe_end_ms": 21000,
+        "keys": [
+          {
+            "seq": "9007199254740993",
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          {
+            "seq": "9007199254740994",
+            "start_ms": 11000,
+            "end_ms": 12000
+          },
+          {
+            "seq": "9007199254740995",
+            "start_ms": 12000,
+            "end_ms": 13000
+          },
+          {
+            "seq": "9007199254740996",
+            "start_ms": 13000,
+            "end_ms": 14000
+          },
+          {
+            "seq": "9007199254740997",
+            "start_ms": 14000,
+            "end_ms": 15000
+          },
+          {
+            "seq": "9007199254740998",
+            "start_ms": 15000,
+            "end_ms": 16000
+          },
+          {
+            "seq": "9007199254740999",
+            "start_ms": 16000,
+            "end_ms": 17000
+          },
+          {
+            "seq": "9007199254741000",
+            "start_ms": 17000,
+            "end_ms": 18000
+          },
+          {
+            "seq": "9007199254741001",
+            "start_ms": 18000,
+            "end_ms": 19000
+          },
+          {
+            "seq": "9007199254741002",
+            "start_ms": 19000,
+            "end_ms": 20000
+          },
+          {
+            "seq": "9007199254741003",
+            "start_ms": 20000,
+            "end_ms": 21000
+          }
+        ]
+      },
+      "plan": {
+        "plan_id": "9007199254740993",
+        "range": {
+          "axis": {
+            "station_id": "local-program",
+            "session_id": "22222222222222222222222222222222",
+            "fence": {
+              "source_id": "33333333333333333333333333333333",
+              "ring_generation": "0",
+              "publisher_epoch": "9007199254740993",
+              "codec_epoch": "18446744073709551615"
+            }
+          },
+          "start_ms": 11000,
+          "end_ms": 15000
+        },
+        "first_seq": "9007199254740994",
+        "target_seq": "9007199254740995",
+        "last_seq": "9007199254740997",
+        "planned_target_ms": 12200,
+        "expires_node_ms": 1100,
+        "avc_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aac_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "pair_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "stage": {
+          "origin_ms": 9000,
+          "video_codec": "avc1.640028",
+          "audio_codec": "mp4a.40.2",
+          "rows": [
+            {
+              "seq": "9007199254740994",
+              "n": 3,
+              "v_start_ms": 11000,
+              "v_end_ms": 12000,
+              "a_start_ms": 11000,
+              "a_end_ms": 12000,
+              "video_pts_ms": [
+                11000,
+                11033,
+                11067,
+                11100,
+                11133,
+                11167,
+                11200,
+                11233,
+                11267,
+                11300,
+                11333,
+                11367,
+                11400,
+                11433,
+                11467,
+                11500,
+                11533,
+                11567,
+                11600,
+                11633,
+                11667,
+                11700,
+                11733,
+                11767,
+                11800,
+                11833,
+                11867,
+                11900,
+                11933,
+                11967
+              ]
+            },
+            {
+              "seq": "9007199254740995",
+              "n": 4,
+              "v_start_ms": 12000,
+              "v_end_ms": 13000,
+              "a_start_ms": 12000,
+              "a_end_ms": 13000,
+              "video_pts_ms": [
+                12000,
+                12033,
+                12067,
+                12100,
+                12133,
+                12167,
+                12200,
+                12233,
+                12267,
+                12300,
+                12333,
+                12367,
+                12400,
+                12433,
+                12467,
+                12500,
+                12533,
+                12567,
+                12600,
+                12633,
+                12667,
+                12700,
+                12733,
+                12767,
+                12800,
+                12833,
+                12867,
+                12900,
+                12933,
+                12967
+              ]
+            },
+            {
+              "seq": "9007199254740996",
+              "n": 5,
+              "v_start_ms": 13000,
+              "v_end_ms": 14000,
+              "a_start_ms": 13000,
+              "a_end_ms": 14000,
+              "video_pts_ms": [
+                13000,
+                13033,
+                13067,
+                13100,
+                13133,
+                13167,
+                13200,
+                13233,
+                13267,
+                13300,
+                13333,
+                13367,
+                13400,
+                13433,
+                13467,
+                13500,
+                13533,
+                13567,
+                13600,
+                13633,
+                13667,
+                13700,
+                13733,
+                13767,
+                13800,
+                13833,
+                13867,
+                13900,
+                13933,
+                13967
+              ]
+            },
+            {
+              "seq": "9007199254740997",
+              "n": 6,
+              "v_start_ms": 14000,
+              "v_end_ms": 15000,
+              "a_start_ms": 14000,
+              "a_end_ms": 15000,
+              "video_pts_ms": [
+                14000,
+                14033,
+                14067,
+                14100,
+                14133,
+                14167,
+                14200,
+                14233,
+                14267,
+                14300,
+                14333,
+                14367,
+                14400,
+                14433,
+                14467,
+                14500,
+                14533,
+                14567,
+                14600,
+                14633,
+                14667,
+                14700,
+                14733,
+                14767,
+                14800,
+                14833,
+                14867,
+                14900,
+                14933,
+                14967
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "replay_window",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "node_ms": 100,
+      "configured_delay_ms": 12000,
+      "cursor_ms": 21500,
+      "bounds": {
+        "axis": {
+          "station_id": "local-program",
+          "session_id": "22222222222222222222222222222222",
+          "fence": {
+            "source_id": "33333333333333333333333333333333",
+            "ring_generation": "0",
+            "publisher_epoch": "9007199254740993",
+            "codec_epoch": "18446744073709551615"
+          }
+        },
+        "wall_ms": 22000,
+        "oldest_ms": 10000,
+        "safe_end_ms": 21000,
+        "keys": [
+          {
+            "seq": "9007199254740993",
+            "start_ms": 10000,
+            "end_ms": 11000
+          },
+          {
+            "seq": "9007199254740994",
+            "start_ms": 11000,
+            "end_ms": 12000
+          },
+          {
+            "seq": "9007199254740995",
+            "start_ms": 12000,
+            "end_ms": 13000
+          },
+          {
+            "seq": "9007199254740996",
+            "start_ms": 13000,
+            "end_ms": 14000
+          },
+          {
+            "seq": "9007199254740997",
+            "start_ms": 14000,
+            "end_ms": 15000
+          },
+          {
+            "seq": "9007199254740998",
+            "start_ms": 15000,
+            "end_ms": 16000
+          },
+          {
+            "seq": "9007199254740999",
+            "start_ms": 16000,
+            "end_ms": 17000
+          },
+          {
+            "seq": "9007199254741000",
+            "start_ms": 17000,
+            "end_ms": 18000
+          },
+          {
+            "seq": "9007199254741001",
+            "start_ms": 18000,
+            "end_ms": 19000
+          },
+          {
+            "seq": "9007199254741002",
+            "start_ms": 19000,
+            "end_ms": 20000
+          },
+          {
+            "seq": "9007199254741003",
+            "start_ms": 20000,
+            "end_ms": 21000
+          }
+        ]
+      },
+      "plan": null
+    },
+    {
+      "kind": "replay_lost",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "reason": "evicted"
+    },
+    {
+      "kind": "frames_set",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "generation": "9007199254740993"
+    },
+    {
+      "kind": "frames_set",
+      "target": {
+        "station_id": "local-program",
+        "session_id": "22222222222222222222222222222222",
+        "binding_epoch": "9007199254740993",
+        "reader": "11111111111111111111111111111111-2",
+        "revision": "2"
+      },
+      "generation": "18446744073709551615"
+    }
+  ]
+}

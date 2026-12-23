@@ -1,0 +1,164 @@
+name: Build release target
+description: Build, stage, and upload unsigned RetakeForge release platform bundles (signing happens later in an isolated step).
+
+inputs:
+  target:
+    description: Target identifier (linux-x86_64, windows-x86_64, darwin-aarch64)
+    required: true
+  bundles:
+    description: Comma-separated Tauri bundle targets
+    required: true
+  release-build:
+    description: Whether this is a tagged release build ("true" creates updater archives and disables shared caches; "false" is an unsigned dry-run)
+    required: true
+    default: "false"
+  bun-version:
+    description: Pinned Bun version
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: ${{ inputs.bun-version }}
+
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: "22"
+
+    - name: Cache Bun packages (dry-run only)
+      if: inputs.release-build != 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ runner.arch }}-${{ inputs.bun-version }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
+        restore-keys: |
+          bun-${{ runner.os }}-${{ runner.arch }}-${{ inputs.bun-version }}-
+
+    - name: Rust toolchain
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+    - name: Cache cargo (dry-run only)
+      if: inputs.release-build != 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: src-tauri
+        key: release-${{ inputs.target }}
+
+    - name: Install Linux deps for Tauri
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y \
+          libwebkit2gtk-4.1-dev \
+          libgtk-3-dev \
+          libayatana-appindicator3-dev \
+          librsvg2-dev \
+          libssl-dev \
+          patchelf \
+          pkg-config
+
+    - name: Install frontend deps
+      shell: bash
+      run: bun install --frozen-lockfile --ignore-scripts
+
+    - name: Write release-only Tauri config overlay
+      shell: bash
+      env:
+        IS_RELEASE: ${{ inputs.release-build }}
+        OVERLAY_PATH: ${{ runner.temp }}/tauri.release.overlay.json
+      run: |
+        set -euo pipefail
+        node -e '
+          const fs = require("node:fs");
+          const isRelease = process.env.IS_RELEASE === "true";
+          const overlay = {
+            build: { beforeBuildCommand: "bun run build" },
+            bundle: { createUpdaterArtifacts: isRelease }
+          };
+          fs.writeFileSync(process.env.OVERLAY_PATH, JSON.stringify(overlay, null, 2));
+        '
+
+    # Pass --no-sign so Tauri builds identical bundle and updater archive formats
+    # (.AppImage, .deb, -setup.exe, .app.tar.gz, .dmg) without reading any signing key.
+    # Signing happens in an isolated step after compilation finishes.
+    - name: Build release bundles via repo wrapper
+      shell: bash
+      env:
+        BUNDLES: ${{ inputs.bundles }}
+        OVERLAY_PATH: ${{ runner.temp }}/tauri.release.overlay.json
+      run: |
+        set -euo pipefail
+        node scripts/tauri-release-build.mjs --ci --no-sign --bundles "${BUNDLES}" --config "${OVERLAY_PATH}"
+
+    - name: Stage and verify platform artifacts
+      shell: bash
+      env:
+        IS_RELEASE: ${{ inputs.release-build }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        set -euo pipefail
+        node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const bundleRoot = path.resolve("src-tauri/target/release/bundle");
+          const outDir = path.resolve("stage-out");
+          fs.mkdirSync(outDir, { recursive: true });
+          // Tauri names the macOS payload without a version. Installed apps require the signed name
+          // to carry it, so rename the payload here, before the publish job signs it.
+          const version = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+          const stagedName = entry => entry === "RetakeForge.app.tar.gz"
+            ? `RetakeForge_${version}_aarch64.app.tar.gz`
+            : entry;
+          const keep = [
+            /\.AppImage$/,
+            /\.deb$/,
+            /-setup\.exe$/,
+            /\.nsis\.zip$/,
+            /\.app\.tar\.gz$/,
+            /\.dmg$/
+          ];
+          const updaterPayload = [
+            /\.AppImage$/,
+            /-setup\.exe$/,
+            /\.nsis\.zip$/,
+            /\.app\.tar\.gz$/
+          ];
+          function walk(dir) {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir)) {
+              const full = path.join(dir, entry);
+              const st = fs.lstatSync(full);
+              if (st.isSymbolicLink()) continue;
+              if (st.isDirectory()) walk(full);
+              else if (keep.some(rx => rx.test(entry))) {
+                fs.copyFileSync(full, path.join(outDir, stagedName(entry)));
+              }
+            }
+          }
+          walk(bundleRoot);
+          const files = fs.readdirSync(outDir).sort();
+          if (files.length === 0) throw new Error("No release bundles produced.");
+          if (files.some(f => f.endsWith(".sig"))) {
+            throw new Error("Unexpected .sig file in unsigned build stage: " + files.join(", "));
+          }
+          if (process.env.IS_RELEASE === "true") {
+            const payloads = files.filter(f => updaterPayload.some(rx => rx.test(f)));
+            if (payloads.length === 0) {
+              throw new Error("No updater payload produced for " + process.env.TARGET);
+            }
+          }
+          console.log("Staged unsigned files for", process.env.TARGET, files);
+        '
+
+    - name: Upload platform artifacts
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: release-assets-${{ inputs.target }}
+        path: stage-out/*
+        if-no-files-found: error

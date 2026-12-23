@@ -1,0 +1,435 @@
+---
+import { dollars, steps } from './setupPlan';
+
+const labels = [...steps.map(step => step.title), 'Blueprint'];
+const signal = [
+  { title: 'Camera', path: 'M3 6h12v12H3z M15 10l6-4v12l-6-4' },
+  { title: 'Core Node', path: 'M3 5h18v14H3z M3 12h18 M7 8.5h1 M7 15.5h1' },
+  { title: 'Display', path: 'M2 4h20v13H2z M12 17v3 M7 20h10' },
+];
+const feedbackUrl = import.meta.env.PUBLIC_FEEDBACK_URL || '';
+const contactEmail = import.meta.env.PUBLIC_CONTACT_EMAIL || '';
+const earlyAccessHref = `${import.meta.env.BASE_URL}early-access/`;
+---
+
+<div class="not-content">
+<noscript>Enable JavaScript to plan your setup. For a first test, use a Linux computer, USB camera and wired display.</noscript>
+<form id="replay-plan" hidden autocomplete="off" aria-label="RetakeForge Replay setup planner">
+  <nav aria-label="Setup steps">
+    {labels.map((label, i) => (
+      <button type="button" data-step={i} aria-label={`Step ${i + 1}: ${label}`}>
+        <span>{i + 1}</span>{label}
+      </button>
+    ))}
+  </nav>
+
+  <div class="summary" role="status" aria-atomic="true">
+    <div><strong data-venue></strong><p data-route></p></div>
+    <div><span data-cost-label>Estimated BYO gear</span><strong data-estimate></strong></div>
+  </div>
+
+  {steps.map(step => (
+    <section hidden>
+      <h2 tabindex="-1" id={`ask-${step.key}`}>{step.question}</h2>
+      <p id={`hint-${step.key}`}>{step.hint}</p>
+      <fieldset aria-labelledby={`ask-${step.key}`} aria-describedby={`hint-${step.key}`}>
+        {step.choices.map(choice => (
+          <label>
+            <input type={step.key === 'remotes' ? 'checkbox' : 'radio'} name={step.key} value={choice.id} />
+            <span>
+              <strong>{choice.name}</strong>
+              {choice.badge && <small class="tag">{choice.badge}</small>}
+              {choice.stage && <small class="tag">Stage {choice.stage} proposal</small>}
+              <span class="detail">{choice.detail}</span>
+              {(step.key === 'display' || step.key === 'remotes') && (
+                <span class="caution" data-caution={choice.id} role="status"></span>
+              )}
+            </span>
+            {choice.item && <b>{choice.price ? dollars(choice.price) : 'Price TBD'}</b>}
+          </label>
+        ))}
+      </fieldset>
+    </section>
+  ))}
+
+  <section hidden>
+    <h2 tabindex="-1">Your Setup Blueprint</h2>
+    <p><strong data-venue></strong>. Start with hands-free Live Delay. Use Look-Back to replay a moment and Save only what you want to keep.</p>
+    <h3>Signal &amp; control</h3>
+    <div class="wiring">
+      {signal.map((part, i) => (
+        <>
+          {i > 0 && <svg class="arrow" viewBox="0 0 32 16" aria-hidden="true"><path d="M1 8h29m-6-6 6 6-6 6" /></svg>}
+          <div>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={part.path} /></svg>
+            <span>{part.title}<strong data-signal></strong></span>
+          </div>
+        </>
+      ))}
+    </div>
+    <p class="controls"><strong>Core Node controls:</strong> <span data-controls></span></p>
+    <div class="guide-links">
+      <a href={`${import.meta.env.BASE_URL}replay/hardware/`}>Hardware Routes &amp; Buying Guide</a>
+      <a href={`${import.meta.env.BASE_URL}replay/remotes/`}>Physical Remotes &amp; Key Tester</a>
+    </div>
+    <h3>Hardware checklist</h3>
+    <p class="readiness">Day 1 means gear to try, not certified hardware. Linux is the pilot target. Later stages are plans, not purchases for today.</p>
+    <ul class="gear"></ul>
+    <div class="totals">
+      <p><span>Day 1 gear</span><b data-day></b></p>
+      <p data-planned><strong>With planned gear</strong><strong data-estimate></strong></p>
+      <p><span>Offline Replay license</span><strong>$0/yr</strong></p>
+    </div>
+    <p class="terms">Estimated US street prices before tax. Reuse your HDMI camera and any screens, cables or mounts not priced above. Installation and electrical work are extra. Local replay needs no account, internet or subscription.</p>
+    <h3>At your venue</h3>
+    <ul class="notes"></ul>
+    <p class="privacy">Share equipment choices only. This link grants no access to footage or TV controls. Saving a clip does not release it to anyone.</p>
+    <div class="actions">
+      <button type="button" data-copy="checklist" class="primary">Copy Checklist</button>
+      <button type="button" data-copy="link">Copy Shareable Link</button>
+      <a class="action-link" data-send href={earlyAccessHref} data-feedback-url={feedbackUrl} data-contact-email={contactEmail}>Alpha Status &amp; Feedback</a>
+      <button type="button" data-reset>Start Over</button>
+    </div>
+    <p role="status" class="feedback"></p>
+    <textarea hidden readonly aria-label="Select and copy manually" rows="5"></textarea>
+  </section>
+
+  <div class="pager">
+    <button type="button" data-back>Back</button>
+    <button type="button" class="primary" data-next></button>
+  </div>
+</form>
+</div>
+
+<template id="gear-line"><li><span class="tag"></span><span></span><b></b></li></template>
+
+<script>
+  import { dollars, plan, steps } from './setupPlan';
+
+  const form = document.querySelector<HTMLFormElement>('#replay-plan')!;
+  const tabs = form.querySelectorAll<HTMLButtonElement>('[data-step]');
+  const panels = form.querySelectorAll('section');
+  const inputs = form.querySelectorAll<HTMLInputElement>('input');
+  const next = form.querySelector<HTMLButtonElement>('[data-next]')!;
+  const back = form.querySelector<HTMLButtonElement>('[data-back]')!;
+  const feedback = form.querySelector<HTMLElement>('.feedback')!;
+  const manual = form.querySelector('textarea')!;
+  const gear = form.querySelector('.gear')!;
+  const line = document.querySelector<HTMLTemplateElement>('#gear-line')!;
+  const base = new URL(location.pathname, location.origin);
+  let setup = plan(new URLSearchParams(location.search));
+  let current = 0;
+
+  function text(selector: string, value: string) {
+    form.querySelectorAll(selector).forEach(el => el.textContent = value);
+  }
+
+  function link(asBlueprint = false) {
+    const url = new URL(base);
+    const params = new URLSearchParams(setup.query);
+    if (asBlueprint) params.set('view', 'blueprint');
+    else if (current > 0 && current < steps.length) params.set('step', String(current + 1));
+    url.search = params.toString();
+    return url.href;
+  }
+
+  function syncUrl() {
+    history.replaceState(history.state, '', link(current === steps.length));
+  }
+
+  function render() {
+    const { venue, route, controls, estimate, dayOne, satellite, notes, cautions, query } = setup;
+    for (const input of inputs) input.checked = query.get(input.name)!.split(',').includes(input.value);
+    form.querySelectorAll<HTMLElement>('[data-caution]').forEach(el => {
+      const warning = cautions.get(el.dataset.caution!) ?? '';
+      if (el.textContent !== warning) el.textContent = warning;
+    });
+    text('[data-venue]', venue.name);
+    text('[data-route]', `${route.join(' → ')} / ${controls}`);
+    text('[data-estimate]', estimate + (satellite ? ' + satellite TBD' : ''));
+    text('[data-day]', dayOne);
+    const planned = setup.gear.some(item => item.stage);
+    text('[data-cost-label]', planned ? 'Estimate with planned gear' : 'Estimated BYO gear');
+    form.querySelector<HTMLElement>('[data-planned]')!.hidden = !planned;
+    text('[data-controls]', controls);
+    form.querySelectorAll('[data-signal]').forEach((el, i) => el.textContent = route[i]);
+    gear.replaceChildren(...setup.gear.map(item => {
+      const row = line.content.firstElementChild!.cloneNode(true) as HTMLElement;
+      row.children[0].textContent = item.stage ? `Stage ${item.stage}` : 'Day 1';
+      row.children[1].textContent = item.item!;
+      row.children[2].textContent = item.price ? dollars(item.price) : 'TBD';
+      return row;
+    }));
+    form.querySelector('.notes')!.replaceChildren(...notes.map(note => {
+      const li = document.createElement('li');
+      li.textContent = note;
+      return li;
+    }));
+    const send = form.querySelector<HTMLAnchorElement>('[data-send]');
+    if (send) {
+      const shareHref = link(true);
+      const feedbackEndpoint = send.dataset.feedbackUrl;
+      const email = send.dataset.contactEmail;
+      if (feedbackEndpoint) {
+        try {
+          const dest = new URL(feedbackEndpoint);
+          if (dest.protocol === 'https:' || dest.protocol === 'http:') {
+            dest.searchParams.set('blueprint', shareHref);
+            send.href = dest.href;
+          }
+        } catch {
+          // Keep default early-access fallback if PUBLIC_FEEDBACK_URL is invalid.
+        }
+      } else if (email) {
+        const subject = encodeURIComponent(`RetakeForge Replay Blueprint: ${setup.venue.name}`);
+        const body = encodeURIComponent(`Setup Blueprint link:\n${shareHref}\n\n${checklist()}`);
+        send.href = `mailto:${email}?subject=${subject}&body=${body}`;
+      }
+    }
+  }
+
+  function show(index: number, focus = true) {
+    current = index;
+    const blueprint = index === steps.length;
+    for (const tab of tabs) {
+      if (Number(tab.dataset.step) === index) tab.setAttribute('aria-current', 'step');
+      else tab.removeAttribute('aria-current');
+    }
+    panels.forEach((panel, i) => panel.hidden = i !== index);
+    form.querySelector<HTMLElement>('.summary')!.hidden = blueprint;
+    next.hidden = blueprint;
+    next.textContent = index === steps.length - 1 ? 'See your blueprint' : `Next: ${steps[index + 1]?.title ?? ''}`;
+    back.hidden = index === 0;
+    feedback.textContent = '';
+    manual.hidden = true;
+    if (focus) {
+      panels[index].querySelector('h2')!.focus({ preventScroll: true });
+      form.scrollIntoView({ block: 'start' });
+    }
+  }
+
+  tabs.forEach((tab, i) => tab.addEventListener('click', () => { show(i); syncUrl(); }));
+  next.addEventListener('click', () => { show(current + 1); syncUrl(); });
+  back.addEventListener('click', () => { show(current - 1); syncUrl(); });
+  form.addEventListener('change', event => {
+    const changed = event.target as HTMLInputElement;
+    const data = new FormData(form);
+    const params = new URLSearchParams();
+    for (const step of steps) params.set(step.key, data.getAll(step.key).join(','));
+    if (changed.value === 'none' && changed.checked) params.set('remotes', 'none');
+    setup = plan(params);
+    render();
+    syncUrl();
+  });
+  form.querySelector('[data-reset]')!.addEventListener('click', () => {
+    setup = plan(new URLSearchParams());
+    render();
+    show(0);
+    history.replaceState(history.state, '', base.href);
+  });
+
+  function checklist() {
+    return [
+      `RetakeForge Replay: ${setup.venue.name}`,
+      setup.route.join(' -> '), `Controls: ${setup.controls}`,
+      form.querySelector('.readiness')!.textContent,
+      ...Array.from(gear.children, row => '[ ] ' + Array.from(row.children, el => el.textContent).join(': ')),
+      `Day 1 gear: ${setup.dayOne}. Offline Replay license: $0/yr.`,
+      ...(setup.gear.some(item => item.stage) ? [`With planned gear: ${setup.estimate}${setup.satellite ? ' + satellite TBD' : ''}`] : []),
+      form.querySelector('.terms')!.textContent, ...setup.notes, form.querySelector('.privacy')!.textContent,
+    ].join('\n');
+  }
+
+  form.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(button => {
+    button.addEventListener('click', async () => {
+      const sharing = button.dataset.copy === 'link';
+      const value = sharing ? link(true) : checklist();
+      manual.hidden = true;
+      try {
+        await navigator.clipboard.writeText(value);
+        feedback.textContent = sharing ? 'Blueprint link copied.' : 'Checklist copied.';
+      } catch {
+        feedback.textContent = 'Clipboard unavailable. Copy the selected text below.';
+        manual.value = value;
+        manual.hidden = false;
+        manual.focus();
+        manual.select();
+        manual.setSelectionRange(0, value.length);
+      }
+    });
+  });
+
+  render();
+  const initialParams = new URLSearchParams(location.search);
+  const requestedStep = Number(initialParams.get('step'));
+  const startIndex = setup.validShared
+    ? steps.length
+    : (Number.isInteger(requestedStep) && requestedStep >= 1 && requestedStep <= steps.length ? requestedStep - 1 : 0);
+  show(startIndex, false);
+  if (location.search) {
+    const canonical = new URL(link(startIndex === steps.length)).search;
+    if (location.search !== canonical) history.replaceState(history.state, '', link(startIndex === steps.length));
+  }
+  form.hidden = false;
+</script>
+
+<style>
+  #replay-plan {
+    --accent: var(--sl-color-text-accent);
+    --wash: color-mix(in srgb, var(--sl-color-accent) 7%, var(--rf-surface-raised));
+    color: var(--sl-color-text);
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+    scroll-margin-top: calc(var(--sl-nav-height) + 1rem);
+    margin-block: 1.5rem 2rem;
+  }
+  #replay-plan :where(*) { margin: 0; min-width: 0; }
+  #replay-plan [hidden] { display: none !important; }
+  #replay-plan :is(button, textarea) { color: var(--rf-text-primary); font: inherit; }
+  #replay-plan a { color: var(--accent); text-underline-offset: .18em; }
+  #replay-plan a:hover { color: var(--sl-color-accent-high); }
+  #replay-plan button, #replay-plan .action-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    cursor: pointer;
+    min-height: 2.9rem;
+    padding: .65rem 1.15rem;
+    font-weight: 600;
+    font-size: .95rem;
+    border: 1px solid var(--rf-border);
+    border-radius: .55rem;
+    background: var(--rf-surface-raised);
+    color: var(--rf-text-primary);
+  }
+  #replay-plan .action-link:hover { border-color: var(--accent); color: var(--accent); }
+  #replay-plan button.primary {
+    background: var(--sl-color-accent);
+    color: var(--sl-color-black);
+    border-color: transparent;
+  }
+  #replay-plan button.primary:hover { background: color-mix(in srgb, var(--sl-color-accent) 87%, var(--rf-text-primary)); }
+  #replay-plan button:not(.primary):hover { border-color: var(--accent); color: var(--accent); }
+  #replay-plan :is(a, button, textarea):focus-visible, label:has(input:focus-visible) {
+    outline: 3px solid var(--accent);
+    outline-offset: 3px;
+  }
+  nav { display: grid; grid-template-columns: repeat(6, 1fr); gap: .35rem; }
+  #replay-plan nav button {
+    display: flex;
+    gap: .55rem;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid var(--rf-border);
+    border-radius: 0;
+    color: var(--rf-text-secondary);
+    font-size: .875rem;
+    padding: .65rem .15rem;
+  }
+  nav span { font-variant-numeric: tabular-nums; font-weight: 500; }
+  #replay-plan nav [aria-current] { color: var(--accent); border-color: currentColor; }
+  #replay-plan .summary {
+    display: flex;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: 1rem 1.25rem;
+    background: var(--rf-surface-raised);
+    border-bottom: 1px solid var(--rf-border);
+    font-size: .9rem;
+    align-items: center;
+  }
+  .summary > :last-child { text-align: right; flex: none; max-width: 40%; }
+  .summary [data-estimate] { display: block; font-size: 1.15rem; }
+  #replay-plan section { padding-block: clamp(1.5rem, 4vw, 2.5rem) 1.25rem; }
+  #replay-plan h2 { font-size: clamp(1.55rem, 3vw, 2.1rem); letter-spacing: var(--rf-tracking-tighter); text-wrap: balance; }
+  #replay-plan h2 + p, #replay-plan h3 + p { margin-top: .45rem; max-width: 74ch; }
+  #replay-plan h3 { margin-block: 1.65rem .5rem; font-size: 1.2rem; letter-spacing: var(--rf-tracking-tight); }
+  #replay-plan fieldset { display: grid; gap: .65rem; padding: 0; margin-top: 1.35rem; border: 0; }
+  label {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: .35rem 1rem;
+    align-items: center;
+    padding: 1rem 1.2rem;
+    border: 1px solid var(--rf-border);
+    border-radius: .7rem;
+    background: var(--rf-surface-raised);
+    cursor: pointer;
+  }
+  label:hover { border-color: var(--rf-text-secondary); }
+  label:has(:checked) { background: var(--wash); border-color: var(--sl-color-accent); }
+  input { width: 1.15rem; height: 1.15rem; accent-color: var(--sl-color-accent); cursor: pointer; }
+  strong, b { color: var(--rf-text-primary); font-variant-numeric: tabular-nums; }
+  b { font-size: .95rem; white-space: nowrap; }
+  .detail, .caution { display: block; font-size: .925rem; }
+  #replay-plan .caution:not(:empty) { margin-top: .4rem; color: var(--accent); font-weight: 600; }
+  .guide-links { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding-top: .75rem; font-size: .925rem; }
+  .tag {
+    display: inline-block;
+    background: var(--rf-surface-inset);
+    color: var(--sl-color-text);
+    font-size: .76rem;
+    font-weight: 600;
+    padding: .1rem .5rem;
+    border-radius: .3rem;
+    white-space: nowrap;
+  }
+  #replay-plan label .tag { margin-inline-start: .6rem; }
+  .pager, .actions { display: flex; gap: .8rem; flex-wrap: wrap; }
+  #replay-plan [data-next], #replay-plan [data-reset] { margin-inline-start: auto; }
+  .wiring {
+    display: grid;
+    grid-template-columns: 1fr 2rem 1fr 2rem 1fr;
+    align-items: center;
+    gap: 1rem;
+    background: var(--rf-surface-raised);
+    padding: 1.4rem 1rem;
+    font-size: .9rem;
+    border-top: 1px solid var(--rf-border);
+  }
+  .wiring div { display: flex; justify-content: center; align-items: center; gap: .9rem; }
+  .wiring strong { display: block; font-size: 1rem; }
+  svg { width: 2rem; flex: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; fill: none; }
+  .arrow { color: var(--accent); }
+  .controls { text-align: center; font-size: .925rem; padding: .7rem; background: var(--rf-surface-inset); }
+  #replay-plan .gear { list-style: none; margin-top: 1rem; padding: 0; }
+  .gear li { display: grid; align-items: center; grid-template-columns: 5rem 1fr auto; gap: .35rem .75rem; padding: .75rem 0; border-top: 1px solid var(--rf-border); }
+  .gear .tag { justify-self: start; }
+  .totals { padding: .85rem 1rem; background: var(--rf-surface-raised); }
+  .totals p { display: flex; justify-content: space-between; gap: .5rem; padding: .2rem 0; }
+  .totals p > :last-child { text-align: right; }
+  #replay-plan .terms, #replay-plan .feedback { margin-top: .7rem; font-size: .9rem; }
+  .notes { padding-inline-start: 1.25rem; max-width: 74ch; }
+  .notes :global(li) { padding-block: .25rem; }
+  #replay-plan .privacy { margin-block: 1.2rem; padding-top: 1rem; border-top: 1px solid var(--rf-border); }
+  textarea { width: 100%; background: var(--rf-surface-raised); padding: 1rem; }
+  @media (prefers-reduced-motion: no-preference) {
+    label { transition: border-color .2s var(--rf-ease), background-color .2s var(--rf-ease); }
+  }
+  @media (max-width: 48rem) {
+    nav { grid-template-columns: repeat(3, 1fr); }
+    #replay-plan nav button { gap: .3rem; font-size: .8rem; }
+    .wiring { grid-template-columns: 1fr; gap: .55rem; }
+    .wiring div { justify-content: start; }
+    .arrow { transform: rotate(90deg); height: 1rem; }
+    .controls { text-align: left; }
+  }
+  @media (max-width: 36rem) {
+    #replay-plan .summary { display: grid; padding: .8rem; gap: .45rem; }
+    .summary > :last-child { display: flex; justify-content: space-between; gap: 1rem; max-width: none; }
+    .summary > :last-child span { text-align: left; }
+    .summary [data-estimate] { font-size: 1rem; }
+    label { grid-template-columns: auto 1fr; padding: .8rem; column-gap: .75rem; }
+    #replay-plan input { align-self: start; margin-top: .2rem; }
+    #replay-plan label .tag { display: block; width: fit-content; margin: .25rem 0; }
+    label b, .gear b { grid-column: 2; white-space: normal; }
+    .totals p { flex-wrap: wrap; }
+    #replay-plan .totals p > :last-child { margin-inline-start: auto; }
+    .gear li { grid-template-columns: 4.5rem 1fr; align-items: start; }
+    .actions { display: grid; }
+    #replay-plan [data-reset] { margin-inline-start: 0; }
+  }
+</style>

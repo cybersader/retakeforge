@@ -1,0 +1,45 @@
+{
+  "requests": [
+    { "op": "index", "take_id": "44444444444444444444444444444444" },
+    { "op": "tile", "take_id": "44444444444444444444444444444444", "gop": 0, "size": "poster" },
+    { "op": "tile", "take_id": "44444444444444444444444444444444", "gop": 3, "size": "tile" },
+    { "op": "close" }
+  ],
+  "replies": [
+    { "kind": "disabled", "reason": "not_pilot" },
+    { "kind": "disabled", "reason": "library_unconfigured" },
+    { "kind": "disabled", "reason": "library_invalid" },
+    {
+      "kind": "indexed",
+      "take_id": "44444444444444444444444444444444",
+      "duration_ms": 2000,
+      "frames": [
+        { "gop": 0, "start_ms": 0, "end_ms": 1000 },
+        { "gop": 1, "start_ms": 1000, "end_ms": 2000 }
+      ],
+      "strip": [0, 1]
+    },
+    {
+      "kind": "tile",
+      "take_id": "44444444444444444444444444444444",
+      "gop": 0,
+      "start_ms": 0,
+      "end_ms": 1000,
+      "size": "poster",
+      "width": 384,
+      "height": 216,
+      "jpeg_b64": "/9j/2w=="
+    },
+    { "kind": "closed" },
+    { "kind": "rejected", "code": "mirrored_display", "message": "Private review is unavailable on the mirrored display." },
+    { "kind": "rejected", "code": "playback_active", "message": "Stop playback before opening private review." },
+    { "kind": "rejected", "code": "not_ready", "message": "The local library is starting up." },
+    { "kind": "rejected", "code": "not_found", "message": "This Take was not found." },
+    { "kind": "rejected", "code": "invalid_frame", "message": "That thumbnail frame does not exist on this Take." },
+    { "kind": "rejected", "code": "unsupported", "message": "In-app thumbnail decoding is not enabled in this build." },
+    { "kind": "rejected", "code": "undecodable", "message": "Could not decode a thumbnail frame from this Take." },
+    { "kind": "rejected", "code": "busy", "message": "Thumbnails are busy. Try again shortly." },
+    { "kind": "rejected", "code": "storage_error", "message": "The local library could not read this Take." },
+    { "kind": "rejected", "code": "denied", "message": "Private review is not available in this window." }
+  ]
+}

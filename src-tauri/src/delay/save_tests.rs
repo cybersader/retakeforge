@@ -1,0 +1,793 @@
+use super::{mirror, Rig, Target};
+use crate::delay::{
+    playhead::VerifiedBinding,
+    save::Service,
+    save_store::Store,
+    save_wire::{Code::*, Disabled, Intent, Reply, Request, SourceMode},
+};
+use crate::rtmp::dvr::AudioOrigin;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::Path;
+use tempfile::TempDir;
+
+pub(super) fn rig(path: &Path) -> Rig {
+    let mut r = Rig::new();
+    r.pilot.saves = Service::for_test(Store::open_fixture(path).unwrap());
+    r
+}
+fn step(r: &Rig, request: Request) -> Reply {
+    r.pilot.save_step(request, &mirror().unwrap())
+}
+pub(super) fn intent(target: &Target, plan: u64, start: u64, end: u64) -> Intent {
+    let mut i = Intent {
+        operation_id: String::new(),
+        station_id: target.station_id.clone(),
+        session_id: target.session_id.clone(),
+        nonce: "1".repeat(32),
+        source_id: "3".repeat(32),
+        start_ms: start,
+        end_ms: end,
+        source_mode: SourceMode::LiveDelay,
+        revision: target.revision,
+        plan_id: format!("{plan:032x}"),
+    };
+    i.operation_id = i.canonical_id();
+    i
+}
+fn status(i: &Intent) -> Request {
+    Request::Status {
+        operation_id: i.operation_id.clone(),
+    }
+}
+fn entries(dir: &Path, name: &str) -> usize {
+    fs::read_dir(dir.join(name)).unwrap().count()
+}
+
+#[test]
+fn canonical_operation_and_strict_wire() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let i = intent(&r.target(), 17, 16_000, 22_000);
+    assert_eq!(
+        i.operation_id,
+        "9ccdd3e4c157bc657db480e8f1c86ea4f4a5d229663eb13975e8545f7d31d67e"
+    );
+    let req = Request::Save(i.clone());
+    let value = serde_json::to_value(&req).unwrap();
+    assert_eq!(value["op"], "save");
+    assert_eq!(value["revision"], "0");
+    assert_eq!(value["plan_id"], "00000000000000000000000000000011");
+    assert_eq!(
+        serde_json::from_value::<Request>(value.clone()).unwrap(),
+        req
+    );
+    for (key, invalid) in [
+        ("revision", json!(0)),
+        ("revision", json!("00")),
+        ("nonce", json!("A".repeat(32))),
+        ("plan_id", json!("17")),
+        ("end_ms", json!(1u64 << 53)),
+        ("extra", json!(true)),
+    ] {
+        let mut bad = value.clone();
+        bad[key] = invalid;
+        assert!(serde_json::from_value::<Request>(bad).is_err(), "{key}");
+    }
+    for invalid in [
+        json!(["describe"]),
+        json!({"op":"describe","extra":true}),
+        json!({"op":"status","operation_id":"AB"}),
+    ] {
+        assert!(serde_json::from_value::<Request>(invalid).is_err());
+    }
+    let bad = Intent {
+        start_ms: 16_001,
+        ..i
+    };
+    let reply = step(&r, Request::Save(bad));
+    assert_eq!(reply, InvalidRange.reject());
+    let value = serde_json::to_value(reply).unwrap();
+    assert_eq!(value.get("earliest_ms"), Some(&Value::Null));
+    assert_eq!(value.get("wall_ms"), Some(&Value::Null));
+    for (start, end) in [(0, 999), (0, 12_001), (2, 1), (1, 1)] {
+        assert_eq!(
+            step(&r, Request::Save(intent(&r.target(), 1, start, end))),
+            InvalidRange.reject()
+        );
+    }
+}
+
+#[tokio::test]
+async fn initialization_does_not_block_playback_or_save_queries() {
+    for disabled in [
+        None,
+        Some(Disabled::LibraryInvalid),
+        Some(Disabled::LibraryUnconfigured),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().to_owned();
+        let r = Rig::new();
+        let (start, started) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let init = r.pilot.saves.initialize(move || {
+            start.send(()).unwrap();
+            wait.recv().unwrap();
+            match disabled {
+                None => Store::open_fixture(&root).map_err(|_| Disabled::LibraryInvalid),
+                Some(Disabled::LibraryInvalid) => Store::configured(Some("relative".into())),
+                _ => Store::configured(None),
+            }
+        });
+        started.await.unwrap();
+        // The library worker is demonstrably stalled while Stage starts.
+        let (_src, t, p) = r.program(15);
+        let i = intent(&t, p.plan_id, 3000, 9000);
+        assert!(matches!(
+            step(&r, Request::Describe {}),
+            Reply::Ready {
+                library_ready: false,
+                active_saves: 0,
+                saved_count: 0,
+                ..
+            }
+        ));
+        for request in [status(&i), Request::Save(i.clone())] {
+            assert_eq!(
+                step(&r, request),
+                Reply::Rejected {
+                    code: NotReady,
+                    message: "Save library is starting up".into(),
+                    earliest_ms: None,
+                    wall_ms: None,
+                }
+            );
+        }
+        resume.send(()).unwrap();
+        init.await.unwrap();
+        let reply = step(&r, Request::Describe {});
+        if let Some(reason) = disabled {
+            assert_eq!(reply, Reply::Disabled { reason });
+            assert_eq!(step(&r, status(&i)), Reply::Disabled { reason });
+        } else {
+            assert!(matches!(
+                reply,
+                Reply::Ready {
+                    library_ready: true,
+                    saved_count: 0,
+                    ..
+                }
+            ));
+            assert!(matches!(step(&r, Request::Save(i)), Reply::Saved { .. }));
+        }
+    }
+}
+
+#[test]
+fn save_admission_and_memory_are_bounded() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let service = &r.pilot.saves;
+    let i = intent(&r.target(), 1, 0, 1000);
+    let a = service.admit(&i.operation_id).unwrap();
+    assert_eq!(
+        step(&r, status(&i)),
+        Reply::InProgress {
+            operation_id: i.operation_id.clone()
+        }
+    );
+    assert_eq!(
+        step(&r, Request::Save(i.clone())),
+        Reply::InProgress {
+            operation_id: i.operation_id
+        }
+    );
+    assert_eq!(a.reserve((16 << 20) + 1), Err(Busy.reject()));
+    a.reserve(16 << 20).unwrap();
+    let b = service.admit("two").unwrap();
+    assert!(matches!(
+        step(&r, Request::Describe {}),
+        Reply::Ready {
+            active_saves: 2,
+            ..
+        }
+    ));
+    assert_eq!(service.admit("three").err(), Some(Busy.reject()));
+    assert_eq!(b.reserve((8 << 20) + 1), Err(Busy.reject()));
+    b.reserve(8 << 20).unwrap();
+    drop(a);
+    service.admit("three").unwrap().reserve(16 << 20).unwrap();
+}
+
+#[test]
+fn pin_is_read_only_and_both_tracks_must_clear_wall() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let (_src, t, p) = r.program(15);
+    let get = r.demand(&t, &p, 1);
+    let good = intent(&t, p.plan_id, 3000, 9000);
+    let busy = r.pilot.registry.lock().unwrap();
+    assert_eq!(step(&r, Request::Save(good.clone())), Busy.reject());
+    drop(busy);
+    let view = r.pilot.feed.view().unwrap();
+    assert_eq!(step(&r, Request::Save(good.clone())), Busy.reject());
+    drop(view);
+    let permit = r.pilot.media.try_acquire().unwrap();
+    assert_eq!(
+        r.pilot
+            .save_step(Request::Save(good.clone()), &VerifiedBinding::replacement()),
+        StaleSession.reject()
+    );
+    let bounds = r.bounds(&t);
+    assert_eq!(bounds.wall_ms, 12_000);
+    assert_eq!(bounds.oldest_ms, 500);
+    assert!(bounds.safe_end_ms < bounds.wall_ms);
+    let expired = intent(&t, p.plan_id, 499, 7500);
+    assert_eq!(
+        step(&r, Request::Save(expired)),
+        Expired.bounds(Some(500), Some(12000))
+    );
+    assert_eq!(
+        step(&r, Request::Save(intent(&t, p.plan_id, 6000, 12000))),
+        NotReady.bounds(Some(500), Some(12000))
+    );
+    for mut stale in [
+        Intent {
+            revision: t.revision + 1,
+            ..good.clone()
+        },
+        Intent {
+            plan_id: "a".repeat(32),
+            ..good.clone()
+        },
+        Intent {
+            source_id: "b".repeat(32),
+            ..good.clone()
+        },
+        Intent {
+            session_id: "c".repeat(32),
+            ..good.clone()
+        },
+        Intent {
+            source_mode: SourceMode::LookBack,
+            ..good.clone()
+        },
+    ] {
+        stale.operation_id = stale.canonical_id();
+        assert_eq!(step(&r, Request::Save(stale)), StaleSession.reject());
+    }
+    assert_eq!(entries(tmp.path(), "objects"), 0);
+    assert!(matches!(step(&r, Request::Save(good)), Reply::Saved { .. }));
+    assert_eq!(r.pilot.media.available_permits(), 0);
+    drop(permit);
+    assert_eq!(r.pilot.registry.lock().unwrap().target, t);
+    assert!(r.pilot.thumb.lock().unwrap().is_some());
+    #[cfg(feature = "media-craft")]
+    assert!(r.thumb(get).is_ok());
+    #[cfg(not(feature = "media-craft"))]
+    let _ = get;
+    let (target, plan) = r.enter(&t, 4000);
+    let mut replay = intent(&target, plan.unwrap().plan_id, 2200, 4200);
+    replay.source_mode = SourceMode::LookBack;
+    assert!(matches!(
+        step(&r, Request::Save(replay)),
+        Reply::Saved { .. }
+    ));
+}
+
+#[test]
+fn retained_grants_authorize_save_but_retired_or_expired_ones_do_not() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let (_src, t, p) = r.program(15);
+    let renew = || super::stage_ready(r.stage_step(super::Request::Query { target: t.clone() })).1;
+    assert_ne!(renew().plan_id, p.plan_id);
+    let i = intent(&t, p.plan_id, 3000, 9000);
+    assert!(matches!(step(&r, Request::Save(i)), Reply::Saved { .. }));
+    let latest = renew();
+    let retired = intent(&t, p.plan_id, 4000, 9000);
+    assert_eq!(step(&r, Request::Save(retired)), StaleSession.reject());
+    r.clock
+        .0
+        .store(latest.expires_node_ms, std::sync::atomic::Ordering::SeqCst);
+    let expired = intent(&t, latest.plan_id, 4000, 9000);
+    assert_eq!(step(&r, Request::Save(expired)), StaleSession.reject());
+    assert_eq!(entries(tmp.path(), "takes"), 1);
+}
+
+#[test]
+fn retry_after_busy_renews_authority_not_operation_identity() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let (_src, t, p) = r.program(15);
+    let mut i = intent(&t, p.plan_id, 3000, 9000);
+    let lock = r.pilot.registry.lock().unwrap();
+    assert_eq!(step(&r, Request::Save(i.clone())), Busy.reject());
+    drop(lock);
+    assert!(matches!(step(&r, status(&i)), Reply::NotFound { .. }));
+    let (target, _) = r.enter(&t, 4000);
+    assert_ne!(target.revision, i.revision);
+    assert_eq!(step(&r, Request::Save(i.clone())), StaleSession.reject());
+    let super::Reply::ReplayWindow {
+        plan: Some(plan), ..
+    } = r.window(&target, 4000, None, false)
+    else {
+        panic!("expected renewed replay grant");
+    };
+    i.revision = target.revision;
+    i.plan_id = format!("{:032x}", plan.plan_id);
+    i.source_mode = SourceMode::LookBack;
+    assert_eq!(i.canonical_id(), i.operation_id);
+    for stale in [
+        Intent {
+            session_id: "a".repeat(32),
+            ..i.clone()
+        },
+        Intent {
+            source_id: "b".repeat(32),
+            ..i.clone()
+        },
+    ] {
+        assert_eq!(step(&r, Request::Save(stale)), StaleSession.reject());
+    }
+    for changed in [
+        Intent {
+            nonce: "2".repeat(32),
+            ..i.clone()
+        },
+        Intent {
+            station_id: "another".into(),
+            ..i.clone()
+        },
+        Intent {
+            start_ms: 3001,
+            ..i.clone()
+        },
+        Intent {
+            end_ms: 8999,
+            ..i.clone()
+        },
+    ] {
+        assert_eq!(step(&r, Request::Save(changed)), InvalidRange.reject());
+    }
+    // Another poll arrives before the retry. Its predecessor is still retained.
+    assert!(matches!(
+        r.window(&target, 4000, None, false),
+        super::Reply::ReplayWindow { plan: Some(_), .. }
+    ));
+    assert!(matches!(
+        step(&r, Request::Save(i.clone())),
+        Reply::Saved { reused: false, .. }
+    ));
+    assert!(matches!(
+        step(&r, status(&i)),
+        Reply::Saved { reused: true, .. }
+    ));
+    assert_eq!(entries(tmp.path(), "takes"), 1);
+}
+
+#[test]
+fn private_receipts_survive_restart_and_detect_corruption() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let r = rig(root);
+    assert!(Store::open_fixture(root).is_err());
+    let (src, t, p) = r.program(15);
+    let i = intent(&t, p.plan_id, 3021, 8912);
+    let result = step(&r, Request::Save(i.clone()));
+    let Reply::Saved {
+        ref take_id,
+        ref object_sha256,
+        bytes,
+        actual_start_ms: 3000,
+        actual_end_ms,
+        duration_ms,
+        audio_origin: AudioOrigin::RealPaired,
+        reused: false,
+        ..
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    assert!(actual_end_ms >= 9000 && actual_end_ms <= 9023);
+    assert_eq!(duration_ms, actual_end_ms - 3000);
+    let object = root.join(format!("objects/{object_sha256}.mp4"));
+    let manifest = root.join(format!("takes/{take_id}.json"));
+    let receipt = root.join(format!("ops/{}.json", i.operation_id));
+    let m: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(m["privacy"], "private");
+    assert_eq!(m["release_authorized"], false);
+    assert_eq!(m["bytes"], bytes.to_string());
+    assert_eq!(m["audio_origin"], "real_paired");
+    for file in [&object, &manifest, &receipt] {
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    for folder in ["objects", "takes", "ops", "tmp"] {
+        assert_eq!(
+            root.join(folder).metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    let mut reused = serde_json::to_value(result.clone()).unwrap();
+    reused["reused"] = json!(true);
+    let reused: Reply = serde_json::from_value(reused).unwrap();
+    assert_eq!(step(&r, Request::Save(i.clone())), reused);
+    drop(src);
+    drop(r);
+    let r = rig(root);
+    assert_eq!(step(&r, status(&i)), reused);
+    assert_eq!(step(&r, Request::Save(i.clone())), reused);
+    assert!(matches!(
+        step(&r, Request::Describe {}),
+        Reply::Ready { saved_count: 1, .. }
+    ));
+    // Simulate a crash after the manifest and before the receipt rename.
+    drop(r);
+    fs::remove_file(&receipt).unwrap();
+    let r = rig(root);
+    assert!(matches!(step(&r, status(&i)), Reply::NotFound { .. }));
+    assert_eq!(step(&r, Request::Save(i.clone())), reused);
+    assert_eq!(entries(root, "takes"), 1);
+    assert_eq!(entries(root, "objects"), 1);
+    assert_eq!(entries(root, "ops"), 1);
+    fs::write(&object, vec![0; bytes as usize]).unwrap();
+    assert_eq!(step(&r, Request::Save(i.clone())), StorageError.reject());
+    fs::remove_file(&object).unwrap();
+    assert_eq!(step(&r, status(&i)), StorageError.reject());
+}
+
+#[test]
+fn storage_error_after_publication_recovers_without_duplicate_takes() {
+    for fault in ["takes", "ops"] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let mut r = Rig::new();
+        let store = Store::open_fixture(root).unwrap();
+        *store.fail_next_sync.lock().unwrap() = Some(fault);
+        r.pilot.saves = Service::for_test(store);
+        let (source, target, plan) = r.program(15);
+        let i = intent(&target, plan.plan_id, 3000, 9000);
+        assert_eq!(step(&r, Request::Save(i.clone())), StorageError.reject());
+        drop(source); // Recovery must not need another pin or even a live source.
+        assert_eq!(entries(root, "takes"), 1);
+        assert_eq!(entries(root, "ops"), usize::from(fault == "ops"));
+        assert!(matches!(
+            step(&r, Request::Describe {}),
+            Reply::Ready { saved_count: 0, .. }
+        ));
+        let recovered = if fault == "takes" {
+            assert!(matches!(step(&r, status(&i)), Reply::NotFound { .. }));
+            step(&r, Request::Save(i.clone()))
+        } else {
+            step(&r, status(&i))
+        };
+        assert!(
+            matches!(&recovered, Reply::Saved { operation_id, take_id, reused: true, .. }
+            if *operation_id == i.operation_id && take_id == &i.operation_id[..32])
+        );
+        assert_eq!(step(&r, Request::Save(i.clone())), recovered);
+        assert_eq!(step(&r, status(&i)), recovered);
+        assert!(matches!(
+            step(&r, Request::Describe {}),
+            Reply::Ready { saved_count: 1, .. }
+        ));
+        for dir in ["objects", "takes", "ops"] {
+            assert_eq!(entries(root, dir), 1);
+        }
+    }
+}
+
+#[test]
+fn production_rejects_tmpfs_before_creating_library() {
+    let path = Path::new("/dev/shm/retakeforge-test");
+    // Never attempt initialization on a host where /dev/shm is a regular directory.
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    if !mounts.lines().any(|line| {
+        line.split_whitespace().nth(4) == Some("/dev/shm") && line.contains(" - tmpfs ")
+    }) {
+        return;
+    }
+    let existed = path.exists();
+    assert_eq!(
+        Store::configured(Some(path.to_owned())).err(),
+        Some(Disabled::LibraryInvalid)
+    );
+    assert_eq!(path.exists(), existed);
+}
+
+#[test]
+fn reject_disposable_roots_and_clean_only_owned_part_files() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("library");
+    for bad in [
+        root.clone(),
+        "/".into(),
+        "relative".into(),
+        "/var/tmp/save".into(),
+        "/foo/../bar".into(),
+    ] {
+        assert_eq!(
+            Store::configured(Some(bad)).err(),
+            Some(Disabled::LibraryInvalid)
+        );
+    }
+    assert!(!root.exists());
+    assert_eq!(
+        Store::configured(None).err(),
+        Some(Disabled::LibraryUnconfigured)
+    );
+    assert_eq!(
+        Store::configured(Some("".into())).err(),
+        Some(Disabled::LibraryUnconfigured)
+    );
+    drop(Store::open_fixture(&root).unwrap());
+    let alias = tmp.path().join("alias");
+    symlink(&root, &alias).unwrap();
+    assert!(Store::open_fixture(&alias).is_err());
+    let part = root.join(format!("tmp/{}.mp4.part", "a".repeat(64)));
+    let link = root.join(format!("tmp/{}.mp4.part", "b".repeat(64)));
+    let object = root.join(format!("objects/{}.mp4", "c".repeat(64)));
+    fs::write(&part, b"partial").unwrap();
+    fs::write(&object, b"orphan").unwrap();
+    symlink(&object, &link).unwrap();
+    let r = rig(&root);
+    assert!(!part.exists());
+    assert!(link.is_symlink());
+    assert!(object.exists());
+    assert_eq!(entries(&root, "takes"), 0);
+    assert_eq!(entries(&root, "ops"), 0);
+    assert!(matches!(
+        step(
+            &r,
+            Request::Status {
+                operation_id: "c".repeat(64)
+            }
+        ),
+        Reply::NotFound { .. }
+    ));
+}
+
+#[test]
+fn fmp4_paired_take_decodes_with_measured_duration() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let (_src, t, p) = r.program(15);
+    let i = intent(&t, p.plan_id, 4010, 7990);
+    let result = step(&r, Request::Save(i.clone()));
+    let Reply::Saved {
+        object_sha256,
+        bytes,
+        actual_start_ms: 4000,
+        actual_end_ms: 8000,
+        duration_ms: 4000,
+        ..
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    let path = tmp.path().join(format!("objects/{object_sha256}.mp4"));
+    let file = fs::read(&path).unwrap();
+    assert_eq!(file.len() as u64, bytes);
+    assert_eq!(format!("{:x}", Sha256::digest(&file)), object_sha256);
+    assert_eq!(&file[4..12], b"ftypiso6");
+    let moov = super::mp4_box(&file, b"moov");
+    let mvex = super::mp4_box(moov, b"mvex");
+    assert_eq!(mvex.windows(4).filter(|b| *b == b"trex").count(), 2);
+    assert_eq!(
+        &super::mp4_box(mvex, b"mehd")[4..],
+        &360000u64.to_be_bytes()
+    );
+    let mut cursor = file.as_slice();
+    for id in [1, 2] {
+        let moof = super::mp4_box(cursor, b"moof");
+        let traf = super::mp4_box(moof, b"traf");
+        let tfhd = super::mp4_box(traf, b"tfhd");
+        assert_eq!(super::u32_at(tfhd, 4), id);
+        assert_eq!(super::u32_at(tfhd, 0), 0x020000);
+        assert_eq!(
+            super::mp4_box(traf, b"tfdt"),
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        let consumed = moof.as_ptr() as usize - cursor.as_ptr() as usize + moof.len();
+        cursor = &cursor[consumed..];
+    }
+    let mut duplicate = i.clone();
+    duplicate.nonce = "8".repeat(32);
+    duplicate.operation_id = duplicate.canonical_id();
+    assert!(matches!(
+        step(&r, Request::Save(duplicate)),
+        Reply::Saved { reused: false, .. }
+    ));
+    assert_eq!(entries(tmp.path(), "objects"), 1);
+    assert_eq!(entries(tmp.path(), "takes"), 2);
+    for (tool, args) in [
+        (
+            "ffprobe",
+            vec![
+                "-v",
+                "error",
+                "-count_frames",
+                "-show_entries",
+                "stream=codec_name,nb_read_frames,sample_rate,channels",
+                "-of",
+                "json",
+                "-",
+            ],
+        ),
+        (
+            "ffmpeg",
+            vec!["-v", "error", "-xerror", "-i", "-", "-f", "null", "-"],
+        ),
+    ] {
+        let mut child = match Command::new(tool)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("Skipping media proof: {tool} missing");
+                return;
+            }
+            Err(e) => panic!("{tool}: {e}"),
+        };
+        child.stdin.take().unwrap().write_all(&file).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{tool}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if tool == "ffprobe" {
+            let info: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let tracks = info["streams"].as_array().unwrap();
+            assert_eq!(tracks.len(), 2);
+            assert_eq!(tracks[0]["codec_name"], "h264");
+            assert_eq!(tracks[0]["nb_read_frames"], "120");
+            assert_eq!(tracks[1]["codec_name"], "aac");
+            assert_eq!(tracks[1]["sample_rate"], "48000");
+            assert_eq!(tracks[1]["channels"], 2);
+            assert_eq!(tracks[1]["nb_read_frames"], "187");
+            eprintln!("ffprobe decoded {}", info["streams"]);
+        }
+    }
+    // A nonseekable pipe cannot report the container's total duration.
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=start_time,duration:format=duration",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(probe.status.success() && probe.stderr.is_empty());
+    let info: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    eprintln!("ffprobe timing: {info}");
+    assert_eq!(info["format"]["duration"], "4.000000");
+    assert_eq!(info["streams"][1]["start_time"], "0.011000");
+    eprintln!(
+        "ffprobe duration {} s; ffmpeg decoded both streams without errors",
+        info["format"]["duration"]
+    );
+}
+
+#[test]
+fn camera_silence_is_scoped_to_its_publisher() {
+    use crate::capture::{
+        flv::{fixture, Tag},
+        ipc::AudioMode,
+        silence::SilenceInjector,
+    };
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let feed = &r.pilot.feed;
+    let mut sink = SilenceInjector::new(feed.clone(), AudioMode::SilentSynthetic).unwrap();
+    sink.packet(Tag {
+        video: true,
+        dts: 0,
+        data: fixture(&[0x17, 0]),
+    })
+    .unwrap();
+    let key = fixture(&[0x17, 1]);
+    let inter = fixture(&[0x27, 1]);
+    for i in 0..=720 {
+        sink.packet(Tag {
+            video: true,
+            dts: (100 * i + 1) / 3,
+            data: if i % 30 == 0 { key } else { inter },
+        })
+        .unwrap();
+    }
+    let (target, plan) = super::stage_ready(r.stage_start(12000));
+    let request = intent(&target, plan.plan_id, 2000, 8000);
+    let result = step(&r, Request::Save(request.clone()));
+    assert!(
+        matches!(
+            result,
+            Reply::Saved {
+                audio_origin: AudioOrigin::SyntheticSilence,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    drop(sink);
+    let _obs = feed.publish().unwrap();
+    assert_eq!(feed.view().unwrap().audio_origin(), AudioOrigin::RealPaired);
+    assert!(matches!(
+        step(&r, status(&request)),
+        Reply::Saved {
+            audio_origin: AudioOrigin::SyntheticSilence,
+            ..
+        }
+    ));
+    assert_eq!(
+        step(&r, Request::Save(intent(&target, plan.plan_id, 3000, 6000))),
+        StaleSession.reject()
+    );
+}
+
+#[test]
+fn eviction_does_not_substitute_a_later_gop() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let (mut source, t, p) = r.program(30);
+    let request = intent(&t, p.plan_id, 1000, 7000);
+    source.until(65000);
+    let b = r.bounds(&t);
+    assert!(b.oldest_ms > 1000);
+    assert_eq!(
+        step(&r, Request::Save(request.clone())),
+        Expired.bounds(Some(b.oldest_ms), Some(b.wall_ms))
+    );
+    assert!(matches!(step(&r, status(&request)), Reply::NotFound { .. }));
+    assert_eq!(entries(tmp.path(), "objects"), 0);
+}
+
+#[test]
+fn save_below_held_floor_is_rejected_as_expired() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let mut source = super::Program::new(&r, 0, 30);
+    source.until(28000);
+    let super::Reply::Snapshot {
+        target,
+        anchor_seq: Some(_),
+        ..
+    } = r.held_start(12000)
+    else {
+        panic!("expected held start snapshot with anchor")
+    };
+    source.until(43000);
+    let (target, plan) = super::stage_ready(r.desk(super::Request::Query { target }));
+    let super::Reply::ReplayBounds { bounds: b, .. } = r.desk(super::Request::ReplayBounds {
+        target: target.clone(),
+    }) else {
+        panic!("expected desk replay bounds")
+    };
+    assert!(b.oldest_ms >= 26000);
+    let desk_binding = crate::delay::playhead::VerifiedBinding::desk_stage();
+    // Attempting to save pre-Start preview footage (still present in the ring) must fail closed.
+    let prestart = intent(&target, plan.plan_id, 10000, 16000);
+    assert_eq!(
+        r.pilot.save_step(Request::Save(prestart), &desk_binding),
+        Expired.bounds(Some(b.oldest_ms), Some(b.wall_ms))
+    );
+    assert_eq!(entries(tmp.path(), "objects"), 0);
+    // Saving a valid post-anchor range succeeds cleanly.
+    let valid = intent(&target, plan.plan_id, b.oldest_ms, b.oldest_ms + 3000);
+    assert!(matches!(
+        r.pilot.save_step(Request::Save(valid), &desk_binding),
+        Reply::Saved { .. }
+    ));
+}

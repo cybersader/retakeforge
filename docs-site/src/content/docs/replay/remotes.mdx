@@ -1,0 +1,80 @@
+---
+title: Physical Remotes
+description: Test a remote, program Flirc and check Room TV controls for RetakeForge Replay across Windows, macOS and Linux.
+---
+
+import RemoteKeyTester from '../../../components/RemoteKeyTester.astro';
+import { bindings, globalShortcutBindings } from '../../../components/remoteKeys';
+
+Live Delay runs hands-free. Use a remote for a temporary Look-Back or press **Save** to keep a Take. Watching alone never saves anything.
+
+## Remote Key Tester
+
+Connect your receiver to the **computer**, or pair your Bluetooth remote. Try a button below. The tester shows what the browser receives, not whether a device is certified. It keeps presses on this page and never controls Replay or saves footage.
+
+<RemoteKeyTester />
+
+**Nothing appears?** Try your keyboard first. The operating system or browser can intercept media and Back buttons before they reach this page. Confirm each button in Replay with the **Room TV window in focus** (or enable **Unfocused global shortcuts** in Replay for `F13` to `F16` and dedicated media keys).
+
+## Pick a control
+
+| Path | What to check |
+| --- | --- |
+| 2.4 GHz USB or Bluetooth media remote | Choose a keyboard or media device (HID). Try the direction pad, OK and Back. Labels vary by model. |
+| Waterproof radio (RF) Save clicker | For a pool deck, verify the water rating (such as IP67) and range. The receiver must send `S`, `F13` or `MediaRecord`. Keep power, computer and receiver dry. |
+| Flirc USB and an infrared (IR) remote | Teach an inexpensive TV remote the keys below. Keep a clear line of sight to Flirc. No TV software needed. |
+| TV remote over HDMI-CEC | **Stage 2 proposal.** An HDMI picture does not mean the TV forwards buttons to Replay. Don't buy a CEC adapter for the pilot. |
+
+**Day 1 in Stage 1 (Linux is the first pilot target):** the first three paths work on Windows, macOS and Linux if they send mapped keys while Room TV is focused. Even with the on-screen controls hidden, one press can request Save. Wait for **Saved clip** before counting it as kept. Room TV controls don't open the Private Library or share a Take.
+
+**Unfocused control on dual-screen setups (Stage 2A-1):** in Stage 1, keys go to whichever window has focus, so select Room TV again after using another app. Stage 2A-1 adds opt-in focus-independent routing for dedicated media keys and `F13` to `F16` using each OS's native global shortcut API directly: Windows (`RegisterHotKey`) and macOS (Carbon/Cocoa) need no Wayland portal or desktop-file setup. Linux desktop specifics (Wayland portals, `.desktop` files, `udev` rules and optional `evdev` grabs) stay strictly quarantined to Linux builds, as described in [Maintenance Surface](../development/maintenance-surface.mdx). Physical HDMI timing still needs qualification on real equipment.
+
+You can also pair **Phone Remote**, the local web app, privately over Wi-Fi. Use it alongside physical buttons for playback and Save confirmations. Local playback and physical controls need neither a phone nor internet.
+
+## Room TV key reference
+
+<table>
+  <thead><tr><th scope="col">Action</th><th scope="col">Button or key</th></tr></thead>
+  <tbody>
+    {bindings.map(({ action, keys, codes, shifted }) => (
+      <tr>
+        <th scope="row">{action}{shifted && <><br />Shift: {shifted}</>}</th>
+        <td>{Array.from(new Set([...keys, ...codes].map(key => key === ' ' ? 'Space' : key))).map((key, i) => (
+          <>{i > 0 && ', '}<code>{key.startsWith('Key') ? `${key.slice(3)} (${key})` : key}</code></>
+        ))}</td>
+      </tr>
+    ))}
+  </tbody>
+</table>
+
+### Opt-in unfocused global shortcuts (Stage 2A-1)
+
+When you enable **Unfocused physical remote** in RetakeForge Replay, these function keys control Room TV even while another app has focus (on Windows, macOS, and Linux Wayland):
+
+<table>
+  <thead><tr><th scope="col">Action (unfocused)</th><th scope="col">Function key</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">One-button Save</th><td><code>F13</code> (also works focused)</td></tr>
+    {globalShortcutBindings.map(({ action, keys }) => (
+      <tr>
+        <th scope="row">{action}</th>
+        <td>{keys.map((key, i) => (<>{i > 0 && ', '}<code>{key}</code></>))}</td>
+      </tr>
+    ))}
+  </tbody>
+</table>
+
+- `Space`, `Enter` and `NumpadEnter` yield to a focused button or link. Close dialogs and leave text fields before testing. Replay ignores Ctrl, Alt and Meta combinations.
+- `J`, `V` and `S` use the physical **code**, not the printed character. Only left and right scrubbing repeats when held.
+- Returning to Live Delay rejoins the moving delayed picture, not the undelayed camera feed. An unsaved Look-Back returns automatically.
+
+## Teach a Flirc receiver
+
+<a href={`${import.meta.env.BASE_URL}presets/retakeforge-replay-flirc.txt`} download>Download the Flirc mapping sheet (plain text)</a>. It's a teaching guide, not a configuration file to import.
+
+1. Plug Flirc into the Replay computer. In the Flirc desktop app, select the full keyboard layout.
+2. Choose `Space` (or `F14` for unfocused Stage 2A-1), point the remote at Flirc and press Play. Repeat with `J` (or `F15`) for rewind 10 seconds, `V` (or `F16`) for cycle speed, `Esc` for Return to Live Delay (focused Room TV), and `S` (or `F13`) for a distinct Save button.
+3. [Test each button](#remote-key-tester). If a key is wrong, erase that binding in Flirc and teach it again.
+4. Stop listening. Focus Room TV in Replay and try a practice clip. Let the controls hide, press Save once and check for the receipt.
+
+[Plan your Replay setup](./setup.mdx) to compare equipment costs.

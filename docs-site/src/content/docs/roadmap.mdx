@@ -1,0 +1,186 @@
+---
+title: Roadmap
+description: Where RetakeForge is headed, from the shipped foundation to an extensible DVR platform.
+template: splash
+prev: false
+next: false
+---
+
+<div class="rf-roadmap">
+
+<div class="rf-roadmap-meta">
+  <span class="rf-chip rf-chip--active">Updated 2026-12-23</span>
+  <span>Long-horizon view distinguishing what works today from what is in progress or planned.</span>
+</div>
+
+<p class="rf-band-lede">
+  RetakeForge started as a way to stop losing evenings to editing. The roadmap below tracks a
+  foundation that already works, the hardware and sharing qualification in progress right now, the
+  near-horizon work queued next, and the longer-term vision for the shared local engine.
+</p>
+
+<div class="rf-phase rf-phase--shipped">
+<div class="rf-phase-head">
+  <span class="rf-phase-eyebrow">Foundation</span>
+  <h2>Shipped in Alpha</h2>
+  <span class="rf-chip rf-chip--shipped">Working today</span>
+</div>
+<div class="rf-phase-body">
+
+<p>The core rewind-and-record loop, the take and segment model, and the SolidJS Forge workspace are working today.</p>
+
+<div class="rf-groups">
+<div class="rf-group">
+
+### Capture engine
+
+- RTMP ingest from OBS, GOP-aware ring buffer
+- Rewind and pause/resume, snapped to keyframe boundaries
+- Codec-copy export to MP4 with chapter metadata
+- Non-destructive by default, takes are never overwritten
+
+</div>
+<div class="rf-group">
+
+### The Forge workspace
+
+- Segment and take metadata model, wired end to end
+- Four-mode workspace with viewport, segment browser, action bar, and export prep
+- Global hotkeys that fire while another app has focus
+- A four-tier playback cache so scrubbing and revisiting takes stays fast
+
+</div>
+<div class="rf-group">
+
+### RetakeForge Replay software
+
+- Separate launcher for Live Delay, temporary Look-Back, and local Save, isolated from the RetakeForge creator recorder
+- Direct Capture at 30 fps and 29.97 fps NTSC
+- Mirrored-display checks on Linux, Windows, and macOS that keep the Private Library closed when privacy is uncertain
+- Hardware H.264 encoder candidates on all three systems, with physical testing still pending on Windows and macOS
+- Local Wi-Fi Phone Remote web app paired privately by QR or code for playback controls and Save confirmations without streaming video to the phone (real venue multi-device field testing pending)
+
+</div>
+<div class="rf-group">
+
+### Alpha installers and signed updates
+
+- Cross-platform alpha builds (`0.1.0-alpha.6` line) for Linux (`.deb`, `.AppImage`), Windows (`.exe`), and macOS Apple Silicon (`.dmg`). OS installers are currently unsigned and show SmartScreen or Gatekeeper warnings on first launch.
+- An opt-in Minisign-verified updater (off by default) that waits until practice or recording has stopped.
+- Offline update verification from a local venue mirror or USB drive.
+
+</div>
+</div>
+
+</div>
+</div>
+
+<div class="rf-phase rf-phase--active">
+<div class="rf-phase-head">
+  <span class="rf-phase-eyebrow">Right now</span>
+  <h2>Current phase</h2>
+  <span class="rf-chip rf-chip--active">In progress</span>
+</div>
+<div class="rf-phase-body">
+
+<p>We are qualifying Replay with real cameras and TVs, finishing real-network tests for optional clip sharing, and refining playback and markers in Creator Mode.</p>
+
+<div class="rf-groups">
+<div class="rf-group">
+
+### Replay hardware qualification
+
+- Measure wired HDMI timing at 12 and 45 seconds of delay by filming a witness clock and the TV
+- Test Windows and macOS cameras, hardware encoders, and display privacy checks on physical computers
+- Confirm physical remotes and private screen protection with a connected TV
+
+</div>
+<div class="rf-group">
+
+### Remote Clip Sharing qualification
+
+- Keep sharing off by default, with every core feature working offline
+- Require two confirmations for each release, because saving a clip never shares it
+- Qualify real two-machine pairing, encrypted mailbox delivery, revocation, and opt-in direct peer transfer across venue networks
+
+</div>
+<div class="rf-group">
+
+### Playback and capture reliability
+
+- Complete desktop qualification for playback transport refinements and OBS automation workflows
+- Refine marker taxonomy scoping across segments and takes
+
+</div>
+</div>
+
+</div>
+</div>
+
+<div class="rf-phase rf-phase--planned">
+<div class="rf-phase-head">
+  <span class="rf-phase-eyebrow">Near horizon</span>
+  <h2>Next up</h2>
+  <span class="rf-chip rf-chip--planned">Planned</span>
+</div>
+<div class="rf-phase-body">
+
+<p>Work that is designed and sequenced, waiting on the current qualification phase to clear.</p>
+
+<div class="rf-groups">
+<div class="rf-group">
+
+### Export fidelity and signing
+
+- OS code signing (Windows Authenticode and Apple Developer ID) to remove first-launch warnings
+- Improved marker-to-export alignment options and standard editor interchange formats while keeping codec copy as the default
+
+</div>
+<div class="rf-group">
+
+### Reach beyond the desktop
+
+- A local control API surface for external tools and controllers
+- Creator Mode companion web controls on local Wi-Fi (building on Replay's existing local Phone Remote while never interrupting capture or Live Delay)
+- Expanded monitor-path and input-source flexibility
+
+</div>
+</div>
+
+</div>
+</div>
+
+<div class="rf-phase rf-phase--vision">
+<div class="rf-phase-head">
+  <span class="rf-phase-eyebrow">North star</span>
+  <h2>An extensible DVR platform</h2>
+  <span class="rf-chip rf-chip--vision">Vision</span>
+</div>
+<div class="rf-phase-body">
+
+<p>
+  The buffer engine and the Segment, Take, Marker, and Tag primitives form a sport-agnostic local
+  recording substrate. Domain Packs supply specialist fields, views, and file interchange on top of
+  that shared core without forking the recorder or requiring cloud accounts.
+</p>
+
+<div class="rf-vertical-band">
+<h3>First concrete Domain Pack: Diving Forge</h3>
+<p>
+  Dive, gymnastics, and similar programs rely on fixed-delay instant-replay rigs on deck. RetakeForge
+  Replay provides the local delayed-playback core, while the optional Diving Forge Domain Pack adds
+  dive codes, board tags, and portable JSON/CSV note export without baking sport rules into the
+  recorder itself.
+</p>
+</div>
+
+</div>
+</div>
+
+<div class="rf-roadmap-footnote">
+
+Want the hands-on guides? Start with [RetakeForge Replay](./replay/index.mdx), the [Replay Setup Planner](./replay/setup.mdx), or [Installation](./getting-started/installation.md). For current alpha status and platform caveats, see [Alpha &amp; Pilot Testing](./early-access.md).
+
+</div>
+
+</div>

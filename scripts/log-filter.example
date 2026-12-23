@@ -1,0 +1,38 @@
+# RetakeForge log filter: copy or rename to `logs/log-filter` (one directive line; # starts a comment).
+#
+# The desktop app reads `logs/log-filter` at startup when RUST_LOG is unset, and applies
+# it as a tracing EnvFilter. This lets you dial in what to log before a run, then read
+# the targeted output from the daily log file afterward.
+# (RUST_LOG env still wins if set.)
+#
+# Format = standard `tracing` EnvFilter directives:  target=level,target2=level,...
+# Levels: error < warn < info < debug < trace
+#
+# Available targets:
+#   retakeforge                   - everything in the Rust crate
+#   retakeforge::rtmp             - RTMP server + GOP builder (NOTE: trace = raw frame data, huge)
+#   retakeforge::buffer           - ring buffer (GOP store, rewind)
+#   retakeforge::video            - H.264 parsing, fMP4 muxer
+#   retakeforge::stitcher         - FLV writing + FFmpeg remux + chapters
+#   retakeforge::project_commands - project IPC (get/seed/set_take_state/move/marker)
+#   retakeforge::commands         - other Tauri IPC commands
+#   retakeforge::obs              - OBS WebSocket control (connect/stream/record + timing)
+#   frontend                      - ALL frontend logs (piped via log_frontend; category is in the message)
+#   observability                 - the "Log filter: ..." startup line (confirms what got applied)
+#
+# Pick ONE line below (uncomment or write into logs/log-filter):
+#
+# Quiet baseline (default):
+info
+#
+# Watch the project/data layer + everything the frontend does:
+# info,retakeforge::project_commands=debug,frontend=debug
+#
+# Debug the capture pipeline (avoid trace on rtmp because it logs raw frames):
+# info,retakeforge::rtmp=debug,retakeforge::buffer=debug,retakeforge::video=debug
+#
+# Frontend only (UI actions, polls), backend quiet:
+# warn,frontend=debug
+#
+# Everything debug except the noisy frame path:
+# debug,retakeforge::rtmp=info

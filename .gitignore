@@ -1,0 +1,91 @@
+# Rust / Cargo
+/target/
+# Cargo.lock is committed for deterministic application builds.
+
+# Tauri
+/src-tauri/target/
+/src-tauri/WixTools/
+
+# Node (frontend)
+node_modules/
+dist/
+.vite/
+
+# IDE and personal editor state
+.idea/
+.vscode/
+.obsidian/
+*.swp
+*.swo
+*~
+
+# Local sync configs
+.stfolder/
+.stignore
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+*.exe
+*.dll
+*.so
+*.dylib
+/src-tauri/binaries/retakeforge-asr-*
+
+# Test outputs and accidental screenshots
+*.test.mp4
+*.test.mkv
+/test-output/
+screenshot.png
+src-tauri/screenshot.png
+live-screenshot.png
+.tmp-screenshot.png
+.preview/
+
+# Logs - may contain runtime data, paths, timestamps
+*.log
+debug.log
+/logs/
+src-tauri/logs/
+debug-dump-*.txt
+
+# Environment / Secrets - NEVER COMMIT THESE
+.env
+.env.*
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.cert
+*.crt
+id_rsa
+id_ed25519
+*.keystore
+credentials.json
+service-account*.json
+secrets.json
+secrets.yaml
+secrets.yml
+
+# Temporary
+*.tmp
+*.temp
+/tmp/
+
+# E2E testing
+e2e/driver/
+e2e/screenshots/
+msedgedriver.zip
+
+# FFmpeg test files
+*.h264
+*.aac
+
+# Local agent session state
+.claude/changelog/
+.claude/settings.local.json
+e2e/.env

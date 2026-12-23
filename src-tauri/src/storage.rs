@@ -1,0 +1,574 @@
+//! Persistence layer for reading and writing Workspace, Project, and per-tier settings
+//! as JSON under `.retakeforge/` using `std::fs` and `serde_json` with lossless entity
+//! round-tripping. Pure std module without Tauri dependencies.
+
+use crate::types::{Project, SettingsPatch, Workspace};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug)]
+pub enum StorageError {
+    Io(std::io::Error),
+    Serde(serde_json::Error),
+}
+impl From<std::io::Error> for StorageError {
+    fn from(e: std::io::Error) -> Self {
+        StorageError::Io(e)
+    }
+}
+impl From<serde_json::Error> for StorageError {
+    fn from(e: serde_json::Error) -> Self {
+        StorageError::Serde(e)
+    }
+}
+
+/// `<dir>/.retakeforge/<name>` — the canonical config subdir for a workspace or project.
+fn rf_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(".retakeforge").join(name)
+}
+
+fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), StorageError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(value)?;
+    fs::write(path, json)?;
+    Ok(())
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
+    let s = fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&s)?)
+}
+
+// project_dir/.retakeforge/project.json
+pub fn save_project(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
+    write_json(&rf_path(project_dir, "project.json"), p)
+}
+pub fn load_project(project_dir: &Path) -> Result<Project, StorageError> {
+    read_json(&rf_path(project_dir, "project.json"))
+}
+
+/// Save with one-deep backup rotation: moves the previous `project.json` to
+/// `project.json.bak` first so a mid-write crash leaves the prior snapshot recoverable.
+pub fn save_project_with_backup(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
+    let path = rf_path(project_dir, "project.json");
+    if path.exists() {
+        let _ = fs::rename(&path, rf_path(project_dir, "project.json.bak"));
+    }
+    write_json(&path, p)
+}
+
+// workspace_root/.retakeforge/workspace.json
+pub fn save_workspace(workspace_root: &Path, w: &Workspace) -> Result<(), StorageError> {
+    write_json(&rf_path(workspace_root, "workspace.json"), w)
+}
+pub fn load_workspace(workspace_root: &Path) -> Result<Workspace, StorageError> {
+    read_json(&rf_path(workspace_root, "workspace.json"))
+}
+
+// per-tier settings patch (workspace_root or project_dir)/.retakeforge/settings.json
+pub fn save_settings(dir: &Path, patch: &SettingsPatch) -> Result<(), StorageError> {
+    write_json(&rf_path(dir, "settings.json"), patch)
+}
+pub fn load_settings(dir: &Path) -> Result<SettingsPatch, StorageError> {
+    read_json(&rf_path(dir, "settings.json"))
+}
+
+#[derive(Debug)]
+pub struct ReferenceScanError {
+    message: String,
+}
+
+impl std::fmt::Display for ReferenceScanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+fn reference_scan_error(message: impl Into<String>) -> ReferenceScanError {
+    ReferenceScanError {
+        message: message.into(),
+    }
+}
+
+fn path_metadata(path: &Path) -> Result<Option<fs::Metadata>, ReferenceScanError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(reference_scan_error(format!(
+            "could not inspect {:?}: {}",
+            path, error
+        ))),
+    }
+}
+
+fn scan_project_slot(
+    project_dir: &Path,
+    required: bool,
+    ranges: &mut Vec<crate::spool::SeqRange>,
+) -> Result<(), ReferenceScanError> {
+    let live_path = rf_path(project_dir, "project.json");
+    let backup_path = rf_path(project_dir, "project.json.bak");
+    let live = path_metadata(&live_path)?;
+    let backup = path_metadata(&backup_path)?;
+    if live.is_none() {
+        if backup.is_some() {
+            return Err(reference_scan_error(format!(
+                "active project {:?} has only project.json.bak",
+                project_dir
+            )));
+        }
+        if required {
+            return Err(reference_scan_error(format!(
+                "active project {:?} has no project.json",
+                project_dir
+            )));
+        }
+        return Ok(());
+    }
+
+    let project = load_project(project_dir).map_err(|error| {
+        reference_scan_error(format!(
+            "could not read active project {:?}: {:?}",
+            project_dir, error
+        ))
+    })?;
+    for segment in &project.segments {
+        for take in &segment.takes {
+            let range = crate::spool::SeqRange::new(
+                take.buffer_range.first_gop_index,
+                take.buffer_range.last_gop_index,
+            )
+            .ok_or_else(|| {
+                reference_scan_error(format!(
+                    "project {:?} take {} has reversed seq range {}..={}",
+                    project_dir,
+                    take.id,
+                    take.buffer_range.first_gop_index,
+                    take.buffer_range.last_gop_index
+                ))
+            })?;
+            ranges.push(range);
+        }
+    }
+    Ok(())
+}
+
+/// Scan every active project plus the legacy autosave slot for inclusive take sequence ranges.
+/// Any uncertainty makes the result incomplete and must prevent destructive retention work.
+pub fn non_archived_project_seq_ranges(
+    data_dir: &Path,
+) -> Result<Vec<crate::spool::SeqRange>, ReferenceScanError> {
+    let projects_root = data_dir.join("projects");
+    match fs::read_dir(&projects_root) {
+        Ok(entries) => {
+            let mut ranges = Vec::new();
+            for entry in entries {
+                let entry = entry.map_err(|error| {
+                    reference_scan_error(format!(
+                        "could not enumerate {:?}: {}",
+                        projects_root, error
+                    ))
+                })?;
+                let name = entry.file_name().into_string().map_err(|_| {
+                    reference_scan_error(format!(
+                        "non-Unicode entry in active projects directory {:?}",
+                        projects_root
+                    ))
+                })?;
+                if !name.starts_with("project-") {
+                    continue;
+                }
+                name.strip_prefix("project-")
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .ok_or_else(|| {
+                        reference_scan_error(format!(
+                            "unrecognized active project directory {:?}",
+                            entry.path()
+                        ))
+                    })?;
+                let file_type = entry.file_type().map_err(|error| {
+                    reference_scan_error(format!(
+                        "could not inspect active project {:?}: {}",
+                        entry.path(),
+                        error
+                    ))
+                })?;
+                if !file_type.is_dir() {
+                    return Err(reference_scan_error(format!(
+                        "active project path {:?} is not a directory",
+                        entry.path()
+                    )));
+                }
+                scan_project_slot(&entry.path(), true, &mut ranges)?;
+            }
+
+            let legacy_autosave = data_dir.join("autosave");
+            if let Some(metadata) = path_metadata(&legacy_autosave)? {
+                if !metadata.is_dir() {
+                    return Err(reference_scan_error(format!(
+                        "legacy autosave path {:?} is not a directory",
+                        legacy_autosave
+                    )));
+                }
+                scan_project_slot(&legacy_autosave, false, &mut ranges)?;
+            }
+            Ok(crate::spool::merge_seq_ranges(ranges))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut ranges = Vec::new();
+            let legacy_autosave = data_dir.join("autosave");
+            if let Some(metadata) = path_metadata(&legacy_autosave)? {
+                if !metadata.is_dir() {
+                    return Err(reference_scan_error(format!(
+                        "legacy autosave path {:?} is not a directory",
+                        legacy_autosave
+                    )));
+                }
+                scan_project_slot(&legacy_autosave, false, &mut ranges)?;
+            }
+            Ok(crate::spool::merge_seq_ranges(ranges))
+        }
+        Err(error) => Err(reference_scan_error(format!(
+            "could not list active projects {:?}: {}",
+            projects_root, error
+        ))),
+    }
+}
+
+pub fn sweep_spools_with_project_pins(data_dir: &Path, keep: usize) -> Vec<PathBuf> {
+    match non_archived_project_seq_ranges(data_dir) {
+        Ok(ranges) => crate::spool::GopSpool::sweep_keep_newest_pinned(data_dir, keep, &ranges),
+        Err(error) => {
+            tracing::warn!(
+                "Spool retention skipped for this startup because the active-project reference scan was incomplete: {}",
+                error
+            );
+            crate::spool::GopSpool::existing_paths(data_dir)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::*;
+
+    const NOW: &str = "2026-05-26T00:00:00.000Z";
+
+    /// A deliberately rich project exercising tagged enums + optionals + nesting.
+    fn rich_project() -> Project {
+        let marker = Marker {
+            id: 1,
+            take_id: 1,
+            position_ms: 500,
+            marker_type: MarkerType::Star,
+            label: "the hook".into(),
+            behavior: Some(MarkerBehavior::PromoteToChapter),
+            color: Some("#fbbf24".into()),
+            created_at: NOW.into(),
+            modified_at: NOW.into(),
+        };
+        let note = Note {
+            id: 1,
+            target: NoteTarget::Take {
+                reference: TakeRef {
+                    project: 1,
+                    segment: 1,
+                    take: 1,
+                },
+            },
+            body: "use unless audio bump".into(),
+            include_in_output: false,
+            created_at: NOW.into(),
+            modified_at: NOW.into(),
+        };
+        let take = Take {
+            id: 1,
+            segment_id: 1,
+            state: TakeState::Active,
+            duration_ms: 2000,
+            buffer_range: BufferRange {
+                first_gop_index: 0,
+                last_gop_index: 1,
+                start_timestamp_ms: 0,
+                end_timestamp_ms: 2000,
+            },
+            markers: vec![marker],
+            notes: vec![note],
+            tags: vec!["good-cut".into()],
+            moved_from: None,
+            recorded_at: NOW.into(),
+            modified_at: NOW.into(),
+            press_started_ms: Some(1000),
+            press_ended_ms: Some(4000),
+            media_source_id: None,
+            media_generation: None,
+            take_ownership_id: None,
+        };
+        let segment = Segment {
+            id: 1,
+            label: Some("Intro".into()),
+            takes: vec![take],
+            notes: vec![],
+            tags: vec!["intro".into()],
+            order: 0,
+            created_at: NOW.into(),
+            modified_at: NOW.into(),
+        };
+        Project {
+            id: 1,
+            workspace_id: "w".into(),
+            name: "Episode 1".into(),
+            description: Some("pilot".into()),
+            segments: vec![segment],
+            status: ProjectStatus::Culled,
+            export_targets: vec![],
+            settings: ScopedSettings::default(),
+            created_at: NOW.into(),
+            modified_at: NOW.into(),
+            last_opened_at: NOW.into(),
+            recording_segment_id: None,
+            recording_take_id: None,
+            recording_insert_after: None,
+            pending_press_started_ms: None,
+        }
+    }
+
+    fn create_sweep_candidates(data_dir: &Path) -> (PathBuf, PathBuf) {
+        let spool_dir = data_dir.join("spool");
+        fs::create_dir_all(&spool_dir).unwrap();
+        let old = spool_dir.join("session-100.gopspool");
+        let newest = spool_dir.join("session-200.gopspool");
+        crate::spool::GopSpool::create(&old).unwrap();
+        crate::spool::GopSpool::create(&newest).unwrap();
+        (old, newest)
+    }
+
+    fn move_project_to_backup_only(project_dir: &Path) {
+        save_project(project_dir, &rich_project()).unwrap();
+        fs::rename(
+            rf_path(project_dir, "project.json"),
+            rf_path(project_dir, "project.json.bak"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn full_project_graph_round_trips_losslessly() {
+        let p = rich_project();
+        let json1 = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&json1).unwrap();
+        let json2 = serde_json::to_string(&back).unwrap();
+        // serialize → deserialize → serialize is identity ⇒ the whole graph
+        // (tagged behaviors, NoteTarget, ProjectStatus, optionals) survives.
+        assert_eq!(json1, json2);
+        // spot-check the camelCase + tagged shapes are present on the wire
+        assert!(json1.contains("\"positionMs\":500"));
+        assert!(json1.contains("\"kind\":\"promote-to-chapter\""));
+        assert!(json1.contains("\"kind\":\"take\""));
+    }
+
+    #[test]
+    fn save_then_load_project_from_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let p = rich_project();
+        save_project(&dir, &p).unwrap();
+        // file landed at the documented path
+        assert!(dir.join(".retakeforge").join("project.json").exists());
+        let loaded = load_project(&dir).unwrap();
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            serde_json::to_string(&loaded).unwrap()
+        );
+    }
+
+    #[test]
+    fn save_with_backup_rotates_prior_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("project");
+        let mut p = rich_project();
+        save_project_with_backup(&dir, &p).unwrap(); // first save: no .bak yet
+        assert!(!dir.join(".retakeforge").join("project.json.bak").exists());
+        p.name = "Episode 1 (renamed)".into();
+        save_project_with_backup(&dir, &p).unwrap(); // second save: prior rotates to .bak
+        let bak = fs::read_to_string(dir.join(".retakeforge").join("project.json.bak")).unwrap();
+        assert!(bak.contains("\"Episode 1\""));
+        assert_eq!(load_project(&dir).unwrap().name, "Episode 1 (renamed)");
+    }
+
+    #[test]
+    fn reference_scan_includes_active_and_legacy_but_excludes_archived_projects() {
+        let data_dir =
+            std::env::temp_dir().join(format!("rf-storage-reference-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data_dir);
+        let project_with_range = |first, last| {
+            let mut project = rich_project();
+            project.segments[0].takes[0].buffer_range.first_gop_index = first;
+            project.segments[0].takes[0].buffer_range.last_gop_index = last;
+            project
+        };
+
+        save_project(
+            &data_dir.join("projects").join("project-1"),
+            &project_with_range(10, 12),
+        )
+        .unwrap();
+        save_project(
+            &data_dir.join("archived-projects").join("project-2-100"),
+            &project_with_range(20, 22),
+        )
+        .unwrap();
+        save_project(&data_dir.join("autosave"), &project_with_range(30, 32)).unwrap();
+
+        assert_eq!(
+            non_archived_project_seq_ranges(&data_dir).unwrap(),
+            vec![
+                crate::spool::SeqRange::new(10, 12).unwrap(),
+                crate::spool::SeqRange::new(30, 32).unwrap(),
+            ]
+        );
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn malformed_active_project_aborts_the_whole_sweep() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "rf-storage-malformed-project-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&data_dir);
+        let project_dir = data_dir.join("projects").join("project-1");
+        fs::create_dir_all(project_dir.join(".retakeforge")).unwrap();
+        fs::write(rf_path(&project_dir, "project.json"), b"{not-json").unwrap();
+        let (old, newest) = create_sweep_candidates(&data_dir);
+
+        let retained = sweep_spools_with_project_pins(&data_dir, 1);
+        assert_eq!(retained, vec![old.clone(), newest.clone()]);
+        assert!(old.exists());
+        assert!(newest.exists());
+        assert!(!data_dir.join("swept-spools.json").exists());
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn backup_only_active_or_legacy_project_aborts_the_whole_sweep() {
+        let root = std::env::temp_dir().join(format!(
+            "rf-storage-backup-only-project-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        for (case, project_dir) in [
+            (
+                "active",
+                root.join("active").join("projects").join("project-1"),
+            ),
+            ("legacy", root.join("legacy").join("autosave")),
+        ] {
+            let data_dir = root.join(case);
+            move_project_to_backup_only(&project_dir);
+            let (old, newest) = create_sweep_candidates(&data_dir);
+
+            let retained = sweep_spools_with_project_pins(&data_dir, 1);
+            assert_eq!(retained, vec![old.clone(), newest.clone()]);
+            assert!(old.exists(), "{case} backup-only state must abort deletion");
+            assert!(newest.exists());
+            assert!(!data_dir.join("swept-spools.json").exists());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reversed_take_range_aborts_the_whole_sweep() {
+        let data_dir =
+            std::env::temp_dir().join(format!("rf-storage-reversed-range-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data_dir);
+        let mut project = rich_project();
+        project.segments[0].takes[0].buffer_range.first_gop_index = 12;
+        project.segments[0].takes[0].buffer_range.last_gop_index = 10;
+        save_project(&data_dir.join("projects").join("project-1"), &project).unwrap();
+        let (old, newest) = create_sweep_candidates(&data_dir);
+
+        assert_eq!(
+            sweep_spools_with_project_pins(&data_dir, 1),
+            vec![old.clone(), newest.clone()]
+        );
+        assert!(old.exists());
+        assert!(newest.exists());
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn project_directory_listing_error_aborts_the_whole_sweep() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "rf-storage-project-list-error-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&data_dir);
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("projects"), b"not-a-directory").unwrap();
+        let (old, newest) = create_sweep_candidates(&data_dir);
+
+        assert_eq!(
+            sweep_spools_with_project_pins(&data_dir, 1),
+            vec![old.clone(), newest.clone()]
+        );
+        assert!(old.exists());
+        assert!(newest.exists());
+        let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    /// Backward compatibility: a `project.json` saved before press-stamping fields existed
+    /// (without `pressStartedMs`, `pressEndedMs`, or `pendingPressStartedMs`) must still load.
+    #[test]
+    fn pre_160_project_json_without_press_fields_loads_with_none_defaults() {
+        let json = r#"{
+            "id": 1,
+            "workspaceId": "w",
+            "name": "Old Project",
+            "segments": [{
+                "id": 1,
+                "takes": [{
+                    "id": 1,
+                    "segmentId": 1,
+                    "state": "active",
+                    "durationMs": 2000,
+                    "bufferRange": {
+                        "firstGopIndex": 0,
+                        "lastGopIndex": 1,
+                        "startTimestampMs": 0,
+                        "endTimestampMs": 2000
+                    },
+                    "markers": [],
+                    "notes": [],
+                    "tags": [],
+                    "recordedAt": "2026-05-26T00:00:00.000Z",
+                    "modifiedAt": "2026-05-26T00:00:00.000Z"
+                }],
+                "notes": [],
+                "tags": [],
+                "order": 0,
+                "createdAt": "2026-05-26T00:00:00.000Z",
+                "modifiedAt": "2026-05-26T00:00:00.000Z"
+            }],
+            "status": "culled",
+            "exportTargets": [],
+            "settings": {},
+            "createdAt": "2026-05-26T00:00:00.000Z",
+            "modifiedAt": "2026-05-26T00:00:00.000Z",
+            "lastOpenedAt": "2026-05-26T00:00:00.000Z"
+        }"#;
+        let p: Project =
+            serde_json::from_str(json).expect("old-shape project.json must still parse");
+        assert_eq!(p.pending_press_started_ms, None);
+        let take = &p.segments[0].takes[0];
+        assert_eq!(take.press_started_ms, None);
+        assert_eq!(take.press_ended_ms, None);
+        // and it re-serializes + round-trips cleanly with the new (empty) fields
+        let re = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&re).unwrap();
+        assert_eq!(back.segments[0].takes[0].duration_ms, 2000);
+    }
+}

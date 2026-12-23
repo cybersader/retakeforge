@@ -1,0 +1,166 @@
+---
+title: Hardware Routes
+description: Compare real-world BYO Core Nodes, cameras, long-run cabling, Room TVs, multi-TV splitters, and physical remotes for RetakeForge Replay.
+---
+
+Want a tailored shopping list in 30 seconds? Start with the interactive [Replay Setup Planner](./setup.mdx). Use this guide to compare every bring-your-own hardware route, understand the trade-offs, and avoid expensive traps.
+
+RetakeForge Replay and RetakeForge share one sport-agnostic recorder engine. The goal on a pool deck, gym floor, or creator desk is the same: one self-contained, offline **Core Node** plugged into a wired **Dumb HDMI Room TV** for hands-free **Live Delay**, temporary **Look-Back**, and optional local **Save**, with zero cloud accounts and zero internet dependency.
+
+:::caution[Researched vs. Field-Verified Status]
+Prices, cable specs, and hardware notes on this page reflect manufacturer documentation, community verification, and direct inspection of the RetakeForge codebase. Keep three current platform limits in mind before buying:
+
+- **Direct Capture limits today:** Direct Capture accepts 30 fps and 29.97 fps NTSC (`30000/1001`) modes up to `1920x1080` and does not accept 60 fps modes yet. Direct Capture currently records video with a silent audio track (no camera microphone audio yet). We still recommend 1080p60-capable cameras and USB 3.0 capture cards for clean progressive output and future headroom.
+- **OS readiness:** **Linux (x86_64)** is the first pilot target. It has hardware encoder candidates (`h264_nvenc`, `h264_vaapi`, `h264_qsv`) and automatic checks for mirrored displays. **Windows (DirectShow)** can now try NVENC, Quick Sync, and AMF, and **macOS (AVFoundation)** can try VideoToolbox. Both test the encoder with your camera and fall back to software `libx264` if no hardware encoder passes. They also check for mirrored displays and keep the Private Library closed when they cannot confirm that the screen is private. These Windows and macOS paths are experimental until they are tested on physical hardware.
+- **Physical timing qualification:** Only the Linux V4L2 backend path has passed our 8/8 backend checks (tested with an Insta360 Link 2). Physical wired HDMI optical timing at 12 s and 45 s delay is still pending real-hardware bench qualification across routes.
+:::
+
+---
+
+## 1. Core Nodes (The Computer Running RetakeForge)
+
+Your Core Node is the local computer that ingests video, holds the bounded GOP ring buffer, drives the HDMI Room TV, and saves local Takes. Treat it like a boring appliance: reliable cooling, full-size ports, and unattended recovery after power loss.
+
+| Route | Street Price (USD) | OS Readiness Today | Best Fit | Top Gotcha |
+| --- | --- | --- | --- | --- |
+| **Existing Laptop** | $0 (owned) | **Linux:** Pilot target. **Win/macOS:** Hardware encoder candidates and display privacy checks are in place; physical testing pending. | Zero-cost trial and solo creator desks | Lid-close sleep kills capture, shared USB buses brown out, and accidental HDMI mirroring can expose Private Library on a public TV. |
+| **New Intel N100 / N150 Mini-PC** *(Recommended New)* | $140 to $250 (16 GB / 500 GB usually $170 to $230) | **Linux:** Pilot target (Quick Sync `h264_vaapi` / `h264_qsv`). **Win:** Quick Sync candidate, physical testing pending. CPU margin is tight if it falls back to `libx264`. | Most clubs, gyms, and easy new-in-box carts (Beelink S12 Pro / EQ13, GMKtec G3/G5, Trigkey G4) | Small plastic enclosures heat-soak in closed cabinets; on Windows, run a test of 30 minutes or more and confirm which encoder Replay selected. OBS with Quick Sync over local RTMP remains an alternative. |
+| **Refurbished Enterprise Micro-PC** *(Best Value for Schools & Gyms)* | $80 to $160 (8th to 10th Gen Core i3/i5; often $0 from school IT surplus) | **Linux:** Pilot target (UHD 630 Quick Sync + strong CPU reserve). **Win:** Quick Sync candidate, physical testing pending. Handles a `libx264` fallback better than N100. | Schools, athletic departments, and warm venues (Lenovo ThinkCentre Tiny M720q/M920q/M70q, Dell OptiPlex Micro 3070/3080/7080, HP EliteDesk Mini 800 G4/G5) | Lenovo Tiny and HP Mini often ship with DisplayPort only (add an $8 to $15 passive DP-to-HDMI cable; Dell 3070/3080 usually include native HDMI). Verify the 65 W OEM power brick is included. |
+| **Apple Mac mini (M1 / M2 / M4)** | $350 to $599 (M1/M2 16 GB refurb $350 to $480; M4 16 GB $500 to $599) | **macOS:** AVFoundation capture with a VideoToolbox candidate and display privacy checks; physical testing pending. | Quiet creator studios and macOS-standardized edit suites | FileVault blocks automatic login after a power outage; macOS can drop HDMI EDID when a TV powers off overnight; poor value in corrosive pool air. |
+
+:::caution[Why Not Raspberry Pi 5 or Smart TVs as Core Nodes?]
+- **Raspberry Pi 5 ($145 to $250 real kit cost):** A usable 8 GB Pi 5 build (board, 27 W PSU, active cooler, case, M.2 HAT+, 256 GB NVMe SSD, and micro-HDMI cable) costs $150 to $250, matching a new N100 mini-PC and costing more than a refurbished enterprise micro-PC. Worse, the Pi 5's BCM2712 chip **removed fixed-function hardware H.264 encode and decode**, forcing CPU software encode and decode simultaneously while adding fragile micro-HDMI ports and SD-card wear risk. Save Raspberry Pi 4 or 5 for future **LAN TV Satellites** instead.
+- **Smart TVs, Roku, Fire TV, and onn. 4K Pro (Refused as Core Nodes):** Streaming boxes and TV operating systems are explicitly refused as Core Nodes under Band 3 of [Maintenance Surface](../development/maintenance-surface.mdx). Store lock-in, Android Doze killing background capture, and measured limits on the onn. 4K Pro (32-bit `armeabi-v7a`, 3 GB RAM, USB 2.0, 100 Mbps Ethernet) break offline recorder reliability. Keep Smart TVs strictly as **Dumb HDMI Displays** (or future thin Satellites).
+:::
+
+### Dry-Zone & BIOS Restore on AC Power Loss Checklist
+
+- **Keep the Core Node dry:** Best placement is a dry office, timing booth, or AV closet with only video cabling running onto the pool deck. If you use a mobile cart, keep the PC elevated in a baffled, splash-shielded bay well clear of splash zones and wheel it into dry storage after practice.
+- **Protect storage with a compact UPS:** A 450 VA to 600 VA line-interactive UPS ($50 to $80) in a dry location protects the SSD and local Take index from sudden breaker trips and accidental cart unplugging.
+- **Enable BIOS Restore on AC Power Loss:** Set `Restore AC Power Loss` / `AC Recovery` to **Power On** in UEFI/BIOS (available across Beelink, GMKtec, Lenovo, Dell, and HP), then test by cutting mains power for 15 seconds. One switched power strip can now boot the whole station.
+- **Lock OS power and privacy boundaries:** Disable sleep, hibernate, screen blanking, and lid-close suspend. Auto-login to a dedicated Replay account (never a personal account). On dual-screen rigs, always configure **Extended** display mode, never Mirrored, so Private Library can never appear on the public Room TV.
+
+---
+
+## 2. Cameras, Capture Cards & Long Cable Runs
+
+Camera ingest stays reliable offline when built on boring, decade-stable wired standards: driverless USB Video Class (UVC), clean HDMI, and broadcast 3G-SDI coax.
+
+### Pick Your Path by Camera-to-Node Distance
+
+- **Under 15 ft (Creator desk, home studio, close gym tripod):**
+  - **Native USB 3.0 UVC webcams ($105 to $200):** `Elgato Facecam Mk.2` (fixed focus, strong dim-room sensor) or `Insta360 Link 2` (passed 8/8 Linux Direct Capture backend checks). Zero capture card needed, but wide fixed lenses only fit close range.
+  - **Manual varifocal CS-mount USB cameras ($70 to $130):** Industrial metal-body `ELP 1080p60 5 to 50 mm varifocal` UVC cameras give 10x manual optical zoom with physical lock screws, so splashing water never triggers autofocus hunting, with no capture dongle. Verify the exact SKU's format with RetakeForge's camera probe.
+  - **Short clean-HDMI run ($25 to $145 excluding camera):** Plug a clean-HDMI camcorder or mirrorless camera into a USB 3.0 capture card with a passive HDMI cable up to 15 ft.
+  - **Zero-spend backup ($0):** An existing **OBS Studio** rig pushing local RTMP over loopback or an isolated wired link remains supported on Day 1 (never push plaintext RTMP across shared venue Wi-Fi).
+- **30 to 150+ ft (Pool decks, diving towers, high-traffic gym floors):**
+  - **Gold standard for wet and busy floors (3G-SDI coax, ~$205 to $245 transport):** Run a clean-HDMI optical-zoom camcorder (used Canon VIXIA HF R800 $200 to $250, Panasonic HC-V785/V800 $500 to $600, Sony AX43A/AX53 $700 to $950, or Canon G50/G70) into a **Blackmagic Micro Converter HDMI to SDI 3G** (~$75), over 100 ft of rugged **Belden 1694A / RG6 3G-SDI coax** (~$70 to $100), into a **Blackmagic Micro Converter SDI to HDMI 3G** (~$60) and your USB 3.0 capture card. Twist-locking BNC connectors survive footsteps and reach 330 to 500 ft with zero added latency. Power the tripod-side converter from a **5V USB-C power bank** (~2 W draw) to keep 120V AC completely off the wet pool deck.
+  - **Protected overhead or conduit runs (30 to 100 ft):** **Active Optical Fiber HDMI (AOC)** ($70 to $260) delivers zero-latency uncompressed video over one cable with no converters, but is strictly directional (`Source` at camera, `Display` at capture card) and snaps permanently if stepped on or bent sharply.
+  - **Existing in-wall Cat6 runs (30 to 150+ ft):** **HDBaseT over solid-core Cat6** ($130 to $250 for 1080p kits) reaches up to 328 ft at near-zero latency (under 0.01 ms). Use dedicated point-to-point pure copper Cat6 only (never copper-clad aluminum, and never route through an Ethernet switch).
+
+*Note on IP cameras and phones:* PoE/RTSP IP cameras are not wired into Direct Capture yet (security cameras also default to 2 to 4 s keyframes that break instant replay cuts unless retuned). Wireless phone camera ingest is on hold, while wired Android 14+ USB Webcam mode and iPhone HDMI-to-UVC adapters work today over standard UVC.
+
+### USB HDMI Capture Cards Compared
+
+| Tier & Examples | Bus & Chipset | Clean Capture & Latency | Reliability & OS Support | Street Price (USD) |
+| --- | --- | --- | --- | --- |
+| **AVOID: Generic USB 2.0 HDMI Stick** | USB 2.0, MacroSilicon **MS2109** | Compressed **MJPEG** only; capped at 1080p30 or 720p60; ~70 to 150+ ms latency | Poor color, splash artifacts, and early Linux audio/video binding bugs. Often mis-sold as "1080p60." | $5 to $15 |
+| **Budget Default: Aluminum USB 3.0 Dongle** (Hagibis, Guermok, generic) | USB 3.0 (5 Gbps), MacroSilicon **MS2130** | True uncompressed 1080p60 `YUY2` / `NV12`; ~30 to 50 ms latency | Plug-and-play UVC across Win/Mac/Linux. Must use a real motherboard USB 3.0 port (silently drops to MJPEG on USB 2.0); shell runs hot and clone QA varies. | $15 to $25 |
+| **Daily Venue Tier: Prosumer & Broadcast UVC** (Elgato Cam Link 4K, AVerMedia BU113, Magewell USB Capture HDMI/SDI Gen 2) | USB 3.0 / 3.1 Gen 1 (Magewell adds 64 MB RAM buffer + FPGA) | Uncompressed 1080p60 (Cam Link / BU113 ~30 to 60 ms; Magewell ultra-low hardware pacing) | High QA consistency for daily multi-hour sessions. Cam Link needs a clean motherboard USB port (keep a $20 MS2130 as a spare). Magewell offers official Linux tooling, and its **SDI Gen 2** accepts 3G-SDI coax directly so you skip the receive converter. | $100 to $130 (Cam Link / BU113) or $300 to $320 (Magewell Gen 2) |
+
+:::caution[Common Camera Traps to Avoid]
+- **Sony HDR-CX405:** Frequently bought as an inexpensive Handycam, but it has **no true clean HDMI output**. Battery and status icons stay burned onto the video feed.
+- **Action cameras (GoPro + Media Mod, DJI Osmo Action, Insta360 Ace Pro) on pool decks:** Opening the side door for HDMI or USB-C power **breaks waterproofing**, motionless indoor operation without airflow triggers **thermal shutoff** during 30 to 60 minute practices, and **ultra-wide fisheye lenses** shrink divers at 40 ft into unreadable pixels. Only use an action camera for close (under 10 ft) dry drills if you already own one (remove the internal battery, power over USB-C, disable screens, and lock 1080p60).
+- **Passive copper HDMI past 25 ft (or passive USB 3.0 past 15 ft):** Signal dropouts and blank screens start reliably past those lengths. Measure the real deck path before buying.
+- **Autofocus hunting, sleep timers, and dim-light fps drops:** Disable camera Auto Power Off and HDMI-CEC, lock manual focus on the board or mat, output progressive video at 30 or 29.97 fps (never interlaced 1080i), and run RetakeForge's 60-second **Check camera** probe under real venue lighting.
+:::
+
+---
+
+## 3. Displays, Poolside Protection & Multi-TV Distribution
+
+Treat every Room TV as a **Dumb HDMI Display**. Keep the TV off Wi-Fi and Ethernet permanently so it never installs breaking firmware, injects smart-TV ad screens, or resets sleep timers before a meet.
+
+### Day 1 TV Lock-Down & Poolside Protection Ladder
+
+On any retail TV, apply five quick settings once: (1) skip Wi-Fi and Ethernet ("Basic TV" offline mode), (2) set **Power-On Input** to Last Input or fixed HDMI 1, (3) turn **Overscan off** (`Just Scan` / `1:1 Pixel`) so the Look-Back dock and Save receipts never crop, (4) enable **Game Mode / PC Mode** with motion smoothing off, and (5) disable all eco timers and auto-sleep settings.
+
+Step up your display protection only as far as glare and moisture require:
+
+1. **Indoor budget Dumb HDMI TV ($200 to $380 for 50" to 65") + locking rolling AV cart ($90 to $150):** Best value for gyms and indoor pools. Standard 200 to 350 nit panels look great indoors when angled away from overhead lights. Choose a dual-column steel cart with 4 locking casters and **wheel the cart into dry, non-chlorinated storage after practice**.
+2. **Fixed indoor bright natatorium ($1,200 to $1,660):** Commercial 500-nit signage displays (such as LG UH5N-E with conformal-coated boards or Samsung QM55C) fight bright pool windows and 24/7 operation, though they still require safe splash distance and are not rainproof.
+3. **Closed-front polycarbonate weather enclosure ($899 for 52" to 55", $1,099 for 60" to 65", plus TV):** Protects an indoor TV while watching. **Warning:** avoid cheaper **$398 to $579 open-front covers** that force you to open or remove an opaque front lid during use, leaving the TV exposed to splashes and humid air all practice. Note that polycarbonate adds reflections unless anti-glare rated and needs ventilation in direct sun.
+4. **IP55 outdoor TV ($1,500 to $2,900):** Necessary for direct sunlight or rain where indoor TVs wash out completely (for example, 2,000-nit Sylvox Pool Pro 2.0 at $1,500 to $2,000 for full sun, or 1,000-nit SunBriteTV Veranda 3 at $2,500 to $2,900 for covered outdoor shade). Keep the TV's smart OS offline and drive it over HDMI.
+
+*What about tablets and phones?* Keep phones and tablets strictly for dry-hand **Phone Remote** controls and post-Save clip pulls. Never design a venue around live HD video fan-out to 10+ phones or tablets: preview traffic saturates Wi-Fi and competes with ingest, Live Delay, and Save.
+
+### Multi-TV Distribution Decision Table
+
+| Route | Street Cost (Excl. TVs) | Independent Look-Back per TV? | Core Node Load | Availability & Key Rules |
+| --- | --- | --- | --- | --- |
+| **Powered HDMI Splitter (1x2 / 1x4) + HDMI, AOC, or Cat6 Extender** *(Recommended Day 1)* | $19 to $55 splitter (+ $70 to $150 per AOC cable, or $75 to $210 for a 1x2/1x4 HDMI-over-Cat6 extender kit up to 230 ft) | No (all TVs mirror one shared Room TV) | **Zero extra CPU, RAM, or LAN load** (pure hardware, Band 1) | **Ready Day 1.** Buy a splitter with **hardware EDID DIP switches** and lock EDID to **1080p60** when mixing 4K and 1080p TVs. Put every TV in Game Mode to keep panel lag close. HDMI-over-Cat6 requires dedicated point-to-point Cat6, never a network switch. |
+| **Core Node Dual HDMI** | $0 | Screen 1 Private Desk + Screen 2 Room TV (best use) | Low (OS dual-display output) | **Ready Day 1 for Desk + 1 Room TV.** Always use **Extended** mode, never Mirrored, to protect Private Library. Driving two public TVs directly usually loses to a $25 splitter due to refresh mismatches, no Private Desk left, and Stage 1 focus traps. |
+| **Upcoming LAN TV Satellite (`/api/tv/v1`)** | ~$80 to $110 per screen (wired Ethernet Raspberry Pi 4 kit) or ~$50 (onn. 4K Pro, unproved) | **Yes** (each TV rewinds and Saves independently; +3 s nominal jitter buffer vs. wired HDMI) | ~1.02 MB/s per 8 Mbps TV; sheds under load to protect ingest | **Not ready Day 1.** The Slice 1 contract exists in the Core Node, but `/api/tv/v1/*` stays intentionally disabled pending Slice 2 local TLS with pinned certificates and optical timing qualification. Use a powered HDMI splitter today. |
+
+:::danger[Electrical and Corrosion Safety Around Pools]
+Water and line-voltage AC power around pools are lethal if mishandled. Always verify local rules with your facility manager or a licensed electrician:
+
+- **NEC Article 680.22 clearance and GFCI:** No general-purpose receptacles within **6 ft** of the inside pool edge. Every 125 V 15 A and 20 A receptacle within **20 ft** of the water (and every wet-location outlet powering a cart, TV, splitter, or Core Node) must have **tested Class A GFCI protection** (press `TEST` and `RESET` before every season). Run **zero wet-deck extension cords** or ungrounded strips across splash zones or barefoot walkways.
+- **ASHRAE indoor pool chloramine corrosion:** Warm natatorium air carries volatile **chloramines** (trichloramine) that rapidly corrode copper PCBs, cooling fans, and HDMI/USB pins. Keep the Core Node in a dry office whenever possible, roll consumer TV carts out of pool air overnight, use 316 stainless steel hardware on fixed pool mounts, and treat exposed deck HDMI pigtails as seasonal wear items.
+:::
+
+---
+
+## 4. Physical Remotes, Wet-Deck Buttons & Foot Pedals
+
+Live Delay runs hands-free by default. Add physical controls only when coaches or athletes want temporary Look-Back or one-tap blind **Save** without touching a mouse or exposing the Private Library. Test any remote or key remap in the [Physical Remotes & Key Tester](./remotes.mdx) before taking it to a venue.
+
+| Control Route | Street Price (USD) | Wet / Hands-Free Fit | Cross-OS Unfocused Status & Key Caveats |
+| --- | --- | --- | --- |
+| **Flirc USB Gen 2 + $8 IR Remote in Clear Pouch** | $25 Flirc + $0 to $8 remote (+ $5 USB extension) | Good wet workaround (940 nm IR passes through clear waterproof pouches; cheap to replace if dropped) | Flash buttons once to `F13` to `F16` and media keys in Flirc's onboard memory. Runs **driverless** across Windows, macOS, and Linux, unlocking unfocused **Stage 2A-1** global shortcuts on Windows, macOS, and Linux Wayland (X11 stops at `F12`). Needs line-of-sight below the TV bezel; direct outdoor sunlight cuts range. |
+| **Wired IP67/IP68 Poolside Big Save Button + Dry USB HID Encoder** | $25 to $55 DIY (IP67 pushbutton + sealed box + low-voltage wire + RP2040 Pico or Ultimarc encoder) | **Best permanent wet-deck fit.** True IP67/IP68 sealing, wet hands or elbow tap, zero batteries, zero sleep lag. | Low-voltage (3.3V/5V) cable runs back to the dry Core Node; program dry encoder to `F13` to `F16` for unfocused Stage 2A-1 control. **Avoid cheap "Zero Delay" arcade boards** that enumerate as Gamepads instead of Keyboards. Beats Bluetooth clickers (many "waterproof" BT buttons such as Chubby Buttons 2 or IPX5 Tunai are splash-only, drop the first press after sleep, and lose range near water and concrete). |
+| **2.4 GHz USB Media Remote** (WeChip G20, Rii MX3, Pepper Jobs W10) | $12 to $30 | Dry hand-held or splash sleeve (prefer 2.4 GHz USB dongle over Bluetooth to avoid sleep lag and OS re-pairing drift) | Works focused in Stage 1 today. **Check Back in the Key Tester:** some air mice send Mouse Right-Click instead of `Escape` / `BrowserBack`. Built-in voice mics can hijack the OS default audio input unless locked. Windows `RegisterHotKey` lacks codes for Rewind, Fast Forward, and Record (closed by upcoming Stage 2A-2 HID Consumer Control `0x0C`). |
+| **Onboard-Memory USB Foot Pedals** (iKKEGOL / PCSensor 1 to 3 pedal) | $20 to $60 (Elgato Stream Deck Pedal $75 to $90) | **Best dry hands-free fit** for gyms, lifters, climbers, musicians, and creator desks. **Never use wired USB pedals on wet pool decks.** | PCSensor/iKKEGOL store `F13` to `F15` onboard (program via Windows app or open-source `rgerganov/footswitch` on Linux/macOS) and run driverless on all OSes. Elgato Stream Deck Pedal has heavy-duty springs and works via hotkeys, but has **no onboard memory** (requires Elgato's app or a Linux community daemon running). |
+| **Optional HDMI-CEC (TV's Own Remote)** | $0 (Pi/Linux native) or ~$55 (Pulse-Eight USB) | Dry TV remote (or pouched) | **Band 3 optional Stage 2B adapter.** TV brands inconsistently swallow Record or Back and break across firmware updates. Never buy a $55 CEC adapter ahead of a $25 Flirc USB or $15 2.4 GHz remote. |
+| **Phone Remote PWA (Shipped Day 1)** | $0 (existing phone + local Wi-Fi) | Dry-hand coaching desk companion (touchscreens struggle with wet fingers) | Focus-free local HTTP/SSE control with live Save receipts. Pairs privately over local Wi-Fi and syncs with physical button presses automatically. |
+
+---
+
+## 5. Starter Venue Recipes (3 Real-World Bundles)
+
+Every Day 1 bundle below is intentionally built out of **Band 1** boring hardware standards (offline HDMI glass, hardware splitters, 3G-SDI coax, rolling carts, standard HID keyboards) and thin **Band 2** OS seams (UVC, Linux VA-API/Quick Sync, local HTTP/SSE) so your station keeps working for years without vendor lock-in. See [Maintenance Surface](../development/maintenance-surface.mdx) for why Band 3 smart-TV apps, cloud relays, and proprietary wireless protocols stay excluded.
+
+### 1. Zero-Dollar Trial ($0)
+
+Best for testing camera angle, Live Delay offset, and coach ergonomics before spending facility budget.
+
+- **Core Node:** Existing laptop on AC power with sleep and lid-close suspend disabled (install or boot Linux for full pilot hardware capture and verified display isolation; Windows and macOS work for experimental trials in **Extended** display mode).
+- **Camera:** Built-in webcam, existing USB 3.0 webcam, or existing OBS rig over local loopback RTMP.
+- **Display:** Laptop screen (`desk` mode) or an existing offline TV over a short HDMI cable.
+- **Controls:** Keyboard shortcuts or free local Phone Remote PWA.
+
+### 2. Indoor Pool / Dive Club Workhorse (~$450 to $750 without camcorder)
+
+Built for daily chlorinated natatorium practices where electronics must survive humidity and wet decks without costing thousands.
+
+- **Core Node ($80 to $160):** Refurbished 8th to 10th Gen enterprise micro-PC (Lenovo ThinkCentre Tiny or Dell OptiPlex Micro, 8 to 16 GB RAM, 256 GB+ SSD, DP-to-HDMI cable if needed) running Linux with BIOS Restore on AC Power Loss, or a new Intel N100 mini-PC ($140 to $250).
+- **Capture & Cabling ($35 short run, or ~$225 to $265 for 100 ft 3G-SDI):** MS2130 USB 3.0 HDMI capture dongle ($20) plugged into a rear USB 3.0 port. Add 2x Blackmagic Micro Converters 3G + 100 ft Belden 1694A SDI coax (~$205 to $245, tripod end powered by a 5V USB-C power bank) if your clean-HDMI camcorder sits 30 to 150 ft away on deck. *(Reusing an existing TV keeps the full 3G-SDI build around ~$475 to $550; buying both a new 55" TV and a 100 ft 3G-SDI kit lands near ~$720 to $800.)*
+- **Display & Storage ($300 to $450, or $110 cart only if TV is owned):** 55" budget Dumb HDMI TV ($200 to $300, kept 100% offline) on a heavy-duty locking rolling AV cart ($90 to $150) wheeled into dry storage after practice, plugged into a tested Class A GFCI outlet.
+- **Controls ($30 to $55):** Flirc USB Gen 2 ($25) + $8 universal IR remote sealed in a clear waterproof pouch, OR a wired IP67 poolside big Save button connected to a dry RP2040/Ultimarc USB HID encoder ($25 to $55), plus dry-hand Phone Remote ($0).
+
+### 3. Multi-TV Gym / Studio (~$350 to $650 without TVs)
+
+Built for gymnastics halls, weightlifting rooms, climbing walls, or multi-angle creator studios that want two or more mirrored screens on Day 1.
+
+- **Core Node ($120 to $230):** Refurbished enterprise micro-PC or new Intel N100/N150 mini-PC running Linux in a dry corner or AV shelf, backed by an optional $60 compact UPS.
+- **Camera ($90 to $130):** Manual-zoom `ELP 1080p60 5 to 50 mm varifocal` USB UVC camera ($70 to $130) for fixed wall/cage mounts, OR your existing clean-HDMI camera paired with an MS2130 ($20) or Elgato Cam Link 4K / AVerMedia BU113 ($100 to $130).
+- **Multi-TV Distribution ($55 to $210):** Powered 1x2 or 1x4 HDMI splitter with 1080p60 hardware EDID lock ($25 to $55) plus short HDMI cables, directional Active Optical HDMI cables, or a point-to-point HDMI-over-Cat6 extender kit for long wall runs. Zero extra load on the Core Node.
+- **Controls ($15 to $60):** 2.4 GHz USB media remote ($15 to $25) for tactile D-pad scrubbing, OR a programmable 3-button onboard-memory USB foot pedal ($45 to $60) for chalky or busy hands, paired with dry-hand Phone Remote ($0).
+
+---
+
+## Next Steps
+
+- Build a shareable bill of materials and venue checklist in the [Replay Setup Planner](./setup.mdx).
+- Test buttons, check Back-key behavior, and map Flirc in [Physical Remotes & Key Tester](./remotes.mdx).
+- Read why RetakeForge avoids Smart TV apps, cloud relays, and fragile adapters in [Maintenance Surface](../development/maintenance-surface.mdx).

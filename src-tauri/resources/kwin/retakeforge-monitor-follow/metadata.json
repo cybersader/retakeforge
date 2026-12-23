@@ -1,0 +1,15 @@
+{
+  "KPlugin": {
+    "Name": "RetakeForge Monitor Sensor",
+    "Description": "Reports local cursor and display topology facts to RetakeForge",
+    "Icon": "preferences-desktop-display",
+    "Authors": [{ "Name": "RetakeForge" }],
+    "Id": "retakeforge-monitor-follow",
+    "Version": "1.0.0",
+    "License": "AGPL-3.0-or-later",
+    "Website": "https://github.com/cybersader/retakeforge"
+  },
+  "X-Plasma-API": "javascript",
+  "X-Plasma-MainScript": "code/main.js",
+  "KPackageStructure": "KWin/Script"
+}

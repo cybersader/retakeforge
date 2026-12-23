@@ -1,0 +1,144 @@
+{
+  "requests": [
+    { "op": "list_meta" },
+    { "op": "get_meta", "take_id": "44444444444444444444444444444444" },
+    {
+      "op": "set_meta",
+      "take_id": "44444444444444444444444444444444",
+      "expected_revision": "0",
+      "body": {
+        "keep_status": "good",
+        "title": "Second attempt",
+        "note": "Clean start\nHold finish",
+        "tags": ["keeper", "desk"],
+        "markers": [
+          { "kind": "chapter", "at_ms": 500, "label": "Setup" },
+          { "kind": "highlight", "at_ms": 2400, "label": "" },
+          { "kind": "retry", "at_ms": 3800, "label": "Reset tempo" },
+          { "kind": "note", "at_ms": 5200, "label": "Check lighting" }
+        ]
+      }
+    },
+    {
+      "op": "set_meta",
+      "take_id": "44444444444444444444444444444444",
+      "expected_revision": "1",
+      "body": {
+        "keep_status": "unreviewed",
+        "title": "",
+        "note": "",
+        "tags": [],
+        "markers": []
+      }
+    },
+    {
+      "op": "replace_damaged_meta",
+      "take_id": "44444444444444444444444444444444",
+      "body": {
+        "keep_status": "unreviewed",
+        "title": "",
+        "note": "",
+        "tags": [],
+        "markers": []
+      }
+    }
+  ],
+  "replies": [
+    { "kind": "disabled", "reason": "not_pilot" },
+    { "kind": "disabled", "reason": "library_unconfigured" },
+    { "kind": "disabled", "reason": "library_invalid" },
+    {
+      "kind": "meta_list",
+      "metas": [
+        {
+          "take_id": "44444444444444444444444444444444",
+          "meta_revision": "1",
+          "updated_at_utc": "2026-12-19T15:04:05.123Z",
+          "body": {
+            "keep_status": "good",
+            "title": "Second attempt",
+            "note": "Clean start\nHold finish",
+            "tags": ["keeper", "desk"],
+            "markers": [
+              { "kind": "chapter", "at_ms": 500, "label": "Setup" },
+              { "kind": "highlight", "at_ms": 2400, "label": "" },
+              { "kind": "retry", "at_ms": 3800, "label": "Reset tempo" },
+              { "kind": "note", "at_ms": 5200, "label": "Check lighting" }
+            ]
+          }
+        }
+      ],
+      "unreadable": []
+    },
+    {
+      "kind": "meta_list",
+      "metas": [],
+      "unreadable": ["44444444444444444444444444444444"]
+    },
+    {
+      "kind": "meta",
+      "take_id": "44444444444444444444444444444444",
+      "meta": null
+    },
+    {
+      "kind": "meta",
+      "take_id": "44444444444444444444444444444444",
+      "meta": {
+        "take_id": "44444444444444444444444444444444",
+        "meta_revision": "1",
+        "updated_at_utc": "2026-12-19T15:04:05.123Z",
+        "body": {
+          "keep_status": "alternative",
+          "title": "Alternate angle",
+          "note": "",
+          "tags": ["alt"],
+          "markers": []
+        }
+      }
+    },
+    {
+      "kind": "meta_saved",
+      "meta": {
+        "take_id": "44444444444444444444444444444444",
+        "meta_revision": "1",
+        "updated_at_utc": "2026-12-19T15:04:05.123Z",
+        "body": {
+          "keep_status": "good",
+          "title": "Second attempt",
+          "note": "Clean start\nHold finish",
+          "tags": ["keeper", "desk"],
+          "markers": [
+            { "kind": "chapter", "at_ms": 500, "label": "Setup" },
+            { "kind": "highlight", "at_ms": 2400, "label": "" },
+            { "kind": "retry", "at_ms": 3800, "label": "Reset tempo" },
+            { "kind": "note", "at_ms": 5200, "label": "Check lighting" }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "meta_saved",
+      "meta": {
+        "take_id": "44444444444444444444444444444444",
+        "meta_revision": "2",
+        "updated_at_utc": "2026-12-19T15:05:10.000Z",
+        "body": {
+          "keep_status": "unreviewed",
+          "title": "",
+          "note": "",
+          "tags": [],
+          "markers": []
+        }
+      }
+    },
+    { "kind": "rejected", "code": "mirrored_display", "message": "Private review is unavailable on the mirrored display." },
+    { "kind": "rejected", "code": "playback_active", "message": "Stop playback before opening private review." },
+    { "kind": "rejected", "code": "not_ready", "message": "The local library is starting up." },
+    { "kind": "rejected", "code": "not_found", "message": "This Take was not found." },
+    { "kind": "rejected", "code": "invalid_meta", "message": "Check the title, note, tags and markers and try again." },
+    { "kind": "rejected", "code": "stale_revision", "message": "These details have changed. Reload the Take and try again." },
+    { "kind": "rejected", "code": "busy", "message": "Review is busy. Try again shortly." },
+    { "kind": "rejected", "code": "storage_error", "message": "The local library could not verify or save these details." },
+    { "kind": "rejected", "code": "denied", "message": "Private review is not available in this window." }
+  ]
+}

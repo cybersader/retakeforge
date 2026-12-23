@@ -1,0 +1,264 @@
+{
+  "requests": [
+    {
+      "op": "describe"
+    },
+    {
+      "op": "set_enabled",
+      "pack_id": "diving-forge",
+      "enabled": true
+    },
+    {
+      "op": "list_annotations",
+      "pack_id": "diving-forge"
+    },
+    {
+      "op": "set_annotation",
+      "take_id": "44444444444444444444444444444444",
+      "pack_id": "diving-forge",
+      "expected_revision": "0",
+      "payload": {
+        "dive_code": "105b",
+        "board": "3m",
+        "note": " Hold entry "
+      }
+    },
+    {
+      "op": "clear_annotation",
+      "take_id": "44444444444444444444444444444444",
+      "pack_id": "diving-forge",
+      "expected_revision": "1"
+    },
+    {
+      "op": "set_annotation",
+      "take_id": "55555555555555555555555555555555",
+      "pack_id": "diving-forge",
+      "expected_revision": "0",
+      "payload": {
+        "dive_code": "3m hurdle",
+        "board": "dryland"
+      }
+    },
+    {
+      "op": "prepare_summary_export",
+      "pack_id": "diving-forge",
+      "format": "json"
+    },
+    {
+      "op": "confirm_summary_export",
+      "pack_id": "diving-forge",
+      "export_token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "consent_confirmed": true
+    },
+    {
+      "op": "cancel_summary_export",
+      "pack_id": "diving-forge"
+    },
+    {
+      "op": "prepare_summary_export",
+      "pack_id": "diving-forge",
+      "format": "csv"
+    },
+    {
+      "op": "confirm_summary_export",
+      "pack_id": "diving-forge",
+      "export_token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "consent_confirmed": false
+    }
+  ],
+  "replies": [
+    {
+      "kind": "disabled",
+      "reason": "not_pilot"
+    },
+    {
+      "kind": "disabled",
+      "reason": "library_unconfigured"
+    },
+    {
+      "kind": "disabled",
+      "reason": "library_invalid"
+    },
+    {
+      "kind": "blocked",
+      "code": "mirrored_display",
+      "message": "Private review is unavailable on the mirrored display."
+    },
+    {
+      "kind": "blocked",
+      "code": "playback_active",
+      "message": "Stop playback before opening private review."
+    },
+    {
+      "kind": "packs",
+      "packs": [
+        {
+          "pack_id": "diving-forge",
+          "name": "Diving Forge",
+          "summary": "Opt-in dive numbers, boards, and coach notes inside Private Review",
+          "enabled": false
+        }
+      ],
+      "library_ready": true
+    },
+    {
+      "kind": "pack_updated",
+      "pack": {
+        "pack_id": "diving-forge",
+        "name": "Diving Forge",
+        "summary": "Opt-in dive numbers, boards, and coach notes inside Private Review",
+        "enabled": true
+      }
+    },
+    {
+      "kind": "annotations",
+      "pack_id": "diving-forge",
+      "annotations": [
+        {
+          "pack_id": "diving-forge",
+          "take_id": "44444444444444444444444444444444",
+          "revision": "1",
+          "updated_at_utc": "2026-12-18T14:00:00.000Z",
+          "data": {
+            "dive_code": "105B",
+            "code_scheme": "fina",
+            "dive_label": "Forward 2.5 Somersaults Pike",
+            "board": "3m",
+            "note": "Hold entry"
+          }
+        },
+        {
+          "pack_id": "diving-forge",
+          "take_id": "55555555555555555555555555555555",
+          "revision": "1",
+          "updated_at_utc": "2026-12-18T14:00:00.000Z",
+          "data": {
+            "dive_code": "3m hurdle",
+            "code_scheme": "custom",
+            "dive_label": null,
+            "board": "dryland",
+            "note": null
+          }
+        }
+      ]
+    },
+    {
+      "kind": "annotation_saved",
+      "annotation": {
+        "pack_id": "diving-forge",
+        "take_id": "44444444444444444444444444444444",
+        "revision": "1",
+        "updated_at_utc": "2026-12-18T14:00:00.000Z",
+        "data": {
+          "dive_code": "105B",
+          "code_scheme": "fina",
+          "dive_label": "Forward 2.5 Somersaults Pike",
+          "board": "3m",
+          "note": "Hold entry"
+        }
+      }
+    },
+    {
+      "kind": "annotation_cleared",
+      "pack_id": "diving-forge",
+      "take_id": "44444444444444444444444444444444"
+    },
+    {
+      "kind": "rejected",
+      "code": "mirrored_display",
+      "message": "Private review is unavailable on the mirrored display."
+    },
+    {
+      "kind": "rejected",
+      "code": "playback_active",
+      "message": "Stop playback before opening private review."
+    },
+    {
+      "kind": "rejected",
+      "code": "not_ready",
+      "message": "The local library is starting up."
+    },
+    {
+      "kind": "rejected",
+      "code": "unknown_pack",
+      "message": "This pack is not available."
+    },
+    {
+      "kind": "rejected",
+      "code": "pack_disabled",
+      "message": "Enable this pack before using its annotations."
+    },
+    {
+      "kind": "rejected",
+      "code": "not_found",
+      "message": "This Take was not found."
+    },
+    {
+      "kind": "rejected",
+      "code": "invalid_payload",
+      "message": "Check the annotation fields and try again."
+    },
+    {
+      "kind": "rejected",
+      "code": "stale_revision",
+      "message": "This annotation has changed. Reload the Take and try again."
+    },
+    {
+      "kind": "rejected",
+      "code": "busy",
+      "message": "Review is busy. Try again shortly."
+    },
+    {
+      "kind": "rejected",
+      "code": "storage_error",
+      "message": "The local library could not verify or save the pack data."
+    },
+    {
+      "kind": "rejected",
+      "code": "denied",
+      "message": "Private review is not available in this window."
+    },
+    {
+      "kind": "summary_export_prepared",
+      "pack_id": "diving-forge",
+      "export_token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "format": "json",
+      "clip_count": 2,
+      "suggested_filename": "retakeforge-diving-notes-20261218-140000.json",
+      "export_location": "Local exports folder"
+    },
+    {
+      "kind": "summary_exported",
+      "pack_id": "diving-forge",
+      "export_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "format": "json",
+      "filename": "retakeforge-diving-notes-20261218-140000.json",
+      "clip_count": 2,
+      "exported_bytes": "1248"
+    },
+    {
+      "kind": "summary_export_cancelled",
+      "pack_id": "diving-forge"
+    },
+    {
+      "kind": "rejected",
+      "code": "consent_required",
+      "message": "Confirm that you want to export a copy of these notes."
+    },
+    {
+      "kind": "rejected",
+      "code": "stale_export",
+      "message": "This export confirmation expired or changed. Start export again."
+    },
+    {
+      "kind": "rejected",
+      "code": "export_unavailable",
+      "message": "The local export folder is unavailable on this computer."
+    },
+    {
+      "kind": "rejected",
+      "code": "nothing_to_export",
+      "message": "There are no annotated clips to export."
+    }
+  ]
+}

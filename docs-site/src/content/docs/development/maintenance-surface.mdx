@@ -1,0 +1,374 @@
+---
+title: Maintenance Surface
+description: Where ongoing engineering effort actually goes in RetakeForge, from solve-once bedrock to high-churn external ecosystems.
+---
+
+A free, open-source project without a dedicated support team survives by knowing where maintenance work actually lives. Software is not uniform: some problems are solved once and stay solved for a decade, while others break whenever an operating system updates, a TV vendor pushes firmware, or a third-party plugin shifts its API.
+
+RetakeForge uses a three-band model inspired by Pace Layers (Shearing Layers). The recorder core, data model, and offline verification harnesses live in the **Solve Once** band, slow-moving platform interfaces sit behind **Periodic Adaptation** seams, and **High Churn** ecosystems are either quarantined as optional adapters or explicitly refused.
+
+## The Three-Band Stability Spectrum
+
+The diagram below maps where engineering effort compounds versus where external churn can drain a small team. Each band is insulated from the faster layer below it by a hard architectural seam.
+
+<div class="not-content rf-ms">
+  <style is:inline>{`
+    .rf-ms {
+      --ms-b1-accent: var(--rf-take-good);
+      --ms-b1-bg: color-mix(in srgb, var(--rf-take-good) 12%, transparent);
+      --ms-b1-fg: #166534;
+      --ms-b2-accent: var(--sl-color-accent);
+      --ms-b2-bg: color-mix(in srgb, var(--sl-color-accent) 12%, transparent);
+      --ms-b2-fg: #9a3412;
+      --ms-b3-accent: #dc2626;
+      --ms-b3-bg: rgba(220, 38, 38, 0.10);
+      --ms-b3-fg: #991b1b;
+      margin: 1.5rem 0 2rem;
+      border: 1px solid var(--rf-border);
+      border-radius: 0.625rem;
+      background: var(--rf-surface-raised);
+      overflow: hidden;
+      font-size: var(--sl-text-sm);
+      line-height: 1.55;
+      color: var(--rf-text-primary);
+    }
+
+    [data-theme='dark'] .rf-ms {
+      --ms-b1-bg: rgba(34, 197, 94, 0.14);
+      --ms-b1-fg: #86efac;
+      --ms-b2-bg: rgba(249, 115, 22, 0.15);
+      --ms-b2-fg: #fed7aa;
+      --ms-b3-accent: #ef4444;
+      --ms-b3-bg: rgba(239, 68, 68, 0.15);
+      --ms-b3-fg: #fca5a5;
+    }
+
+    .rf-ms-axis {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem 1rem;
+      padding: 0.75rem 1rem;
+      background: var(--rf-surface-inset);
+      border-bottom: 1px solid var(--rf-border);
+      font-size: var(--sl-text-xs);
+      color: var(--rf-text-secondary);
+    }
+
+    .rf-ms-axis-title {
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--rf-text-primary);
+    }
+
+    .rf-ms-band {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 0.85rem;
+      padding: 1.15rem 1rem 1.2rem 1.1rem;
+      border-left: 4px solid transparent;
+    }
+
+    .rf-ms-band--1 {
+      border-left-color: var(--ms-b1-accent);
+    }
+
+    .rf-ms-band--2 {
+      border-left-color: var(--ms-b2-accent);
+    }
+
+    .rf-ms-band--3 {
+      border-left-color: var(--ms-b3-accent);
+    }
+
+    @media (min-width: 48rem) {
+      .rf-ms-band {
+        grid-template-columns: 13.5rem 1fr;
+        gap: 1.5rem;
+        padding: 1.25rem 1.35rem 1.3rem 1.25rem;
+      }
+
+      .rf-ms-axis {
+        padding: 0.75rem 1.35rem;
+      }
+    }
+
+    .rf-ms-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      align-items: flex-start;
+    }
+
+    .rf-ms-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999rem;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .rf-ms-badge::before {
+      content: '';
+      width: 0.42rem;
+      height: 0.42rem;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .rf-ms-band--1 .rf-ms-badge {
+      background: var(--ms-b1-bg);
+      color: var(--ms-b1-fg);
+    }
+
+    .rf-ms-band--1 .rf-ms-badge::before {
+      background: var(--ms-b1-accent);
+    }
+
+    .rf-ms-band--2 .rf-ms-badge {
+      background: var(--ms-b2-bg);
+      color: var(--ms-b2-fg);
+    }
+
+    .rf-ms-band--2 .rf-ms-badge::before {
+      background: var(--ms-b2-accent);
+    }
+
+    .rf-ms-band--3 .rf-ms-badge {
+      background: var(--ms-b3-bg);
+      color: var(--ms-b3-fg);
+    }
+
+    .rf-ms-band--3 .rf-ms-badge::before {
+      background: var(--ms-b3-accent);
+    }
+
+    .rf-ms-heading {
+      margin: 0.1rem 0 0;
+      font-size: 1.05rem;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--rf-text-primary);
+    }
+
+    .rf-ms-cadence {
+      margin: 0;
+      font-size: var(--sl-text-xs);
+      color: var(--rf-text-secondary);
+    }
+
+    .rf-ms-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+
+    .rf-ms-item {
+      padding-top: 0.65rem;
+      border-top: 1px solid var(--sl-color-hairline);
+    }
+
+    .rf-ms-item:first-child {
+      padding-top: 0;
+      border-top: 0;
+    }
+
+    .rf-ms-item-title {
+      font-weight: 600;
+      color: var(--rf-text-primary);
+    }
+
+    .rf-ms-item-detail {
+      margin: 0.15rem 0 0;
+      color: var(--rf-text-secondary);
+      font-size: 0.86rem;
+    }
+
+    .rf-ms code {
+      font-family: var(--sl-font-mono);
+      font-size: 0.8em;
+      padding: 0.08rem 0.32rem;
+      border-radius: 0.25rem;
+      background: var(--sl-color-bg-inline-code);
+      color: var(--rf-text-primary);
+      overflow-wrap: anywhere;
+    }
+
+    .rf-ms-posture {
+      display: inline-block;
+      margin-left: 0.35rem;
+      padding: 0.05rem 0.42rem;
+      border-radius: 0.25rem;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      vertical-align: middle;
+      background: var(--ms-b3-bg);
+      color: var(--ms-b3-fg);
+    }
+
+    .rf-ms-seam {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.35rem 1rem;
+      padding: 0.5rem 1rem;
+      background: var(--rf-surface-inset);
+      border-top: 1px solid var(--rf-border);
+      border-bottom: 1px solid var(--rf-border);
+      font-size: 0.74rem;
+      color: var(--rf-text-secondary);
+    }
+
+    @media (min-width: 48rem) {
+      .rf-ms-seam {
+        padding: 0.5rem 1.35rem;
+      }
+    }
+
+    .rf-ms-seam strong {
+      color: var(--rf-text-primary);
+      font-weight: 600;
+    }
+  `}</style>
+
+  <div class="rf-ms-axis">
+    <span class="rf-ms-axis-title">Stability Spectrum</span>
+    <span>Top: near-zero churn bedrock. Bottom: fast external churn, quarantined or refused.</span>
+  </div>
+
+  <section class="rf-ms-band rf-ms-band--1" aria-label="Band 1: Solve Once">
+    <div class="rf-ms-meta">
+      <span class="rf-ms-badge">Band 1: Solve Once</span>
+      <h3 class="rf-ms-heading">Core Bedrock</h3>
+      <p class="rf-ms-cadence">Near-zero external churn. Invest here first; fixes compound for years.</p>
+    </div>
+    <ul class="rf-ms-list">
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">GOP ring buffer, codec-copy export, and bounded-RAM replay</div>
+        <p class="rf-ms-item-detail">Keyframe-aligned circular buffering, disk spooling, and Live Delay playback in <code>src-tauri/src/buffer/</code>, <code>spool.rs</code>, and <code>delay/</code>.</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Non-destructive Segment, Take, Marker, and EDL data model</div>
+        <p class="rf-ms-item-detail">Sport-agnostic core records stored as local JSON metadata and raw GOP spool files so creators and teams share one recorder (First Principle P01).</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Offline idempotent Save receipts and P09 capability fence</div>
+        <p class="rf-ms-item-detail">Local Save confirmations plus a structural wall separating the public Room TV surface from the Private Library.</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Standard browser HID keyboard handling and local HTTP/SSE Phone Remote</div>
+        <p class="rf-ms-item-detail">Focused DOM key handling and local network phone control that work without internet or vendor accounts (P05, P07, P08).</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Deterministic virtual-clock harnesses and wire-contract unit tests</div>
+        <p class="rf-ms-item-detail">Fast offline checks that prove timing, dedupe, and schema invariants without physical cameras or TVs (P10).</p>
+      </li>
+    </ul>
+  </section>
+
+  <div class="rf-ms-seam">
+    <span><strong>Insulation seam:</strong> typed internal traits, versioned wire contracts, and virtual-clock tests</span>
+    <span>Changes below never rewrite Band 1</span>
+  </div>
+
+  <section class="rf-ms-band rf-ms-band--2" aria-label="Band 2: Periodic Adaptation">
+    <div class="rf-ms-meta">
+      <span class="rf-ms-badge">Band 2: Periodic Adaptation</span>
+      <h3 class="rf-ms-heading">Managed Platform Seams</h3>
+      <p class="rf-ms-cadence">Slow external drift across OS and runtime releases. Keep adapters thin and swappable.</p>
+    </div>
+    <ul class="rf-ms-list">
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Direct camera capture OS backends</div>
+        <p class="rf-ms-item-detail">DirectShow on Windows, AVFoundation on macOS, and V4L2 on Linux unified behind one ingest boundary.</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">OBS WebSocket v5 and scene-switcher compatibility manifests</div>
+        <p class="rf-ms-item-detail">Standardized OBS WebSocket v5 commands paired with version-pinned Advanced Scene Switcher manifests.</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Desktop runtimes and release packaging</div>
+        <p class="rf-ms-item-detail">Tauri v2, WebView2, WKWebView, and WebKitGTK updates alongside NSIS <code>.exe</code>, <code>.dmg</code>, <code>.deb</code>, and <code>.AppImage</code> bundles with Minisign-verified updater payloads (OS code signing planned).</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Cross-platform HID Consumer Control and optional thin LAN TV Satellites</div>
+        <p class="rf-ms-item-detail">Standard USB/Bluetooth Consumer Control (<code>0x0C</code>) remotes and lightweight LAN Satellite players (Raspberry Pi or Android TV).</p>
+      </li>
+    </ul>
+  </section>
+
+  <div class="rf-ms-seam">
+    <span><strong>Quarantine fence:</strong> compile-time <code>#[cfg]</code>, optional Cargo features, or explicit refusal</span>
+    <span>High-churn surfaces stay opt-in or out</span>
+  </div>
+
+  <section class="rf-ms-band rf-ms-band--3" aria-label="Band 3: High Churn and Trap Zones">
+    <div class="rf-ms-meta">
+      <span class="rf-ms-badge">Band 3: High Churn</span>
+      <h3 class="rf-ms-heading">Trap Zones</h3>
+      <p class="rf-ms-cadence">Constant vendor and desktop churn. Quarantine behind optional adapters or refuse outright.</p>
+    </div>
+    <ul class="rf-ms-list">
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Smart TV operating systems as Core Nodes <span class="rf-ms-posture">Refused</span></div>
+        <p class="rf-ms-item-detail">Roku store lock-in, Google TV Doze and 32-bit limits, and stripped TV hardware make poor recorders. TVs stay Dumb HDMI screens or optional thin Satellites.</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">HDMI-CEC TV remote quirks <span class="rf-ms-posture">Optional adapter</span></div>
+        <p class="rf-ms-item-detail">Every TV brand swallows, aliases, or remaps different CEC keys. Keep HDMI-CEC opt-in with raw key diagnostics, never as the default remote path.</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Desktop-specific Linux quirks <span class="rf-ms-posture">Linux-only cfg</span></div>
+        <p class="rf-ms-item-detail">KDE and GNOME Wayland portals, <code>.desktop</code> files, <code>udev</code> rules, and <code>evdev</code> grabs stay strictly behind <code>#[cfg(target_os = "linux")]</code> so they never leak into Windows, macOS, or shared contributor workflows.</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">OS-wide low-level keyboard hooks and kernel drivers <span class="rf-ms-posture">Refused</span></div>
+        <p class="rf-ms-item-detail">Global hooks trigger antivirus and anti-cheat alerts on Windows and accessibility lockouts on macOS. Stick to native <code>RegisterHotKey</code>, Carbon/Cocoa, and HID Consumer Control.</p>
+      </li>
+      <li class="rf-ms-item">
+        <div class="rf-ms-item-title">Cloud accounts, live HD fan-out, and proprietary wireless camera protocols <span class="rf-ms-posture">Excluded</span></div>
+        <p class="rf-ms-item-detail">Cloud relays break offline venues and per-phone HD streams starve ingest and Live Delay. One offline Core Node must always work on its own (P07, P08).</p>
+      </li>
+    </ul>
+  </section>
+</div>
+
+## How the Quarantine Works in Practice
+
+Physical remote control is a clear example of keeping Band 3 churn out of Band 1 bedrock:
+
+- **Windows** registers opt-in media and `F13` to `F16` shortcuts through native `RegisterHotKey`, with no portal or desktop-entry ceremony.
+- **macOS** uses native Carbon/Cocoa global shortcuts through the same cross-platform preference file.
+- **Linux** isolates Wayland `GlobalShortcuts` portal calls, `.desktop` metadata, `udev` rules, and optional `evdev` grabs inside `#[cfg(target_os = "linux")]` modules.
+- **Every adapter** translates into one closed public enum (`PhysicalRemoteAction`) and emits on one bounded Replay event channel.
+
+If a Wayland compositor changes its portal dialog or a TV brand swallows an HDMI-CEC key, the DVR ring buffer, Room TV UI, Private Library boundary, and Windows/macOS builds stay completely untouched.
+
+## Five Resilience Rules for Contributors
+
+Run every new feature proposal, hardware integration, or dependency addition through this five-point check before writing code:
+
+1. **Classify the band before writing code.** State up front whether the work belongs in Band 1, Band 2, or Band 3. If it adds permanent Band 3 churn, require either a hard quarantine boundary or an explicit refusal recorded as a Design Decision.
+2. **Quarantine OS and vendor quirks behind a narrow, typed seam.** Put platform-specific code behind `#[cfg(target_os = ...)]`, an optional Cargo feature flag, or a closed Rust/TypeScript wire enum. Never let one operating system's desktop setup ritual leak into shared state or cross-platform code paths.
+3. **Prefer boring, decade-stable standards over fast-moving vendor SDKs.** Bet on HDMI, USB UVC, USB HID, H.264/fMP4, and local HTTP/SSE rather than proprietary wireless camera protocols, smart-TV app stores, or cloud relay SDKs.
+4. **Fail closed with plain diagnostics.** When a key binding, hardware receiver, permission, or local port is refused, tell the user exactly what failed and how to fix it instead of silently pretending it works or widening permissions.
+5. **Keep Windows, macOS, and Linux contributors equal.** Every core feature must build, pass unit tests, and run cleanly across all three desktop platforms without host-specific setup rituals or hidden Linux-only assumptions.
+
+## Related Docs
+
+- [Architecture Overview](../architecture/overview.md) for the high-level runtime and process boundaries.
+- [Hardware Routes](../replay/hardware.mdx) for how these three bands map onto real cameras, computers, TVs, and remotes.
+- [Physical Remotes](../replay/remotes.mdx) for the user-facing Stage 1 and Stage 2 remote pathways across OSes.
+- [Alpha & Pilot Testing](../early-access.md) for current alpha status, platform caveats, and feedback.

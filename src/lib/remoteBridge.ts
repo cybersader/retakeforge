@@ -1,0 +1,214 @@
+import {
+  parsePublicRemoteState,
+  parseRemoteCommandEnvelope,
+  type PublicRemoteState,
+  type RemoteAck,
+  type RemoteCommandEnvelope,
+  type RemoteControlReply,
+  type RemoteControlRequest,
+  type RemoteSaveAction,
+  type RemoteSaveStatus,
+} from "../types/remote";
+import type { ReplayRate } from "../types/delayLoop";
+
+export interface RemoteHostPort {
+  control(request: RemoteControlRequest): Promise<RemoteControlReply>;
+  publishState(state: PublicRemoteState): Promise<void>;
+  ackCommand(ack: RemoteAck): Promise<void>;
+  reportSaveOutcome(status: RemoteSaveStatus): Promise<void>;
+  onCommand(handler: (envelope: RemoteCommandEnvelope) => void): Promise<() => void> | (() => void);
+}
+
+export interface RemoteStageController {
+  canControl(): boolean;
+  togglePause(): void;
+  rewind10s(): void;
+  setSpeed(speed: ReplayRate): void;
+  returnLive(): void;
+  saveFrozenIntent(intent: RemoteSaveAction): Promise<RemoteSaveStatus>;
+}
+
+export interface RemoteBridgeOptions {
+  port: RemoteHostPort;
+  stage: RemoteStageController;
+  minIntervalMs?: number;
+  now?: () => number;
+}
+
+function discreteKey(s: PublicRemoteState): string {
+  return [
+    s.station_label,
+    s.mode,
+    s.configured_delay_ms,
+    s.paused ? "1" : "0",
+    s.speed,
+    s.can_control ? "1" : "0",
+    s.can_save ? "1" : "0",
+    s.signal_lost ? "1" : "0",
+    s.active_save_op ?? "",
+    s.save_window ? `${s.save_window.source_id}:${s.save_window.source_mode}` : "",
+  ].join("|");
+}
+
+function exactKey(s: PublicRemoteState): string {
+  return JSON.stringify({
+    ...s,
+    state_seq: "0",
+    revocation_epoch: "0",
+  });
+}
+
+export function createRemoteBridge(options: RemoteBridgeOptions) {
+  const { port, stage } = options;
+  const minIntervalMs = options.minIntervalMs ?? 250;
+  const now = options.now ?? (() => performance.now());
+
+  let stateSeq = 0n;
+  let lastSentAt = -Infinity;
+  let lastDiscrete = "";
+  let lastExact = "";
+  let pendingState: PublicRemoteState | undefined;
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  let unsub: (() => void) | undefined;
+
+  function flushNow(next: PublicRemoteState) {
+    if (closed) return;
+    clearTimeout(flushTimer);
+    flushTimer = undefined;
+    pendingState = undefined;
+
+    const exact = exactKey(next);
+    if (exact === lastExact) return;
+
+    stateSeq += 1n;
+    const wire = parsePublicRemoteState({
+      ...next,
+      state_seq: String(stateSeq),
+    });
+    lastSentAt = now();
+    lastDiscrete = discreteKey(wire);
+    lastExact = exact;
+    void port.publishState(wire).catch(() => {});
+  }
+
+  function pushState(next: PublicRemoteState) {
+    if (closed) return;
+    const exact = exactKey(next);
+    if (exact === lastExact) return;
+
+    const discrete = discreteKey(next);
+    const elapsed = now() - lastSentAt;
+    if (discrete !== lastDiscrete || elapsed >= minIntervalMs) {
+      flushNow(next);
+      return;
+    }
+
+    pendingState = next;
+    if (flushTimer === undefined) {
+      const delay = Math.max(1, Math.ceil(minIntervalMs - elapsed));
+      flushTimer = setTimeout(() => {
+        flushTimer = undefined;
+        if (pendingState && !closed) {
+          flushNow(pendingState);
+        }
+      }, delay);
+    }
+  }
+
+  async function handleCommand(raw: RemoteCommandEnvelope) {
+    if (closed) return;
+    let env: RemoteCommandEnvelope;
+    try {
+      env = parseRemoteCommandEnvelope(raw);
+    } catch {
+      return;
+    }
+
+    const { command_id, action } = env;
+    if (action.op === "save_6s") {
+      try {
+        const saveStatus = await stage.saveFrozenIntent(action);
+        if (closed) return;
+        await port.reportSaveOutcome(saveStatus).catch(() => {});
+        const accepted = saveStatus.kind === "saved" || saveStatus.kind === "saving";
+        const reason =
+          accepted
+            ? null
+            : saveStatus.kind === "rejected" && saveStatus.reason === "busy"
+              ? "busy"
+              : saveStatus.kind === "expired"
+                ? "stale_state"
+                : "unavailable";
+        await port.ackCommand({
+          command_id,
+          accepted,
+          reason,
+          save_status: saveStatus,
+        }).catch(() => {});
+      } catch {
+        if (closed) return;
+        const status: RemoteSaveStatus = { kind: "unconfirmed", operation_id: action.operation_id };
+        await port.reportSaveOutcome(status).catch(() => {});
+        await port.ackCommand({
+          command_id,
+          accepted: false,
+          reason: "unavailable",
+          save_status: status,
+        }).catch(() => {});
+      }
+      return;
+    }
+
+    if (!stage.canControl()) {
+      await port.ackCommand({
+        command_id,
+        accepted: false,
+        reason: "unavailable",
+        save_status: null,
+      }).catch(() => {});
+      return;
+    }
+
+    if (action.op === "toggle_pause") stage.togglePause();
+    else if (action.op === "rewind_10s") stage.rewind10s();
+    else if (action.op === "set_speed") stage.setSpeed(action.speed);
+    else if (action.op === "return_live") stage.returnLive();
+
+    await port.ackCommand({
+      command_id,
+      accepted: true,
+      reason: null,
+      save_status: null,
+    }).catch(() => {});
+  }
+
+  async function start() {
+    const res = await port.onCommand(env => {
+      void handleCommand(env);
+    });
+    if (closed) {
+      res();
+    } else {
+      unsub = res;
+    }
+  }
+
+  function close() {
+    closed = true;
+    clearTimeout(flushTimer);
+    flushTimer = undefined;
+    pendingState = undefined;
+    unsub?.();
+    unsub = undefined;
+  }
+
+  return {
+    start,
+    pushState,
+    handleCommand,
+    close,
+  };
+}
+
+export type RemoteBridge = ReturnType<typeof createRemoteBridge>;
