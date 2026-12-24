@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Playback check before every release:** The AppImage must now show delayed video on clean Fedora and Ubuntu systems too, or the release is not signed.
 
 ### Fixed
-- **Video in the AppImage:** It now includes H.264 and AAC decoders, so Live Delay and video previews play on Fedora, Ubuntu and similar systems.
+- **Video in the AppImage:** It now includes H.264 and AAC decoders, so Live Delay and video previews play on Fedora, Ubuntu and similar systems, with NVIDIA graphics too.
 - **AppImage closing at start:** It no longer brings an old Wayland library that current graphics drivers reject.
 - **FFmpeg and OBS started from the AppImage:** They now run with your own system settings. Before, they could load old libraries from the AppImage, and on Fedora MP4 export and opening OBS from Flatpak failed.
 

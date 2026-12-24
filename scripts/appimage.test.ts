@@ -42,6 +42,9 @@ linuxTest("the AppImage start script never sets a library path and remembers wha
 
   const changed = seen.RETAKEFORGE_HOST_ENV.trim().split(" ");
   expect(changed).toContain("GTK_PATH");
+  // WebKit uses OpenGL ES, and NVIDIA's driver refuses to share pictures between that and OpenGL.
+  expect(changed).toContain("GST_GL_API");
+  expect(seen.GST_GL_API).toBe("gles2");
   // Everything that points into the AppImage has to be on the list, or OBS and FFmpeg would get it.
   const pointing = Object.keys(seen).filter(name =>
     seen[name].includes(`${root}/usr`) && !["cwd", "PWD", "_"].includes(name));
