@@ -376,7 +376,7 @@ test("a slow return from Look-Back keeps its one new player and says it is start
   for (let i = 0; i < 6; i++) { b.advance(250); await b.player.tick(); await settle(); }
   expect(b.videos).toHaveLength(3); expect(b.count("start")).toBe(1);
   expect(b.statuses.at(-1)).toBe("warming"); expect(b.player.warmup()).toBeUndefined();
-  for (let i = 0; i <= 6; i++) { b.advance(100); b.videos[2].present(1.2 + i / 10); }
+  for (let i = 0; i <= 6; i++) { b.advance(100); b.videos[2].present(b.videos[2].currentTime + (i ? 0.1 : 0)); }
   expect(b.statuses.at(-1)).toBe("playing"); expect(b.videos).toHaveLength(3); await b.player.stop();
 });
 

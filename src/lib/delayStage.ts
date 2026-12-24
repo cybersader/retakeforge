@@ -17,8 +17,8 @@ const startGapMs = 3000;
 const startLimitMs = 10000;
 // A speed correction flushes the player, which can take a slow computer longer than freezeMs.
 const flushGapMs = 1000;
-/** A player without a frame for this long may be frozen. A speed correction must not buy it more time. */
-const correctableMs = 100;
+/** A player without a frame for this long may be frozen or near freezeMs. A speed correction must wait for a fresh frame. */
+const correctableMs = 50;
 /** Frames must keep arriving for this long before playback counts as established. */
 const steadyMs = 500;
 export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
@@ -115,7 +115,7 @@ export async function measureClock(port: DelayPort, now: () => number) {
   return { offset, uncertainty: rtt / 2, qualified: rtt <= 20 };
 }
 
-type Grant = { plan: Plan & { stage: StagePlan }; until: number };
+type Grant = { plan: Plan & { stage: StagePlan }; until: number; targetAt: number };
 type Pair = { row: StageRow; plan_id: string; v: number; a: number };
 const first = (r: StageRow) => Math.min(r.v_start_ms, r.a_start_ms);
 const last = (r: StageRow) => Math.max(r.v_end_ms, r.a_end_ms);
@@ -144,7 +144,7 @@ function validatePlan(snapshot: Extract<Reply, { kind: "snapshot" }>, sent: numb
   const ttl = p.expires_node_ms - snapshot.node_ms;
   requireStage(ttl > 0 && ttl <= 1000);
   // Subtract the full round trip rather than extending read authority by network latency.
-  return { plan: { ...p, stage }, until: sent + ttl };
+  return { plan: { ...p, stage }, until: sent + ttl, targetAt: sent - (snapshot.node_ms - snapshot.edge_arrival_ms) };
 }
 
 function waitFor(target: EventTarget, success: string, signal: AbortSignal, run: () => void) {
@@ -175,6 +175,7 @@ class Decoder {
   private lastAdvance = 0;
   private startTimer?: Cancel;
   private ownSeek = false;
+  private aligned = false;
   private startAt = 0;
   private visible = false;
   private steadySince = 0;
@@ -215,7 +216,7 @@ class Decoder {
       if (this.ownSeek) this.ownSeek = false;
       else if (this.primed) fail();
     }, { signal });
-    video.addEventListener("waiting", () => { if (this.primed && !video.seeking) fail(); }, { signal });
+    video.addEventListener("waiting", () => { if (this.primed && !video.seeking && !this.ownSeek) fail(); }, { signal });
     source.addEventListener("sourceclose", fail, { signal });
     this.run(async () => {
       requireStage(typeof video.requestVideoFrameCallback === "function");
@@ -379,10 +380,30 @@ class Decoder {
     await this.shrink(this.latest());
     if (!this.primed && !this.gesture) await this.play();
   }
+  private expectedTargetMs(now: number) {
+    const grant = this.latest();
+    return grant.plan.planned_target_ms + Math.max(0, now - grant.targetAt);
+  }
+  private startupTarget(minAhead: number, leadMs = 0) {
+    const grant = this.latest();
+    const base = grant.plan.planned_target_ms;
+    const wanted = this.expectedTargetMs(this.io.now()) + leadMs;
+    if (wanted <= base) return (base - this.origin) / 1000;
+    const end = Math.min(...[this.media.video, this.buffers.v, this.buffers.a].map(({ buffered: r }) => {
+      requireStage(r.length === 1);
+      return r.end(0);
+    }));
+    const cap = Math.min(wanted, this.origin + (end - minAhead) * 1000);
+    let best = base;
+    for (const pair of this.pairs) for (const pts of pair.row.video_pts_ms) {
+      if (pts >= base && pts <= cap && pts > best) best = pts;
+    }
+    return (best - this.origin) / 1000;
+  }
   private async play() {
     this.check();
     const { video } = this.media;
-    const target = this.playhead();
+    const target = this.startupTarget(this.gesture ? 0.001 : 2);
     // During refill, consume a gesture if the delayed point is still playable.
     const ahead = this.ahead(target);
     requireStage(this.gesture ? ahead > 0 : ahead >= 2);
@@ -474,9 +495,12 @@ class Decoder {
         // WebKitGTK can report the rate-change boundary between two frame PTS.
         // Drop one such callback near the last frame, never round it into evidence
         // or extend the deadline for real progress.
+        const now = this.io.now();
+        const forwardLimit = Math.max(35, Math.ceil((now - this.lastAdvance) * 1.1) + 5);
         requireStage(this.rateBoundaryPending &&
-          this.io.now() - this.lastRateChange < (this.established ? freezeMs : flushGapMs) &&
-          this.lastSample >= 0 && Math.abs(absolute - this.lastSample) <= 35 &&
+          now - this.lastRateChange < (this.established ? freezeMs : flushGapMs) &&
+          this.lastSample >= 0 &&
+          absolute >= this.lastSample - 35 && absolute <= this.lastSample + forwardLimit &&
           Math.abs(this.latest().plan.planned_target_ms - absolute) <= 2000 &&
           this.pairs.some(({ row }) => row.v_start_ms <= absolute && absolute < row.v_end_ms));
         this.rateBoundaryPending = false;
@@ -486,6 +510,23 @@ class Decoder {
       }
       const { pair, sample } = found;
       requireStage(sample >= this.lastSample && Math.abs(this.latest().plan.planned_target_ms - sample) <= 2000);
+      if (!this.visible && this.lastSample < 0 && !this.aligned) {
+        this.aligned = true;
+        const lag = this.expectedTargetMs(this.io.now()) - sample;
+        if (lag > 80) {
+          const lead = Math.min(120, Math.round(lag * 0.75));
+          const next = this.startupTarget(2, lead);
+          const nextMs = this.origin + next * 1000;
+          if (nextMs > sample + 50 && this.ahead(next) >= 2) {
+            this.ownSeek = true;
+            this.startAt = nextMs;
+            this.media.video.currentTime = next;
+            this.lastOrdinal = ordinal;
+            this.frame = this.media.video.requestVideoFrameCallback(this.onFrame);
+            return;
+          }
+        }
+      }
       if (sample > this.lastSample) {
         const clock = this.clock();
         this.presented = clock.qualified ? { plan_id: pair.plan_id, seq: pair.row.seq, sample_ms: sample,
@@ -503,17 +544,28 @@ class Decoder {
     const correction = computeDriftCorrection(drift);
     requireStage(correction.mode !== "hard_relock");
     if (!this.established) return; // A rate change flushes the pipeline that is still warming up.
-    // WebKitGTK flushes the pipeline on rate changes. Ignore jitter and space
-    // small nudges apart, but restore normal speed or make a large correction now.
+    // WebKitGTK flushes the pipeline on rate changes. Hold an active correction until drift
+    // reaches zero instead of stepping down or stopping on the 150 ms edge, ignore jitter and
+    // space small nudges apart, and restore normal speed or make a large correction now.
     const { video } = this.media;
-    const delta = Math.abs(correction.rate - video.playbackRate);
+    const current = video.playbackRate;
     const now = this.io.now();
     if (now - this.lastAdvance > correctableMs) return;
-    if (delta === 0 || (correction.rate !== 1 &&
-      (delta < 0.005 || (delta < 0.02 && now - this.lastRateChange < 1000)))) return;
+    const target = correction.rate;
+    const sameDir = (current > 1 && drift > 0) || (current < 1 && drift < 0);
+    if (sameDir && ((current > 1 && target <= current) || (current < 1 && target >= current))) return;
+    const delta = Math.abs(target - current);
+    if (delta === 0) return;
+    if (target !== 1) {
+      if (sameDir) {
+        if (delta < 0.01 || (delta < 0.02 && now - this.lastRateChange < 5000)) return;
+      } else if (delta < 0.005 || (delta < 0.02 && now - this.lastRateChange < 1000)) {
+        return;
+      }
+    }
     this.lastRateChange = now;
     this.rateBoundaryPending = true;
-    video.playbackRate = correction.rate;
+    video.playbackRate = target;
   }
   playingEvidence() {
     const grant = this.latest();
