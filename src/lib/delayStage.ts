@@ -8,6 +8,15 @@ const tracks = ["v", "a"] as const;
 const MiB = 1024 * 1024;
 const pendingLimit = 5 * MiB;
 const residentLimit = 24 * MiB;
+/** Without a new frame for this long, the picture is hidden. Once playback is established, the player is replaced too. */
+const freezeMs = 250;
+// A first start sets up the decoder and paints the video for the first time. With software graphics
+// that can hold back frames for over a second while the player itself is healthy. Replacing it would
+// repeat the same slow work, so a start gets its own limits: one gap, and the whole start.
+const startGapMs = 3000;
+const startLimitMs = 10000;
+/** Frames must keep arriving for this long before playback counts as established. */
+const steadyMs = 500;
 export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
 export type StageReporter = (status: StageStatus, detail?: string) => void;
 export type StageDelay = 12000 | 45000;
@@ -22,6 +31,8 @@ const startRejection: Record<Reject, string> = {
 };
 /** The source reached the app, but Live Delay cannot play its format. */
 export const videoFormatRejected = "Live Delay cannot use this video format.";
+/** The last player was given its full start time and never kept video moving. */
+export const startFailed = "Delayed video could not start on this computer.";
 type Cancel = () => void;
 export interface StageIO extends StageTransport {
   now(): number;
@@ -158,6 +169,11 @@ class Decoder {
   private frame?: number;
   private advanceTimer?: Cancel;
   private lastAdvance = 0;
+  private startTimer?: Cancel;
+  private visible = false;
+  private steadySince = 0;
+  private steadyNeeded = 0;
+  established = false;
   private lastRateChange = -Infinity;
   private rateBoundaryPending = false;
   private lastSample = -1;
@@ -359,9 +375,11 @@ class Decoder {
     requireStage(this.gesture ? ahead > 0 : ahead >= 2);
     video.currentTime = target;
     video.muted = false;
+    this.startTimer = this.io.timer(startLimitMs, this.fail);
     try {
-      await bounded(this.io, this.life.signal, 1000, () => video.play());
+      await bounded(this.io, this.life.signal, startGapMs, () => video.play());
     } catch (error) {
+      this.startTimer();
       if (this.gesture || !(error instanceof DOMException && error.name === "NotAllowedError")) throw error;
       video.muted = true;
       this.gesture = true;
@@ -382,13 +400,36 @@ class Decoder {
   private watchAdvance() {
     this.advanceTimer?.();
     this.lastAdvance = this.io.now();
-    this.advanceTimer = this.io.timer(250, this.fail);
+    this.advanceTimer = this.io.timer(freezeMs, this.established ? this.fail : this.startGap);
+  }
+  // Hide a start that stops moving as quickly as a freeze, but keep the player that is still warming up.
+  private startGap = () => {
+    this.steadyNeeded = steadyMs;
+    if (this.visible) {
+      this.visible = false;
+      this.show("warming");
+    }
+    this.advanceTimer = this.io.timer(startGapMs - freezeMs, this.fail);
+  };
+  private advanced(now: number) {
+    if (this.established) return this.show("playing");
+    if (this.lastSample < 0 || now - this.lastAdvance >= freezeMs) this.steadySince = now;
+    const steady = now - this.steadySince;
+    if (this.visible && steady >= steadyMs) {
+      this.established = true;
+      this.startTimer?.();
+    } else if (!this.visible && this.lastSample >= 0 && steady >= this.steadyNeeded) {
+      // Showing the video is slow the first time too, so steady playback is measured again from here.
+      this.visible = true;
+      this.steadySince = now;
+    }
+    if (this.visible) this.show("playing");
   }
   private onFrame: VideoFrameRequestCallback = (_, meta) => {
     if (this.life.signal.aborted) return;
     try {
       this.check();
-      requireStage(this.io.now() - this.lastAdvance < 250);
+      requireStage(this.io.now() - this.lastAdvance < (this.established ? freezeMs : startGapMs));
       const absolute = this.origin + 1000 * meta.mediaTime;
       let found: { pair: Pair; sample: number } | undefined;
       for (const pair of this.pairs) for (const sample of pair.row.video_pts_ms) {
@@ -415,7 +456,7 @@ class Decoder {
         const clock = this.clock();
         this.presented = clock.qualified ? { plan_id: pair.plan_id, seq: pair.row.seq, sample_ms: sample,
           ordinal: String(ordinal), submitted_node_ms: Math.round(meta.presentationTime + clock.offset) } : null;
-        if (this.lastSample >= 0) this.show("playing");
+        this.advanced(this.io.now());
         this.lastSample = sample;
         this.watchAdvance();
       }
@@ -427,6 +468,7 @@ class Decoder {
     if (drift === null) return;
     const correction = computeDriftCorrection(drift);
     requireStage(correction.mode !== "hard_relock");
+    if (!this.established) return; // A rate change flushes the pipeline that is still warming up.
     // WebKitGTK flushes the pipeline on rate changes. Ignore jitter and space
     // small nudges apart, but restore normal speed or make a large correction now.
     const { video } = this.media;
@@ -448,6 +490,7 @@ class Decoder {
   close() {
     this.life.abort();
     this.advanceTimer?.();
+    this.startTimer?.();
     const { video, source, release } = this.media;
     video.muted = true;
     video.pause();
@@ -528,7 +571,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   function relock() {
     if (life.signal.aborted) return;
     const now = io.now();
-    if (decoder && rebuildLimit(now)) { void stop(); return; }
+    if (decoder && rebuildLimit(now)) { void stop("stopped", decoder.established ? undefined : startFailed); return; }
     if (!decoder) {
       // Throttle metadata-only replacements independently of decoder rebuilds.
       retryAfter = now + 250;

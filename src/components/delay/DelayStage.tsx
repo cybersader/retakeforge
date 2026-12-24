@@ -865,7 +865,9 @@ export function DelayStage(props: {
   createEffect(() => {
     const s = status();
     if (s === "playing") {
-      setHadFrame(true);
+      // A start that hides its picture again returns to the plain waiting screen, not to a blurred still.
+      const settled = setTimeout(() => setHadFrame(true), 1000);
+      onCleanup(() => clearTimeout(settled));
       clearHeldStill();
       if (liveCornerLifetime() === "buffering_only") {
         setLiveInsetHidden(true);
