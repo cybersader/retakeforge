@@ -1,7 +1,10 @@
 import { createSignal } from "solid-js";
 import type { DelayPort } from "../ipc/delayLoop";
 import { sameAxis, type Anchor, type Bounds, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
-import { bounded, createStage, createStageFromReplay, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "./delayStage";
+import {
+  bounded, createStage, createStageAfterFailure, createStageFromReplay, lostDisplay, releaseReader,
+  type Released, type StageDelay, type StageIO, type StageReporter, type StageStatus,
+} from "./delayStage";
 import { sameTarget } from "./delayLoopController";
 import { createLookBack } from "./lookBack";
 import { createTiles, type TileBasis } from "./delayFilmstrip";
@@ -52,7 +55,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         snapshot = reply;
         setConfiguredDelay(reply.configured_delay_ms);
         if (reply.state.kind === "warming") {
-          setWarmup({ bufferedMs: reply.state.buffered_ms, requiredMs: reply.state.required_ms });
+          setWarmup({ bufferedMs: reply.state.buffered_ms, requiredMs: Math.min(reply.state.required_ms, stage.aim() ?? Infinity) });
         } else if (reply.state.kind === "waiting_for_source") {
           setWarmup("waiting");
         } else if (reply.state.kind === "ready") {
@@ -113,20 +116,28 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     windowBusy = requestedSeek = retryRenew = false; presented = null;
     tuck(); setBounds(undefined);
   }
-  async function release(reader: Target) {
-    try {
-      const result = await port.step({ op: "stop", target: reader });
-      return result.kind === "stopped" && sameTarget(result.target,
-        { ...reader, reader: null, revision: String(BigInt(reader.revision) + 1n) });
-    } catch { return false; }
-  }
-  async function cancelSwitch(op: Switch) {
+  async function cancelSwitch(op: Switch): Promise<Released> {
     op.cancel();
     try {
       const r = await port.step({ op: "cancel_switch", target: op.target, switch_id: op.switch_id });
-      if (r.kind === "stopped" && r.target.reader === null && r.target.session_id === op.target.session_id) return true;
+      if (r.kind === "stopped" && r.target.reader === null && r.target.session_id === op.target.session_id) return { idle: r.target };
     } catch { /* A failed CAS may still leave the predecessor owned. */ }
-    return release(op.target);
+    return releaseReader(port, op.target);
+  }
+  /** The switch failed, but nobody else owns the display. Give the reader back, keep the screen
+   * covered and let Live Delay start again by itself after a wait. */
+  function recover(op: Switch) {
+    const { clock, commit } = handoff!, released = cancelSwitch(op);
+    pending = undefined;
+    if (mode() === "entering") commit();
+    retire();
+    hideNotice?.(); setNotice("");
+    shortcut = undefined; join = false;
+    target = handoff = undefined;
+    setPaused(false); setRate(1); setMode("live");
+    stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, delay);
+    setShield(false);
+    if (lost) stage.setSignalLost(true);
   }
   function stop(reason: StageStatus = "stopped"): Promise<boolean> {
     if (stopping) return stopping;
@@ -135,7 +146,8 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (mode() === "entering") handoff?.commit();
     show(reason);
     const op = pending; pending = undefined;
-    return stopping = op ? cancelSwitch(op) : target ? release(target) : Promise.resolve(false);
+    return stopping = (op ? cancelSwitch(op) : target ? releaseReader(port, target) : Promise.resolve<Released>("unknown"))
+      .then(result => typeof result === "object");
   }
   function armLease(ms: number) {
     cancelLease?.();
@@ -189,18 +201,20 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   }
   async function switchReader(enter: boolean) {
     const from = target!, sent = io.now(), switch_id = switchId();
-    const op = pending = { target: from, switch_id, cancel: io.timer(1000, () => void stop()) };
+    const op: Switch = { target: from, switch_id, cancel: io.timer(1000, () => { if (pending === op) recover(op); }) };
+    pending = op;
     try {
       const r = await port.step(enter ? { op: "look_back", target: from, switch_id, axis: handoff!.axis, cursor_ms: cursor() } :
         { op: "return_live", target: from, switch_id });
       if (pending !== op || stopped) {
-        if ("target" in r && successor(from, r.target)) void release(r.target);
+        if ("target" in r && successor(from, r.target)) void releaseReader(port, r.target);
         return;
       }
       if (r.kind === "rejected") {
+        // Binding loss can revoke the reader before rejection. Nothing can be recovered then.
+        if (lostDisplay(r)) { op.cancel(); pending = undefined; return void stop(); }
+        if (!enter || r.reason === "unavailable") return recover(op);
         op.cancel(); pending = undefined;
-        // Binding loss can revoke the reader before rejection. Only these failures preserve ownership.
-        if (!enter || !["stale_plan", "busy", "invalid_mode", "invalid_delay"].includes(r.reason)) return void stop();
         stopIdle(); shortcut = undefined; join = requestedSeek = false;
         target = handoff = undefined;
         setMode("live"); tuck(); setPaused(false); setRate(1);
@@ -209,7 +223,8 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         if (lost) stage.setSignalLost(true);
         return;
       }
-      if (io.now() - sent >= 1000 || !("target" in r) || !successor(from, r.target)) return void stop();
+      if (!("target" in r) || !successor(from, r.target)) return void stop();
+      if (io.now() - sent >= 1000) return recover(op);
       op.cancel(); pending = undefined; target = Object.freeze({ ...r.target });
       if (enter) {
         handoff!.commit(); liveReady = false;
@@ -227,7 +242,10 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         if (lost) stage.setSignalLost(true);
         if (notice()) hideNotice = io.timer(4500, () => setNotice(""));
       }
-    } catch { if (!stopped) void stop(); }
+    } catch {
+      if (stopped) return;
+      if (pending === op) recover(op); else if (!pending) void stop();
+    }
   }
   function returnLive() {
     queuedEntry = undefined;

@@ -629,6 +629,49 @@ export async function captureStageTest(page, base) {
     };
   });
 
+  await run("liveDelayReturnsAfterRepeatedPlayerFailures", async () => {
+    await page.setViewport({ width: 1440, height: 900 });
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=room_tv&state=live`);
+    const playing = () => document.querySelector(".lb-badge")?.textContent?.includes("Live Delay 12s");
+    const waiting = () => document.body.innerText.includes("The delayed video stopped. It will come back by itself.");
+    const fail = async () => {
+      await waitFor(page, playing, 10_000);
+      await page.evaluate(() => new Promise(done => setTimeout(done, 1300))); // Past the start of a new player.
+      await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.failPlayer());
+    };
+    for (let i = 0; i < 3; i++) await fail();
+    await waitFor(page, waiting, 2_000);
+    await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
+    await snap(page, "07b-waiting-to-return-1440.png");
+    const look = () => page.evaluate(() => ({
+      picture: document.querySelectorAll("main.rf-capture canvas, main.rf-capture video").length,
+      buttons: [...document.querySelectorAll("main.rf-capture button")].map(b => b.textContent?.trim()),
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    }));
+    const during = await look();
+    // Nobody touches the page. The picture has to return by itself.
+    await waitFor(page, playing, 10_000);
+    const returned = await look();
+
+    await fail();
+    await waitFor(page, waiting, 2_000);
+    await page.setViewport({ width: 390, height: 844 });
+    await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
+    const phone = await look();
+    await clickButtonByText(page, "Stop");
+    await waitFor(page, () => document.body.innerText.includes("Live Delay stopped."), 1_000);
+    const stopped = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "delay.stop").length);
+
+    return {
+      PASS: during.picture === 0 && during.buttons.includes("Stop") && during.buttons.includes("Switch camera") &&
+        during.overflowX === 0 && returned.picture > 0 && phone.picture === 0 && phone.overflowX === 0 && stopped === 2,
+      during,
+      returned,
+      phone,
+      stopped,
+    };
+  });
+
   await run("warmDeskReviewReturn", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
@@ -1425,6 +1468,7 @@ export async function captureStageTest(page, base) {
     "filmstripMotionContinuity",
     "saveDurableAndRetryReceipt",
     "signalLostAndDeskLibraryRevocation",
+    "liveDelayReturnsAfterRepeatedPlayerFailures",
     "warmDeskReviewReturn",
     "phoneViewportNoOverflow",
     "cameraProbeMorphInPlace",

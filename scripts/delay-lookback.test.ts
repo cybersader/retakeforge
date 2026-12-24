@@ -67,7 +67,7 @@ function bench(plain = false) {
   const requests: Request[] = [], ops: string[] = [], statuses: StageStatus[] = [];
   const deadlines = new Map<() => void, number>();
   let now = 0, id = 0, owner: Target = idle, updating = false, ordinal = 0;
-  const opts = { duration: 1000, skew: 0, safeEnd: 21000, oldest: 1000, wall: 11200, reject: undefined as Reject | undefined, entry: false, hold: false, evicted: false, gone: 0, silent: false, pending: false, blockReturn: false };
+  const opts = { duration: 1000, skew: 0, safeEnd: 21000, oldest: 1000, wall: 11200, reject: undefined as Reject | undefined, entry: false, hold: false, evicted: false, gone: 0, silent: false, pending: false, blockReturn: false, rejectReturn: undefined as Reject | undefined };
   let finishEntry: () => void, finishSeek: () => void;
   function advance(ms: number) {
     now += ms;
@@ -167,7 +167,11 @@ function bench(plain = false) {
     requests.push(parseRequest(r));
     switch (r.op) {
       case "clock": return { kind: "clocked", node_ms: now };
-      case "start": owner = live; return snapshot();
+      case "start": {
+        const revision = String(BigInt(r.target.revision) + 1n);
+        owner = { ...live, revision, reader: `${live.reader!.split("-")[0]}-${revision}` };
+        return snapshot();
+      }
       case "query": return snapshot();
       case "feedback": return { kind: "accepted", target: owner, node_ms: now, drift_ms: null };
       case "look_back":
@@ -180,6 +184,7 @@ function bench(plain = false) {
         return opts.evicted ? { kind: "replay_lost", target: replay, reason: "evicted" } : windowReply(r.cursor_ms);
       case "return_live":
         if (opts.blockReturn) return new Promise(() => {});
+        if (opts.rejectReturn) return { kind: "rejected", reason: opts.rejectReturn };
         owner = { ...live, revision: "3", reader: `${"1".repeat(32)}-3` }; return snapshot();
       case "replay_bounds": return { kind: "replay_bounds", target: owner, node_ms: now, bounds: { ...ready.bounds, oldest_ms: opts.oldest, wall_ms: opts.wall } };
       case "frames": return { kind: "frames_set", target: r.target, generation: r.generation };
@@ -332,7 +337,7 @@ test("Home before bounds uses the oldest retained GOP; a rejected switch leaves 
   expect(b.count("cancel_switch") + b.count("stop")).toBe(0); await b.player.stop();
 });
 
-for (const reason of ["denied", "stale_view", "unavailable"] as const) {
+for (const reason of ["denied", "stale_view"] as const) {
   test(`Look-Back ${reason} stops without uncovering the predecessor`, async () => {
     const b = bench(); await b.start(); b.opts.entry = true; b.opts.reject = reason;
     b.player.togglePause(); await settle(); expect(b.player.shield()).toBe(true);
@@ -343,6 +348,29 @@ for (const reason of ["denied", "stale_view", "unavailable"] as const) {
     b.advance(1000); await b.player.tick(); await b.player.stop();
     expect(b.count("stop")).toBe(1); expect(b.count("query")).toBe(0);
     expect(b.statuses.at(-1)).toBe("stopped"); expect(b.player.shield()).toBe(true);
+  });
+}
+
+for (const failure of ["entry rejected", "entry unanswered", "return rejected", "return unanswered"] as const) {
+  test(`Look-Back with its ${failure} stays covered, gives the reader back once and returns to Live Delay`, async () => {
+    const b = bench(), entry = failure.startsWith("entry"); await b.start(); b.establish();
+    if (failure === "entry rejected") b.opts.reject = "unavailable";
+    if (failure === "entry unanswered") b.opts.entry = true;
+    b.opts.blockReturn = failure === "return unanswered";
+    if (failure === "return rejected") b.opts.rejectReturn = "busy";
+    b.player.rewind10s(); await settle();
+    if (!entry) { b.videos[1].present(); b.player.returnLive(); await settle(); }
+    if (failure.endsWith("unanswered")) { b.advance(1000); await settle(); }
+    expect(b.player.mode()).toBe("live"); expect(b.statuses.at(-1)).toBe("warming"); expect(b.statuses).not.toContain("stopped");
+    expect(b.count("cancel_switch") + b.count("stop")).toBe(1);
+    expect(b.videos.every(v => v.paused && v.muted)).toBe(true);
+    const videos = b.videos.length; b.advance(4999); await b.player.tick(); await settle(); expect(b.videos).toHaveLength(videos);
+    b.opts.entry = false; b.opts.reject = undefined;
+    b.advance(1); await b.player.tick(); await settle();
+    expect(b.count("start")).toBe(2); expect(b.videos).toHaveLength(videos + 1);
+    const video = b.videos.at(-1)!; video.present(1.2); video.present(1.233);
+    expect(b.statuses.at(-1)).toBe("playing"); expect(b.player.shield()).toBe(false); expect(b.player.delay).toBe(12000);
+    await b.player.stop();
   });
 }
 
