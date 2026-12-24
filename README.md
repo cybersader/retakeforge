@@ -79,7 +79,7 @@ Windows and macOS will show a warning the first time, because the installers are
 
 Known problems and limits:
 
-- On a busy Linux computer, the delayed picture in Replay can disappear. It usually returns within a second, but sometimes it does not come back. A fix is in progress.
+- On a busy Linux computer, the delayed picture in Replay can still go blank for a moment. In versions before alpha.9 this happened more often, and sometimes the picture did not come back.
 - Live Delay needs working hardware graphics on Linux. In a virtual machine it can stop within seconds.
 - Cuts are made at keyframes, which are about one second apart with the OBS settings below, so you cannot cut on an exact frame.
 - Nobody has measured the delay on a TV connected by HDMI yet.
