@@ -54,7 +54,7 @@ function bench() {
   const ops: string[] = [], requests: Request[] = [], statuses: StageStatus[] = [], mimes: string[] = [];
   const options = { hold: false, holes: false, noProgress: false, quota: 0, denyAudio: false,
     clockRtt: 0, losses: 0, rejectFeedback: "" as "" | "denied" | "stale_view" | "stale_plan",
-    holdStart: false, warmingStart: false, badStop: false, stale: false, drift: null as number | null, blocked: false, header: "1", delayHost: false };
+    holdStart: false, lateSeek: false, warmingStart: false, badStop: false, stale: false, drift: null as number | null, blocked: false, header: "1", delayHost: false };
   let releaseStart: (() => void) | undefined;
   let releaseUpdate: (() => void) | undefined, op = false, gets = 0, collision = false, releases = 0;
   let target = idle, plan = 0, base = 0, ordinal = 0;
@@ -99,14 +99,20 @@ function bench() {
     removeSourceBuffer(b: Buffer) { this.sourceBuffers.splice(this.sourceBuffers.indexOf(b), 1); }
   }
   class Video extends EventTarget {
-    muted = false; paused = true; position = 0; seeks: number[] = [];
+    muted = false; paused = true; seeking = false; position = 0; seeks: number[] = [];
     rates: number[] = [];
     get playbackRate() { return this.rates.at(-1) ?? 1; }
     set playbackRate(rate: number) { this.rates.push(rate); }
     frame?: VideoFrameRequestCallback;
     constructor(public source: Source) { super(); }
     set src(_: string) { queueMicrotask(() => this.source.dispatchEvent(new Event("sourceopen"))); }
-    set currentTime(t: number) { this.position = t; this.seeks.push(t); }
+    set currentTime(t: number) {
+      this.position = t; this.seeks.push(t); this.seeking = true;
+      const report = () => {
+        this.dispatchEvent(new Event("seeking")); this.dispatchEvent(new Event("waiting")); this.seeking = false;
+      };
+      if (options.lateSeek) setImmediate(report); else queueMicrotask(report);
+    }
     get currentTime() { return this.position; }
     get buffered() {
       const [v, a] = this.source.sourceBuffers;
@@ -453,9 +459,33 @@ describe("WebKitGTK rate boundary", () => {
   test("a clipped timestamp just behind the last sample cannot extend the freeze deadline", async () => {
     const b = await nudged();
     b.frame(157, 1.947); b.clock.advance(92);
-    expect(b.releases).toBe(0);
+    expect(b.statuses.at(-1)).toBe("playing");
+    b.clock.advance(1); expect(b.statuses.at(-1)).toBe("warming"); expect(b.releases).toBe(0);
+    await b.tick(); b.clock.advance(749); expect(b.releases).toBe(0);
+    b.clock.advance(1); expect(b.releases).toBe(1); // One second in total, not the longer start limit.
+    await b.stage.stop();
+  });
+  test("a slow flush after a speed correction hides the picture, keeps the player and recovers", async () => {
+    const b = await nudged();
+    b.clock.advance(250); expect(b.statuses.at(-1)).toBe("warming"); expect(b.releases).toBe(0);
+    b.video.position += 0.25; await b.tick(); await b.advance(3);
+    expect(b.statuses.at(-1)).toBe("playing"); expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
+    await b.stage.stop();
+  });
+  test("a freeze well after a speed correction still replaces the player at 250 ms", async () => {
+    const b = await nudged(); await b.advance(2);
+    b.clock.advance(249); expect(b.releases).toBe(0);
     b.clock.advance(1); expect(b.releases).toBe(1);
     await b.stage.stop();
+  });
+  test("a stop after playback was established is not reported as a failed start", async () => {
+    const b = await nudged();
+    b.options.drift = null;
+    for (let i = 0; i < 3; i++) {
+      await b.advance(5); expect(b.statuses.at(-1)).toBe("playing");
+      b.clock.advance(250);
+    }
+    expect(b.statuses.at(-1)).toBe("stopped"); expect(b.details.at(-1)).toBeUndefined();
   });
   test("unrelated, repeated, late, distant and genuinely regressing frames still shield", async () => {
     const plain = bench(); await plain.tick(); await plain.advance(1);
@@ -501,6 +531,25 @@ describe("starting on a slow computer", () => {
     expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
     expect(b.requests.filter(r => r.op === "start")).toHaveLength(1);
     await b.stage.stop();
+  });
+  test("its own seek, reported only after play() has resolved, does not cost the player", async () => {
+    const b = bench(); b.options.lateSeek = true; await b.tick(); await settle();
+    expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
+    b.video.dispatchEvent(new Event("seeking")); // A second seek is not ours.
+    expect(b.releases).toBe(1); await b.stage.stop();
+  });
+  test("a frame from before the jump to the delayed moment is ignored and extends nothing", async () => {
+    const b = bench(); await b.tick();
+    b.frame(125, 0); await b.tick();
+    expect(b.releases).toBe(0);
+    expect(b.requests.filter(r => r.op === "feedback").at(-1)).toMatchObject({ presented: null });
+    b.frame(100); expect(b.statuses).not.toContain("playing");
+    b.frame(25); expect(b.statuses.at(-1)).toBe("playing");
+    await b.stage.stop();
+    const stuck = bench(); await stuck.tick();
+    for (let i = 0; i < 24; i++) { stuck.frame(125, 0); if (i % 2) await stuck.tick(); }
+    expect(stuck.releases).toBe(1); expect(stuck.statuses).not.toContain("playing");
+    await stuck.stage.stop();
   });
   test("a paint gap right after the picture appears hides it at 250 ms, keeps the player, and needs steady frames to show it again", async () => {
     const b = bench(); await b.tick(); await b.advance(1);
