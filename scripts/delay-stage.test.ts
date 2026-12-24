@@ -11,7 +11,7 @@ import { failures, reduceProof } from "./hdmi-delay-proof.mjs";
 const idle: Target = { station_id: "local-program", session_id: "2".repeat(32), binding_epoch: "1", reader: null, revision: "0" };
 const seq = (n: number) => String(9007199254740993n + BigInt(n));
 const origin = 10000;
-function snapshot(target: Target, now: number, id: number, base: number) {
+function snapshot(target: Target, now: number, id: number, base: number, edgeAge = 0) {
   const t = 1200 + now, start = Math.floor(t / 1000) - 1;
   const rows = Array.from({ length: 5 }, (_, i) => {
     const index = start + i, v_start_ms = origin + index * 1000;
@@ -26,7 +26,7 @@ function snapshot(target: Target, now: number, id: number, base: number) {
     expires_node_ms: now + 1100, avc_sha256: "a".repeat(64), aac_sha256: "b".repeat(64), pair_sha256: "c".repeat(64),
     stage: { origin_ms: origin + base * 1000, video_codec: "avc1.640028", audio_codec: "mp4a.40.2", rows } };
   return { kind: "snapshot", target, mode: "stage", configured_delay_ms: 12000, buffer_sufficient: true,
-    completed_start_ms: origin + t + 10000, edge_pts_ms: origin + t + 12000, edge_arrival_ms: now + 100,
+    completed_start_ms: origin + t + 10000, edge_pts_ms: origin + t + 12000, edge_arrival_ms: now + 100 - edgeAge,
     node_ms: now + 100, state: { kind: "ready", plan }, consecutive_underruns: 0 } as const;
 }
 const active = { ...idle, reader: `${"1".repeat(32)}-1`, revision: "1" };
@@ -53,7 +53,7 @@ function bench() {
   const clock = new Clock();
   const ops: string[] = [], requests: Request[] = [], statuses: StageStatus[] = [], mimes: string[] = [];
   const options = { hold: false, holes: false, noProgress: false, quota: 0, denyAudio: false,
-    clockRtt: 0, losses: 0, rejectFeedback: "" as "" | "denied" | "stale_view" | "stale_plan",
+    clockRtt: 0, edgeAge: 0, fetchMs: 0, losses: 0, rejectFeedback: "" as "" | "denied" | "stale_view" | "stale_plan",
     holdStart: false, lateSeek: false, warmingStart: false, badStop: false, stale: false, drift: null as number | null, blocked: false, header: "1", delayHost: false };
   let releaseStart: (() => void) | undefined;
   let releaseUpdate: (() => void) | undefined, op = false, gets = 0, collision = false, releases = 0;
@@ -143,7 +143,9 @@ function bench() {
       if (init.method !== "GET" || init.redirect !== "error" || init.credentials !== "omit" || init.headers ||
         init.cache !== "no-store" || /[?#]/.test(url)) throw new Error("unsafe transport");
       const headers: Record<string, string> = { "x-rf-proto": options.header };
-      await Promise.resolve(); gets--;
+      await Promise.resolve();
+      if (options.fetchMs > 0 && !url.endsWith("/health")) clock.advance(options.fetchMs);
+      gets--;
       if (url.endsWith("/health")) { ops.push(url); return new Response(null, { status: 204, headers }); }
       const [reader, revision, id, kind, track, row] = url.split("/delay/v1/")[1].split("/");
       if (reader !== target.reader || revision !== target.revision) throw new Error("stale GET");
@@ -184,7 +186,7 @@ function bench() {
         return { kind: "stopped", target: options.badStop ? idle : { ...idle, revision: String(BigInt(r.target.revision) + 1n) } };
       default: throw new Error("unexpected operation");
     }
-    return snapshot(options.stale ? { ...target, revision: "55" } : target, clock.time, ++plan, base);
+    return snapshot(options.stale ? { ...target, revision: "55" } : target, clock.time, ++plan, base, options.edgeAge);
   } };
   const details: (string | undefined)[] = [];
   const stage = createStage(port, idle, 12000, io, (s, detail) => { statuses.push(s); details.push(detail); });
@@ -394,9 +396,53 @@ test("rate corrections suppress jitter and rapid nudges, but restore normal spee
   expect(b.video.rates).toEqual([1.0166]);
   await drift(166.5);
   expect(b.video.rates).toEqual([1.0166]);
-  await drift(250); await drift(150); await drift(0); await drift(600);
-  expect(b.video.rates).toEqual([1.0166, 1.025, 1, 1.05]);
+  await drift(250);
+  expect(b.video.rates).toEqual([1.0166]);
+  await drift(400); await drift(150); await drift(0); await drift(600);
+  expect(b.video.rates).toEqual([1.0166, 1.04, 1, 1.05]);
   expect(b.releases).toBe(0);
+  await b.stage.stop();
+});
+
+test("flush-sized drift bumps during an active correction do not cascade into repeated rate changes", async () => {
+  const b = bench(); await b.tick(); await b.advance(3);
+  b.options.drift = 155; await b.advance(1);
+  expect(b.video.rates).toEqual([1.0155]);
+  // Simulate 100 ms flush stalls pushing drift up gradually over 4 seconds while already correcting.
+  for (const ms of [235, 240, 245, 250]) {
+    b.options.drift = ms;
+    await b.advance(4);
+  }
+  expect(b.video.rates).toEqual([1.0155]);
+  // Sustained worsening past the 5 s settle window steps up once.
+  b.options.drift = 260; await b.advance(4);
+  expect(b.video.rates).toEqual([1.0155, 1.026]);
+  expect(b.releases).toBe(0);
+  await b.stage.stop();
+});
+
+test("startup aligns to elapsed edge and preroll time before showing video so normal playback needs zero rate changes", async () => {
+  const b = bench();
+  b.options.edgeAge = 150;
+  b.options.fetchMs = 20; // 12 fetches (2 inits + 5 v/a pairs) = 240 ms fill latency
+  await b.tick();
+  // Initial seek should already compensate for edge age (150 ms) + fill latency (240 ms) = 390 ms -> snapped to 1.567 s.
+  expect(b.video.seeks).toHaveLength(1);
+  expect(b.video.seeks[0]).toBeGreaterThanOrEqual(1.56);
+  expect(b.video.seeks[0]).toBeLessThanOrEqual(1.6);
+  // Simulate a 300 ms GStreamer preroll stall before the first frame arrives while still hidden behind warming.
+  const firstPts = b.video.seeks[0];
+  b.frame(300, firstPts);
+  expect(b.statuses).not.toContain("playing");
+  // One pre-visible alignment seek advances to the honest delayed moment plus bounded preroll lead, without jumping to live.
+  expect(b.video.seeks).toHaveLength(2);
+  expect(b.video.seeks[1]).toBeGreaterThanOrEqual(firstPts + 0.35);
+  expect(b.video.seeks[1]).toBeLessThanOrEqual(firstPts + 0.45);
+  expect(b.releases).toBe(0);
+  // Once aligned frames arrive, playback becomes visible and established with zero rate changes.
+  await b.advance(4);
+  expect(b.statuses.at(-1)).toBe("playing");
+  expect(b.video.rates).toEqual([]);
   await b.stage.stop();
 });
 
@@ -562,6 +608,18 @@ describe("WebKitGTK rate boundary", () => {
       b.clock.advance(250);
     }
     expect(b.statuses.at(-1)).toBe("stopped"); expect(b.details.at(-1)).toBeUndefined();
+  });
+  test("a clipped boundary callback after a 100 ms flush is dropped without replacing the player or extending freezeMs", async () => {
+    const b = await nudged();
+    // Flush takes 100 ms on slow software graphics; boundary mediaTime lands ~95 ms past lastSample (1.967 s).
+    b.frame(100, 2.062);
+    await b.tick();
+    expect(b.releases).toBe(0);
+    expect(b.requests.filter(r => r.op === "feedback").at(-1)).toMatchObject({ presented: null });
+    // Freeze deadline was NOT extended: remaining 150 ms still triggers gap() at 250 ms total.
+    b.clock.advance(149); expect(b.statuses.at(-1)).toBe("playing");
+    b.clock.advance(1); expect(b.statuses.at(-1)).toBe("warming"); expect(b.releases).toBe(0);
+    await b.stage.stop();
   });
   test("unrelated, repeated, late, distant and genuinely regressing frames still shield", async () => {
     const plain = bench(); await plain.tick(); await plain.advance(1);
