@@ -9,7 +9,7 @@
 
 ### Less post, more publish.
 
-RetakeForge lets you redo a passage while you are still recording, so you finish with one clean video and very little left to edit. It works with OBS Studio, and everything stays on your own computer.
+RetakeForge is a desktop app that records from OBS Studio. If you make a mistake, you can record that part again without stopping, and the app joins the takes you keep into one MP4 file. Recordings are stored on your own computer.
 
 [![Latest release](https://img.shields.io/github/v/release/cybersader/retakeforge?include_prereleases&label=release&color=f97316)](https://github.com/cybersader/retakeforge/releases)
 [![App tests](https://img.shields.io/github/actions/workflow/status/cybersader/retakeforge/sim-test.yml?branch=main&label=app%20tests)](https://github.com/cybersader/retakeforge/actions/workflows/sim-test.yml)
@@ -23,38 +23,36 @@ RetakeForge lets you redo a passage while you are still recording, so you finish
 
 ![The RetakeForge recording screen. A list of named segments shows which takes are good and which are backups, next to the live picture from OBS.](docs/assets/retakeforge-recording.png)
 
-One download gives you two apps. **RetakeForge** is for recording videos, and **RetakeForge Replay** is for watching yourself practise.
+The installer includes two apps. **RetakeForge** records videos from OBS. **RetakeForge Replay** plays a camera on a TV with a delay, so people can watch what they did in practice.
 
 > [!NOTE]
-> RetakeForge is a public alpha. It is ready to try, but keep a second recording of anything you cannot afford to lose.
+> RetakeForge is a public alpha and still has bugs. Record in OBS at the same time if you cannot afford to lose the footage.
 
-## RetakeForge: redo it while you record
+## Recording with RetakeForge
 
-You are recording with OBS and you stumble over a sentence. Press **R** and say it again. RetakeForge keeps the first attempt as a backup and carries on with the new one.
+If you stumble over a sentence while recording, press **R** and say it again. RetakeForge marks the first attempt as a backup and starts recording a new one.
 
 ![Animation: a take is being recorded, Retry is pressed, the first take becomes a backup, and a new take starts recording below it.](docs/assets/retry-a-take.webp)
 
-- **Your video is organised as you go.** Each part of the video is a Segment, and each attempt at it is a Take.
-- **Nothing is overwritten.** You can go back to an earlier Take and choose it instead.
-- **Export is quick.** Your good Takes are joined into one MP4 with chapters. The video is copied without re-encoding, so it keeps its original quality.
+Each part of the video is called a Segment, and each attempt at a Segment is called a Take. Earlier Takes stay on disk, so you can go back and use one of them instead.
 
-## RetakeForge Replay: watch yourself a few seconds later
+When you export, RetakeForge joins the Takes marked as good into one MP4 file with chapters. It copies the recorded video without re-encoding it, so the export has the same quality as the recording.
 
-Point a camera at the practice area and connect a TV. The TV shows everything a few seconds late, so you can finish a dive, a lift or a dance step and then turn around and watch it.
+## Delayed video with RetakeForge Replay
+
+Replay needs a camera pointed at the practice area and a TV connected to the computer. The TV shows the camera picture 12 or 45 seconds late, whichever you choose. An athlete can finish a dive or a lift, walk over to the TV and watch it.
 
 ![RetakeForge Replay looking back ten seconds at a springboard dive, with a small live picture in the corner and buttons for slow motion and Save.](docs/assets/replay-look-back.jpg)
 
-- **It runs by itself.** Set the delay once and keep practising.
-- **You can look again.** Go back ten seconds, pause, or play in slow motion. The TV then returns to the delayed picture.
-- **You decide what is kept.** Watching never saves anything. A clip is kept only when you press Save, which works on Linux only for now.
+While the delay is running, you can go back ten seconds, pause, or play in slow motion, and then return to the delayed picture. Replay does not save video while you watch. To keep a clip, press **Save**, which currently works on Linux only.
 
-Replay suits any sport or activity. [Diving Forge](docs-site/src/content/docs/replay/index.mdx) is an optional add-on with dive codes and notes.
+Replay can be used for any sport or activity. For diving, the optional [Diving Forge](docs-site/src/content/docs/replay/index.mdx) add-on has fields for dive codes and notes.
 
 <sub>The pictures show the real app screens with a sample project and drawn sample video.</sub>
 
 ## Download
 
-Get the newest version from the **[Releases page](https://github.com/cybersader/retakeforge/releases)** and pick the file for your computer:
+Download the file for your computer from the [Releases page](https://github.com/cybersader/retakeforge/releases):
 
 | Your computer | File to download |
 | --- | --- |
@@ -64,10 +62,10 @@ Get the newest version from the **[Releases page](https://github.com/cybersader/
 | Ubuntu or Debian | the file ending in `amd64.deb` |
 | Other Linux | the file ending in `amd64.AppImage` |
 
-You also need two free programs that are installed separately:
+The installers do not include these two free programs:
 
-- **[FFmpeg](https://ffmpeg.org/download.html)** creates the exported video and reads cameras in Replay.
-- **[OBS Studio](https://obsproject.com/)** 28 or newer records for RetakeForge. Replay can use a camera directly, so OBS is optional there.
+- [FFmpeg](https://ffmpeg.org/download.html) is needed to export video, and to use a camera in Replay without OBS.
+- [OBS Studio](https://obsproject.com/) 28 or newer is needed to record with RetakeForge. It is optional for Replay.
 
 Windows and macOS will show a warning the first time, because the installers are not signed by Microsoft or Apple yet. The [installation guide](docs-site/src/content/docs/getting-started/installation.md) explains how to open the app, how to install FFmpeg on each system, and how to start Replay if you see only one app icon.
 
@@ -79,13 +77,14 @@ Windows and macOS will show a warning the first time, because the installers are
 | Watch with a delay and look back | Yes | Experimental | Experimental |
 | Save and review clips in Replay | Yes | Not yet | Not yet |
 
-Please also know these limits:
+Known problems and limits:
 
-- **Live Delay can lose the picture on a busy Linux computer.** It usually returns within a second, but sometimes it does not come back. A fix is in progress. It also needs working hardware graphics, so it can stop in a virtual machine.
-- **Cuts land on keyframes**, which are about one second apart with the settings below. You cannot cut on an exact frame.
-- **The delay over a wired HDMI TV has not been measured yet.**
-- **Sharing clips between two real computers has not been tested yet.** Sharing is optional and turned off by default. Sending a clip directly from one computer to another is not included in the installers.
-- **Cameras connected directly to Replay record without sound** for now.
+- On a busy Linux computer, the delayed picture in Replay can disappear. It usually returns within a second, but sometimes it does not come back. A fix is in progress.
+- Live Delay needs working hardware graphics on Linux. In a virtual machine it can stop within seconds.
+- Cuts are made at keyframes, which are about one second apart with the OBS settings below, so you cannot cut on an exact frame.
+- Nobody has measured the delay on a TV connected by HDMI yet.
+- Clip sharing has only been tested on a single computer so far, never between two. It is turned off by default. The installers do not include the option to send a clip directly from one computer to another.
+- When Replay uses a camera without OBS, the recording has no sound.
 
 The [alpha status page](docs-site/src/content/docs/early-access.md) has the full list, and the [roadmap](ROADMAP.md) shows what comes next.
 
