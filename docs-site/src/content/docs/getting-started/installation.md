@@ -41,6 +41,17 @@ Saving clips works on Linux only for now. Replay creates these private folders w
 
 If `XDG_DATA_HOME` is set, both folders are inside it instead. A folder you choose must be a full path on a permanent drive. Replay refuses temporary folders and paths that contain links, and says why on screen.
 
+## Where to find the logs
+
+RetakeForge writes one log file per day, named `retakeforge.log.YYYY-MM-DD`. A log helps when you [report a problem](https://github.com/cybersader/retakeforge/issues). Remove names, folder paths and stream keys before you share one.
+
+| System | Folder |
+|----|----|
+| Linux | `~/.local/share/com.retakeforge.app/logs` |
+| Windows | `%APPDATA%\com.retakeforge.app\logs` |
+| macOS | `~/Library/Application Support/com.retakeforge.app/logs` |
+| Any system, running from source | `logs/` in the source folder |
+
 ## First-Launch Warnings
 
 RetakeForge alpha installers are **not yet code-signed for Windows or macOS**, so those systems show a warning the first time you launch the app. In-app alpha update files do carry a Minisign signature that RetakeForge checks before staging, but Windows and macOS do not use that signature for OS Gatekeeper or SmartScreen checks.
@@ -126,8 +137,8 @@ Prebuilt installers do not bundle FFmpeg or OBS Studio. Install both before reco
 
 Skip this section if you installed a prebuilt release above. You need these tools only to compile RetakeForge from source:
 
-- **Rust (1.82+ stable):** Install from [rustup.rs](https://rustup.rs) and restart your terminal.
-- **Bun and Node.js 22+ (with npm):** Install both [bun.sh](https://bun.sh) and [nodejs.org](https://nodejs.org). Current Tauri build hooks and repository scripts invoke `bun`, `node`, `npm`, and `npx`.
+- **Rust (1.82+ stable):** Install from [rustup.rs](https://rustup.rs) and restart your terminal. On Windows, run `rustup-init.exe`. On macOS and Linux, run `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`.
+- **Bun and Node.js 22+ (with npm):** Install both [bun.sh](https://bun.sh) (`winget install Oven-sh.Bun` on Windows, `curl -fsSL https://bun.sh/install | bash` elsewhere) and [nodejs.org](https://nodejs.org). Current Tauri build hooks and repository scripts invoke `bun`, `node`, `npm`, and `npx`.
 
 ### Platform-specific build libraries
 

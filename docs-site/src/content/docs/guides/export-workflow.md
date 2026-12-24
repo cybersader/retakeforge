@@ -26,6 +26,14 @@ RetakeForge adds chapter metadata to the exported MP4 automatically:
 
 RetakeForge currently exports only with **Codec Copy** (remux without re-encoding). Cuts happen on keyframe boundaries, so configure [OBS Studio](../getting-started/obs-setup.md) with a 1-second keyframe interval and zero B-frames for clean joins.
 
+## Media Backend
+
+Open **Settings > Media backend** in the desktop app to choose what creates MP4 exports and keyframe thumbnails:
+
+- **FFmpeg program (default):** Uses the `ffmpeg` program on your `PATH`.
+- **ArtCraft (Experimental):** A pure-Rust backend that is included in the default builds, with the `craft-media` MP4 writer and the `craft-video` H.264 and `craft-audio` AAC decoders. RetakeForge checks its result and falls back to FFmpeg if a check fails.
+- **FFmpeg built in (`media-libav`):** Only for local development on Linux, started with `bun run tauri:dev:libav`. Release builds reject it.
+
 ## Planned Export Features
 
 The following export options are planned for future releases and are not implemented yet:

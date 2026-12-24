@@ -89,7 +89,11 @@ RUST_LOG=info bun start               # Default
 RUST_LOG=retakeforge=debug bun start  # Only RetakeForge debug logs
 ```
 
-Logs write to the console and daily files (`retakeforge.log.YYYY-MM-DD`) under `logs/` when launched from a repository checkout, or inside your per-user `com.retakeforge.app/logs` data folder when running an installed package.
+Logs write to the console and daily files (`retakeforge.log.YYYY-MM-DD`) under `logs/` when launched from a repository checkout, or inside your per-user `com.retakeforge.app/logs` data folder when running an installed package. See [where to find the logs](../getting-started/installation.md#where-to-find-the-logs) for the folder on each system, and `scripts/log-filter.example` for more targeted filters.
+
+## Optional: finished AppImage
+
+`bun run tauri:build` leaves an AppImage without video decoders. The release build finishes it on Ubuntu 22.04 with the scripts in `scripts/appimage/`. The exact steps are in `.github/actions/build-release-target/action.yml`.
 
 ## Optional: just
 

@@ -1,0 +1,44 @@
+name: Report a problem
+description: Something does not work the way you expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping. Please do not report security problems here. Use the private process in [SECURITY.md](https://github.com/cybersader/retakeforge/blob/main/SECURITY.md) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Tell us what you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which app?
+      options:
+        - RetakeForge (recording with OBS)
+        - RetakeForge Replay (delayed playback)
+        - Not sure, or both
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: You can see it in the name of the file you installed.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      placeholder: Fedora 44, Windows 11 or macOS 15
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Logs, screenshots or hardware
+      description: Optional. [Where to find the logs](https://github.com/cybersader/retakeforge/blob/main/docs-site/src/content/docs/getting-started/installation.md#where-to-find-the-logs). Please remove names, folder paths and stream keys first.

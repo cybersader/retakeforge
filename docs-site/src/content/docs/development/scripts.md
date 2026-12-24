@@ -9,6 +9,7 @@ All scripts are run with `bun run <script>`. Both Bun and Node.js 22+ (with `npm
 
 | Command | Description |
 |---------|-------------|
+| `bun run setup` | Check prerequisites, install dependencies, and install Git hooks |
 | `bun start` | Run the app with frontend HMR; manually restart after Rust/Tauri changes |
 | `bun run verify:fast` | Startup contracts, TypeScript checks, and Bun unit tests |
 | `bun run build` | Type-check and build the frontend bundle |

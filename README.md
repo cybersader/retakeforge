@@ -1,112 +1,110 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo-light.svg" alt="RetakeForge logo" width="112" height="112">
+</picture>
+
 # RetakeForge
 
-One local recording and curation engine so you decide what matters while the moment happens. Less post, more publish.
+### Less post, more publish.
 
-RetakeForge ships one desktop binary supporting two launchers built on the same non-destructive, codec-copy recording engine (Rust, Tauri 2, and SolidJS):
+RetakeForge lets you redo a passage while you are still recording, so you finish with one clean video and very little left to edit. It works with OBS Studio, and everything stays on your own computer.
 
-- **RetakeForge** (creator recorder with OBS Studio): rewind during a live recording session, keep every take without overwriting earlier attempts, place markers, and export a seamless MP4 file with chapter metadata and zero re-encoding.
-- **RetakeForge Replay** (sport-agnostic delayed TV playback): run hands-free Live Delay, temporary Look-Back, slow motion, and keyframe browsing locally with no cloud account or internet connection required. Watching a replay never saves a clip unless you choose Save. Optional Domain Packs (such as Diving Forge) add specialist fields and interchange on top of the shared recorder.
+[![Latest release](https://img.shields.io/github/v/release/cybersader/retakeforge?include_prereleases&label=release&color=f97316)](https://github.com/cybersader/retakeforge/releases)
+[![App tests](https://img.shields.io/github/actions/workflow/status/cybersader/retakeforge/sim-test.yml?branch=main&label=app%20tests)](https://github.com/cybersader/retakeforge/actions/workflows/sim-test.yml)
+[![Rust tests](https://img.shields.io/github/actions/workflow/status/cybersader/retakeforge/rust-check.yml?branch=main&label=rust%20tests)](https://github.com/cybersader/retakeforge/actions/workflows/rust-check.yml)
+[![Licence: AGPL-3.0-or-later](https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue.svg)](LICENSE)
+![Platforms: Linux, Windows and macOS](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-555.svg)
 
-## Status: What Works Today vs. In Progress
+[Download](#download) | [What works today](#what-works-today) | [Set up OBS](#set-up-obs) | [Documentation](#documentation) | [Report a problem](https://github.com/cybersader/retakeforge/issues/new/choose)
 
-**Working today (alpha):**
-- Creator Mode capture from OBS over local RTMP (`127.0.0.1:1935`), keyframe-aligned rewind and pause/resume, Segment and Take organization, marker taxonomy, and codec-copy MP4 export with chapter metadata on Linux, Windows, and macOS.
-- One binary supporting separate RetakeForge (`--launcher studio`, default) and RetakeForge Replay (`--launcher replay`) desktop profiles with independent windows and single-instance locks. If your installer creates only one OS shortcut, pass `--launcher replay` to open Replay.
-- Local Replay software for Live Delay and temporary Look-Back.
-- On Linux only for now: saving clips in Replay, Private Review of saved clips, non-destructive GOP-aligned trim, and optional Diving Forge Domain Pack metadata. On Windows and macOS, Replay says that saving is not available there yet. Updates and phone pairing are still in the menu.
-- Opt-in Minisign-verified alpha updates (disabled by default; supports GitHub Releases, local venue mirrors, or offline USB bundles) and opt-in end-to-end encrypted Remote Clip Sharing (defaults to Local only).
+</div>
 
-**In progress and not yet hardware-qualified:**
-- Physical wired HDMI delay accuracy testing (12-second and 45-second optical timing) on Linux, Windows, and macOS.
-- Physical hardware verification of Direct Camera capture, hardware H.264 encoders, and display-privacy mirror checks on Windows and macOS (automated tests use synthetic video and mock outputs; only Linux V4L2 camera probing has been run with a physical USB camera, and Direct Capture currently records video with silent synthetic audio rather than microphone audio).
-- Real two-computer testing of Remote Clip Sharing (pairing, encrypted mailbox transfer, and revocation have only been tested in automated single-machine checks).
-- Direct peer clip transfer (`remote-share-iroh`) is strictly opt-in at compile time and is not included in the default published installers.
-- Code signing for Windows SmartScreen and Apple Gatekeeper (alpha installers are currently unsigned; see First-Launch Warnings below).
+![The RetakeForge recording screen. A list of named segments shows which takes are good and which are backups, next to the live picture from OBS.](docs/assets/retakeforge-recording.png)
 
-## OBS Settings for Live Delay
+One download gives you two apps. **RetakeForge** is for recording videos, and **RetakeForge Replay** is for watching yourself practise.
 
-Live Delay plays the OBS stream without re-encoding it, so the stream has to match these settings exactly:
+> [!NOTE]
+> RetakeForge is a public alpha. It is ready to try, but keep a second recording of anything you cannot afford to lose.
 
-| Setting | Required | Refused |
-|---------|----------|---------|
-| Frame rate | 30 or 29.97 fps | 60 fps |
-| Keyframe interval | 1 second | 2 seconds |
-| B-frames | 0 | Any |
-| Audio | 48 kHz stereo AAC | 44.1 kHz |
+## RetakeForge: redo it while you record
 
-If the format does not fit, Replay names the problem and lists these settings on screen. Send OBS to `rtmp://localhost:1935/live`.
+You are recording with OBS and you stumble over a sentence. Press **R** and say it again. RetakeForge keeps the first attempt as a backup and carries on with the new one.
 
-## Where Replay Keeps Saved Clips (Linux)
+![Animation: a take is being recorded, Retry is pressed, the first take becomes a backup, and a new take starts recording below it.](docs/assets/retry-a-take.webp)
 
-Saved clips go to `~/.local/share/retakeforge/dvr-library`, and exported copies go to `~/.local/share/retakeforge/exports`. If `XDG_DATA_HOME` is set, both folders are inside it instead. To use other folders, set `RETAKEFORGE_DVR_LIBRARY_DIR` and `RETAKEFORGE_DVR_EXPORT_DIR` to full paths. Replay refuses temporary folders and paths that contain links, and says why on screen.
+- **Your video is organised as you go.** Each part of the video is a Segment, and each attempt at it is a Take.
+- **Nothing is overwritten.** You can go back to an earlier Take and choose it instead.
+- **Export is quick.** Your good Takes are joined into one MP4 with chapters. The video is copied without re-encoding, so it keeps its original quality.
 
-## Prebuilt Alpha Installers
+## RetakeForge Replay: watch yourself a few seconds later
 
-Download alpha builds from [GitHub Releases](https://github.com/cybersader/retakeforge/releases):
+Point a camera at the practice area and connect a TV. The TV shows everything a few seconds late, so you can finish a dive, a lift or a dance step and then turn around and watch it.
 
-| OS | Artifact | Notes |
-|----|----------|-------|
-| Windows | `RetakeForge_<version>_x64-setup.exe` | 64-bit NSIS installer |
-| macOS (Apple Silicon) | `RetakeForge_<version>_aarch64.dmg` | Apple Silicon only; Intel Mac builds are not published yet |
-| Fedora | `RetakeForge_<version>_x86_64.rpm` | Installs the video decoders from Fedora's repositories |
-| Ubuntu, Debian | `RetakeForge_<version>_amd64.deb` | Installs the video decoders from your distribution |
-| Other Linux | `RetakeForge_<version>_amd64.AppImage` | Includes the video decoders |
+![RetakeForge Replay looking back ten seconds at a springboard dive, with a small live picture in the corner and buttons for slow motion and Save.](docs/assets/replay-look-back.jpg)
 
-**Linux video playback:** The `.rpm` and `.deb` also install the H.264 and AAC decoders that Replay and video previews need. The AppImage includes its own. The `.rpm` and `.deb` also add separate RetakeForge and RetakeForge Replay entries to your app menu.
+- **It runs by itself.** Set the delay once and keep practising.
+- **You can look again.** Go back ten seconds, pause, or play in slow motion. The TV then returns to the delayed picture.
+- **You decide what is kept.** Watching never saves anything. A clip is kept only when you press Save, which works on Linux only for now.
 
-Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in the `craft-media` MP4 writer and H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle the FFmpeg program or OBS Studio; install those separately under Runtime Requirements below.
+Replay suits any sport or activity. [Diving Forge](docs-site/src/content/docs/replay/index.mdx) is an optional add-on with dive codes and notes.
 
-**First-launch warnings (unsigned installers):** Alpha installers are not yet signed with Windows Authenticode or Apple Developer ID certificates, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. In-app update packages are separately signed with Minisign and verified before staging. See [docs-site/src/content/docs/getting-started/installation.md](docs-site/src/content/docs/getting-started/installation.md) for OS-specific first-launch steps.
+<sub>The pictures show the real app screens with a sample project and drawn sample video.</sub>
 
-## Tech Stack
+## Download
 
-| Layer | Technology |
-|-------|------------|
-| Backend | Rust + Tauri 2.x |
-| Frontend | SolidJS + TypeScript |
-| Styling | Tailwind CSS v4 (semantic design tokens) |
-| Video | RTMP ingestion (`rml_rtmp`) + FFmpeg remux (codec copy) |
-| Package manager | Bun and Node.js 22+ (with npm) |
+Get the newest version from the **[Releases page](https://github.com/cybersader/retakeforge/releases)** and pick the file for your computer:
 
-For architecture and product principles, see [knowledge-base/03-reference/first-principles.md](knowledge-base/03-reference/first-principles.md), [knowledge-base/03-reference/terminology.md](knowledge-base/03-reference/terminology.md), [knowledge-base/03-reference/anti-patterns.md](knowledge-base/03-reference/anti-patterns.md), and [docs-site/src/content/docs/architecture/overview.md](docs-site/src/content/docs/architecture/overview.md).
+| Your computer | File to download |
+| --- | --- |
+| Windows (64-bit) | the file ending in `x64-setup.exe` |
+| Mac with Apple Silicon (M1 or newer) | the file ending in `aarch64.dmg` |
+| Fedora | the file ending in `x86_64.rpm` |
+| Ubuntu or Debian | the file ending in `amd64.deb` |
+| Other Linux | the file ending in `amd64.AppImage` |
 
-**Documentation site:** The Astro Starlight documentation lives in `docs-site/`. On a fresh clone, install its dependencies once with `cd docs-site && bun install`, then run `cd docs-site && bun run dev` for a local preview or `cd docs-site && bun run build` to produce static HTML.
+You also need two free programs that are installed separately:
 
-## Runtime Requirements (All Users)
+- **[FFmpeg](https://ffmpeg.org/download.html)** creates the exported video and reads cameras in Replay.
+- **[OBS Studio](https://obsproject.com/)** 28 or newer records for RetakeForge. Replay can use a camera directly, so OBS is optional there.
 
-Prebuilt installers do not bundle FFmpeg or OBS Studio.
+Windows and macOS will show a warning the first time, because the installers are not signed by Microsoft or Apple yet. The [installation guide](docs-site/src/content/docs/getting-started/installation.md) explains how to open the app, how to install FFmpeg on each system, and how to start Replay if you see only one app icon.
 
-### FFmpeg (Required for default export, thumbnails, and Replay Direct Capture)
+## What works today
 
-- **Windows:** `winget install ffmpeg` (restart your terminal afterward)
-- **macOS:** `brew install ffmpeg`
-- **Debian/Ubuntu:** `sudo apt install ffmpeg`
-- **Fedora:** `sudo dnf install ffmpeg-free`, or `ffmpeg` if you use RPM Fusion
+| | Linux | Windows | Mac (Apple Silicon) |
+| --- | --- | --- | --- |
+| Record from OBS, retake and export | Yes | Yes, but not yet tried on a physical PC | Yes, but not yet tried on a physical Mac |
+| Watch with a delay and look back | Yes | Experimental | Experimental |
+| Save and review clips in Replay | Yes | Not yet | Not yet |
 
-### OBS Studio (Required for Creator Mode; optional for Replay)
+Please also know these limits:
 
-Download OBS Studio 28 or newer from [obsproject.com](https://obsproject.com/).
+- **Live Delay can lose the picture for a moment** on a busy Linux computer. A fix is in progress. It also needs working hardware graphics, so it can stop in a virtual machine.
+- **Cuts land on keyframes**, which are about one second apart with the settings below. You cannot cut on an exact frame.
+- **The delay over a wired HDMI TV has not been measured yet.**
+- **Sharing clips between two real computers has not been tested yet.** Sharing is optional and turned off by default. Sending a clip directly from one computer to another is not included in the installers.
+- **Cameras connected directly to Replay record without sound** for now.
 
-## Prerequisites (Building from Source)
+The [alpha status page](docs-site/src/content/docs/early-access.md) has the full list, and the [roadmap](ROADMAP.md) shows what comes next.
 
-### 1. Rust 1.82+ (Stable, Required)
+## Set up OBS
 
-- **Windows:** Download from [rustup.rs](https://rustup.rs/), run `rustup-init.exe`, and restart your terminal. Also install Visual Studio Build Tools with the C++ desktop workload.
-- **macOS:** Install Xcode Command Line Tools (`xcode-select --install`) and Rust via `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`.
-- **Linux:** Install Rust from [rustup.rs](https://rustup.rs/) plus native Tauri libraries (including `patchelf` for AppImage builds):
-  - **Debian/Ubuntu:** `sudo apt install libwebkit2gtk-4.1-dev build-essential libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config`
-  - **Fedora:** `sudo dnf install webkit2gtk4.1-devel gtk3-devel openssl-devel libayatana-appindicator-gtk3-devel librsvg2-devel patchelf gcc gcc-c++ make pkgconf-pkg-config`
+In OBS, open **Settings > Stream**, choose **Custom**, and enter the server `rtmp://localhost:1935/live`. Any stream key works, for example `retake`. Then use these settings:
 
-### 2. Bun and Node.js 22+ (Both Required for Source Scripts)
+| OBS setting | Value | Needed for |
+| --- | --- | --- |
+| Keyframe interval | 1 second | Clean cuts, and required by Live Delay |
+| B-frames | 0 | Clean cuts, and required by Live Delay |
+| Frame rate | 30 or 29.97 fps | Required by Live Delay |
+| Audio | 48 kHz, stereo | Required by Live Delay |
 
-- **Bun:** `curl -fsSL https://bun.sh/install | bash` (or `winget install Oven-sh.Bun` on Windows).
-- **Node.js 22+ (with npm and npx):** Download from [nodejs.org](https://nodejs.org/). Tauri's `beforeDevCommand` and `beforeBuildCommand` call `npm`, and several repository scripts call `node` and `npx`, while unit tests, UI suites, and `docs-site/` call `bun`.
+Live Delay refuses other formats, such as 60 fps, and tells you on screen what to change. The [OBS setup guide](docs-site/src/content/docs/getting-started/obs-setup.md) shows where to find each setting.
 
-### 3. AppImage Release Build (Optional)
+## Build from source
 
-`bun run tauri:build` leaves an AppImage without video decoders. The release build finishes it on Ubuntu 22.04 with the scripts in `scripts/appimage/`. The exact steps are in `.github/actions/build-release-target/action.yml`.
-
-## Quick Start
+You need Rust 1.82 or newer, Bun, Node.js 22 or newer, FFmpeg, and the [build libraries for your system](docs-site/src/content/docs/getting-started/installation.md#prerequisites-building-from-source).
 
 ```bash
 git clone https://github.com/cybersader/retakeforge.git
@@ -115,80 +113,17 @@ bun install
 bun start
 ```
 
-The first run takes 3 to 5 minutes while Rust compiles dependencies. Subsequent runs are much faster.
+The first start takes a few minutes while Rust compiles. Changes to the interface then appear immediately through frontend HMR. After changing Rust code or Tauri settings, stop the app and manually restart `bun start`. [CONTRIBUTING.md](CONTRIBUTING.md) covers tests, project structure and pull requests.
 
-## Available Scripts
+## Documentation
 
-| Script | Description |
-|--------|-------------|
-| `bun start` | Run the desktop app with frontend HMR; manual Rust restart |
-| `bun run verify:fast` | Run startup contracts, TypeScript checks, and Bun unit tests |
-| `bun run build` | Type-check and build the frontend bundle |
-| `bun run check` | Quick Rust compile check (no binary) |
-| `bun run test` | Run Rust unit tests |
-| `bun run tauri:build` | Build production installers |
-| `bun run cli:doctor` | Check prerequisites and local ports |
-| `bun run cli:selftest` | Run backend self-tests without the GUI |
-| `bun run docs:dev` | Preview the Astro Starlight docs site locally |
-| `bun run setup` | Check prerequisites, install dependencies, and install Git hooks |
+- **Start here:** [Installation](docs-site/src/content/docs/getting-started/installation.md), [your first recording](docs-site/src/content/docs/getting-started/first-recording.md), [keyboard shortcuts](docs-site/src/content/docs/guides/keyboard-shortcuts.md)
+- **Replay:** [Overview](docs-site/src/content/docs/replay/index.mdx), [cameras, computers and TVs](docs-site/src/content/docs/replay/hardware.mdx), [remote controls](docs-site/src/content/docs/replay/remotes.mdx)
+- **Reference:** [Export and media backends](docs-site/src/content/docs/guides/export-workflow.md), [where clips are kept](docs-site/src/content/docs/getting-started/installation.md#where-replay-keeps-saved-clips), [logs](docs-site/src/content/docs/getting-started/installation.md#where-to-find-the-logs), [how it is built](docs-site/src/content/docs/architecture/overview.md)
+- **Project:** [Changelog](CHANGELOG.md), [roadmap](ROADMAP.md), [contributing](CONTRIBUTING.md), [reporting a security issue](SECURITY.md)
 
-## OBS Setup (Creator Mode)
+## Licence
 
-1. Open OBS Studio and go to **Settings > Stream**.
-2. Set Service to **Custom...**, Server to `rtmp://localhost:1935/live`, and Stream Key to any value (for example `retake`).
-3. Go to **Settings > Output** (Output Mode: **Advanced**) and configure your encoder for clean keyframe boundaries:
-   - **NVENC:** Keyframe Interval **1** second, B-Frames **0**, Look-ahead **unchecked**.
-   - **x264:** Keyframe Interval **1** second, x264 Options `bframes=0` (or Tune `zerolatency`).
+RetakeForge is free software under the [GNU Affero General Public License, version 3 or later](LICENSE) (`AGPL-3.0-or-later`). You may use, change and share it. If you share a changed version, or let other people use one over a network, you must also offer them its source code under the same licence. Notices for the software it includes are in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
-Because RetakeForge exports by codec copy without re-encoding, cuts and rewinds snap to keyframe boundaries. Setting a 1-second keyframe interval and zero B-frames keeps edit boundaries clean and minimizes lost footage on pause.
-
-## Development Workflow
-
-`bun start` intentionally uses Tauri's `--no-watch` mode. Frontend edits still update immediately through frontend HMR. After changing Rust source files, `Cargo.toml`, or Tauri configuration, let any active compile finish, stop the foreground run, and manually restart `bun start` once. Avoid bare watcher-enabled `tauri dev`, which can leave compiler or linker child processes running on Linux when a rebuild is interrupted.
-
-Logs write to the console and daily files (`retakeforge.log.YYYY-MM-DD`) under `logs/` when running from a source checkout, or under your per-user app data folder (`~/.local/share/com.retakeforge.app/logs` on Linux, `%APPDATA%\com.retakeforge.app\logs` on Windows, or `~/Library/Application Support/com.retakeforge.app/logs` on macOS) when launched from an installed package. Control verbosity with `RUST_LOG` (for example `RUST_LOG=retakeforge=debug bun start`). See `scripts/log-filter.example` for targeted directives.
-
-### Media Backends
-
-In the desktop app, open **Settings > Media backend** to choose how MP4 exports and keyframe thumbnails are produced:
-
-- **FFmpeg program (default):** Uses `ffmpeg` on `PATH` for remuxing and thumbnails.
-- **ArtCraft (Experimental):** Pure-Rust experimental media backend included in default builds (compiled with the `craft-media` MP4 writer and `craft-video` H.264 and `craft-audio` AAC decoders), with automatic validation and fallback to FFmpeg if checks fail.
-- **FFmpeg built in (`media-libav`):** Opt-in local Linux developer build via `bun run tauri:dev:libav`. Release builds reject `media-libav`.
-
-## Project Structure
-
-```text
-retakeforge/
-├── src/                 # Frontend (SolidJS + TypeScript)
-├── src-tauri/           # Backend (Rust + Tauri 2)
-├── docs-site/           # Public documentation site (Astro Starlight)
-├── knowledge-base/      # Core product principles, terminology, and anti-patterns
-├── scripts/             # Build, verification, and unit test scripts
-├── e2e/                 # WebdriverIO end-to-end tests (currently Windows Edge WebView2)
-└── package.json
-```
-
-## Contributing and Security
-
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, testing gates, and pull request guidelines.
-- Report security issues privately using the process in [SECURITY.md](SECURITY.md).
-
-## License and Legal Information
-
-### License
-
-RetakeForge is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (SPDX: `AGPL-3.0-or-later`). Third-party software, font, and icon notices are listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
-
-This means you are free to use, modify, and distribute RetakeForge, provided that:
-- Any modifications you distribute must also be released under AGPL-3.0-or-later
-- If you run a modified version as a network service, you must make your source code available to users of that service
-- You include the original copyright notice and license
-
-### Contributing
-
-Contributions are accepted under the same license, AGPL-3.0-or-later. There is no separate contributor agreement to sign, and you keep the copyright to your work.
-
-### Disclaimer
-
-RetakeForge is an independent project. It has no affiliation with, endorsement by, or sponsorship from OBS Studio, Streamlabs, or any other streaming software vendor. OBS Studio is a trademark of the OBS Project.
+RetakeForge is an independent project. It is not affiliated with, endorsed by or sponsored by OBS Studio, Streamlabs or any other streaming software vendor. OBS Studio is a trademark of the OBS Project.
