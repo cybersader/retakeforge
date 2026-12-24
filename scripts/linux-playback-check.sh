@@ -9,16 +9,15 @@
 # Test tools stay out of the app container because FFmpeg or a desktop would bring in the very
 # decoders this check exists to look for.
 #
-# Replay can lose a race while playback starts, mostly with slow software graphics like a build
-# server has. It then stops and asks for a restart, so the check restarts it a few times and reports
-# how many starts it took. A missing decoder fails every time.
+# Replay has to show delayed video on its first start, even with the slow software graphics of a
+# build server. A person would not restart it, so the check does not either.
 #
 # Exit status: 0 delayed video was on screen, 1 it was not, 2 the check itself could not run.
 set -euo pipefail
 
 FEDORA_IMAGE="registry.fedoraproject.org/fedora:44@sha256:b8670ec4ae7a81d1494fc7e40e1aa8a4fc6b26646441ec48a162857456b90d86"
 UBUNTU_IMAGE="docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
-MAX_STARTS=4
+MAX_STARTS=1
 
 usage() { echo "usage: $0 <file.rpm|file.deb|file.AppImage> <fedora|ubuntu> [output-dir]" >&2; exit 2; }
 [[ $# -ge 2 && -f "$1" ]] || usage

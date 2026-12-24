@@ -197,7 +197,11 @@ function bench(plain = false) {
     videos[0].present(1.2); videos[0].present(1.233);
     expect(statuses.at(-1)).toBe("playing");
   }
-  return { requests, statuses, player, io, port, videos, advance, ops, opts, start,
+  // Half a second of steady frames ends the start-up allowance.
+  function establish(video = videos[0]) {
+    for (let i = 1; i <= 5; i++) { advance(100); video.present(1.233 + i / 10); }
+  }
+  return { requests, statuses, player, io, port, videos, advance, ops, opts, start, establish,
     entry: () => finishEntry(), seek: () => finishSeek(), count: (op: string) => requests.filter(r => r.op === op).length };
 }
 
@@ -343,7 +347,7 @@ for (const reason of ["denied", "stale_view", "unavailable"] as const) {
 }
 
 test("a retiring Stage watchdog cannot cover a winning Look-Back or disable controls", async () => {
-  const b = bench(); await b.start(); b.opts.entry = true;
+  const b = bench(); await b.start(); b.establish(); b.opts.entry = true;
   b.player.rewind10s(); await settle(); b.advance(250);
   expect(b.ops).toContain("released"); expect(b.player.mode()).toBe("entering");
   expect(b.statuses).not.toContain("warming"); expect(b.player.shield()).toBe(true);
@@ -356,8 +360,28 @@ test("a retiring Stage watchdog cannot cover a winning Look-Back or disable cont
   await b.player.stop();
 });
 
+test("entering Look-Back from a start that has just appeared keeps the entry covered", async () => {
+  const b = bench(); await b.start(); b.opts.entry = true;
+  b.player.rewind10s(); await settle(); b.advance(250);
+  expect(b.player.mode()).toBe("entering"); expect(b.player.shield()).toBe(true);
+  expect(b.statuses).not.toContain("warming");
+  b.entry(); await settle(); b.videos[1].present();
+  expect(b.player.mode()).toBe("replay"); expect(b.player.shield()).toBe(false);
+  expect(b.videos[0].paused && b.videos[0].muted).toBe(true); await b.player.stop();
+});
+
+test("a slow return from Look-Back keeps its one new player and says it is starting", async () => {
+  const b = bench(); await b.start(); b.player.rewind10s(); await settle(); b.videos[1].present();
+  b.player.returnLive(); await settle();
+  for (let i = 0; i < 6; i++) { b.advance(250); await b.player.tick(); await settle(); }
+  expect(b.videos).toHaveLength(3); expect(b.count("start")).toBe(1);
+  expect(b.statuses.at(-1)).toBe("warming"); expect(b.player.warmup()).toBeUndefined();
+  for (let i = 0; i <= 6; i++) { b.advance(100); b.videos[2].present(1.2 + i / 10); }
+  expect(b.statuses.at(-1)).toBe("playing"); expect(b.videos).toHaveLength(3); await b.player.stop();
+});
+
 test("a recoverable rejection restores warming if Stage already lost its decoder", async () => {
-  const b = bench(); await b.start(); b.opts.entry = true; b.opts.reject = "busy";
+  const b = bench(); await b.start(); b.establish(); b.opts.entry = true; b.opts.reject = "busy";
   b.player.togglePause(); await settle(); b.advance(250); b.entry(); await settle();
   expect(b.player.mode()).toBe("live"); expect(b.statuses.at(-1)).toBe("warming");
   expect(b.count("stop")).toBe(0); await b.player.stop();

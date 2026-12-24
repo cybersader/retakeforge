@@ -545,6 +545,8 @@ runs:
     // Images are pinned by digest, so the check runs on the same systems every time.
     const script = readFileSync(join(repoRoot, "scripts", "linux-playback-check.sh"), "utf8");
     expect(script.match(/_IMAGE="[^"]+@sha256:[0-9a-f]{64}"/g)?.length).toBe(2);
+    // The first start has to work. Quiet restarts would hide a start that fails for real users.
+    expect(script).toMatch(/^MAX_STARTS=1$/m);
   });
 
   test("release.yml isolates signing secrets to the signing step, disables caches on release builds, keeps environment bindings, and states required release disclosures", () => {

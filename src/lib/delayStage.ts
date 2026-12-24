@@ -8,6 +8,19 @@ const tracks = ["v", "a"] as const;
 const MiB = 1024 * 1024;
 const pendingLimit = 5 * MiB;
 const residentLimit = 24 * MiB;
+/** Without a new frame for this long, the picture is hidden. Once playback is established, the player is replaced too. */
+const freezeMs = 250;
+// A first start sets up the decoder and paints the video for the first time. With software graphics
+// that can hold back frames for over a second while the player itself is healthy. Replacing it would
+// repeat the same slow work, so a start gets its own limits: one gap, and the whole start.
+const startGapMs = 3000;
+const startLimitMs = 10000;
+// A speed correction flushes the player, which can take a slow computer longer than freezeMs.
+const flushGapMs = 1000;
+/** A player without a frame for this long may be frozen. A speed correction must not buy it more time. */
+const correctableMs = 100;
+/** Frames must keep arriving for this long before playback counts as established. */
+const steadyMs = 500;
 export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
 export type StageReporter = (status: StageStatus, detail?: string) => void;
 export type StageDelay = 12000 | 45000;
@@ -22,6 +35,8 @@ const startRejection: Record<Reject, string> = {
 };
 /** The source reached the app, but Live Delay cannot play its format. */
 export const videoFormatRejected = "Live Delay cannot use this video format.";
+/** The last player was given its full start time and never kept video moving. */
+export const startFailed = "Delayed video could not start on this computer.";
 type Cancel = () => void;
 export interface StageIO extends StageTransport {
   now(): number;
@@ -158,6 +173,16 @@ class Decoder {
   private frame?: number;
   private advanceTimer?: Cancel;
   private lastAdvance = 0;
+  private startTimer?: Cancel;
+  private ownSeek = false;
+  private startAt = 0;
+  private visible = false;
+  private steadySince = 0;
+  private steadyNeeded = 0;
+  private gapLimit = startGapMs;
+  private established = false;
+  /** Playback was established at least once, so a later failure is not a failed start. */
+  started = false;
   private lastRateChange = -Infinity;
   private rateBoundaryPending = false;
   private lastSample = -1;
@@ -184,9 +209,13 @@ class Decoder {
     const signal = this.life.signal;
     video.muted = true;
     for (const event of ["error", "ended"]) video.addEventListener(event, fail, { signal });
-    for (const event of ["waiting", "seeking"]) {
-      video.addEventListener(event, () => { if (this.primed) fail(); }, { signal });
-    }
+    // A player that was ready early reports the seek in play() only after playback has started.
+    // Any other seek is unexpected, and so is running dry outside a seek.
+    video.addEventListener("seeking", () => {
+      if (this.ownSeek) this.ownSeek = false;
+      else if (this.primed) fail();
+    }, { signal });
+    video.addEventListener("waiting", () => { if (this.primed && !video.seeking) fail(); }, { signal });
     source.addEventListener("sourceclose", fail, { signal });
     this.run(async () => {
       requireStage(typeof video.requestVideoFrameCallback === "function");
@@ -357,11 +386,15 @@ class Decoder {
     // During refill, consume a gesture if the delayed point is still playable.
     const ahead = this.ahead(target);
     requireStage(this.gesture ? ahead > 0 : ahead >= 2);
+    this.ownSeek = true;
+    this.startAt = this.origin + target * 1000;
     video.currentTime = target;
     video.muted = false;
+    this.startTimer = this.io.timer(startLimitMs, this.fail);
     try {
-      await bounded(this.io, this.life.signal, 1000, () => video.play());
+      await bounded(this.io, this.life.signal, startGapMs, () => video.play());
     } catch (error) {
+      this.startTimer();
       if (this.gesture || !(error instanceof DOMException && error.name === "NotAllowedError")) throw error;
       video.muted = true;
       this.gesture = true;
@@ -382,14 +415,55 @@ class Decoder {
   private watchAdvance() {
     this.advanceTimer?.();
     this.lastAdvance = this.io.now();
-    this.advanceTimer = this.io.timer(250, this.fail);
+    this.advanceTimer = this.io.timer(freezeMs, this.gap);
+  }
+  // No new frame for freezeMs. The picture is always hidden now. The player is replaced now too,
+  // unless it is still starting or its last frame came just before or after a speed correction.
+  private gap = () => {
+    this.advanceTimer?.();
+    if (this.established) {
+      if (this.lastAdvance >= this.lastRateChange + freezeMs) return this.fail();
+      this.gapLimit = flushGapMs;
+      this.established = false;
+      this.startTimer = this.io.timer(startLimitMs, this.fail);
+    }
+    this.steadyNeeded = steadyMs;
+    if (this.visible) {
+      this.visible = false;
+      this.show("warming");
+    }
+    this.advanceTimer = this.io.timer(this.gapLimit - freezeMs, this.fail);
+  };
+  private advanced(now: number) {
+    if (this.established) return this.show("playing");
+    if (this.lastSample < 0 || now - this.lastAdvance >= freezeMs) this.steadySince = now;
+    const steady = now - this.steadySince;
+    if (this.visible && steady >= steadyMs) {
+      this.established = this.started = true;
+      this.startTimer?.();
+    } else if (!this.visible && this.lastSample >= 0 && steady >= this.steadyNeeded) {
+      // Showing the video is slow the first time too, so steady playback is measured again from here.
+      this.visible = true;
+      this.steadySince = now;
+    }
+    if (this.visible) this.show("playing");
   }
   private onFrame: VideoFrameRequestCallback = (_, meta) => {
     if (this.life.signal.aborted) return;
     try {
       this.check();
-      requireStage(this.io.now() - this.lastAdvance < 250);
+      // A busy page can deliver a late frame before the timer that should have caught the gap.
+      if (this.established && this.io.now() - this.lastAdvance >= freezeMs) this.gap();
+      if (this.life.signal.aborted) return;
+      requireStage(this.io.now() - this.lastAdvance < this.gapLimit);
       const absolute = this.origin + 1000 * meta.mediaTime;
+      if (this.lastSample < 0 && absolute < this.startAt - 35) {
+        // A player that was ready early can still report a frame from before the seek in play().
+        // It is neither evidence nor progress, so no deadline moves.
+        this.frame = this.media.video.requestVideoFrameCallback(this.onFrame);
+        return;
+      }
+      this.ownSeek = false;
       let found: { pair: Pair; sample: number } | undefined;
       for (const pair of this.pairs) for (const sample of pair.row.video_pts_ms) {
         if (Math.abs(absolute - sample) <= 2) { requireStage(!found); found = { pair, sample }; }
@@ -400,7 +474,8 @@ class Decoder {
         // WebKitGTK can report the rate-change boundary between two frame PTS.
         // Drop one such callback near the last frame, never round it into evidence
         // or extend the deadline for real progress.
-        requireStage(this.rateBoundaryPending && this.io.now() - this.lastRateChange < 250 &&
+        requireStage(this.rateBoundaryPending &&
+          this.io.now() - this.lastRateChange < (this.established ? freezeMs : flushGapMs) &&
           this.lastSample >= 0 && Math.abs(absolute - this.lastSample) <= 35 &&
           Math.abs(this.latest().plan.planned_target_ms - absolute) <= 2000 &&
           this.pairs.some(({ row }) => row.v_start_ms <= absolute && absolute < row.v_end_ms));
@@ -415,7 +490,7 @@ class Decoder {
         const clock = this.clock();
         this.presented = clock.qualified ? { plan_id: pair.plan_id, seq: pair.row.seq, sample_ms: sample,
           ordinal: String(ordinal), submitted_node_ms: Math.round(meta.presentationTime + clock.offset) } : null;
-        if (this.lastSample >= 0) this.show("playing");
+        this.advanced(this.io.now());
         this.lastSample = sample;
         this.watchAdvance();
       }
@@ -427,11 +502,13 @@ class Decoder {
     if (drift === null) return;
     const correction = computeDriftCorrection(drift);
     requireStage(correction.mode !== "hard_relock");
+    if (!this.established) return; // A rate change flushes the pipeline that is still warming up.
     // WebKitGTK flushes the pipeline on rate changes. Ignore jitter and space
     // small nudges apart, but restore normal speed or make a large correction now.
     const { video } = this.media;
     const delta = Math.abs(correction.rate - video.playbackRate);
     const now = this.io.now();
+    if (now - this.lastAdvance > correctableMs) return;
     if (delta === 0 || (correction.rate !== 1 &&
       (delta < 0.005 || (delta < 0.02 && now - this.lastRateChange < 1000)))) return;
     this.lastRateChange = now;
@@ -448,6 +525,7 @@ class Decoder {
   close() {
     this.life.abort();
     this.advanceTimer?.();
+    this.startTimer?.();
     const { video, source, release } = this.media;
     video.muted = true;
     video.pause();
@@ -528,7 +606,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   function relock() {
     if (life.signal.aborted) return;
     const now = io.now();
-    if (decoder && rebuildLimit(now)) { void stop(); return; }
+    if (decoder && rebuildLimit(now)) { void stop("stopped", decoder.started ? undefined : startFailed); return; }
     if (!decoder) {
       // Throttle metadata-only replacements independently of decoder rebuilds.
       retryAfter = now + 250;

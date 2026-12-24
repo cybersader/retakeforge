@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createStage, measureClock, probePlatform, type StageIO, type StageStatus } from "../src/lib/delayStage";
+import { createStage, measureClock, probePlatform, startFailed, type StageIO, type StageStatus } from "../src/lib/delayStage";
 import { LIVE_STILL_MAX_BYTES, stageBytes, StageHttpError, stageLiveStill, type DelayPort, type StageTransport } from "../src/ipc/delayLoop";
 import { createCameraSetup } from "../src/components/delay/CameraSetup";
 import { createCaptureSim } from "../src/ipc/captureSim";
@@ -54,7 +54,7 @@ function bench() {
   const ops: string[] = [], requests: Request[] = [], statuses: StageStatus[] = [], mimes: string[] = [];
   const options = { hold: false, holes: false, noProgress: false, quota: 0, denyAudio: false,
     clockRtt: 0, losses: 0, rejectFeedback: "" as "" | "denied" | "stale_view" | "stale_plan",
-    holdStart: false, warmingStart: false, badStop: false, stale: false, drift: null as number | null, blocked: false, header: "1", delayHost: false };
+    holdStart: false, lateSeek: false, warmingStart: false, badStop: false, stale: false, drift: null as number | null, blocked: false, header: "1", delayHost: false };
   let releaseStart: (() => void) | undefined;
   let releaseUpdate: (() => void) | undefined, op = false, gets = 0, collision = false, releases = 0;
   let target = idle, plan = 0, base = 0, ordinal = 0;
@@ -99,14 +99,20 @@ function bench() {
     removeSourceBuffer(b: Buffer) { this.sourceBuffers.splice(this.sourceBuffers.indexOf(b), 1); }
   }
   class Video extends EventTarget {
-    muted = false; paused = true; position = 0; seeks: number[] = [];
+    muted = false; paused = true; seeking = false; position = 0; seeks: number[] = [];
     rates: number[] = [];
     get playbackRate() { return this.rates.at(-1) ?? 1; }
     set playbackRate(rate: number) { this.rates.push(rate); }
     frame?: VideoFrameRequestCallback;
     constructor(public source: Source) { super(); }
     set src(_: string) { queueMicrotask(() => this.source.dispatchEvent(new Event("sourceopen"))); }
-    set currentTime(t: number) { this.position = t; this.seeks.push(t); }
+    set currentTime(t: number) {
+      this.position = t; this.seeks.push(t); this.seeking = true;
+      const report = () => {
+        this.dispatchEvent(new Event("seeking")); this.dispatchEvent(new Event("waiting")); this.seeking = false;
+      };
+      if (options.lateSeek) setImmediate(report); else queueMicrotask(report);
+    }
     get currentTime() { return this.position; }
     get buffered() {
       const [v, a] = this.source.sourceBuffers;
@@ -180,7 +186,8 @@ function bench() {
     }
     return snapshot(options.stale ? { ...target, revision: "55" } : target, clock.time, ++plan, base);
   } };
-  const stage = createStage(port, idle, 12000, io, s => statuses.push(s));
+  const details: (string | undefined)[] = [];
+  const stage = createStage(port, idle, 12000, io, (s, detail) => { statuses.push(s); details.push(detail); });
   async function tick() { await stage.tick(); await settle(); }
   function frame(ms: number, reportedTime?: number) {
     clock.advance(ms);
@@ -192,7 +199,16 @@ function bench() {
   async function advance(quarters: number) {
     for (let i = 0; i < quarters; i++) { frame(125); frame(125); await tick(); }
   }
-  return { io, port, options, clock, tick, advance, frame, stage, ops, requests, mimes, statuses,
+  // The video clock and the IPC polls keep running, but no frame reaches the screen.
+  async function unpainted(ms: number) {
+    for (let left = ms; left > 0; left -= 250) {
+      const part = Math.min(250, left);
+      clock.advance(part);
+      if (video && !video.paused) video.position += part / 1000;
+      await tick();
+    }
+  }
+  return { io, port, options, clock, tick, advance, unpainted, frame, stage, ops, requests, mimes, statuses, details,
     get video() { return video; }, get collision() { return collision; }, get releases() { return releases; },
     finishStart: () => releaseStart?.(), finish: () => releaseUpdate?.() };
 }
@@ -359,17 +375,18 @@ test("pair_order: both inits, contiguous verified pairs, actual submission and d
   for (const buffer of b.video.source.sourceBuffers) expect(buffer).toMatchObject({ mode: "segments", timestampOffset: 0 });
   expect(b.video.seeks).toEqual([1.2]); expect(b.statuses).not.toContain("playing");
   b.options.drift = 600; await b.advance(1);
-  expect(b.video.playbackRate).toBe(1.05); expect(b.statuses.at(-1)).toBe("playing");
+  expect(b.video.rates).toEqual([]); expect(b.statuses.at(-1)).toBe("playing");
   const feedback = b.requests.find(r => r.op === "feedback");
   expect(feedback).toMatchObject({ presented: { sample_ms: 11467, submitted_node_ms: 349, ordinal: "2", seq: seq(1), plan_id: "1" } });
   expect(parseRequest(feedback)).toEqual(feedback);
+  await b.advance(2); expect(b.video.playbackRate).toBe(1.05); // A start is never sped up or slowed down.
   b.options.drift = null; await b.advance(1); expect(b.video.playbackRate).toBe(1.05);
   b.options.drift = 2001; await b.advance(1); expect(b.releases).toBe(1);
   expect(b.collision).toBeFalse(); b.stage.stop();
 });
 
 test("rate corrections suppress jitter and rapid nudges, but restore normal speed immediately", async () => {
-  const b = bench(); await b.tick();
+  const b = bench(); await b.tick(); await b.advance(3);
   const drift = async (ms: number) => { b.options.drift = ms; await b.advance(1); };
   await drift(0);
   expect(b.video.rates).toEqual([]);
@@ -424,38 +441,78 @@ describe("quota_once", () => {
 
 describe("WebKitGTK rate boundary", () => {
   async function nudged() {
-    const b = bench(); await b.tick();
+    const b = bench(); await b.tick(); await b.advance(2);
     b.options.drift = 300; await b.advance(1);
-    expect(b.video.playbackRate).toBe(1.03); // Last submitted PTS: 1.467 s.
+    expect(b.video.playbackRate).toBe(1.03); // Last submitted PTS: 1.967 s.
     return b;
   }
   test("one clipped PTS is not submitted or rounded into progress", async () => {
     const b = await nudged();
-    b.frame(27, 1.47555); // +8.55 ms, between issued samples on WebKitGTK 2.52.5.
+    b.frame(27, 1.97555); // +8.55 ms, between issued samples on WebKitGTK 2.52.5.
     await b.tick();
     expect(b.requests.filter(r => r.op === "feedback").at(-1)).toMatchObject({ presented: null });
-    b.frame(33, 1.5); await b.tick();
-    expect(b.requests.filter(r => r.op === "feedback").at(-1)).toMatchObject({ presented: { sample_ms: 11500, ordinal: "4" } });
+    b.frame(33, 2); await b.tick();
+    expect(b.requests.filter(r => r.op === "feedback").at(-1)).toMatchObject({ presented: { sample_ms: 12000, ordinal: "8" } });
     expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
     await b.stage.stop();
   });
   test("a clipped timestamp just behind the last sample cannot extend the freeze deadline", async () => {
     const b = await nudged();
-    b.frame(157, 1.447); b.clock.advance(92);
-    expect(b.releases).toBe(0);
+    b.frame(157, 1.947); b.clock.advance(92);
+    expect(b.statuses.at(-1)).toBe("playing");
+    b.clock.advance(1); expect(b.statuses.at(-1)).toBe("warming"); expect(b.releases).toBe(0);
+    await b.tick(); b.clock.advance(749); expect(b.releases).toBe(0);
+    b.clock.advance(1); expect(b.releases).toBe(1); // One second in total, not the longer start limit.
+    await b.stage.stop();
+  });
+  test("a slow flush after a speed correction hides the picture, keeps the player and recovers", async () => {
+    const b = await nudged();
+    b.clock.advance(250); expect(b.statuses.at(-1)).toBe("warming"); expect(b.releases).toBe(0);
+    b.video.position += 0.25; await b.tick(); await b.advance(3);
+    expect(b.statuses.at(-1)).toBe("playing"); expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
+    await b.stage.stop();
+  });
+  test("a freeze well after a speed correction still replaces the player at 250 ms", async () => {
+    const b = await nudged(); await b.advance(2);
+    b.clock.advance(249); expect(b.releases).toBe(0);
     b.clock.advance(1); expect(b.releases).toBe(1);
     await b.stage.stop();
+  });
+  test("a speed correction that comes after a real freeze buys it no time", async () => {
+    const b = bench(); await b.tick(); await b.advance(4);
+    b.options.drift = 400; b.clock.advance(125); await b.tick();
+    expect(b.video.rates).toEqual([]);
+    b.clock.advance(124); expect(b.releases).toBe(0);
+    b.clock.advance(1); expect(b.releases).toBe(1);
+    await b.stage.stop();
+  });
+  test("a second gap while recovering from a speed correction still ends within one second", async () => {
+    const b = await nudged();
+    b.clock.advance(250); b.video.position += 0.25; await b.tick();
+    b.frame(33); expect(b.releases).toBe(0);
+    b.clock.advance(250); b.clock.advance(250); await b.tick(); b.clock.advance(499); expect(b.releases).toBe(0);
+    b.clock.advance(1); expect(b.releases).toBe(1);
+    await b.stage.stop();
+  });
+  test("a stop after playback was established is not reported as a failed start", async () => {
+    const b = await nudged();
+    b.options.drift = null;
+    for (let i = 0; i < 3; i++) {
+      await b.advance(5); expect(b.statuses.at(-1)).toBe("playing");
+      b.clock.advance(250);
+    }
+    expect(b.statuses.at(-1)).toBe("stopped"); expect(b.details.at(-1)).toBeUndefined();
   });
   test("unrelated, repeated, late, distant and genuinely regressing frames still shield", async () => {
     const plain = bench(); await plain.tick(); await plain.advance(1);
     plain.frame(27, 1.47555); expect(plain.releases).toBe(1); await plain.stage.stop();
     for (const bad of ["repeat", "late", "distant", "regress", "jump", "waiting", "seeking"] as const) {
       const b = await nudged();
-      if (bad === "repeat") { b.frame(27, 1.47555); b.frame(10, 1.478); }
-      if (bad === "late") { b.frame(125, 1.6); b.frame(125, 1.61); }
-      if (bad === "distant") b.frame(27, 1.51);
-      if (bad === "regress") b.frame(27, 1.433);
-      if (bad === "jump") b.frame(27, 3.467);
+      if (bad === "repeat") { b.frame(27, 1.97555); b.frame(10, 1.978); }
+      if (bad === "late") { b.frame(125, 2.1); b.frame(125, 2.11); }
+      if (bad === "distant") b.frame(27, 2.01);
+      if (bad === "regress") b.frame(27, 1.933);
+      if (bad === "jump") b.frame(27, 3.967);
       if (bad === "waiting" || bad === "seeking") b.video.dispatchEvent(new Event(bad));
       expect(b.releases).toBe(1);
       await b.stage.stop();
@@ -474,9 +531,95 @@ describe("no_live_jump", () => {
     const b = bench(); b.options.blocked = true; await b.tick();
     expect(b.statuses.at(-1)).toBe("gesture"); await b.advance(40); b.options.blocked = false; b.stage.resume(); await settle();
     expect(b.video.seeks.at(-1)).toBe(11.2); expect(b.video.paused).toBeFalse(); b.video.dispatchEvent(new Event("waiting"));
-    expect(b.releases).toBe(1); await b.tick(); b.clock.advance(250);
+    expect(b.releases).toBe(1); await b.tick(); b.clock.advance(999);
+    expect(b.releases).toBe(1); b.clock.advance(1); // The read lease still ends a start that shows nothing.
     expect(b.releases).toBe(2); b.options.hold = true; await b.tick(); b.clock.advance(1000);
     expect(b.releases).toBe(3); expect(b.statuses.at(-1)).toBe("stopped");
+  });
+});
+
+describe("starting on a slow computer", () => {
+  test("a first frame that takes 1.5 s keeps its player and then plays", async () => {
+    const b = bench(); await b.tick(); await b.unpainted(1500);
+    expect(b.releases).toBe(0); expect(b.statuses).not.toContain("playing");
+    await b.advance(4);
+    expect(b.statuses.at(-1)).toBe("playing");
+    expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
+    expect(b.requests.filter(r => r.op === "start")).toHaveLength(1);
+    await b.stage.stop();
+  });
+  test("its own seek, reported only after play() has resolved, does not cost the player", async () => {
+    const b = bench(); b.options.lateSeek = true; await b.tick(); await settle();
+    expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
+    b.video.dispatchEvent(new Event("seeking")); // A second seek is not ours.
+    expect(b.releases).toBe(1); await b.stage.stop();
+  });
+  test("a frame from before the jump to the delayed moment is ignored and extends nothing", async () => {
+    const b = bench(); await b.tick();
+    b.frame(125, 0); await b.tick();
+    expect(b.releases).toBe(0);
+    expect(b.requests.filter(r => r.op === "feedback").at(-1)).toMatchObject({ presented: null });
+    b.frame(100); expect(b.statuses).not.toContain("playing");
+    b.frame(25); expect(b.statuses.at(-1)).toBe("playing");
+    await b.stage.stop();
+    const stuck = bench(); await stuck.tick();
+    for (let i = 0; i < 24; i++) { stuck.frame(125, 0); if (i % 2) await stuck.tick(); }
+    expect(stuck.releases).toBe(1); expect(stuck.statuses).not.toContain("playing");
+    await stuck.stage.stop();
+  });
+  test("a paint gap right after the picture appears hides it at 250 ms, keeps the player, and needs steady frames to show it again", async () => {
+    const b = bench(); await b.tick(); await b.advance(1);
+    expect(b.statuses.at(-1)).toBe("playing");
+    b.clock.advance(249); expect(b.statuses.at(-1)).toBe("playing");
+    b.clock.advance(1); expect(b.statuses.at(-1)).toBe("warming");
+    b.video.position += 0.25; await b.tick(); await b.unpainted(750);
+    b.options.drift = 400;
+    b.frame(125); b.frame(125); b.frame(125); await b.tick();
+    expect(b.statuses.at(-1)).toBe("warming"); expect(b.video.rates).toEqual([]);
+    b.frame(125); expect(b.statuses.at(-1)).toBe("warming");
+    b.frame(125); expect(b.statuses.at(-1)).toBe("playing");
+    expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
+    await b.stage.stop();
+  });
+  test("a start that never paints stops with a clear message within 10 seconds", async () => {
+    const b = bench(); await b.tick();
+    while (b.statuses.at(-1) !== "stopped" && b.clock.time < 60000) await b.unpainted(250);
+    expect(b.clock.time).toBeGreaterThan(3000); expect(b.clock.time).toBeLessThanOrEqual(10000);
+    expect(b.details.at(-1)).toBe(startFailed); expect(b.statuses).not.toContain("playing");
+    expect(b.releases).toBe(3); expect(b.clock.deadlines.size).toBe(0);
+    expect(b.requests.at(-1)).toMatchObject({ op: "stop" });
+  });
+  test("a start that only stutters is never shown as playing and stops within 32 seconds", async () => {
+    const b = bench(); await b.tick();
+    while (b.statuses.at(-1) !== "stopped" && b.clock.time < 60000) { await b.unpainted(250); b.frame(125); }
+    expect(b.clock.time).toBeGreaterThan(20000); expect(b.clock.time).toBeLessThanOrEqual(32000);
+    expect(b.details.at(-1)).toBe(startFailed); expect(b.statuses).not.toContain("playing");
+    expect(b.releases).toBe(3); expect(b.clock.deadlines.size).toBe(0);
+  });
+  test("a freeze in established playback still replaces the player at 250 ms", async () => {
+    const b = bench(); await b.tick(); await b.advance(4);
+    b.clock.advance(249); expect(b.releases).toBe(0); expect(b.statuses.at(-1)).toBe("playing");
+    b.clock.advance(1); expect(b.releases).toBe(1); expect(b.statuses.at(-1)).toBe("warming");
+    await b.stage.stop();
+  });
+  test("expired reading rights end a slow start on time", async () => {
+    const b = bench(); await b.tick(); const old = b.video;
+    b.options.delayHost = true; void b.stage.tick(); await settle();
+    b.clock.advance(999); expect(b.releases).toBe(0);
+    b.clock.advance(1); expect(b.releases).toBe(1);
+    expect(old.muted && old.paused).toBeTrue(); expect(b.statuses).not.toContain("playing");
+    await b.stage.stop();
+  });
+  test("Stop during a slow start ends it at once and ignores late frames", async () => {
+    const b = bench(); await b.tick(); await b.unpainted(500);
+    expect(b.releases).toBe(0);
+    const late = b.video.frame!;
+    const stopped = b.stage.stop();
+    expect(b.releases).toBe(1); expect(b.statuses.at(-1)).toBe("stopped"); expect(await stopped).toBeTrue();
+    late(b.clock.time, { presentationTime: b.clock.time, presentedFrames: 9, mediaTime: 1.7 } as VideoFrameCallbackMetadata);
+    b.clock.advance(20000); await b.tick();
+    expect(b.statuses.at(-1)).toBe("stopped"); expect(b.clock.deadlines.size).toBe(0);
+    expect(b.requests.filter(r => r.op === "stop")).toHaveLength(1);
   });
 });
 

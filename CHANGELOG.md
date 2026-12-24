@@ -15,10 +15,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 - **Video on a fresh Ubuntu or Debian install:** The `.deb` now installs the decoders it needs. Before, video could fail unless they were already there.
+- **Starting Live Delay with slow graphics:** Replay no longer gives up on a video player that is still starting, for example in a virtual machine without hardware graphics. It shows "Starting delayed video" until the picture moves steadily. If video never starts, it stops and says so.
 
 ### Known limits
 - **AppImage:** It cannot play video on Fedora and similar systems, because it does not include video decoders yet. With some graphics drivers it does not open there at all. On Fedora, use the `.rpm`.
-- **Live Delay with slow graphics on Linux:** When video starts, Replay can fall behind and stop with "Restart the app to check the display." This is most likely without hardware graphics, for example in a virtual machine. Starting Replay again usually helps.
+- **Live Delay without hardware graphics:** On Linux, for example in a virtual machine, Live Delay now starts but can still stop within seconds, because drawing the video pauses too often. Use a computer with working hardware graphics.
 - **In-app updates on Linux:** These deliver the AppImage. If you installed the `.rpm` or `.deb`, install the newer package from GitHub Releases instead.
 
 ## [0.1.0-alpha.6] - 2026-12-23

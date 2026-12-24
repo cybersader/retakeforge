@@ -26,6 +26,10 @@ on:
         description: "Only run the Linux playback check, on this already published release (for example v0.1.0-alpha.6)"
         required: false
         default: ""
+      playback_repeats:
+        description: "How many times to repeat the Linux playback check for the .rpm and the .deb, each on a new clean system (1 to 10)"
+        required: false
+        default: "1"
 
 permissions:
   contents: read
@@ -180,7 +184,7 @@ jobs:
       !cancelled() && needs.validate.result == 'success' &&
       (needs.build.result == 'success' || needs.dry-run.result == 'success' || inputs.published_tag != '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     # The AppImage has no video decoders yet and does not open with current Mesa drivers, so its result is reported without stopping a release.
     # Set required to true for both AppImage rows once it works.
     continue-on-error: ${{ !matrix.required }}
@@ -219,6 +223,8 @@ jobs:
         env:
           PACKAGE: ${{ matrix.package }}
           SYSTEM: ${{ matrix.system }}
+          # A tag push has no inputs and checks once.
+          REPEATS: ${{ matrix.required && inputs.playback_repeats || '1' }}
         run: |
           set -euo pipefail
           files=(linux-files/*."${PACKAGE}")
@@ -226,15 +232,23 @@ jobs:
             echo "::error::Expected exactly one .${PACKAGE} file, found: ${files[*]}"
             exit 2
           fi
-          status=0
-          scripts/linux-playback-check.sh "${files[0]}" "${SYSTEM}" playback-check || status=$?
-          case ${status} in
-            0) result="showed delayed video" ;;
-            1) result="did NOT show delayed video" ;;
-            *) result="could not be checked" ;;
-          esac
-          echo "- \`$(basename "${files[0]}")\` on ${SYSTEM}: ${result}" >> "${GITHUB_STEP_SUMMARY}"
-          exit "${status}"
+          if [[ ! "${REPEATS}" =~ ^([1-9]|10)$ ]]; then
+            echo "::error::playback_repeats must be a number from 1 to 10."
+            exit 2
+          fi
+          worst=0
+          for ((run = 1; run <= REPEATS; run++)); do
+            status=0
+            scripts/linux-playback-check.sh "${files[0]}" "${SYSTEM}" "playback-check/${run}" || status=$?
+            case ${status} in
+              0) result="showed delayed video" ;;
+              1) result="did NOT show delayed video" ;;
+              *) result="could not be checked" ;;
+            esac
+            echo "- \`$(basename "${files[0]}")\` on ${SYSTEM}, check ${run} of ${REPEATS}: ${result}" >> "${GITHUB_STEP_SUMMARY}"
+            if ((status > worst)); then worst=${status}; fi
+          done
+          exit "${worst}"
 
       - name: Keep the screenshot and logs
         if: ${{ !cancelled() }}
@@ -436,7 +450,7 @@ jobs:
             "- Windows and macOS installers are not signed by Microsoft or Apple, so Windows SmartScreen or macOS Gatekeeper may show a warning on first launch. The .sig files are Minisign updater signatures for in-app update verification and do not replace OS code signing." \
             "- On Fedora, install the .rpm: sudo dnf install ./RetakeForge_${TAG#v}_x86_64.rpm. On Ubuntu and Debian, install the .deb: sudo apt install ./RetakeForge_${TAG#v}_amd64.deb. Both also install the video and audio decoders that playback needs." \
             "- The AppImage cannot play video on Fedora and similar systems, because it does not include video decoders yet, and with some graphics drivers it does not open there. Use the .rpm or .deb where you can." \
-            "- On Linux computers with slow graphics, Live Delay can stop as it starts and ask for a restart. Starting Replay again usually helps." \
+            "- On Linux computers without hardware graphics, such as virtual machines, Live Delay can take a few seconds longer to start and can still stop within seconds." \
             "- In-app updates on Linux deliver the AppImage. If you installed the .rpm or .deb, update by installing the newer package from this page." \
             "- The macOS build is Apple Silicon (arm64) only; Intel Macs are not built in this release." \
             "- Installers do not bundle FFmpeg or OBS Studio. Install FFmpeg on your PATH for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode." \
