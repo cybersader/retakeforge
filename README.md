@@ -9,7 +9,9 @@
 
 ### Less post, more publish.
 
-RetakeForge is a desktop app that records from OBS Studio. If you make a mistake, you can record that part again without stopping, and the app joins the takes you keep into one MP4 file. Recordings are stored on your own computer.
+**RetakeForge is an open-source, modular DVR platform for live video, running entirely on your own computer.**
+
+It keeps live video in a rolling buffer, so you can rewind it, redo it, delay it or keep a piece of it while the camera is still running.
 
 [![Latest release](https://img.shields.io/github/v/release/cybersader/retakeforge?include_prereleases&label=release&color=f97316)](https://github.com/cybersader/retakeforge/releases)
 [![App tests](https://img.shields.io/github/actions/workflow/status/cybersader/retakeforge/sim-test.yml?branch=main&label=app%20tests)](https://github.com/cybersader/retakeforge/actions/workflows/sim-test.yml)
@@ -23,30 +25,43 @@ RetakeForge is a desktop app that records from OBS Studio. If you make a mistake
 
 ![The RetakeForge recording screen. A list of named segments shows which takes are good and which are backups, next to the live picture from OBS.](docs/assets/retakeforge-recording.png)
 
-The installer includes two apps. **RetakeForge** records videos from OBS. **RetakeForge Replay** plays a camera on a TV with a delay, so people can watch what they did in practice.
+Two apps are built on that one engine, and the installer includes both:
+
+| | What it is | Who it is for |
+| --- | --- | --- |
+| **RetakeForge** | A recorder with an undo button. It works with OBS and has most of the editing done by the time you stop recording. | People who make tutorials, courses, demos and videos |
+| **RetakeForge Replay** | A modular DVR for whatever your camera is pointed at. It turns a computer, a camera and a TV into an instant replay system. | Coaches, athletes, dancers, teachers and anyone who practises |
 
 > [!NOTE]
 > RetakeForge is a public alpha and still has bugs. Record in OBS at the same time if you cannot afford to lose the footage.
 
-## Recording with RetakeForge
+## RetakeForge: a recorder with an undo button
 
-If you stumble over a sentence while recording, press **R** and say it again. RetakeForge marks the first attempt as a backup and starts recording a new one.
+Recording software usually hands you one long file, mistakes included, and the real work starts afterwards in an editor. RetakeForge moves that work into the recording itself. When you stumble, press **R** and say it again. The new attempt becomes part of the video, and the old one stays as a backup.
 
 ![Animation: a take is being recorded, Retry is pressed, the first take becomes a backup, and a new take starts recording below it.](docs/assets/retry-a-take.webp)
 
-Each part of the video is called a Segment, and each attempt at a Segment is called a Take. Earlier Takes stay on disk, so you can go back and use one of them instead.
+- **Every attempt is kept and organised.** The parts of your video are Segments, and each attempt at a part is a Take. You can switch to an earlier Take at any time.
+- **The original quality is kept.** Export joins the Takes marked as good into one MP4 file with chapters, and copies the recorded video without re-encoding it.
+- **OBS stays in charge of the picture.** Your scenes, cameras and overlays work as they do now. RetakeForge needs no OBS plugin.
 
-When you export, RetakeForge joins the Takes marked as good into one MP4 file with chapters. It copies the recorded video without re-encoding it, so the export has the same quality as the recording.
+## RetakeForge Replay: a modular DVR for practice
 
-## Delayed video with RetakeForge Replay
-
-Replay needs a camera pointed at the practice area and a TV connected to the computer. The TV shows the camera picture 12 or 45 seconds late, whichever you choose. An athlete can finish a dive or a lift, walk over to the TV and watch it.
+Replay is an instant replay system you build from your own camera, computer and TV. The TV runs 12 or 45 seconds behind real life, so an athlete can finish an attempt, walk over and watch it, with nobody at the controls. From the same buffer you can rewind, play in slow motion and keep the clips worth having.
 
 ![RetakeForge Replay looking back ten seconds at a springboard dive, with a small live picture in the corner and buttons for slow motion and Save.](docs/assets/replay-look-back.jpg)
 
-While the delay is running, you can go back ten seconds, pause, or play in slow motion, and then return to the delayed picture. Replay does not save video while you watch. To keep a clip, press **Save**, which currently works on Linux only.
+It is made of parts you choose, so the same system can fit a pool deck, a gym or a dance studio:
 
-Replay can be used for any sport or activity. For diving, the optional [Diving Forge](docs-site/src/content/docs/replay/index.mdx) add-on has fields for dive codes and notes.
+| Part | Your choices |
+| --- | --- |
+| **Video source** | A camera connected to the computer, or anything you can show in OBS |
+| **Screen** | Any TV or display connected to the computer |
+| **Controls** | A keyboard, a clicker or remote, or a phone on the same Wi-Fi |
+| **Sport or subject** | None by default. Add-ons called Domain Packs bring in special terms and fields. The first is [Diving Forge](docs-site/src/content/docs/replay/index.mdx), with dive codes and notes. |
+| **Clips** | Nothing is kept until you press **Save**, which works on Linux only for now. Clips stay on your computer unless you turn on sharing. |
+
+Replay needs no internet connection, account or subscription. The code is open, so you can change any part of it. A local control API, so other software can work with Replay too, is on the [roadmap](ROADMAP.md).
 
 <sub>The pictures show the real app screens with a sample project and drawn sample video.</sub>
 
@@ -83,6 +98,7 @@ Known problems and limits:
 - Live Delay needs working hardware graphics on Linux. In a virtual machine it can stop within seconds.
 - Cuts are made at keyframes, which are about one second apart with the OBS settings below, so you cannot cut on an exact frame.
 - Nobody has measured the delay on a TV connected by HDMI yet.
+- Physical remotes and the phone remote have not been tried at a real venue yet.
 - Clip sharing has only been tested on a single computer so far, never between two. It is turned off by default. The installers do not include the option to send a clip directly from one computer to another.
 - When Replay uses a camera without OBS, the recording has no sound.
 
