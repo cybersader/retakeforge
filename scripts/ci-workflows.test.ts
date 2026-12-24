@@ -524,12 +524,10 @@ runs:
     expect(rows.filter(row => row.required === true).map(row => `${row.package} on ${row.system}`)).toEqual([
       "rpm on fedora",
       "deb on ubuntu",
-    ]);
-    // The AppImage is checked and reported, but cannot block until it carries decoders.
-    expect(rows.filter(row => row.required !== true).map(row => `${row.package} on ${row.system}`)).toEqual([
       "AppImage on fedora",
       "AppImage on ubuntu",
     ]);
+    expect(rows.every(row => row.required === true)).toBe(true);
     expect(playback?.["continue-on-error"]).toBe("${{ !matrix.required }}");
 
     expect(jobs.publish?.needs).toEqual(["validate", "build", "playback"]);
@@ -624,7 +622,8 @@ runs:
     const publishRun = publishStep?.run ?? "";
     expect(publishRun).toContain("not signed by Microsoft or Apple");
     expect(publishRun).toContain("Apple Silicon");
-    expect(publishRun).toContain("The AppImage cannot play video on Fedora and similar systems");
+    expect(publishRun).toContain("BUNDLED_SOFTWARE.txt");
+    expect(publishRun).not.toContain("cannot play video");
     expect(publishRun).toContain("Direct computer-to-computer transfer");
     expect(publishRun).toContain("physical Windows and Mac hardware is untested");
     expect(publishRun).toContain("https://github.com/${GITHUB_REPOSITORY}/tree/${TAG}");

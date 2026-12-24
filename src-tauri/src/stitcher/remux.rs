@@ -9,7 +9,6 @@ use crate::segment::SessionMetadata;
 use crate::video::Gop;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -363,7 +362,7 @@ fn write_session_chapter_metadata(
 
 /// Check if FFmpeg is available in PATH
 pub fn is_ffmpeg_available() -> bool {
-    Command::new("ffmpeg")
+    crate::host_command::host_command("ffmpeg")
         .arg("-version")
         .output()
         .map(|o| o.status.success())
@@ -595,7 +594,7 @@ pub(crate) fn run_ffmpeg_remux(
         output
     );
 
-    let result = Command::new("ffmpeg")
+    let result = crate::host_command::host_command("ffmpeg")
         .args([
             "-y", // Overwrite output
             "-i",

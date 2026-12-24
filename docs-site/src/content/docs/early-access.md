@@ -5,19 +5,19 @@ description: Current alpha release status, what works today versus what still ne
 
 RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agreement and no commercial license offer) and is entering **public alpha**. Prebuilt alpha installers are published on [GitHub Releases](https://github.com/cybersader/retakeforge/releases) starting with `v0.1.0-alpha.6`, and you can plan a Replay rig with the interactive [Replay Setup Planner](./replay/setup.mdx).
 
-## Important limits for v0.1.0-alpha.7
+## Important limits for v0.1.0-alpha.8
 
 - **Unsigned installers and Apple Silicon only:** Windows and macOS installers are not code-signed yet, so SmartScreen and Gatekeeper show warnings on first launch. The macOS build is Apple Silicon (`arm64`) only.
 - **Replay saves clips on Linux only:** Saving clips and Private Review do not work on Windows or macOS yet. Replay says so on screen, and updates and phone pairing are still available there.
-- **The AppImage cannot play video on Fedora and similar systems:** It does not include video decoders yet, and with some graphics drivers it does not open. Use the `.rpm` on Fedora and the `.deb` on Ubuntu or Debian. Both install the decoders they need. See [Linux installation](./getting-started/installation.md#linux).
+- **The new AppImage has not run on Intel or AMD graphics yet:** It is checked on Fedora and Ubuntu with the same drivers drawing in software. Use the `.rpm` on Fedora and the `.deb` on Ubuntu or Debian where you can. See [Linux installation](./getting-started/installation.md#linux).
 - **Live Delay needs hardware graphics to keep playing:** On a Linux computer without them, such as a virtual machine, Live Delay can take a few seconds longer to start and can still stop within seconds.
 - **Untested hardware and multi-machine paths:** Wired HDMI delay timing (12 and 45 seconds), physical Windows and macOS Replay capture, and Remote Clip Sharing between two real computers have not been tested yet.
-- **Included decoders and separate runtime tools:** Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle FFmpeg or OBS Studio; install FFmpeg on your `PATH` for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode.
+- **Included decoders and separate runtime tools:** Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle the FFmpeg program or OBS Studio; install FFmpeg on your `PATH` for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode.
 - **No direct peer transfer in installers:** Optional direct computer-to-computer clip transfer (`remote-share-iroh`) is left out of standard published installers.
 
 ## What is ready to test today
 
-The `0.1.0-alpha.7` release line ships two separate desktop launchers that share one local engine:
+The `0.1.0-alpha.8` release line ships two separate desktop launchers that share one local engine:
 
 - **RetakeForge (creator recorder with OBS):** Rewind while recording over local RTMP, keep every take without overwriting earlier attempts, and export MP4 files without re-encoding on Windows, macOS, and Linux.
 - **RetakeForge Replay (delayed TV playback):** Run Live Delay, look back temporarily without saving, and, on Linux, save chosen clips to local storage. Linux (`x86_64`) is the primary pilot target.

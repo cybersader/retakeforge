@@ -310,7 +310,7 @@ pub(crate) fn resolve_launch_override(
 #[cfg(target_os = "linux")]
 fn flatpak_obs_installed_blocking() -> bool {
     use std::process::Stdio;
-    let Ok(mut child) = std::process::Command::new("flatpak")
+    let Ok(mut child) = retakeforge::host_command::host_command("flatpak")
         .args(["info", FLATPAK_OBS_APP_ID])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -401,7 +401,7 @@ pub async fn obs_launch(state: tauri::State<'_, crate::AppState>) -> Result<Stri
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        retakeforge::host_command::host_command("open")
             .args(["-a", "OBS"])
             .spawn()
             .map(|_| "OBS".to_string())
@@ -412,7 +412,9 @@ pub async fn obs_launch(state: tauri::State<'_, crate::AppState>) -> Result<Stri
         // Native package first; the Flatpak is a fallback for the ONE case that means
         // "not installed natively" (NotFound). Flatpak-only installs (the common Fedora
         // shape) have no `obs` on PATH at all, which is why the bare spawn failed here.
-        let native = std::process::Command::new("obs").spawn().map(|_| ());
+        let native = retakeforge::host_command::host_command("obs")
+            .spawn()
+            .map(|_| ());
         match linux_step_after_native(native) {
             LinuxLaunchStep::Launched => return Ok("obs".to_string()),
             LinuxLaunchStep::Fail(message) => return Err(message),
@@ -427,7 +429,7 @@ pub async fn obs_launch(state: tauri::State<'_, crate::AppState>) -> Result<Stri
         if let LinuxLaunchStep::Fail(message) = linux_step_after_flatpak_probe(installed) {
             return Err(message);
         }
-        std::process::Command::new("flatpak")
+        retakeforge::host_command::host_command("flatpak")
             .args(["run", FLATPAK_OBS_APP_ID])
             .spawn()
             .map(|_| format!("flatpak run {FLATPAK_OBS_APP_ID}"))
@@ -443,7 +445,7 @@ fn spawn_obs(exe: &std::path::Path) -> Result<String, String> {
         return Err(format!("OBS not found at {}", exe.display()));
     }
     let dir = exe.parent().ok_or("Invalid OBS path")?;
-    std::process::Command::new(exe)
+    retakeforge::host_command::host_command(exe)
         .current_dir(dir)
         .args(["--disable-shutdown-check"])
         .spawn()
@@ -453,7 +455,7 @@ fn spawn_obs(exe: &std::path::Path) -> Result<String, String> {
 
 #[cfg(not(target_os = "windows"))]
 fn spawn_obs(exe: &std::path::Path) -> Result<String, String> {
-    std::process::Command::new(exe)
+    retakeforge::host_command::host_command(exe)
         .spawn()
         .map(|_| exe.display().to_string())
         .map_err(|e| format!("Failed to launch OBS: {e}"))

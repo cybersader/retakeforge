@@ -40,7 +40,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -764,7 +764,7 @@ fn available_disk_bytes_with(
         ));
     }
     let unknown = |message: String| ExtractionError::DiskSpaceUnknown(message);
-    let child = Command::new(&probe.program)
+    let child = retakeforge::host_command::host_command(&probe.program)
         .args(&probe.prefix_args)
         .arg("-P")
         .arg("-k")
@@ -1371,7 +1371,7 @@ fn decode_to_pcm(
     pcm_path: &Path,
     cancel: &CancelToken,
 ) -> Result<DecodedPcm, ExtractionError> {
-    let child = Command::new(&decoder.program)
+    let child = retakeforge::host_command::host_command(&decoder.program)
         .arg("-nostdin")
         .arg("-v")
         .arg("error")
@@ -1468,6 +1468,7 @@ mod tests {
     };
     use crate::video::{Gop, MediaFrame};
     use std::collections::HashMap;
+    use std::process::Command;
     use std::sync::{OnceLock, RwLock};
     use std::thread;
 

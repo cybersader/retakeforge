@@ -43,7 +43,6 @@ For canonical product rules and vocabulary, see [knowledge-base/03-reference/fir
 
 - **Save and Private Review on Windows and macOS:** Replay can save and review clips only on Linux today. The other systems need their own clip storage with the same guarantees: one writer at a time, private folders, no following of links, and saves that survive a power cut.
 - **OS code signing:** Windows Authenticode and Apple Developer ID signing/notarization to remove first-launch warnings.
-- **AppImage on current Linux systems:** Make it open with current Intel and AMD graphics drivers, and include the H.264 and AAC decoders the AppImage needs, with their notices and source, so it plays video on any common Linux system.
 - **Intel macOS support:** Evaluate universal or `x86_64` macOS installer targets if needed.
 - **Export fidelity:** Improved marker-to-export alignment options and standard editor interchange formats while keeping codec copy as the default.
 - **Local control API and Creator Mode companion web controls:** Add a general local control API and a companion marker panel for Creator Mode alongside Replay's existing local Phone Remote, while never interrupting local ingest or HDMI Live Delay.

@@ -193,7 +193,7 @@ impl MirrorHandle {
             String::from("pipe:1"),
         ];
 
-        let mut command = std::process::Command::new("ffmpeg");
+        let mut command = retakeforge::host_command::host_command("ffmpeg");
         command
             .args(&args)
             .stdin(std::process::Stdio::null())

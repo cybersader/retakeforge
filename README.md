@@ -50,11 +50,11 @@ Download alpha builds from [GitHub Releases](https://github.com/cybersader/retak
 | macOS (Apple Silicon) | `RetakeForge_<version>_aarch64.dmg` | Apple Silicon only; Intel Mac builds are not published yet |
 | Fedora | `RetakeForge_<version>_x86_64.rpm` | Installs the video decoders from Fedora's repositories |
 | Ubuntu, Debian | `RetakeForge_<version>_amd64.deb` | Installs the video decoders from your distribution |
-| Other Linux | `RetakeForge_<version>_amd64.AppImage` | Cannot play video on Fedora and similar systems yet |
+| Other Linux | `RetakeForge_<version>_amd64.AppImage` | Includes the video decoders |
 
-**Linux video playback:** The `.rpm` and `.deb` also install the H.264 and AAC decoders that Replay and video previews need. The AppImage does not include decoders yet, so on Fedora and similar systems it cannot play video, and with some graphics drivers it does not open. Both packages add separate RetakeForge and RetakeForge Replay entries to your app menu.
+**Linux video playback:** The `.rpm` and `.deb` also install the H.264 and AAC decoders that Replay and video previews need. The AppImage includes its own. The `.rpm` and `.deb` also add separate RetakeForge and RetakeForge Replay entries to your app menu.
 
-Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in the `craft-media` MP4 writer and H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle FFmpeg or OBS Studio; install those separately under Runtime Requirements below.
+Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in the `craft-media` MP4 writer and H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle the FFmpeg program or OBS Studio; install those separately under Runtime Requirements below.
 
 **First-launch warnings (unsigned installers):** Alpha installers are not yet signed with Windows Authenticode or Apple Developer ID certificates, so Windows SmartScreen and macOS Gatekeeper will warn on first launch. In-app update packages are separately signed with Minisign and verified before staging. See [docs-site/src/content/docs/getting-started/installation.md](docs-site/src/content/docs/getting-started/installation.md) for OS-specific first-launch steps.
 
@@ -101,6 +101,10 @@ Download OBS Studio 28 or newer from [obsproject.com](https://obsproject.com/).
 
 - **Bun:** `curl -fsSL https://bun.sh/install | bash` (or `winget install Oven-sh.Bun` on Windows).
 - **Node.js 22+ (with npm and npx):** Download from [nodejs.org](https://nodejs.org/). Tauri's `beforeDevCommand` and `beforeBuildCommand` call `npm`, and several repository scripts call `node` and `npx`, while unit tests, UI suites, and `docs-site/` call `bun`.
+
+### 3. AppImage Release Build (Optional)
+
+`bun run tauri:build` leaves an AppImage without video decoders. The release build finishes it on Ubuntu 22.04 with the scripts in `scripts/appimage/`. The exact steps are in `.github/actions/build-release-target/action.yml`.
 
 ## Quick Start
 
