@@ -590,8 +590,73 @@ fn should_disable_nvidia_explicit_sync(
             || wayland_display.is_some_and(|value| !value.is_empty()))
 }
 
+/// Ubuntu and Debian change WebKit to turn off accelerated drawing with NVIDIA's driver, and then Live
+/// Delay gets no frames. Newer Ubuntu updates pass finished pictures through ordinary memory instead,
+/// which works. These two settings give older versions the same behaviour.
+///
+/// Other WebKits do not need them, and passing pictures through memory would only slow them down.
+#[cfg(target_os = "linux")]
+fn webkit_nvidia_settings(
+    nvidia_driver_present: bool,
+    in_appimage: bool,
+    os_release: &str,
+    other_card_has_screen: bool,
+    person_decided: bool,
+) -> &'static [(&'static str, &'static str)] {
+    let debian_family = os_release
+        .lines()
+        .filter_map(|line| line.strip_prefix("ID=").or(line.strip_prefix("ID_LIKE=")))
+        .flat_map(|value| value.trim_matches(['"', '\'']).split_whitespace())
+        .any(|id| id == "debian" || id == "ubuntu");
+    // The AppImage always brings Ubuntu's older WebKit. With an installed package, a screen on another
+    // card means that card most likely draws the window, and it does not have this problem.
+    let affected = in_appimage || (debian_family && !other_card_has_screen);
+    if nvidia_driver_present && affected && !person_decided {
+        &[
+            ("WEBKIT_FORCE_DMABUF_RENDERER", "1"),
+            ("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1"),
+        ]
+    } else {
+        &[]
+    }
+}
+
+/// True when a graphics card that is not from NVIDIA has a screen connected. `drm` is /sys/class/drm.
+#[cfg(target_os = "linux")]
+fn other_card_has_screen(drm: &std::path::Path) -> bool {
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    std::fs::read_dir(drm)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            // Connectors are called card1-DP-2 and belong to card1.
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((card, _)) = name.split_once('-') else {
+                return false;
+            };
+            let vendor = read(drm.join(card).join("device/vendor"));
+            read(entry.path().join("status")).trim() == "connected"
+                && !vendor.is_empty()
+                && vendor.trim() != "0x10de"
+        })
+}
+
 #[cfg(target_os = "linux")]
 fn configure_linux_webview_environment() -> bool {
+    use retakeforge::host_command;
+    for (name, value) in webkit_nvidia_settings(
+        std::path::Path::new("/proc/driver/nvidia/version").exists(),
+        host_command::in_appimage(),
+        &std::fs::read_to_string("/etc/os-release").unwrap_or_default(),
+        other_card_has_screen(std::path::Path::new("/sys/class/drm")),
+        std::env::var_os("WEBKIT_FORCE_DMABUF_RENDERER").is_some(),
+    ) {
+        // SAFETY: this runs on the main thread before Tauri, GTK, or WebKitGTK is
+        // initialized and before this process starts any worker threads.
+        unsafe { host_command::set_for_app_only(name, value) };
+    }
+
     let nvidia_driver_present = std::path::Path::new("/proc/driver/nvidia/version").exists()
         || std::path::Path::new("/sys/module/nvidia_drm").exists();
     let session_type = std::env::var("XDG_SESSION_TYPE").ok();
@@ -1789,7 +1854,92 @@ mod exit_latch_tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod startup_environment_tests {
-    use super::should_disable_nvidia_explicit_sync;
+    use super::{
+        other_card_has_screen, should_disable_nvidia_explicit_sync, webkit_nvidia_settings,
+    };
+
+    const UBUNTU: &str = "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n";
+    const FEDORA: &str = "ID=fedora\nVARIANT_ID=ubuntu\n";
+
+    #[test]
+    fn ubuntu_webkit_gets_its_drawing_back_with_nvidia() {
+        let names = |settings: &[(&'static str, &str)]| -> Vec<_> {
+            settings.iter().map(|(name, _)| *name).collect()
+        };
+        for system in [
+            UBUNTU,
+            "ID=debian",
+            "ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n",
+        ] {
+            assert_eq!(
+                names(webkit_nvidia_settings(true, false, system, false, false)),
+                [
+                    "WEBKIT_FORCE_DMABUF_RENDERER",
+                    "WEBKIT_DMABUF_RENDERER_FORCE_SHM"
+                ],
+                "{system}"
+            );
+        }
+        // The AppImage brings Ubuntu's WebKit to every system and every set of cards.
+        assert_eq!(
+            names(webkit_nvidia_settings(true, true, FEDORA, true, false)).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn webkit_is_left_alone_when_it_does_not_need_help() {
+        let none: &[(&str, &str)] = &[];
+        // No NVIDIA driver.
+        assert_eq!(
+            webkit_nvidia_settings(false, false, UBUNTU, false, false),
+            none
+        );
+        assert_eq!(
+            webkit_nvidia_settings(false, true, UBUNTU, false, false),
+            none
+        );
+        // Fedora does not change WebKit. An unreadable system name is not a reason to guess.
+        assert_eq!(
+            webkit_nvidia_settings(true, false, FEDORA, false, false),
+            none
+        );
+        assert_eq!(webkit_nvidia_settings(true, false, "", false, false), none);
+        // Another card draws.
+        assert_eq!(
+            webkit_nvidia_settings(true, false, UBUNTU, true, false),
+            none
+        );
+        // The person decided.
+        assert_eq!(
+            webkit_nvidia_settings(true, false, UBUNTU, false, true),
+            none
+        );
+        assert_eq!(
+            webkit_nvidia_settings(true, true, UBUNTU, false, true),
+            none
+        );
+    }
+
+    #[test]
+    fn only_a_connected_screen_on_another_card_counts() {
+        let drm = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = drm.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        assert!(!other_card_has_screen(&drm.path().join("missing")));
+        write("card0/device/vendor", "0x8086\n");
+        write("card0-eDP-1/status", "disconnected\n");
+        write("card1/device/vendor", "0x10de\n");
+        write("card1-DP-1/status", "connected\n");
+        // A USB display adapter has no vendor and does not draw.
+        write("card2-DVI-I-1/status", "connected\n");
+        assert!(!other_card_has_screen(drm.path()));
+        write("card0-eDP-1/status", "connected\n");
+        assert!(other_card_has_screen(drm.path()));
+    }
 
     #[test]
     fn applies_only_to_nvidia_wayland_without_an_override() {

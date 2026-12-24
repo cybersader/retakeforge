@@ -58,13 +58,7 @@ change GST_PLUGIN_PATH
 # OpenGL ES share pictures.
 change GST_GL_API gles2
 
-# Ubuntu's WebKit turns off accelerated drawing with NVIDIA's driver, and then Live Delay gets no frames.
-# Turn it back on, and pass finished pictures through ordinary memory, which avoids the driver problems
-# that Ubuntu's change was made for. A person who sets these variables decides for themselves.
-if [[ -e /proc/driver/nvidia/version && -z ${WEBKIT_FORCE_DMABUF_RENDERER+x} ]]; then
-  change WEBKIT_FORCE_DMABUF_RENDERER 1
-  change WEBKIT_DMABUF_RENDERER_FORCE_SHM "${WEBKIT_DMABUF_RENDERER_FORCE_SHM:-1}"
-fi
+# The app itself sets what Ubuntu's WebKit needs with NVIDIA's driver: see src-tauri/src/main.rs.
 
 export RETAKEFORGE_HOST_ENV="$changed"
 

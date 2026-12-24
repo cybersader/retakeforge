@@ -45,6 +45,8 @@ linuxTest("the AppImage start script never sets a library path and remembers wha
   // WebKit uses OpenGL ES, and NVIDIA's driver refuses to share pictures between that and OpenGL.
   expect(changed).toContain("GST_GL_API");
   expect(seen.GST_GL_API).toBe("gles2");
+  // The app decides about WebKit and NVIDIA for every package. A second rule here could disagree with it.
+  expect(Object.keys(seen).filter(name => name.includes("WEBKIT_"))).toEqual([]);
   // Everything that points into the AppImage has to be on the list, or OBS and FFmpeg would get it.
   const pointing = Object.keys(seen).filter(name =>
     seen[name].includes(`${root}/usr`) && !["cwd", "PWD", "_"].includes(name));
