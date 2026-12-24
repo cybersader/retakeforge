@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.1.0-alpha.9] - 2026-12-24
+
 ### Fixed
 - **Live Delay losing its picture on Linux:** Each time Replay changed the playback speed to keep the delay accurate, the picture could go blank for a moment, and on a busy computer playback could stop. Replay now starts closer to the right delay and changes the speed far less often. A picture that has been frozen for 250 ms is still hidden.
 
