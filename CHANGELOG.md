@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
-## [0.1.0-alpha.8] - 2026-12-23
+## [0.1.0-alpha.8] - 2026-12-24
 
 ### Added
 - **List of bundled software in the AppImage:** `BUNDLED_SOFTWARE.txt` names every library in the file with its version, licence and a link to its source code. The build stops if a library is missing from the list.
@@ -18,8 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Video in the AppImage:** It now includes H.264 and AAC decoders, so Live Delay and video previews play on Fedora, Ubuntu and similar systems, with NVIDIA graphics too.
 - **AppImage closing at start:** It no longer brings an old Wayland library that current graphics drivers reject.
 - **FFmpeg and OBS started from the AppImage:** They now run with your own system settings. Before, they could load old libraries from the AppImage, and on Fedora MP4 export and opening OBS from Flatpak failed.
+- **Live Delay from the `.deb` on Ubuntu 24.04 with NVIDIA graphics:** Delayed video never appeared with WebKit `2.52.6-0ubuntu0.24.04.1`, the version from Ubuntu's security updates. RetakeForge now sets what that version needs by itself. If you set `WEBKIT_FORCE_DMABUF_RENDERER` yourself, your value is kept.
 
 ### Known limits
+- **NVIDIA together with Intel or AMD graphics:** If a screen is connected to the Intel or AMD card, as on most laptops, the `.deb` leaves WebKit's settings alone. If delayed video does not appear there, install all Ubuntu updates. This has not been checked on a computer with two graphics cards.
 - **AppImage on Intel and AMD graphics:** It has been checked with the same graphics drivers drawing in software, not yet on a computer with an Intel or AMD graphics card.
 - **Live Delay without hardware graphics:** On Linux, for example in a virtual machine, Live Delay can still stop within seconds, because drawing the video pauses too often. Use a computer with working hardware graphics.
 

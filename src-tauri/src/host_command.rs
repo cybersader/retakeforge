@@ -4,10 +4,13 @@
 //! file. Those settings are for RetakeForge only: OBS would load the wrong plugins with them, and a program
 //! that keeps running would hold the mounted file open through its working folder. The start script,
 //! `scripts/appimage/AppRun`, lists what it changed. This module gives each program the person's own values.
+//!
+//! The app can also set a variable for itself with [`set_for_app_only`]. Other programs never see it.
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Mutex;
 
 /// Names of the variables the start script changed, separated by spaces. Absent outside the AppImage.
 const CHANGED: &str = "RETAKEFORGE_HOST_ENV";
@@ -16,9 +19,38 @@ const ORIGINAL: &str = "RETAKEFORGE_HOST_";
 /// Set by the AppImage runtime. A program that is an AppImage itself would mistake them for its own.
 const RUNTIME: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
 
-/// Like [`Command::new`], with the environment the program would have had without the AppImage.
+/// Variables the app set for itself. The person had no value for any of them.
+static APP_ONLY: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// True inside the AppImage, which brings its own WebKit and GStreamer.
+pub fn in_appimage() -> bool {
+    std::env::var_os(CHANGED).is_some()
+}
+
+/// Sets a variable for this app and its WebKit helpers, but not for programs such as FFmpeg and OBS.
+/// Does nothing when the person already set it.
+///
+/// # Safety
+/// Call this before any other thread starts, because changing the environment is not thread-safe.
+pub unsafe fn set_for_app_only(name: &'static str, value: &str) {
+    if std::env::var_os(name).is_some() {
+        return;
+    }
+    // SAFETY: the caller promises that no other thread is running.
+    unsafe { std::env::set_var(name, value) };
+    APP_ONLY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(name);
+}
+
+/// Like [`Command::new`], with the environment the program would have had without the AppImage and
+/// without the variables the app set for itself.
 pub fn host_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
+    for name in APP_ONLY.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        command.env_remove(name);
+    }
     restore(&mut command, |name| std::env::var_os(name));
     command
 }
@@ -95,6 +127,24 @@ mod tests {
         }
         assert_eq!(env["RETAKEFORGE_HOST_XDG_DATA_DIRS"], None);
         assert_eq!(folder, Some(temp));
+    }
+
+    #[test]
+    fn programs_do_not_get_what_the_app_set_for_itself() {
+        const OURS: &str = "RETAKEFORGE_TEST_APP_ONLY";
+        const THEIRS: &str = "RETAKEFORGE_TEST_THEIR_OWN";
+        // SAFETY: nothing else reads or changes these two test names.
+        unsafe {
+            std::env::set_var(THEIRS, "mine");
+            set_for_app_only(OURS, "1");
+            set_for_app_only(THEIRS, "1");
+        }
+        assert_eq!(std::env::var(OURS).as_deref(), Ok("1"));
+        assert_eq!(std::env::var(THEIRS).as_deref(), Ok("mine"));
+        let command = host_command("true");
+        let changed: Vec<_> = command.get_envs().collect();
+        assert!(changed.contains(&(OsStr::new(OURS), None)));
+        assert!(changed.iter().all(|(name, _)| *name != THEIRS));
     }
 
     /// Starting a program any other way would hand it the AppImage's GTK and GStreamer settings.
