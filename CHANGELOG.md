@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Live Delay briefly showing "Starting delayed video" during playback:** Replay now holds an active speed correction until drift reaches zero instead of stepping down repeatedly or stopping right on the 150 ms edge, and it waits for a fresh frame before changing speed. That avoids repeated player flushes that could briefly hide the video while keeping the 250 ms freeze limit and delay accuracy intact.
+
 ## [0.1.0-alpha.8] - 2026-12-24
 
 ### Added
