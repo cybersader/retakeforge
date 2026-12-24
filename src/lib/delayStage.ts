@@ -17,8 +17,8 @@ const startGapMs = 3000;
 const startLimitMs = 10000;
 // A speed correction flushes the player, which can take a slow computer longer than freezeMs.
 const flushGapMs = 1000;
-/** A player without a frame for this long may be frozen. A speed correction must not buy it more time. */
-const correctableMs = 100;
+/** A player without a frame for this long may be frozen or near freezeMs. A speed correction must wait for a fresh frame. */
+const correctableMs = 50;
 /** Frames must keep arriving for this long before playback counts as established. */
 const steadyMs = 500;
 export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
@@ -503,17 +503,22 @@ class Decoder {
     const correction = computeDriftCorrection(drift);
     requireStage(correction.mode !== "hard_relock");
     if (!this.established) return; // A rate change flushes the pipeline that is still warming up.
-    // WebKitGTK flushes the pipeline on rate changes. Ignore jitter and space
-    // small nudges apart, but restore normal speed or make a large correction now.
+    // WebKitGTK flushes the pipeline on rate changes. Hold an active correction until drift
+    // reaches zero instead of stepping down or stopping on the 150 ms edge, ignore jitter and
+    // space small nudges apart, and restore normal speed or make a large correction now.
     const { video } = this.media;
-    const delta = Math.abs(correction.rate - video.playbackRate);
+    const current = video.playbackRate;
     const now = this.io.now();
     if (now - this.lastAdvance > correctableMs) return;
-    if (delta === 0 || (correction.rate !== 1 &&
+    const target = correction.rate;
+    if (current > 1 && drift > 0 && target <= current) return;
+    if (current < 1 && drift < 0 && target >= current) return;
+    const delta = Math.abs(target - current);
+    if (delta === 0 || (target !== 1 &&
       (delta < 0.005 || (delta < 0.02 && now - this.lastRateChange < 1000)))) return;
     this.lastRateChange = now;
     this.rateBoundaryPending = true;
-    video.playbackRate = correction.rate;
+    video.playbackRate = target;
   }
   playingEvidence() {
     const grant = this.latest();
