@@ -23,6 +23,22 @@ RetakeForge is licensed under the GNU Affero General Public License v3.0 or late
    ```
    `bun start` uses Tauri's `--no-watch` mode so Vite provides frontend HMR without leaving orphan Rust processes on Linux. After editing Rust, `Cargo.toml`, or Tauri config, let compilation finish, stop the foreground run, and manually restart `bun start` once.
 
+The [developer setup guide](docs-site/src/content/docs/development/setup.md) covers log levels and faster ways to iterate, and the [scripts reference](docs-site/src/content/docs/development/scripts.md) lists every command.
+
+## Project Structure
+
+```text
+retakeforge/
+├── src/                 # Frontend (SolidJS + TypeScript)
+├── src-tauri/           # Backend (Rust + Tauri 2)
+├── docs/assets/         # Pictures used in the README
+├── docs-site/           # Public documentation site (Astro Starlight)
+├── knowledge-base/      # Core product principles, terminology, and anti-patterns
+├── scripts/             # Build, verification, and unit test scripts
+├── e2e/                 # WebdriverIO end-to-end tests (currently Windows Edge WebView2)
+└── package.json
+```
+
 ## Before Opening a Pull Request
 
 Run the verification gates that cover your changes:

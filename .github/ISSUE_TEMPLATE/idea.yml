@@ -1,0 +1,16 @@
+name: Suggest an idea
+description: Tell us about something that would make RetakeForge more useful.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the situation, for example what you record or practise and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: Optional. A rough idea is enough.
