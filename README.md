@@ -81,7 +81,7 @@ Windows and macOS will show a warning the first time, because the installers are
 
 Please also know these limits:
 
-- **Live Delay can lose the picture for a moment** on a busy Linux computer. A fix is in progress. It also needs working hardware graphics, so it can stop in a virtual machine.
+- **Live Delay can lose the picture on a busy Linux computer.** It usually returns within a second, but sometimes it does not come back. A fix is in progress. It also needs working hardware graphics, so it can stop in a virtual machine.
 - **Cuts land on keyframes**, which are about one second apart with the settings below. You cannot cut on an exact frame.
 - **The delay over a wired HDMI TV has not been measured yet.**
 - **Sharing clips between two real computers has not been tested yet.** Sharing is optional and turned off by default. Sending a clip directly from one computer to another is not included in the installers.
