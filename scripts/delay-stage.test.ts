@@ -400,6 +400,66 @@ test("rate corrections suppress jitter and rapid nudges, but restore normal spee
   await b.stage.stop();
 });
 
+test("a 50-second run with startup drift and flush stalls settles in two rate changes without oscillating", async () => {
+  const b = bench(); await b.tick(); await b.advance(3);
+  const establishedAt = b.statuses.length;
+  let drift = 400;
+  let seenRates = b.video.rates.length;
+  for (let i = 0; i < 200; i++) {
+    drift -= (b.video.playbackRate - 1) * 250;
+    b.options.drift = Math.round(drift);
+    await b.advance(1);
+    if (b.video.rates.length > seenRates) {
+      seenRates = b.video.rates.length;
+      drift += 40;
+    }
+  }
+  expect(b.video.rates).toEqual([1.04, 1]);
+  expect(b.video.playbackRate).toBe(1);
+  expect(Math.abs(drift)).toBeLessThanOrEqual(150);
+  expect(b.releases).toBe(0);
+  expect(b.statuses.slice(establishedAt)).not.toContain("warming");
+  await b.stage.stop();
+});
+
+test("rate corrections hold speed through convergence in both directions, step up when worse, and reverse immediately", async () => {
+  const b = bench(); await b.tick(); await b.advance(3);
+  const step = async (ms: number, quarters = 5) => { b.options.drift = ms; await b.advance(quarters); };
+  await step(400, 1);
+  await step(300); await step(200); await step(150); await step(50);
+  expect(b.video.rates).toEqual([1.04]);
+  await step(0, 1);
+  expect(b.video.rates).toEqual([1.04, 1]);
+  await step(-400, 1);
+  await step(-300); await step(-200); await step(-150); await step(-50);
+  expect(b.video.rates).toEqual([1.04, 1, 0.96]);
+  await step(-500);
+  expect(b.video.rates).toEqual([1.04, 1, 0.96, 0.95]);
+  await step(200, 1);
+  expect(b.video.rates).toEqual([1.04, 1, 0.96, 0.95, 1.02]);
+  await step(-5, 1);
+  expect(b.video.rates).toEqual([1.04, 1, 0.96, 0.95, 1.02, 1]);
+  expect(b.releases).toBe(0);
+  await b.stage.stop();
+});
+
+test("a speed correction waits for a fresh frame so a short flush stays within the 250 ms freeze limit", async () => {
+  const b = bench(); await b.tick(); await b.advance(3);
+  const establishedAt = b.statuses.length;
+  b.options.drift = 400;
+  b.clock.advance(80); await b.tick();
+  expect(b.video.rates).toEqual([]);
+  b.frame(40); await b.tick();
+  expect(b.video.rates).toEqual([1.04]);
+  b.frame(180);
+  expect(b.statuses.slice(establishedAt)).not.toContain("warming");
+  expect(b.releases).toBe(0);
+  await b.advance(2);
+  b.clock.advance(249); expect(b.releases).toBe(0);
+  b.clock.advance(1); expect(b.releases).toBe(1); expect(b.statuses.at(-1)).toBe("warming");
+  await b.stage.stop();
+});
+
 test("renewal during init fetches cursor 0 from the retained grant before cursor 1", async () => {
   const b = bench(); b.options.hold = true; await b.tick();
   b.clock.advance(800); await b.tick(); // New target 2.0 s, first row 1. Initial lease lasts to 1 s.
