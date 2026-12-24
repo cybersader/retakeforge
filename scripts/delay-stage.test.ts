@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { createStage, measureClock, probePlatform, startFailed, type StageIO, type StageStatus } from "../src/lib/delayStage";
+import { createStage, measureClock, probePlatform, pictureLost, startFailed, type StageIO, type StageStatus } from "../src/lib/delayStage";
 import { LIVE_STILL_MAX_BYTES, stageBytes, StageHttpError, stageLiveStill, type DelayPort, type StageTransport } from "../src/ipc/delayLoop";
 import { createCameraSetup } from "../src/components/delay/CameraSetup";
 import { createCaptureSim } from "../src/ipc/captureSim";
 import { createPublicPlayback } from "../src/lib/publicPlayback";
 import { createDelaySession, readLiveCornerLifetime, readStartView } from "../src/components/delay/DelayStage";
-import { parseReply, parseRequest, type Reply, type Request, type Target } from "../src/types/delayLoop";
+import { parseReply, parseRequest, type Reject, type Reply, type Request, type Target } from "../src/types/delayLoop";
 import { failures, reduceProof } from "./hdmi-delay-proof.mjs";
 
 const idle: Target = { station_id: "local-program", session_id: "2".repeat(32), binding_epoch: "1", reader: null, revision: "0" };
@@ -54,7 +54,8 @@ function bench() {
   const ops: string[] = [], requests: Request[] = [], statuses: StageStatus[] = [], mimes: string[] = [];
   const options = { hold: false, holes: false, noProgress: false, quota: 0, denyAudio: false,
     clockRtt: 0, edgeAge: 0, fetchMs: 0, losses: 0, rejectFeedback: "" as "" | "denied" | "stale_view" | "stale_plan",
-    holdStart: false, lateSeek: false, warmingStart: false, badStop: false, stale: false, drift: null as number | null, blocked: false, header: "1", delayHost: false };
+    holdStart: false, lateSeek: false, warmingStart: false, badStop: false, stale: false, drift: null as number | null, blocked: false, header: "1", delayHost: false,
+    unanswered: "" as "" | Request["op"], rejectStart: "" as "" | Reject, lostStop: false };
   let releaseStart: (() => void) | undefined;
   let releaseUpdate: (() => void) | undefined, op = false, gets = 0, collision = false, releases = 0;
   let target = idle, plan = 0, base = 0, ordinal = 0;
@@ -160,9 +161,13 @@ function bench() {
   };
   const port = { async step(r: Request): Promise<Reply> {
     requests.push(r);
+    if (r.op === options.unanswered) return new Promise(() => {});
     switch (r.op) {
       case "clock": clock.advance(options.clockRtt); return { kind: "clocked", node_ms: clock.time + 100 };
       case "start":
+        if (options.rejectStart) return { kind: "rejected", reason: options.rejectStart };
+        // The native side accepts a start only for the exact target it holds.
+        if (r.target.reader !== target.reader || r.target.revision !== target.revision) return { kind: "rejected", reason: "stale_view" };
         base = Math.floor((1200 + clock.time) / 1000) - 1;
         const revision = String(BigInt(r.target.revision) + 1n);
         target = { ...active, reader: `${"1".repeat(32)}-${revision}`, revision };
@@ -182,8 +187,10 @@ function bench() {
         return { kind: "accepted", target, node_ms: clock.time + 100, drift_ms: options.drift };
       case "query": if (options.delayHost) return new Promise(() => {}); break;
       case "stop":
-        if (r.target.reader !== target.reader) return { kind: "rejected", reason: "stale_view" };
-        return { kind: "stopped", target: options.badStop ? idle : { ...idle, revision: String(BigInt(r.target.revision) + 1n) } };
+        if (!target.reader || r.target.reader !== target.reader) return { kind: "rejected", reason: "stale_view" };
+        target = { ...idle, revision: String(BigInt(r.target.revision) + 1n) };
+        if (options.lostStop) { options.lostStop = false; throw new Error("no answer"); }
+        return { kind: "stopped", target: options.badStop ? idle : target };
       default: throw new Error("unexpected operation");
     }
     return snapshot(options.stale ? { ...target, revision: "55" } : target, clock.time, ++plan, base, options.edgeAge);
@@ -210,7 +217,15 @@ function bench() {
       await tick();
     }
   }
-  return { io, port, options, clock, tick, advance, unpainted, frame, stage, ops, requests, mimes, statuses, details,
+  const count = (op: Request["op"]) => requests.filter(r => r.op === op).length;
+  /** Let time pass without a picture until the next start. */
+  async function untilStart(limit = 60000) {
+    const before = count("start"), from = clock.time;
+    while (count("start") === before && clock.time - from < limit) { clock.advance(250); await tick(); }
+    return clock.time - from;
+  }
+  return { count, untilStart, rebase() { base = Math.floor((1200 + clock.time) / 1000) - 1; }, holder: () => target.reader, takeOver() { target = { ...target, reader: `${"9".repeat(32)}-9`, revision: String(BigInt(target.revision) + 1n) }; },
+    io, port, options, clock, tick, advance, unpainted, frame, stage, ops, requests, mimes, statuses, details,
     get video() { return video; }, get collision() { return collision; }, get releases() { return releases; },
     finishStart: () => releaseStart?.(), finish: () => releaseUpdate?.() };
 }
@@ -600,14 +615,15 @@ describe("WebKitGTK rate boundary", () => {
     b.clock.advance(1); expect(b.releases).toBe(1);
     await b.stage.stop();
   });
-  test("a stop after playback was established is not reported as a failed start", async () => {
+  test("a wait after playback was established is not reported as a failed start", async () => {
     const b = await nudged();
     b.options.drift = null;
     for (let i = 0; i < 3; i++) {
       await b.advance(5); expect(b.statuses.at(-1)).toBe("playing");
       b.clock.advance(250);
     }
-    expect(b.statuses.at(-1)).toBe("stopped"); expect(b.details.at(-1)).toBeUndefined();
+    expect(b.statuses.at(-1)).toBe("warming"); expect(b.details.at(-1)).toBe(pictureLost);
+    await b.stage.stop();
   });
   test("a clipped boundary callback after a 100 ms flush is dropped without replacing the player or extending freezeMs", async () => {
     const b = await nudged();
@@ -639,11 +655,11 @@ describe("WebKitGTK rate boundary", () => {
 });
 
 describe("no_live_jump", () => {
-  for (const flag of ["holes", "noProgress"] as const) test(`${flag}: no seek, two rebuilds then visible stop`, async () => {
+  for (const flag of ["holes", "noProgress"] as const) test(`${flag}: no seek, two rebuilds, then a wait without a player`, async () => {
     const b = bench(); b.options[flag] = true;
     for (let i = 0; i < 4; i++) await b.tick();
     expect(b.video.seeks).toEqual([]); expect(b.releases).toBe(3);
-    expect(b.statuses.at(-1)).toBe("stopped");
+    expect(b.statuses.at(-1)).toBe("warming"); expect(b.count("stop")).toBe(1); await b.stage.stop();
   });
   test("waiting, frozen picture, expired lease and autoplay gesture", async () => {
     const b = bench(); b.options.blocked = true; await b.tick();
@@ -652,7 +668,7 @@ describe("no_live_jump", () => {
     expect(b.releases).toBe(1); await b.tick(); b.clock.advance(999);
     expect(b.releases).toBe(1); b.clock.advance(1); // The read lease still ends a start that shows nothing.
     expect(b.releases).toBe(2); b.options.hold = true; await b.tick(); b.clock.advance(1000);
-    expect(b.releases).toBe(3); expect(b.statuses.at(-1)).toBe("stopped");
+    expect(b.releases).toBe(3); expect(b.statuses.at(-1)).toBe("warming"); await b.stage.stop();
   });
 });
 
@@ -699,20 +715,21 @@ describe("starting on a slow computer", () => {
     expect(b.releases).toBe(0); expect(b.video.seeks).toEqual([1.2]);
     await b.stage.stop();
   });
-  test("a start that never paints stops with a clear message within 10 seconds", async () => {
+  test("a start that never paints says so within 10 seconds and waits without a player or reader", async () => {
     const b = bench(); await b.tick();
-    while (b.statuses.at(-1) !== "stopped" && b.clock.time < 60000) await b.unpainted(250);
+    while (b.details.at(-1) !== startFailed && b.clock.time < 60000) await b.unpainted(250);
     expect(b.clock.time).toBeGreaterThan(3000); expect(b.clock.time).toBeLessThanOrEqual(10000);
-    expect(b.details.at(-1)).toBe(startFailed); expect(b.statuses).not.toContain("playing");
+    expect(b.statuses.at(-1)).toBe("warming"); expect(b.statuses).not.toContain("playing");
     expect(b.releases).toBe(3); expect(b.clock.deadlines.size).toBe(0);
-    expect(b.requests.at(-1)).toMatchObject({ op: "stop" });
+    expect(b.requests.at(-1)).toMatchObject({ op: "stop" }); expect(b.holder()).toBeNull();
+    await b.stage.stop();
   });
-  test("a start that only stutters is never shown as playing and stops within 32 seconds", async () => {
+  test("a start that only stutters is never shown as playing and waits within 32 seconds", async () => {
     const b = bench(); await b.tick();
-    while (b.statuses.at(-1) !== "stopped" && b.clock.time < 60000) { await b.unpainted(250); b.frame(125); }
+    while (b.details.at(-1) !== startFailed && b.clock.time < 60000) { await b.unpainted(250); b.frame(125); }
     expect(b.clock.time).toBeGreaterThan(20000); expect(b.clock.time).toBeLessThanOrEqual(32000);
-    expect(b.details.at(-1)).toBe(startFailed); expect(b.statuses).not.toContain("playing");
-    expect(b.releases).toBe(3); expect(b.clock.deadlines.size).toBe(0);
+    expect(b.statuses.at(-1)).toBe("warming"); expect(b.statuses).not.toContain("playing");
+    expect(b.releases).toBe(3); expect(b.clock.deadlines.size).toBe(0); await b.stage.stop();
   });
   test("a freeze in established playback still replaces the player at 250 ms", async () => {
     const b = bench(); await b.tick(); await b.advance(4);
@@ -757,6 +774,151 @@ for (const reason of ["stale_view", "denied"] as const) test(`feedback ${reason}
   expect(b.requests.filter(r => r.op === "start")).toHaveLength(1);
 });
 
+describe("coming back by itself", () => {
+  /** Established playback whose player then freezes three times within a minute. */
+  async function failing(b = bench()) {
+    await b.tick();
+    for (let i = 0; i < 3; i++) { await b.advance(5); expect(b.statuses.at(-1)).toBe("playing"); b.clock.advance(250); }
+    await settle();
+    return b;
+  }
+  test("three freezes in a minute lead to a wait, then to playback at the same delay", async () => {
+    const b = await failing(); const old = b.video, starts = b.count("start");
+    expect(b.statuses.at(-1)).toBe("warming"); expect(b.details.at(-1)).toBe(pictureLost);
+    // Nothing is held while waiting: no player, reader, lease or timer.
+    expect(b.releases).toBe(3); expect(b.count("stop")).toBe(1); expect(b.holder()).toBeNull(); expect(b.clock.deadlines.size).toBe(0);
+    const requests = b.requests.length; b.clock.advance(4900); await b.tick();
+    expect(b.requests).toHaveLength(requests);
+    b.clock.advance(100); await b.tick();
+    expect(b.count("start")).toBe(starts + 1); expect(b.video).not.toBe(old);
+    expect(b.requests.filter(r => r.op === "start").every(r => r.delay_ms === 12000)).toBeTrue();
+    expect(b.statuses.at(-1)).toBe("warming"); // Covered until real frames arrive.
+    // The player begins at the moment that is 12 seconds old now, not where it froze.
+    const plan = snapshot(active, b.clock.time, 1, 0).state.plan;
+    expect(b.video.seeks[0] * 1000 + (Math.floor((1200 + b.clock.time) / 1000) - 1) * 1000 + origin).toBeCloseTo(plan.planned_target_ms, 0);
+    await b.advance(4); expect(b.statuses.at(-1)).toBe("playing");
+    expect(b.statuses).not.toContain("stopped"); expect(await b.stage.stop()).toBeTrue(); expect(b.count("stop")).toBe(2);
+  });
+  test("a player that keeps failing is tried at a bounded rate for as long as it takes", async () => {
+    const b = bench(), created: number[] = [], create = b.io.create;
+    b.io.create = () => { created.push(b.clock.time); return create(); };
+    b.options.noProgress = true;
+    while (b.clock.time < 600000) { b.clock.advance(250); await b.tick(); }
+    expect(b.statuses).not.toContain("stopped"); expect(b.statuses).not.toContain("playing");
+    expect(created.filter(t => t <= 60000).length).toBeLessThanOrEqual(7);
+    for (const from of created.filter(t => t > 60000)) {
+      expect(created.filter(t => t >= from && t < from + 60000).length).toBeLessThanOrEqual(3);
+    }
+    expect(b.count("stop")).toBe(b.count("start") - 2); // The two quick replacements reuse the station without a stop.
+    b.options.noProgress = false; expect(await b.untilStart()).toBeLessThanOrEqual(30250);
+    await b.advance(4); expect(b.statuses.at(-1)).toBe("playing"); await b.stage.stop();
+  });
+  test("a minute of good playback makes the next wait short again", async () => {
+    const b = await failing(); b.options.noProgress = true;
+    expect(await b.untilStart()).toBe(5000); expect(await b.untilStart()).toBe(10000);
+    b.options.noProgress = false; expect(await b.untilStart()).toBe(20000);
+    await b.advance(260); expect(b.statuses.at(-1)).toBe("playing");
+    b.options.noProgress = true; b.clock.advance(250);
+    for (let i = 0; i < 3; i++) await b.tick();
+    expect(b.details.at(-1)).toBe(pictureLost); expect(await b.untilStart()).toBe(5000); await b.stage.stop();
+  });
+  test("stop during the wait works at once and never stops the reader twice", async () => {
+    const b = await failing(); const requests = b.requests.length;
+    expect(await b.stage.stop()).toBeTrue(); expect(b.statuses.at(-1)).toBe("stopped");
+    b.clock.advance(60000); await b.tick();
+    expect(b.requests).toHaveLength(requests); expect(b.count("stop")).toBe(1); expect(b.statuses.at(-1)).toBe("stopped");
+  });
+  test("a host that does not answer for a while hides the picture and playback returns", async () => {
+    for (const op of ["query", "feedback", "clock"] as const) {
+      const b = bench(); await b.tick(); await b.advance(5);
+      if (op === "clock") await b.advance(40 - 6); // The next clock check is due.
+      b.options.unanswered = op; for (let i = 0; i < 12; i++) { b.frame(125); b.frame(125); void b.stage.tick(); await settle(); }
+      expect(b.statuses.at(-1)).toBe("warming"); expect(b.releases).toBeGreaterThan(0);
+      b.options.unanswered = "";
+      await b.untilStart(); await b.advance(4);
+      expect(b.statuses.at(-1)).toBe("playing"); expect(b.statuses).not.toContain("stopped");
+      await b.stage.stop(); expect(b.holder()).toBeNull();
+    }
+  });
+  test("a start that answers too late is given back once, and only then tried again", async () => {
+    const b = bench(); await b.tick(); await b.advance(5); b.clock.advance(250);
+    b.options.holdStart = true; void b.stage.tick(); await settle(); b.clock.advance(1000); await settle();
+    expect(b.details.at(-1)).toBe(pictureLost); const starts = b.count("start");
+    b.clock.advance(20000); await b.tick(); expect(b.count("start")).toBe(starts); expect(b.count("stop")).toBe(0);
+    b.options.holdStart = false; b.finishStart(); await settle();
+    expect(b.count("stop")).toBe(1); expect(b.holder()).toBeNull();
+    await b.tick(); expect(b.count("start")).toBe(starts + 1);
+    await b.advance(4); expect(b.statuses.at(-1)).toBe("playing"); await b.stage.stop();
+  });
+  test("a stop without an answer is settled before the next start", async () => {
+    const b = bench(); b.options.lostStop = true; await failing(b);
+    expect(b.holder()).toBeNull(); await b.untilStart(); await b.advance(4);
+    expect(b.count("stop")).toBe(2); expect(b.statuses.at(-1)).toBe("playing"); await b.stage.stop();
+  });
+  test("a busy retry waits again, but a display that someone else took stays theirs", async () => {
+    const b = await failing(); b.options.rejectStart = "busy"; await b.untilStart();
+    expect(b.statuses.at(-1)).toBe("warming"); expect(b.details.at(-1)).toBe(pictureLost);
+    b.options.rejectStart = ""; b.takeOver(); const stops = b.count("stop"); await b.untilStart();
+    expect(b.statuses.at(-1)).toBe("stopped"); expect(b.count("stop")).toBe(stops); expect(b.holder()).toStartWith("9");
+    b.clock.advance(60000); const requests = b.requests.length; await b.tick(); expect(b.requests).toHaveLength(requests);
+  });
+  test("a denied or unready display ends the retries", async () => {
+    for (const reason of ["denied", "invalid_mode", "stale_view"] as const) {
+      const b = await failing(); b.options.rejectStart = reason; await b.untilStart();
+      expect(b.statuses.at(-1)).toBe("stopped"); expect(b.details.at(-1)).toBeDefined(); expect(b.clock.deadlines.size).toBe(0);
+    }
+  });
+  test("a codec that is refused after a wait is final", async () => {
+    const b = await failing(); b.options.denyAudio = true; await b.untilStart();
+    expect(b.statuses.at(-1)).toBe("unsupported"); expect(b.holder()).toBeNull();
+  });
+  test("losing the camera during the wait does not shorten it or hold a reader", async () => {
+    const b = await failing(); b.stage.setSignalLost(true); b.clock.advance(2000); await b.tick();
+    b.stage.setSignalLost(false); expect(b.details.at(-1)).toBe(pictureLost); expect(b.holder()).toBeNull();
+    expect(await b.untilStart()).toBe(3000); await b.advance(4); expect(b.statuses.at(-1)).toBe("playing"); await b.stage.stop();
+  });
+  test("an early Play is reached again after a restart without a person", async () => {
+    const b = bench(); let heldFrom = 0, locked = 0;
+    const port: DelayPort = { async step(request) {
+      if (request.op === "start") { heldFrom = b.clock.time; locked = 0; }
+      const elapsed = b.clock.time - heldFrom;
+      if (request.op === "play") { locked = elapsed; b.rebase(); }
+      const reply = await b.port.step(request.op === "play" ? { op: "query", target: request.target } : request);
+      if (reply.kind !== "snapshot") return reply;
+      const held = { ...reply, anchor_seq: seq(0), configured_delay_ms: locked || 12000 };
+      if (locked && reply.state.kind === "ready") {
+        const edge = reply.state.plan.planned_target_ms + locked;
+        return { ...held, edge_pts_ms: edge, completed_start_ms: edge };
+      }
+      return { ...held, buffer_sufficient: false, state: { kind: "warming", buffered_ms: elapsed, required_ms: 12000 } };
+    } };
+    const player = createPublicPlayback(port, idle, 12000, b.io, (s, detail) => { b.statuses.push(s); b.details.push(detail); }, () => false, "held");
+    const run = async (quarters: number) => { for (let i = 0; i < quarters; i++) { b.frame(125); b.frame(125); await player.tick(); await settle(); } };
+    await player.tick(); await run(29); player.playNow(); await settle(); await run(5);
+    expect(b.statuses.at(-1)).toBe("playing"); const picked = player.delay; expect(picked).toBe(7250);
+    b.clock.advance(250); await player.tick(); await run(4);
+    expect(player.warmup()).toMatchObject({ requiredMs: picked });
+    await run(40);
+    expect(b.statuses.at(-1)).toBe("playing"); expect(player.delay).toBeGreaterThanOrEqual(picked);
+    expect(player.delay).toBeLessThanOrEqual(picked + 40); await player.stop();
+  });
+  test("the camera keeps running through the wait, and Stop ends both", async () => {
+    const b = bench(), capture = createCaptureSim();
+    const session = createDelaySession(b.port, idle, capture.port,
+      (target, delay, show) => createPublicPlayback(b.port, target, delay, b.io, show), () => false);
+    try {
+      await session.camera().refresh(); await session.start(12000); await settle();
+      b.options.noProgress = true;
+      for (let i = 0; i < 4; i++) { b.video.dispatchEvent(new Event("error")); b.clock.advance(250); await new Promise(r => setTimeout(r, 260)); }
+      expect(session.status()).toBe("warming"); expect(session.detail()).toBe(startFailed);
+      expect(session.canReview()).toBeFalse(); expect(session.idle()).toBeFalse(); expect(session.camera().running()).toBeTrue();
+      expect(b.holder()).toBeNull(); const stops = b.count("stop");
+      session.stop(); await settle();
+      expect(session.status()).toBe("stopped"); expect(capture.getActiveRun()).toBeUndefined(); expect(b.count("stop")).toBe(stops);
+    } finally { session.stop(); }
+  });
+});
+
 test("camera reconnect shields the old decoder and resumes with a fresh reader", async () => {
   const b = bench(); await b.tick(); await b.advance(1);
   const old = b.video;
@@ -793,8 +955,8 @@ test("prolonged loss: only the replacements at 61000 and 61250 ms may start", as
     if (!b.video.paused) b.video.dispatchEvent(new Event("waiting"));
   }
   expect(created).toEqual([61000, 61250]);
-  expect(b.releases).toBe(3); expect(b.statuses.at(-1)).toBe("stopped");
-  expect(b.clock.deadlines.size).toBe(0);
+  expect(b.releases).toBe(3); expect(b.statuses.at(-1)).toBe("warming"); expect(b.holder()).toBeNull();
+  expect(b.clock.deadlines.size).toBe(0); await b.stage.stop();
 });
 
 test("stop immediately targets owned reader then releases a late winning replacement", async () => {

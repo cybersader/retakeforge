@@ -94,6 +94,7 @@ export interface CaptureFixtureHandle {
   setStartView(mode: StartViewMode): void;
   setSaveMode(mode: SaveOutcomeMode): void;
   setSignalLost(lost: boolean): void;
+  failPlayer(): void;
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
   advance(ms: number): void;
@@ -411,6 +412,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setStartView,
       setSaveMode,
       setSignalLost,
+      failPlayer: () => world.failPlayer(),
       setNoDevices,
       setLegacyDisabled: disabled => {
         world.setLegacyDisabled(disabled);

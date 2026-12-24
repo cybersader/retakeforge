@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Live Delay stopping for good after repeated video problems:** If the video player failed three times within a minute, or the app was slow to answer once, Live Delay stopped until someone started it again. It now waits a few seconds, says so on screen and starts again by itself with the delay you chose. If it keeps failing, it waits longer between tries, up to 30 seconds. You can stop it or switch the camera at any time.
+- **Returning from Look-Back on a slow computer:** If the switch back to Live Delay took longer than a second, playback stopped for good. It now comes back by itself too.
+
 ## [0.1.0-alpha.9] - 2026-12-24
 
 ### Fixed

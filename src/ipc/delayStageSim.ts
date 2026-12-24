@@ -342,6 +342,8 @@ export interface CaptureWorld {
   setSaveMode(mode: SaveOutcomeMode): void;
   getSaveMode(): SaveOutcomeMode;
   setSignalLost(lost: boolean): void;
+  /** Break the current video player, as a decoder error would. */
+  failPlayer(): void;
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
   setPrewarmMs(ms: number): void;
@@ -1072,6 +1074,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     return { bytes, ptsMs: row.v_start_ms };
   }
 
+  let currentPlayer: EventTarget | undefined;
   function canvasStage(host: HTMLElement): StageIO {
     class SyntheticSourceBuffer extends EventTarget {
       updating = false;
@@ -1355,6 +1358,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       },
       create() {
         const video = new SyntheticVideoElement();
+        currentPlayer = video;
         return {
           video: video as unknown as HTMLVideoElement,
           source: video.source as unknown as MediaSource,
@@ -1560,6 +1564,9 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       log("world.save_mode", next);
     },
     getSaveMode: () => saveMode,
+    failPlayer() {
+      currentPlayer?.dispatchEvent(new Event("error"));
+    },
     setSignalLost(lost) {
       if (signalLost === lost) return;
       signalLost = lost;

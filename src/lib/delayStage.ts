@@ -35,8 +35,17 @@ const startRejection: Record<Reject, string> = {
 };
 /** The source reached the app, but Live Delay cannot play its format. */
 export const videoFormatRejected = "Live Delay cannot use this video format.";
-/** The last player was given its full start time and never kept video moving. */
-export const startFailed = "Delayed video could not start on this computer.";
+/** No player has kept video moving yet, so the computer itself may be the problem. */
+export const startFailed = "Delayed video could not start on this computer. Trying again soon.";
+/** Playback worked before. The person watching has nothing to do. */
+export const pictureLost = "The delayed video stopped. It will come back by itself.";
+/** The message to show while Live Delay waits before it starts a new player. */
+export const retryNotice = (detail?: string) => [pictureLost, startFailed].find(text => text === detail);
+// Two quick replacements a minute cover a passing fault. After that each new try waits longer, so a
+// computer that cannot keep up is not kept busy by starting players.
+const retryWaits = [5000, 10000, 20000, 30000];
+/** Playback that lasted this long makes the next wait short again. */
+const healthyMs = 60000;
 type Cancel = () => void;
 export interface StageIO extends StageTransport {
   now(): number;
@@ -63,6 +72,17 @@ export function browserStage(host: HTMLElement): StageIO {
   };
 }
 
+/** Waiting cannot fix this: someone else owns the display now, or the format cannot be played. */
+class StageEnded extends Error {
+  constructor(readonly status: "stopped" | "unsupported", readonly detail?: string) { super("Stage ended"); }
+}
+export function lostDisplay(reply: Reply) {
+  return reply.kind === "rejected" && (reply.reason === "stale_view" || reply.reason === "denied");
+}
+function requireOwner(reply: Reply, owner: Target) {
+  if (reply.kind === "rejected" && lostDisplay(reply)) throw new StageEnded("stopped", startRejection[reply.reason]);
+  if ("target" in reply && !sameTarget(reply.target, owner)) throw new StageEnded("stopped", startRejection.stale_view);
+}
 function requireStage(condition: unknown): asserts condition {
   if (!condition) throw new Error("Invalid or expired Stage evidence");
 }
@@ -203,7 +223,7 @@ class Decoder {
     requireStage(stage.rows[0].n === 1 && this.origin === first(stage.rows[0]));
     const mime = { v: `video/mp4; codecs="${stage.video_codec}"`, a: `audio/mp4; codecs="${stage.audio_codec}"` };
     if (!/^avc1\.[\da-f]{6}$/i.test(stage.video_codec) || stage.audio_codec !== "mp4a.40.2" ||
-      !io.supports(mime.v) || !io.supports(mime.a)) throw new Error("Unsupported Stage codecs");
+      !io.supports(mime.v) || !io.supports(mime.a)) throw new StageEnded("unsupported");
     this.media = io.create();
     this.grants.push(initial);
     const { video, source, url } = this.media;
@@ -593,6 +613,20 @@ class Decoder {
   }
 }
 
+/** What stopping a reader proved: the idle target it left behind, that someone else owns the
+ * display, or nothing yet. */
+export type Released = { idle: Target } | "lost" | "unknown";
+function idleAfter(target: Target): Target {
+  return { ...target, reader: null, revision: String(BigInt(target.revision) + 1n) };
+}
+export async function releaseReader(port: DelayPort, target: Target): Promise<Released> {
+  try {
+    const reply = await port.step({ op: "stop", target });
+    if (reply.kind === "stopped" && sameTarget(reply.target, idleAfter(target))) return { idle: Object.freeze({ ...reply.target }) };
+    return reply.kind === "stopped" || lostDisplay(reply) ? "lost" : "unknown";
+  } catch { return "unknown"; }
+}
+
 /** The mount owns only the CAS results of its own starts. Polls never confer ownership. */
 export function createStage(port: DelayPort, expected: Target, delay_ms: StageDelay, io: StageIO,
   show: StageReporter, anchor: Anchor = "buffered") {
@@ -601,42 +635,64 @@ export function createStage(port: DelayPort, expected: Target, delay_ms: StageDe
 
 type Clock = Awaited<ReturnType<typeof measureClock>>;
 type Snapshot = Extract<Reply, { kind: "snapshot" }>;
+type Boot = { clock: Clock } & ({ snapshot: Snapshot; sent: number } | { released: Promise<Released> });
 export function createStageFromReplay(port: DelayPort, snapshot: Snapshot, delay_ms: number, io: StageIO,
   show: StageReporter, clock: Clock, sent: number, ceiling?: StageDelay) {
   requireStage(clock.qualified && snapshot.target.reader !== null && snapshot.configured_delay_ms === delay_ms);
   const resolvedCeiling: StageDelay = ceiling ?? (delay_ms === 12000 ? 12000 : 45000);
   return stageController(port, snapshot.target, delay_ms, io, show, snapshot.anchor_seq != null ? "held" : "buffered", { snapshot, clock, sent }, resolvedCeiling);
 }
+/** Live Delay again after a switch to or from Look-Back failed. It begins with a wait, without a reader. */
+export function createStageAfterFailure(port: DelayPort, from: Target, released: Promise<Released>, delay_ms: number,
+  io: StageIO, show: StageReporter, clock: Clock, anchor: Anchor, ceiling: StageDelay) {
+  return stageController(port, from, delay_ms, io, show, anchor, { released, clock }, ceiling);
+}
 function stageController(port: DelayPort, expected: Target, delay_ms: number, io: StageIO,
-  show: StageReporter, anchor: Anchor, boot?: { snapshot: Snapshot; clock: Clock; sent: number }, ceilingOverride?: StageDelay) {
+  show: StageReporter, anchor: Anchor, boot?: Boot, ceilingOverride?: StageDelay) {
   const life = new AbortController();
   let owned: Target | undefined, decoder: Decoder | undefined, busy = false, restart = true;
-  let clock: Awaited<ReturnType<typeof measureClock>>, nextClock = -Infinity;
+  let clock: Clock | undefined, nextClock = -Infinity;
   let cancelLease: Cancel | undefined, stopping: Promise<boolean> | undefined;
   let retryAfter = 0, signalLost = false;
   let playRequested = false;
   const ceiling: StageDelay = ceilingOverride ?? (delay_ms === 12000 ? 12000 : 45000);
+  // An early Play chose a shorter delay than the ceiling. A held restart has to reach it again.
+  let chosen = anchor === "held" && delay_ms < ceiling ? delay_ms : undefined;
+  let cancelAim: Cancel | undefined;
   let createdDecoder = false, playing = false, formatRejected = false;
   const rebuilds: number[] = [];
+  /** The idle target the next start replaces. Only an exact match proves that nobody else took over. */
+  let base = expected;
+  /** Changes with every wait, so late replies from before it cannot touch the player after it. */
+  let turn = 0;
+  let starting: Promise<Target | undefined> | undefined;
+  // The reader is given back for the whole wait. No start may begin before that is settled.
+  let waiting = false, settled = true, pacedStart = false, waits = 0;
+  let released: Promise<Released> | undefined;
+  /** A reader whose stop got no clear answer. It is stopped again before the next start. */
+  let unsure: Target | undefined;
+  let handingOff = false, acquiredOnce = false, everPlayed = false;
+  let playingSince: number | undefined;
   function rebuildLimit(now: number) {
     while (rebuilds.length && rebuilds[0] <= now - 60000) rebuilds.shift();
     return rebuilds.length >= 2;
   }
-
-  async function release(target: Target) {
-    try {
-      const reply = await port.step({ op: "stop", target });
-      return reply.kind === "stopped" && sameTarget(reply.target,
-        { ...target, reader: null, revision: String(BigInt(target.revision) + 1n) });
-    } catch { return false; }
+  function trackPlaying(on: boolean) {
+    playing = on;
+    if (on) { playingSince ??= io.now(); return; }
+    if (playingSince !== undefined && io.now() - playingSince >= healthyMs) waits = 0;
+    playingSince = undefined;
   }
   function shield() {
-    playing = false;
+    trackPlaying(false);
     cancelLease?.();
+    cancelAim?.();
     const old = decoder;
     decoder = undefined;
+    if (old?.started) everPlayed = true;
     old?.close();
   }
+  const waitDetail = () => everPlayed ? pictureLost : createdDecoder ? startFailed : undefined;
   // Keep the scoped reader, but discard all media from the previous connection.
   function setSignalLost(lost: boolean) {
     if (life.signal.aborted || lost === signalLost) return;
@@ -645,20 +701,53 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
       restart = true;
       shield();
       show("warming");
-    }
+    } else if (waiting) show("warming", waitDetail());
   }
   function stop(status: StageStatus = "stopped", detail?: string) {
     if (stopping) return stopping;
     life.abort();
     show(status, detail);
     shield();
-    return stopping = owned ? release(owned) : Promise.resolve(false);
+    const reader = owned ?? unsure;
+    // A wait has already given the reader back. Ask again only if that got no clear answer.
+    const result = released ? released.then(r => r === "unknown" && unsure ? releaseReader(port, unsure) : r)
+      : reader ? releaseReader(port, reader) : Promise.resolve<Released>("unknown");
+    return stopping = result.then(r => typeof r === "object");
   }
   const formatDetail = () => formatRejected ? videoFormatRejected : undefined;
-  function relock() {
+  async function giveBack(target: Target) {
+    const result = await releaseReader(port, target);
+    if (result === "unknown") unsure = target;
+    return result;
+  }
+  /** Give up this player and its reader for a while, then start again at the delayed moment. */
+  function wait(already?: Promise<Released>) {
     if (life.signal.aborted) return;
+    turn++;
+    shield();
+    const reader = owned, start = starting;
+    owned = starting = undefined;
+    waiting = restart = true;
+    pacedStart = playRequested = settled = false;
+    nextClock = -Infinity;
+    retryAfter = io.now() + retryWaits[Math.min(waits++, retryWaits.length - 1)];
+    const kept = () => reader ? giveBack(reader) : Promise.resolve<Released>({ idle: base });
+    // A start that has not answered may still win. Only its answer tells which reader to give back.
+    released = already ?? (start ? start.then(won => won ? giveBack(won) : kept(), kept) : kept());
+    void released.then(result => {
+      if (life.signal.aborted) return;
+      if (result === "lost") return void stop("stopped", startRejection.stale_view);
+      if (result === "unknown") unsure ??= expected;
+      else base = result.idle;
+      settled = true;
+    });
+    show("warming", waitDetail());
+  }
+  function relock() {
+    if (life.signal.aborted || waiting) return;
     const now = io.now();
-    if (decoder && rebuildLimit(now)) { void stop("stopped", decoder.started ? undefined : startFailed); return; }
+    // During a switch to Look-Back the reader is not ours to give back. The next tick decides.
+    if (decoder && !handingOff && rebuildLimit(now)) return wait();
     if (!decoder) {
       // Throttle metadata-only replacements independently of decoder rebuilds.
       retryAfter = now + 250;
@@ -671,24 +760,32 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     shield();
   }
   async function start() {
-    const target = owned ?? expected;
+    const target = owned ?? base, own = turn;
     delay_ms = ceiling;
     playRequested = false;
-    const reply = await port.step({ op: "start", target, mode: "stage", delay_ms,
-      ...(anchor === "held" ? { anchor } : {}) });
-    if (reply.kind === "rejected") {
-      if (!life.signal.aborted) void stop("stopped", startRejection[reply.reason]);
-      return reply;
-    }
-    requireStage(reply.kind === "snapshot" && reply.target.reader !== null && reply.target.reader !== target.reader &&
-      sameTarget(reply.target, { ...target, reader: reply.target.reader, revision: String(BigInt(target.revision) + 1n) }));
-    const acquired = Object.freeze({ ...reply.target });
+    const answer = port.step({ op: "start", target, mode: "stage", delay_ms,
+      ...(anchor === "held" ? { anchor } : {}) }).then(reply => {
+      if (reply.kind === "rejected") return { reply };
+      requireStage(reply.kind === "snapshot" && reply.target.reader !== null && reply.target.reader !== target.reader &&
+        sameTarget(reply.target, { ...target, reader: reply.target.reader, revision: String(BigInt(target.revision) + 1n) }));
+      return { reply, acquired: Object.freeze({ ...reply.target }) };
+    });
+    starting = answer.then(({ acquired }) => acquired);
+    starting.catch(() => {});
+    let result: Awaited<typeof answer>;
+    try { result = await answer; } finally { if (turn === own) starting = undefined; }
+    const { reply, acquired } = result;
+    if (turn !== own) return reply; // The wait that began meanwhile gives this reader back.
     if (life.signal.aborted) {
       // A timed-out CAS may still have won before stop reached the old reader.
-      await release(acquired);
-    } else {
+      if (acquired) await releaseReader(port, acquired);
+    } else if (acquired) {
       owned = acquired;
+      acquiredOnce = true;
       restart = signalLost;
+    } else if (reply.kind === "rejected") {
+      if (acquiredOnce && (reply.reason === "busy" || reply.reason === "unavailable")) throw new Error("Stage is busy");
+      void stop("stopped", startRejection[reply.reason]);
     }
     return reply;
   }
@@ -698,11 +795,13 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     const result = await port.step({ op: "feedback", target: owned!, events: current.events.splice(0), presented });
     if (decoder !== current) return;
     if (result.kind === "rejected" && result.reason === "stale_plan") return relock();
-    requireStage(result.kind === "accepted" && sameTarget(result.target, owned!));
+    requireOwner(result, owned!);
+    requireStage(result.kind === "accepted");
     if (result.drift_ms !== null && Math.abs(result.drift_ms) > 2000) relock();
     else current.correct(result.drift_ms);
   }
-  async function step() {
+  async function step(own: number) {
+    const current = () => !life.signal.aborted && turn === own;
     if (!clock) {
       requireStage(expected.reader === null && (delay_ms === 12000 || delay_ms === 45000));
       await probePlatform(io, life.signal);
@@ -710,26 +809,44 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     }
     if (io.now() >= nextClock) {
       nextClock = io.now() + 10000;
-      clock = await bounded(io, life.signal, 1000, () => measureClock(port, io.now));
-      if (!clock.qualified) { void stop("unsupported", formatDetail()); return; }
+      const measured = await bounded(io, life.signal, 1000, () => measureClock(port, io.now));
+      if (!current()) return;
+      if (!measured.qualified) {
+        requireStage(!clock); // A clock that was good before is only slow now.
+        void stop("unsupported", formatDetail());
+        return;
+      }
+      clock = measured;
+    }
+    if (unsure) {
+      const again = await releaseReader(port, unsure);
+      if (!current()) return;
+      requireStage(again !== "unknown");
+      // If the first stop worked after all, the start below matches the target it left, and only that one.
+      base = again === "lost" ? idleAfter(unsure) : again.idle;
+      unsure = undefined;
     }
     if (decoder) await feedback(decoder);
-    if (life.signal.aborted || signalLost) return;
+    if (!current() || signalLost) return;
     const sent = io.now();
     const play = playRequested && !restart && !decoder;
     playRequested = false;
     const reply = restart ? await bounded(io, life.signal, 1000, start) :
       await port.step({ op: play ? "play" : "query", target: owned! });
-    if (life.signal.aborted || restart) return;
+    if (!current() || restart) return;
     if (play && reply.kind === "rejected" && ["invalid_delay", "invalid_mode", "busy", "stale_plan"].includes(reply.reason)) return;
     if (play && reply.kind === "snapshot" && reply.anchor_seq != null) {
       requireStage(reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms <= ceiling);
       delay_ms = reply.configured_delay_ms;
+      chosen ??= delay_ms;
     }
     accept(reply, sent);
   }
   function accept(reply: Reply, sent: number) {
-    requireStage(reply.kind === "snapshot" && sameTarget(reply.target, owned!) && reply.mode === "stage" &&
+    // Another poll was still running. If this goes on, the read lease ends playback.
+    if (reply.kind === "rejected" && reply.reason === "busy") return;
+    requireOwner(reply, owned!);
+    requireStage(reply.kind === "snapshot" && reply.mode === "stage" &&
       reply.configured_delay_ms === delay_ms && io.now() - sent < 1000);
     // One bad interval can still roll out of the buffer, so invalid media keeps
     // retrying. Name the cause only before first playback, when it is most likely
@@ -739,6 +856,10 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     if (reply.state.kind !== "ready") {
       if (reply.state.kind === "discontinuity" && reply.state.reason === "limit") void stop("unsupported", formatDetail());
       else if (decoder || reply.state.kind === "discontinuity") relock();
+      else if (chosen !== undefined && reply.state.kind === "warming") {
+        cancelAim?.();
+        cancelAim = io.timer(Math.max(0, chosen - reply.state.buffered_ms), requestPlay);
+      }
       return;
     }
     let grant: Grant;
@@ -752,29 +873,38 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     if (!decoder) {
       const now = io.now();
       if (createdDecoder) {
-        if (rebuildLimit(now)) { void stop(); return; }
+        if (!pacedStart && rebuildLimit(now)) return wait();
         rebuilds.push(now);
       }
-      createdDecoder = true;
-      const current: Decoder = new Decoder(io, owned!, grant, () => clock, status => {
-        playing = status === "playing";
+      pacedStart = false;
+      const current: Decoder = new Decoder(io, owned!, grant, () => clock!, status => {
+        trackPlaying(status === "playing");
         show(status);
       }, () => {
         if (decoder === current) relock();
       });
+      createdDecoder = true;
       decoder = current;
     }
   }
+  function failed(error: unknown) {
+    if (error instanceof StageEnded) void stop(error.status, error.detail);
+    else if (!clock) void stop("unsupported", formatDetail());
+    else wait();
+  }
   async function tick() {
-    if (busy || signalLost || life.signal.aborted || io.now() < retryAfter) return;
+    if (busy || signalLost || life.signal.aborted || !settled || io.now() < retryAfter) return;
     busy = true;
-    try {
-      await bounded(io, life.signal, clock ? 1000 : 5000, step);
-    } catch {
-      const unsupported = !clock || (owned && !decoder);
-      stop(unsupported ? "unsupported" : "stopped",
-        unsupported ? formatDetail() : "Playback timed out or lost sync. Try starting Live Delay again.");
+    handingOff = false;
+    if (waiting) {
+      waiting = false;
+      pacedStart = true;
+      released = undefined;
     }
+    const own = turn;
+    try {
+      await bounded(io, life.signal, clock ? 1000 : 5000, () => step(own));
+    } catch (error) { if (!life.signal.aborted && turn === own) failed(error); }
     finally { busy = false; }
   }
   function prepareHandoff() {
@@ -782,24 +912,37 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     const evidence = decoder?.playingEvidence();
     if (!evidence) return;
     const target = owned;
+    handingOff = true;
     // Do not destroy the predecessor before the switch CAS succeeds.
-    return { target, ...evidence, clock, commit() {
+    return { target, ...evidence, clock: clock!, commit() {
       owned = undefined;
       life.abort();
       shield();
     } };
   }
-  if (boot) {
-    owned = Object.freeze({ ...expected });
-    restart = false;
-    clock = boot.clock;
-    nextClock = io.now() + 10000;
-    accept(boot.snapshot, boot.sent);
-  }
-  function playNow() {
+  function requestPlay() {
     if (anchor !== "held" || !owned || decoder || restart || stopping) return;
     playRequested = true;
     void tick();
   }
-  return { tick, playNow, stop, setSignalLost, prepareHandoff, resume: () => decoder?.resume(), usage: () => decoder?.usage() };
+  function playNow() {
+    chosen = undefined; // A person picks the delay again.
+    requestPlay();
+  }
+  if (boot) {
+    clock = boot.clock;
+    acquiredOnce = true;
+    if ("released" in boot) {
+      everPlayed = createdDecoder = true;
+      wait(boot.released);
+    } else {
+      owned = Object.freeze({ ...expected });
+      restart = false;
+      nextClock = io.now() + 10000;
+      try { accept(boot.snapshot, boot.sent); } catch (error) { failed(error); }
+    }
+  }
+  return { tick, playNow, stop, setSignalLost, prepareHandoff, resume: () => decoder?.resume(), usage: () => decoder?.usage(),
+    /** The shorter delay a held start is working towards, if a person chose one. */
+    aim: () => chosen };
 }

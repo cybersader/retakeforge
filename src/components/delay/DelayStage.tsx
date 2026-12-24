@@ -25,7 +25,7 @@ import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayb
 import { LookBackOverlay } from "./LookBackOverlay";
 import { RemotePairingSheet } from "./RemotePairingSheet";
 import { createRoomSave, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
-import { browserStage, videoFormatRejected, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
+import { browserStage, retryNotice, videoFormatRejected, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
 import { saveRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
 import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
@@ -128,7 +128,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const canReview = () => deskPrivate() && idle() && !reviewing() && !switching() && !checkingReview() && review.availability() === "ready";
   const canReviewPlaying = () => status() === "playing" && !reviewing() && !switching() && !checkingReview() && deskReviewEligible() && !camera().busy();
   const canSwitch = () => !reviewing() && !camera().legacy() && (status() === "stopped" ||
-    (status() === "warming" && camera().reconnecting()));
+    (status() === "warming" && (camera().reconnecting() || !!retryNotice(detail()))));
 
   function stopStagePoll() {
     clearInterval(poll);
@@ -835,12 +835,19 @@ export function DelayStage(props: {
   const formatHelp = () => detail() === videoFormatRejected && camera().legacy()
     ? "In OBS, use 30 fps, a 1-second keyframe interval, no B-frames and 48 kHz stereo audio."
     : "";
+  // Set while Live Delay waits before it starts the player again.
+  const retryText = () => retryNotice(detail());
+  const holding = () => status() === "warming" && heldReader() && !camera().reconnecting() && !retryText();
   const warming = createMemo(() => {
     const notice = player()?.notice();
     const progress = player()?.warmup();
     const reconnecting = camera().reconnecting();
     if (reconnecting) {
       return { indeterminate: true, label: "Video disconnected. Reconnecting…", need: 0, have: 0, ratio: 0, sub: "" };
+    }
+    const retry = retryText();
+    if (retry) {
+      return { indeterminate: true, label: retry, need: 0, have: 0, ratio: 0, sub: "" };
     }
     if (notice) {
       return { indeterminate: true, label: notice, need: 0, have: 0, ratio: 0, sub: "" };
@@ -866,7 +873,10 @@ export function DelayStage(props: {
     const s = status();
     if (s === "playing") {
       // A start that hides its picture again returns to the plain waiting screen, not to a blurred still.
-      const settled = setTimeout(() => setHadFrame(true), 1000);
+      const settled = setTimeout(() => {
+        setHadFrame(true);
+        setHeldReader(false); // From here on Live Delay returns to the chosen delay by itself.
+      }, 1000);
       onCleanup(() => clearTimeout(settled));
       clearHeldStill();
       if (liveCornerLifetime() === "buffering_only") {
@@ -1160,7 +1170,7 @@ export function DelayStage(props: {
         </div>
       </Show>
       <Show when={status() !== "playing"}>
-        <Show when={status() === "warming" && heldReader() && !camera().reconnecting() && heldStill()}>{still => (
+        <Show when={holding() && heldStill()}>{still => (
           <img
             class="rf-held-frame"
             src={still().url}
@@ -1175,7 +1185,7 @@ export function DelayStage(props: {
           data-fr="rf-capture-slate"
           data-preview={status() === "identify" && heldMode() && previewSetting() === "desk" && !camera().legacy() && !camera().backup() ? "true" : undefined}
           data-frame={hadFrame() && status() === "warming" && !camera().reconnecting() ? "true" : undefined}
-          data-held={status() === "warming" && heldReader() && !camera().reconnecting() && !!heldStill() ? "true" : undefined}
+          data-held={holding() && !!heldStill() ? "true" : undefined}
           role="status">
           <Show when={
             (status() === "identify" && fullscreen() !== undefined) ||
@@ -1335,7 +1345,7 @@ export function DelayStage(props: {
                   disabled={!camera().canStart() || switching()} onClick={beginDelay}>Start delay</button>
               </div>
             </Match>
-            <Match when={status() === "warming" && heldReader() && heldMode() && !camera().reconnecting() && (!!heldStill() || timing() !== "auto")}>
+            <Match when={holding() && heldMode() && (!!heldStill() || timing() !== "auto")}>
               <div class="rf-holding" data-rf-holding="true">
                 <div class="rf-hold-time">{heldStill() ? "Held frame" : "Buffering"} <span class="rf-num" data-rf-elapsed="true">{seconds(elapsed())}</span></div>
                 <div class="rf-hold-controls">
