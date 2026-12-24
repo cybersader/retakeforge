@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **See and change what Save keeps:** In RetakeForge Replay, press Adjust next to Save to see which part of the recent video will be saved. Drag either edge or the middle, or use only the arrows and OK on a remote, and the chosen part plays on repeat until you save it or go back to Live. Edges move in steps of about a second, because that is where the video can be cut without changing it. The longest clip is still 12 seconds, and pressing Save on its own still keeps the last 6 seconds.
+
+### Changed
+- **Length in the save message:** After a Save, Replay now also says how long the saved clip is.
+
 ### Fixed
 - **Live Delay stopping for good after repeated video problems:** If the video player failed three times within a minute, or the app was slow to answer once, Live Delay stopped until someone started it again. It now waits a few seconds, says so on screen and starts again by itself with the delay you chose. If it keeps failing, it waits longer between tries, up to 30 seconds. You can stop it or switch the camera at any time.
 - **Returning from Look-Back on a slow computer:** If the switch back to Live Delay took longer than a second, playback stopped for good. It now comes back by itself too.

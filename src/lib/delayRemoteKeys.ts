@@ -39,9 +39,9 @@ export function suppressedRemoteCodes(results: readonly GlobalBindResult[]): Rea
 }
 
 export function canControlPublicStage(
-  status: string, player: { shield(): boolean } | undefined, reviewing: boolean, overlayOpen = false,
+  status: string, player: { shield(): boolean; choosing?(): boolean } | undefined, reviewing: boolean, overlayOpen = false,
 ): boolean {
-  return status === "playing" && !!player && !player.shield() && !reviewing && !overlayOpen;
+  return status === "playing" && !!player && (!player.shield() || !!player.choosing?.()) && !reviewing && !overlayOpen;
 }
 
 export type RemoteInputSource = "dom" | "global_shortcut";

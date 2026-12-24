@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { DelayPort } from "../../ipc/delayLoop";
 import {
+  chosenSaveRange,
   createSaveClient,
   observeSaveSource,
   saveFrozenIntent,
@@ -12,6 +13,7 @@ import {
 } from "../../lib/delaySave";
 import { saveOffLabel } from "../../lib/clipLibrary";
 import type { PublicPlayback } from "../../lib/publicPlayback";
+import { seconds, type Span } from "../../lib/saveSpan";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
 
 export const saveStepLive: SaveStep = async request => {
@@ -25,6 +27,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   const [source, setSource] = createSignal<SaveSource>();
   const [continuity, setContinuity] = createSignal<string>();
   const [visible, setVisible] = createSignal(false);
+  const [chosen, setChosen] = createSignal<Span>();
   const [remoteWatching, setRemoteWatching] = createSignal(false);
   const watching = () => visible() || remoteWatching();
   let active: SaveBasis | undefined;
@@ -49,6 +52,8 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     continuity,
     playbackPort,
     peekSource: playbackPort.peek,
+    chosen,
+    choose: (span?: Span) => { setChosen(span); },
     saveFrozenIntent: runFrozenIntent,
     watch(value: boolean) {
       setVisible(value);
@@ -79,22 +84,32 @@ function saveRangeFromSource(
   return saveRange(source, player.cursor());
 }
 
+type ChosenRange = Partial<Pick<RoomSave, "chosen">>;
+
+function rangeFor(source: SaveSource | undefined, room: ChosenRange, player: Pick<PublicPlayback, "shield" | "mode" | "cursor">) {
+  const chosen = room.chosen?.();
+  // A chosen range does not depend on the frame on screen, so a repeat or a seek cannot change it.
+  if (chosen) return source && player.mode() === "replay" ? chosenSaveRange(source, chosen) : undefined;
+  return saveRangeFromSource(source, player);
+}
+
+/** What Save sends if pressed now: the chosen range, or else the last 6 seconds. */
 export function currentSaveRange(
-  room: Pick<RoomSave, "source">,
+  room: Pick<RoomSave, "source"> & ChosenRange,
   player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
 ) {
-  return saveRangeFromSource(room.source(), player);
+  return rangeFor(room.source(), room, player);
 }
 
 const blindSavePending = new WeakSet<object>();
 
 export function triggerRoomSave(
-  room: Pick<RoomSave, "state" | "source" | "client" | "peekSource">,
+  room: Pick<RoomSave, "state" | "source" | "client" | "peekSource"> & ChosenRange,
   player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
 ): boolean | Promise<boolean> {
   const kind = room.state().kind;
   if (kind === "hidden" || kind === "saving" || kind === "retry") return false;
-  if (player.shield()) return false;
+  if (player.shield() && !room.chosen?.()) return false;
   const mode = player.mode();
   if (mode !== "live" && mode !== "replay") return false;
   const cached = currentSaveRange(room, player);
@@ -107,7 +122,7 @@ export function triggerRoomSave(
   return room.peekSource().then(peeked => {
     const nextKind = room.state().kind;
     if (nextKind === "hidden" || nextKind === "saving" || nextKind === "retry") return false;
-    const span = saveRangeFromSource(peeked, player);
+    const span = rangeFor(peeked, room, player);
     if (!span) return false;
     void room.client.save(span);
     return true;
@@ -116,10 +131,8 @@ export function triggerRoomSave(
   });
 }
 
-export function SaveControl(props: { room: RoomSave; player: PublicPlayback; hidden: boolean }) {
+export function SaveControl(props: { room: RoomSave; player: PublicPlayback; onAdjust: () => void }) {
   const { room, player } = props;
-  createEffect(() => room.watch(shouldWatchSave(props.hidden, player, room.state())));
-  onCleanup(() => room.watch(false));
   const range = () => currentSaveRange(room, player);
   // The slot keeps its width while the Save range is still resolving, so the
   // rest of the dock does not shift under the pointer.
@@ -136,6 +149,9 @@ export function SaveControl(props: { room: RoomSave; player: PublicPlayback; hid
           onClick={() => void room.client.save(span())}>{saveLabel(span())}</button>
       }</Show>
     </div>
+    <button class="lb-adjust" data-save-adjust="" title="See and change which part Save keeps" onClick={props.onAdjust}>
+      <svg viewBox="0 0 24 20" aria-hidden="true"><path d="M7 2H4v16h3M17 2h3v16h-3M9.5 10h5" /></svg>Adjust
+    </button>
   </Show>;
 }
 
@@ -143,7 +159,7 @@ export function receiptMessage(state: SaveState, activeKey?: string) {
   if (!("source_id" in state)) return;
   const previous = activeKey !== undefined && activeKey !== state.continuity && activeKey !== state.source_id;
   if (state.kind === "saving") return previous ? "Saving previous clip..." : "Saving clip...";
-  if (state.kind === "saved") return previous ? "Saved previous clip" : "Saved clip";
+  if (state.kind === "saved") return previous ? "Saved previous clip" : `Saved clip, ${seconds(state.duration_ms)}s`;
   if (state.kind === "retry") return previous ? "Previous save unconfirmed" : state.message;
   if (state.kind === "failed") return previous ? "Previous clip not saved" : state.message;
 }

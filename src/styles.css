@@ -1724,6 +1724,214 @@ label[for] {
   opacity: 0.48;
   cursor: default;
 }
+/* Choose what Save keeps */
+.lb [hidden] {
+  display: none;
+}
+.lb .lb-held {
+  position: absolute;
+  inset: 0;
+  object-fit: contain;
+  background: var(--token-media-hold);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.lb-tray--range {
+  width: min(calc(100% - 24px), max(912px, 72vw));
+}
+.lb-range {
+  --grip: 14px;
+  padding: 10px 18px 12px;
+  border-radius: 16px;
+  background: var(--token-media-dock-bg);
+  box-shadow: inset 0 0 0 1px var(--token-media-dock-border);
+  backdrop-filter: blur(16px);
+  font-size: clamp(14px, 1.15vw, 20px);
+  pointer-events: auto;
+}
+.lb-range-label {
+  position: relative;
+  height: 1.75em;
+  margin-inline: 28px;
+  color: var(--token-media-rail);
+  font-weight: 640;
+}
+.lb-range-label b {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  font-weight: inherit;
+  white-space: nowrap;
+}
+.lb-range-strip {
+  position: relative;
+  height: clamp(64px, 9vh, 100px);
+  margin-inline: 28px;
+  touch-action: none;
+}
+.lb .lb-range-strip canvas {
+  display: block;
+  border-radius: 4px;
+  background: var(--token-media-control);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.lb-range-shade,
+.lb-range-gone,
+.lb-range-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.lb-range-shade {
+  background: var(--token-media-dim);
+}
+.lb-range-gone {
+  left: 0;
+  background: repeating-linear-gradient(135deg, var(--token-media-stage) 0 6px, var(--token-media-hold) 6px 12px);
+}
+.lb-range-head {
+  width: 2px;
+  margin-left: -1px;
+  background: var(--token-media-playhead);
+  box-shadow: 0 0 0 1px var(--token-media-halo);
+}
+.lb-range-whole,
+.lb-range-start,
+.lb-range-end {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  outline: none;
+  touch-action: none;
+}
+.lb-range-whole {
+  border: solid var(--token-media-rail);
+  border-width: 3px 0;
+  cursor: grab;
+}
+.lb-range[data-state="dragging"] .lb-range-whole {
+  cursor: grabbing;
+}
+/* The touch area reaches outwards, so both edges of a one-second clip can still be grabbed. */
+.lb-range-start,
+.lb-range-end {
+  width: 48px;
+  cursor: ew-resize;
+}
+.lb-range-start {
+  margin-left: -36px;
+}
+.lb-range-end {
+  margin-left: -12px;
+}
+.lb-range-start::before,
+.lb-range-end::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--grip);
+  background:
+    linear-gradient(var(--token-media-emphasis-text), var(--token-media-emphasis-text)) center / 2px 24px no-repeat,
+    var(--token-media-rail);
+}
+.lb-range-start::before {
+  right: 12px;
+  border-radius: 6px 0 0 6px;
+}
+.lb-range-end::before {
+  left: 12px;
+  border-radius: 0 6px 6px 0;
+}
+.rf-capture .lb-range-strip [role="slider"]:focus-visible {
+  outline: none;
+}
+.lb-range-start:focus-visible::before,
+.lb-range-end:focus-visible::before,
+.lb-range-whole:focus-visible {
+  box-shadow: 0 0 0 3px var(--token-media-focus);
+}
+.lb-range-axis {
+  position: relative;
+  height: 1.5em;
+  margin: 7px 28px 0;
+  color: var(--token-media-text-secondary);
+  font-size: 0.86em;
+}
+.lb-range-axis span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.lb-range-axis .last {
+  right: 0;
+  transform: none;
+}
+.lb-range-dock {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.rf-capture .lb .lb-range-dock button {
+  flex: none;
+  height: max(44px, 2.6em);
+  padding: 0 1.2em;
+}
+.rf-capture .lb .lb-range-dock .lb-save {
+  width: auto;
+  min-width: 8.4em;
+}
+.rf-capture .lb .lb-range-dock .lb-save:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.66;
+}
+.rf-capture .lb .lb-range-dock .lb-range-back {
+  background: var(--token-media-control);
+  color: var(--token-media-text);
+}
+.rf-capture .lb .lb-range-dock button:focus-visible {
+  outline: 3px solid var(--token-media-focus);
+  outline-offset: 2px;
+}
+.lb-range-tip {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 2.7em;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  color: var(--token-media-text-secondary);
+  line-height: 1.35;
+}
+@media (max-width: 600px) {
+  .lb-range {
+    padding: 8px 8px 10px;
+    font-size: 13.5px;
+  }
+  .lb-range-dock {
+    flex-wrap: wrap;
+  }
+  .rf-capture .lb .lb-range-dock button {
+    flex: 1 1 0;
+    font-size: 14px;
+  }
+  .lb-range-tip {
+    flex-basis: 100%;
+    order: -1;
+    justify-content: center;
+    text-align: center;
+  }
+}
+@media (max-height: 540px) and (orientation: landscape) {
+  .lb-range {
+    padding-block: 6px 8px;
+  }
+  .lb-range-strip {
+    height: 48px;
+  }
+}
 .lb [inert] {
   visibility: hidden;
   opacity: 0;

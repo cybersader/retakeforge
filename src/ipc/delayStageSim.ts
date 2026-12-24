@@ -1055,7 +1055,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         reused: false,
       };
       savedByOp.set(request.operation_id, savedReply);
-      log("save.committed", `take=${takeId.slice(0, 8)} ${durationMs}ms total=${reviewSim.getSavedCount()}`);
+      log("save.committed", `take=${takeId.slice(0, 8)} ${durationMs}ms from=${actualStartMs} total=${reviewSim.getSavedCount()}`);
       return parseSaveReply(savedReply);
     } finally {
       activeSaves = Math.max(0, activeSaves - 1);

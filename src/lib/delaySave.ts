@@ -4,6 +4,7 @@ import { parseSaveReply, parseSaveRequest, type SaveIntent, type LibraryProblem,
 import type { RemoteSaveAction, RemoteSaveStatus } from "../types/remote";
 import { libraryProblem } from "./clipLibrary";
 import { sameTarget } from "./delayLoopController";
+import { requestFor, type Span } from "./saveSpan";
 import { canonicalSaveOperationId } from "./sha256";
 
 export type SaveSource = { mode: SaveRange["source_mode"]; target: Target; plan: Plan; bounds: Bounds };
@@ -139,6 +140,14 @@ export function saveRange(source: SaveSource, cursorMs: number): TrackedSaveRang
   return { ...active, start_ms, end_ms };
 }
 
+/** Freeze the range someone chose. It is saved whole or not at all. */
+export function chosenSaveRange(source: SaveSource, shown: Span): TrackedSaveRange | undefined {
+  const active = basis(source);
+  if (!active || source.mode !== "look_back" || !sameAxis(source.plan.range.axis, source.bounds.axis)) return;
+  const wanted = requestFor(source.bounds, shown);
+  return wanted && { ...active, ...wanted };
+}
+
 function hex(bytes: Uint8Array) {
   return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
 }
@@ -245,7 +254,8 @@ function fallbackContinuity(ref: Pick<SaveRange, "station_id" | "session_id" | "
 export type SaveState =
   | { kind: "idle" }
   | { kind: "hidden"; problem?: LibraryProblem }
-  | { kind: "saving" | "saved"; source_id: string; continuity: string }
+  | { kind: "saving"; source_id: string; continuity: string }
+  | { kind: "saved"; source_id: string; continuity: string; duration_ms: number }
   | { kind: "retry" | "failed"; source_id: string; continuity: string; message: string };
 export type SaveStep = (request: SaveRequest) => Promise<unknown>;
 export function createSaveClient(step: SaveStep, show: (state: SaveState) => void, current: () => SaveBasis | undefined,
@@ -317,7 +327,7 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
       }
       if (reply.kind !== "saved" || reply.operation_id !== operation_id || reply.requested_start_ms !== frozen.start_ms ||
         reply.requested_end_ms !== frozen.end_ms) return unknown();
-      set({ kind: "saved", source_id, continuity });
+      set({ kind: "saved", source_id, continuity, duration_ms: reply.duration_ms });
     } catch { unknown(); }
   }
   async function save(range: TrackedSaveRange) {

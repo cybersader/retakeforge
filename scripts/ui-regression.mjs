@@ -14,6 +14,7 @@ import { projectDelete } from "./oneoff-project-delete.mjs";
 import { monitorSceneWizard } from "./monitor-scene-wizard-test.mjs";
 import { libraryShellTest } from "./library-shell-test.mjs";
 import { captureStageTest } from "./capture-stage-test.mjs";
+import { saveRangeTest } from "./save-range-test.mjs";
 import { remoteControlTest } from "./remote-control-test.mjs";
 import { diagFlightRecorderTest } from "./diag-flight-recorder-test.mjs";
 import { tvSatelliteTest } from "./tv-satellite-test.mjs";
@@ -30,6 +31,7 @@ const scenarios = [
   { name: "monitor-scene-wizard-test", run: monitorSceneWizard, heavy: false },
   { name: "library-shell-test", run: libraryShellTest, heavy: false },
   { name: "capture-stage-test", run: captureStageTest, heavy: true },
+  { name: "save-range-test", run: saveRangeTest, heavy: true },
   { name: "remote-control-test", run: remoteControlTest, heavy: false },
   { name: "diag-flight-recorder-test", run: diagFlightRecorderTest, heavy: false },
   { name: "tv-satellite-test", run: tvSatelliteTest, heavy: false },

@@ -1142,6 +1142,7 @@ export function DelayStage(props: {
             bindPhysicalInput={handler => { physicalInput = handler; }}
             audioLabel={camera().audioLabel()}
             onChromeHiddenChange={setChromeHidden}
+            picture={() => host.lastElementChild}
           />
         )}
       </Show>
