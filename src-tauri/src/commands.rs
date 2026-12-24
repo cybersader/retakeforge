@@ -1478,7 +1478,7 @@ fn generate_cli_thumbnail(
         write_flv_tag_simple(&mut file, 0x09, avc_header, 0)?;
         write_flv_tag_simple(&mut file, 0x09, keyframe, 1)?;
     }
-    let output = std::process::Command::new(program)
+    let output = retakeforge::host_command::host_command(program)
         .args(["-y", "-i"])
         .arg(&flv_path)
         .args(["-frames:v", "1", "-s", "160x90", "-q:v", "8"])

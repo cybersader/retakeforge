@@ -197,7 +197,7 @@ pub(super) fn probe_command(mode: &CaptureModeDto, fd: i32, encoder: &'static st
 
 #[cfg(target_os = "linux")]
 fn input(mode: &CaptureModeDto, fd: i32, encoder: &'static str) -> Command {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = retakeforge::host_command::host_command("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-nostats"]);
     if encoder == "h264_vaapi" {
         cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);

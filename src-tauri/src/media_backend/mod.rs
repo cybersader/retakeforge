@@ -315,9 +315,10 @@ fn publish_checked(
 
 #[cfg(any(feature = "media-craft", feature = "media-libav"))]
 fn validate_playback(path: &Path, program: &std::ffi::OsStr) -> anyhow::Result<bool> {
-    use std::{io::ErrorKind, process::Command};
+    use crate::host_command::host_command;
+    use std::io::ErrorKind;
     // An executable without the expected decoders is not an independent validator.
-    let decoder_list = match Command::new(program)
+    let decoder_list = match host_command(program)
         .args(["-hide_banner", "-decoders"])
         .output()
     {
@@ -336,7 +337,7 @@ fn validate_playback(path: &Path, program: &std::ffi::OsStr) -> anyhow::Result<b
     if !has_decoder("h264") || !has_decoder("aac") {
         return Ok(false);
     }
-    let result = Command::new(program)
+    let result = host_command(program)
         .args([
             "-nostdin",
             "-v",

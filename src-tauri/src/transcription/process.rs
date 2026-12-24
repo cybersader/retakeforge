@@ -7,7 +7,7 @@ use super::extraction::CancelToken;
 use super::protocol::{LineAccumulator, ProtocolError, RESULT_FRAME_MAX_BYTES, STDERR_MAX_BYTES};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -178,7 +178,7 @@ pub struct SupervisedChild {
 
 impl SupervisedChild {
     pub fn spawn(program: &Path, args: &[String]) -> Result<Self, ProcessError> {
-        let mut command = Command::new(program);
+        let mut command = retakeforge::host_command::host_command(program);
         command
             .args(args)
             .stdin(Stdio::piped())
@@ -625,6 +625,7 @@ pub(super) mod script_fixture {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
+    use std::process::Command;
 
     /// Open the writable descriptor only in a separate, single-threaded process. Otherwise
     /// another test can fork during fs::write and briefly keep the script open for writing

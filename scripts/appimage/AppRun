@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Starts RetakeForge with the GTK files and GStreamer plugins inside this AppImage.
+#
+# There is no LD_LIBRARY_PATH here on purpose. Every bundled library finds its neighbours through its own
+# run path, so programs the app starts, such as FFmpeg and OBS, never load these older copies.
+#
+# Each variable changed here is remembered. src-tauri/src/host_command.rs puts the person's own values back
+# for every program the app starts.
+set -e
+
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+usr="$here/usr"
+changed=""
+
+# change NAME VALUE sets a variable. change NAME removes it.
+change() {
+  local name=$1
+  if [[ -n ${!name+x} ]]; then
+    export "RETAKEFORGE_HOST_$name=${!name}"
+  else
+    unset "RETAKEFORGE_HOST_$name"
+  fi
+  changed+="$name "
+  if [[ $# -gt 1 ]]; then export "$name=$2"; else unset "$name"; fi
+}
+
+# Follow the desktop's light or dark setting, because themes from the system do not match the bundled GTK.
+scheme=$(dbus-send --session --dest=org.freedesktop.portal.Desktop --type=method_call --print-reply \
+  --reply-timeout=1000 /org/freedesktop/portal/desktop org.freedesktop.portal.Settings.Read \
+  string:org.freedesktop.appearance string:color-scheme 2>/dev/null | sed -n 's/.*uint32 //p') || true
+[[ -n $scheme ]] || scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null) || true
+case $scheme in
+  1 | "'prefer-dark'") theme=Adwaita:dark ;;
+  *) theme=Adwaita:light ;;
+esac
+
+change GTK_THEME "${APPIMAGE_GTK_THEME:-$theme}"
+change GDK_BACKEND x11 # Native Wayland windows have crashed: https://github.com/tauri-apps/tauri/issues/8541
+change XDG_DATA_DIRS "$usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+change GSETTINGS_SCHEMA_DIR "$usr/share/glib-2.0/schemas"
+change GTK_DATA_PREFIX "$here"
+change GTK_EXE_PREFIX "$usr"
+change GTK_PATH "$usr/lib/gtk-3.0"
+change GTK_IM_MODULE_FILE "$usr/lib/gtk-3.0/3.0.0/immodules.cache"
+change GDK_PIXBUF_MODULE_FILE "$usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+change GIO_EXTRA_MODULES "$usr/lib/x86_64-linux-gnu/gio/modules"
+
+# Only the bundled plugins fit the bundled GStreamer. The plugin list gets its own cache file, so this
+# version and the one on the system do not keep overwriting each other's.
+change GST_PLUGIN_SYSTEM_PATH_1_0 "$usr/lib/gstreamer-1.0"
+change GST_PLUGIN_SCANNER_1_0 "$usr/libexec/gst-plugin-scanner"
+change GST_REGISTRY_1_0 "${XDG_CACHE_HOME:-$HOME/.cache}/com.retakeforge.app/gstreamer-1.0.x86_64.bin"
+change GST_PLUGIN_PATH_1_0
+change GST_PLUGIN_SYSTEM_PATH
+change GST_PLUGIN_PATH
+
+export RETAKEFORGE_HOST_ENV="$changed"
+
+# The bundled WebKit looks for its helper programs relative to this folder.
+cd "$usr"
+exec "$usr/bin/retakeforge" "$@"

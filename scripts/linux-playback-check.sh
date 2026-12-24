@@ -45,7 +45,8 @@ app="$id-app"
 mkdir -p "$out"
 
 cleanup() {
-  "$engine" rm -f "$app" "$tools" >/dev/null 2>&1 || true
+  "$engine" rm -f "$app" >/dev/null 2>&1 || true
+  "$engine" rm -f "$tools" >/dev/null 2>&1 || true
   "$engine" volume rm "$id" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -99,7 +100,7 @@ install_app() {
       appimage)
         # An AppImage has no dependencies, so give it what every desktop has: GTK, graphics and a font.
         if [[ "$SYSTEM" == fedora ]]; then
-          fedora_install gtk3 mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm libX11-xcb dejavu-sans-fonts
+          fedora_install gtk3 mesa-dri-drivers mesa-libEGL mesa-libGL libglvnd-gles mesa-libgbm libX11-xcb dejavu-sans-fonts
         else
           ubuntu_install libgtk-3-0t64 libgl1-mesa-dri libegl1 libgl1 libgles2 libgbm1 libx11-xcb1 fonts-dejavu-core
         fi

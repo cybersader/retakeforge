@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.1.0-alpha.8] - 2026-12-23
+
+### Added
+- **List of bundled software in the AppImage:** `BUNDLED_SOFTWARE.txt` names every library in the file with its version, licence and a link to its source code. The build stops if a library is missing from the list.
+
+### Changed
+- **Playback check before every release:** The AppImage must now show delayed video on clean Fedora and Ubuntu systems too, or the release is not signed.
+
+### Fixed
+- **Video in the AppImage:** It now includes H.264 and AAC decoders, so Live Delay and video previews play on Fedora, Ubuntu and similar systems.
+- **AppImage closing at start:** It no longer brings an old Wayland library that current graphics drivers reject.
+- **FFmpeg and OBS started from the AppImage:** They now run with your own system settings. Before, they could load old libraries from the AppImage, and on Fedora MP4 export and opening OBS from Flatpak failed.
+
+### Known limits
+- **AppImage on Intel and AMD graphics:** It has been checked with the same graphics drivers drawing in software, not yet on a computer with an Intel or AMD graphics card.
+- **Live Delay without hardware graphics:** On Linux, for example in a virtual machine, Live Delay can still stop within seconds, because drawing the video pauses too often. Use a computer with working hardware graphics.
+
 ## [0.1.0-alpha.7] - 2026-12-23
 
 ### Added

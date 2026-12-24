@@ -63,6 +63,21 @@ runs:
           patchelf \
           pkg-config
 
+    - name: Install what the AppImage bundles and fetch its pinned tools
+      if: contains(inputs.bundles, 'appimage')
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get install -y \
+          gstreamer1.0-plugins-base \
+          gstreamer1.0-plugins-good \
+          gstreamer1.0-plugins-bad \
+          gstreamer1.0-gl \
+          gstreamer1.0-libav \
+          nasm \
+          squashfs-tools
+        scripts/appimage/fetch-tools.sh "${RUNNER_TEMP}/appimage-runtime"
+
     - name: Install frontend deps
       shell: bash
       run: bun install --frozen-lockfile --ignore-scripts
@@ -95,6 +110,17 @@ runs:
       run: |
         set -euo pipefail
         node scripts/tauri-release-build.mjs --ci --no-sign --bundles "${BUNDLES}" --config "${OVERLAY_PATH}"
+
+    # Tauri's AppImage has no video decoders and bundles a library that current graphics drivers reject.
+    # This replaces it under the same name, and fails if a bundled library has no licence entry.
+    - name: Finish the AppImage
+      if: contains(inputs.bundles, 'appimage')
+      shell: bash
+      run: |
+        set -euo pipefail
+        scripts/appimage/build-decoders.sh "${RUNNER_TEMP}/appimage-decoders"
+        node scripts/appimage/finish.mjs build src-tauri/target/release/bundle/appimage \
+          "${RUNNER_TEMP}/appimage-decoders" "${RUNNER_TEMP}/appimage-runtime"
 
     - name: Stage and verify platform artifacts
       shell: bash

@@ -7,7 +7,7 @@ Setting up RetakeForge Replay? Start at [RetakeForge Replay](../replay/index.mdx
 
 ## Download Prebuilt Installers (Alpha)
 
-Download the latest alpha build (`v0.1.0-alpha.7` or newer) from [GitHub Releases](https://github.com/cybersader/retakeforge/releases). See [Alpha & Pilot Testing](../early-access.md) for current platform caveats and what still needs physical hardware qualification.
+Download the latest alpha build (`v0.1.0-alpha.8` or newer) from [GitHub Releases](https://github.com/cybersader/retakeforge/releases). See [Alpha & Pilot Testing](../early-access.md) for current platform caveats and what still needs physical hardware qualification.
 
 | OS | Artifact | Notes |
 |----|----------|-------|
@@ -15,9 +15,9 @@ Download the latest alpha build (`v0.1.0-alpha.7` or newer) from [GitHub Release
 | macOS (Apple Silicon) | `RetakeForge_<version>_aarch64.dmg` | Apple Silicon only for now; Intel Mac builds are not published yet |
 | Fedora | `RetakeForge_<version>_x86_64.rpm` | Installs the video decoders from Fedora's repositories |
 | Ubuntu, Debian | `RetakeForge_<version>_amd64.deb` | Installs the video decoders from your distribution |
-| Other Linux | `RetakeForge_<version>_amd64.AppImage` | Cannot play video on Fedora and similar systems yet |
+| Other Linux | `RetakeForge_<version>_amd64.AppImage` | Includes the video decoders |
 
-Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). They do not bundle FFmpeg or OBS Studio, and they leave out optional direct computer-to-computer transfer (`remote-share-iroh`).
+Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). They do not bundle the FFmpeg program or OBS Studio, and they leave out optional direct computer-to-computer transfer (`remote-share-iroh`).
 
 ## Two launchers, one install
 
@@ -68,7 +68,7 @@ Then double-click the app normally. Alternatively, **right-click the app and cho
 
 ### Linux
 
-RetakeForge plays video with your system's H.264 and AAC decoders. The `.rpm` and `.deb` install them for you, so prefer those over the AppImage.
+RetakeForge needs H.264 and AAC decoders to play video. The `.rpm` and `.deb` install them from your distribution, and the AppImage includes its own. Prefer the `.rpm` or `.deb` where you can, because your system then keeps the decoders up to date.
 
 **Fedora** (each release is checked on Fedora 44):
 
@@ -90,15 +90,19 @@ sudo apt install ./RetakeForge_*_amd64.deb
 
 This also installs `gstreamer1.0-libav`, which decodes H.264 and AAC, and the GStreamer plugins that show the video. On Ubuntu they come from the `universe` repository, which is on by default.
 
-**Other distributions** can try the AppImage:
+**Other distributions** can use the AppImage (each release is checked on Fedora 44 and Ubuntu 24.04):
 
 ```bash
 chmod +x RetakeForge_*_amd64.AppImage
 ./RetakeForge_*_amd64.AppImage
 ```
 
-:::caution[The AppImage cannot play video on Fedora and similar systems]
-It does not include video decoders yet, and it cannot use the ones installed on those systems. On some computers Replay opens and says "Live Delay is unavailable on this setup." On others, mainly with Intel or AMD graphics, the app closes before its window appears. On Fedora, use the `.rpm`.
+It uses your system's graphics drivers, X11 (or XWayland) and fonts. If it closes right away and says that it cannot open `libGLESv2.so.2`, install that library, for example with `sudo dnf install libglvnd-gles` on a minimal Fedora system.
+
+The AppImage includes GStreamer and a small part of FFmpeg that can only decode H.264 and AAC. For MP4 export and Direct Capture you still need the FFmpeg program from your distribution. To see everything it includes, with licences and links to the source code, run `./RetakeForge_*_amd64.AppImage --appimage-extract` and open `squashfs-root/usr/share/doc/retakeforge/bundled/BUNDLED_SOFTWARE.txt`.
+
+:::note
+In AppImages up to `v0.1.0-alpha.7`, video did not play on Fedora and similar systems, and MP4 export could fail there. Update to a newer version.
 :::
 
 ## Updates

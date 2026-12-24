@@ -11,6 +11,7 @@ pub mod buffer;
 pub mod diag;
 pub mod diving;
 pub mod edit;
+pub mod host_command;
 pub mod marker_types;
 pub mod media_backend;
 pub mod remote_share;

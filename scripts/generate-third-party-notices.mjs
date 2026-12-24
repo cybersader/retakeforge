@@ -483,7 +483,13 @@ export function renderThirdPartyNotices(data) {
     "default release builds (Cargo default features, production npm dependencies, and",
   );
   lines.push(
-    "bundled frontend assets). License and notice texts below are copied verbatim from",
+    "bundled frontend assets). The Linux AppImage also bundles system libraries, which are",
+  );
+  lines.push(
+    "listed inside it in usr/share/doc/retakeforge/bundled. License and notice texts below",
+  );
+  lines.push(
+    "are copied verbatim from",
   );
   lines.push(
     "upstream files on disk. Regenerate with: node scripts/generate-third-party-notices.mjs",

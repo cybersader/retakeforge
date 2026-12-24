@@ -101,7 +101,7 @@ pub(super) fn still_listed(device: &Camera, list: &[Camera]) -> bool {
 }
 
 fn ffmpeg() -> Command {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = retakeforge::host_command::host_command("ffmpeg");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

@@ -840,7 +840,6 @@ mod linux {
     };
     use serde::Serialize;
     use std::ffi::OsStr;
-    use std::process::Command;
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::sync::Mutex as AsyncMutex;
@@ -1365,7 +1364,7 @@ mod linux {
         }
 
         fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, String> {
-            let output = Command::new(program)
+            let output = retakeforge::host_command::host_command(program)
                 .args(args.iter().map(OsStr::new))
                 .output()
                 .map_err(|_| format!("Could not run {program}."))?;
