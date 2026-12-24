@@ -478,6 +478,22 @@ describe("WebKitGTK rate boundary", () => {
     b.clock.advance(1); expect(b.releases).toBe(1);
     await b.stage.stop();
   });
+  test("a speed correction that comes after a real freeze buys it no time", async () => {
+    const b = bench(); await b.tick(); await b.advance(4);
+    b.options.drift = 400; b.clock.advance(125); await b.tick();
+    expect(b.video.rates).toEqual([]);
+    b.clock.advance(124); expect(b.releases).toBe(0);
+    b.clock.advance(1); expect(b.releases).toBe(1);
+    await b.stage.stop();
+  });
+  test("a second gap while recovering from a speed correction still ends within one second", async () => {
+    const b = await nudged();
+    b.clock.advance(250); b.video.position += 0.25; await b.tick();
+    b.frame(33); expect(b.releases).toBe(0);
+    b.clock.advance(250); b.clock.advance(250); await b.tick(); b.clock.advance(499); expect(b.releases).toBe(0);
+    b.clock.advance(1); expect(b.releases).toBe(1);
+    await b.stage.stop();
+  });
   test("a stop after playback was established is not reported as a failed start", async () => {
     const b = await nudged();
     b.options.drift = null;

@@ -17,6 +17,8 @@ const startGapMs = 3000;
 const startLimitMs = 10000;
 // A speed correction flushes the player, which can take a slow computer longer than freezeMs.
 const flushGapMs = 1000;
+/** A player without a frame for this long may be frozen. A speed correction must not buy it more time. */
+const correctableMs = 100;
 /** Frames must keep arriving for this long before playback counts as established. */
 const steadyMs = 500;
 export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
@@ -177,6 +179,7 @@ class Decoder {
   private visible = false;
   private steadySince = 0;
   private steadyNeeded = 0;
+  private gapLimit = startGapMs;
   private established = false;
   /** Playback was established at least once, so a later failure is not a failed start. */
   started = false;
@@ -418,10 +421,9 @@ class Decoder {
   // unless it is still starting or its last frame came just before or after a speed correction.
   private gap = () => {
     this.advanceTimer?.();
-    let limit = startGapMs;
     if (this.established) {
       if (this.lastAdvance >= this.lastRateChange + freezeMs) return this.fail();
-      limit = flushGapMs;
+      this.gapLimit = flushGapMs;
       this.established = false;
       this.startTimer = this.io.timer(startLimitMs, this.fail);
     }
@@ -430,7 +432,7 @@ class Decoder {
       this.visible = false;
       this.show("warming");
     }
-    this.advanceTimer = this.io.timer(limit - freezeMs, this.fail);
+    this.advanceTimer = this.io.timer(this.gapLimit - freezeMs, this.fail);
   };
   private advanced(now: number) {
     if (this.established) return this.show("playing");
@@ -453,7 +455,7 @@ class Decoder {
       // A busy page can deliver a late frame before the timer that should have caught the gap.
       if (this.established && this.io.now() - this.lastAdvance >= freezeMs) this.gap();
       if (this.life.signal.aborted) return;
-      requireStage(this.io.now() - this.lastAdvance < startGapMs);
+      requireStage(this.io.now() - this.lastAdvance < this.gapLimit);
       const absolute = this.origin + 1000 * meta.mediaTime;
       if (this.lastSample < 0 && absolute < this.startAt - 35) {
         // A player that was ready early can still report a frame from before the seek in play().
@@ -506,6 +508,7 @@ class Decoder {
     const { video } = this.media;
     const delta = Math.abs(correction.rate - video.playbackRate);
     const now = this.io.now();
+    if (now - this.lastAdvance > correctableMs) return;
     if (delta === 0 || (correction.rate !== 1 &&
       (delta < 0.005 || (delta < 0.02 && now - this.lastRateChange < 1000)))) return;
     this.lastRateChange = now;
