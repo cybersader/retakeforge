@@ -1179,7 +1179,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       paused = true;
       playsInline = true;
       disablePictureInPicture = true;
-      className = "size-full object-contain";
+      className = "absolute inset-0 size-full object-contain";
       private rate = 1;
       private position = 0;
       private originMs = 0;
@@ -1206,7 +1206,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           const canvas = document.createElement("canvas");
           canvas.width = 1280;
           canvas.height = 720;
-          canvas.className = "size-full object-contain block";
+          canvas.className = "absolute inset-0 size-full object-contain block";
           canvas.setAttribute("data-rf-stage-canvas", "true");
           host.append(canvas);
           this.canvas = canvas;

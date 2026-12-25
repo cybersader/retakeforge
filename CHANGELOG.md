@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Fixed
+- **Black picture after a chosen replay runs out:** If you picked a part in Look-Back and left it, Replay returned to Live after about 45 seconds, but the picture could stay black until someone opened Look-Back again. Live Delay now shows its picture again.
 - **In-app updates from GitHub:** Checking for an update never finished in earlier versions. The window kept saying it was checking, and no update arrived. The check, the download and the signature check now work with the real GitHub release. Versions up to `v0.1.0-alpha.11` cannot update themselves, so download the next version by hand once.
 - **Updates on slow internet:** A download no longer fails after two minutes. It stops only when no data arrives for 30 seconds. If something goes wrong inside the update task, the window says so instead of waiting.
 - **Clip sharing through an HTTPS mailbox:** Sending to some mailbox servers could stop for the same reason as the update check.
