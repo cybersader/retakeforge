@@ -463,8 +463,8 @@ impl Coverage {
     }
     /// Only the video after the newest interval that Live Delay cannot play. Without this, one bad
     /// moment would stop Live Delay until it left the whole buffer. If the bad video is still
-    /// arriving there is nothing to play yet, and the error says why.
-    pub fn after_fault(self) -> Result<Self, ReadError> {
+    /// arriving once the delay is full, there is nothing to play and the error says why.
+    pub fn after_fault(self, required: u64) -> Result<Self, ReadError> {
         let fault = |row: &RowEvidence| {
             stage::playable(row)
                 .err()
@@ -476,6 +476,9 @@ impl Coverage {
         if let Some(next) = self.rows.get(bad + 1) {
             let seq = next.row.seq;
             return self.since(seq);
+        }
+        if self.duration_ms < required {
+            return Ok(self);
         }
         // Limit tells the viewer that the source settings do not fit. One interval cannot prove that.
         let before = bad.checked_sub(1).and_then(|i| fault(&self.rows[i]));

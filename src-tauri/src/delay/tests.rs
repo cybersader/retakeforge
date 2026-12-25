@@ -1394,7 +1394,7 @@ fn adjacent_av_boxes() {
 fn a_skipped_frame_plays_as_a_longer_one() {
     let r = Rig::new();
     let mut src = Program::new(&r, 0, 30);
-    src.skip = vec![400];
+    src.skip = vec![345];
     src.until(24000);
     let (t, p) = stage_ready(r.stage_start(12000));
     let rows = &p.stage.as_ref().unwrap().rows;
@@ -1403,8 +1403,12 @@ fn a_skipped_frame_plays_as_a_longer_one() {
         .find(|row| row.v_end_ms - row.v_start_ms > 1001)
         .unwrap();
     assert_eq!(row.video_pts_ms.len(), 30);
-    for track in [Track::V, Track::A] {
-        r.get(route(&t, &p, track, Some(row.seq))).unwrap();
+    // The player fetches in order, so the uneven interval has to be one of the first.
+    assert!(rows[..2].iter().any(|first| first.seq == row.seq));
+    for first in &rows[..2] {
+        for track in [Track::V, Track::A] {
+            r.get(route(&t, &p, track, Some(first.seq))).unwrap();
+        }
     }
 }
 #[test]
