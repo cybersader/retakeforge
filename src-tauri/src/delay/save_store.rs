@@ -178,31 +178,39 @@ pub(super) fn publish_json_unsynced(
     name: &str,
     value: &impl Serialize,
 ) -> io::Result<()> {
+    flush_new_name(&publish_json(dir, name, value)?)
+}
+
+/// Windows is asked to flush a file again under its final name. The handle from before the
+/// rename still works, so no other program can get in the way.
+fn flush_new_name(_file: &File) -> io::Result<()> {
+    #[cfg(windows)]
+    _file.sync_all()?;
+    Ok(())
+}
+
+fn publish_json(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<File> {
     let mut tmp = tempfile::Builder::new().prefix(".save-").tempfile_in(dir)?;
     serde_json::to_writer(&mut tmp, value)?;
     tmp.as_file().sync_all()?;
     crash_point();
+    let path = dir.join(name);
     #[cfg(windows)]
-    {
-        let path = dir.join(name);
+    let file = {
         let mut tmp = Some(tmp);
         host::patiently(|| {
             // A failed attempt hands the staged file back for the next one.
-            tmp.take()
-                .ok_or_else(invalid)?
-                .persist_noclobber(&path)
-                .map(drop)
-                .map_err(|e| {
-                    tmp = Some(e.file);
-                    e.error
-                })
-        })?;
-        host::settle(&path)?;
-    }
+            let staged = tmp.take().ok_or_else(invalid)?;
+            staged.persist_noclobber(&path).map_err(|e| {
+                tmp = Some(e.file);
+                e.error
+            })
+        })?
+    };
     #[cfg(not(windows))]
-    tmp.persist_noclobber(dir.join(name)).map_err(|e| e.error)?;
+    let file = tmp.persist_noclobber(path).map_err(|e| e.error)?;
     crash_point();
-    Ok(())
+    Ok(file)
 }
 
 /// Swaps in a new version of an edit. The caller must sync the folder afterwards.
@@ -865,7 +873,7 @@ impl Store {
     fn receipt(&self, manifest: &Manifest) -> io::Result<()> {
         // No reader can see the rename before publication is counted and synced.
         let _writer = self.receipt_writer.lock().map_err(|_| invalid())?;
-        publish_json_unsynced(
+        let file = publish_json(
             &self.ops,
             &format!("{}.json", manifest.operation_id),
             &Receipt {
@@ -875,6 +883,7 @@ impl Store {
         )?;
         self.published_count
             .fetch_add(1, std::sync::atomic::Ordering::Release);
+        flush_new_name(&file)?;
         self.sync_receipts()
     }
 
@@ -1241,9 +1250,7 @@ impl Store {
                 Err(_) => return Err(Code::StorageError),
             }
             crash_point();
-            // The file has a second name now. Flush it again so that Windows keeps that too.
-            #[cfg(windows)]
-            file.sync_all()?;
+            flush_new_name(&file)?;
             host::sync_folder(&self.objects)?;
             crash_point();
             Ok(media)

@@ -19,8 +19,9 @@ const MNT_REMOVABLE: u32 = 0x0000_0200;
 fn open_folder(path: &Path) -> io::Result<File> {
     let dir = File::options()
         .read(true)
-        // The second flag refuses a link anywhere in the path (macOS 11 and later).
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NOFOLLOW_ANY)
+        // Refuses a link anywhere in the path (macOS 11 and later). Adding O_NOFOLLOW as well
+        // is an error.
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
         .open(path)?;
     // Older systems ignore that flag, so look at every part as well.
     for part in path.ancestors() {

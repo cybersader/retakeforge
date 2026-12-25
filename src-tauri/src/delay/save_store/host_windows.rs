@@ -495,17 +495,6 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Flushes a file again under its final name.
-pub(super) fn settle(path: &Path) -> io::Result<()> {
-    patiently(|| {
-        File::options()
-            .write(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
-    })?
-    .sync_all()
-}
-
 /// Swaps in a new version of an edit. This runs while playback waits, so it gives up quickly.
 /// `fs::rename` can replace a file that this app is still reading. `MoveFileExW` cannot.
 pub(super) fn replace(tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {

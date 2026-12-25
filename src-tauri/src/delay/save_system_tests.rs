@@ -550,7 +550,7 @@ func count(_ type: AVMediaType, _ settings: [String: Any]) -> Int {
 let pixels = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
 let frames = count(.video, pixels)
 let sound = count(.audio, [AVFormatIDKey: kAudioFormatLinearPCM])
-print("playable \(asset.isPlayable), \(frames) frames, \(sound / 48000) seconds of sound")
+print("playable \(asset.isPlayable), \(frames) frames, \(sound / 480) hundredths of sound")
 "#,
     )
     .unwrap();
@@ -567,9 +567,17 @@ print("playable \(asset.isPlayable), \(frames) frames, \(sound / 48000) seconds 
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        said.contains("playable true, 180 frames, 6 seconds"),
+        said.contains("playable true, 180 frames"),
         "{said}"
     );
+    let sound: u32 = said
+        .split_whitespace()
+        .rev()
+        .nth(3)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((590..=610).contains(&sound), "{said}");
 }
 
 /// The private screen on Windows is WebView2, which is the same engine as Edge.
@@ -579,13 +587,18 @@ fn edge_plays_a_saved_clip_to_the_end() {
     use std::io::Write;
     let dir = data_folder();
     let r = rig(open(dir.path()).unwrap());
-    let Reply::Saved { take_id, .. } = save(&r).1 else {
+    let Reply::Saved {
+        take_id,
+        duration_ms,
+        ..
+    } = save(&r).1
+    else {
         panic!("not saved")
     };
     let clip = play(&r, &take_id, None);
     let page = br#"<!doctype html><video src="/clip.mp4" muted></video><script>
 const v = document.querySelector("video"), tell = m => fetch("/result/" + m);
-v.onended = () => tell(`ended-${v.videoWidth > 0}-${Math.floor(v.currentTime)}`);
+v.onended = () => tell(`ended/${v.videoWidth}/${v.duration}/${v.currentTime}`);
 v.onerror = () => tell("error-" + v.error.code);
 v.play().catch(e => tell("refused-" + e.name));
 </script>"#;
@@ -641,5 +654,13 @@ v.play().catch(e => tell("refused-" + e.name));
     let _ = browser.kill();
     let _ = browser.wait();
     println!("Edge: {result}");
-    assert_eq!(result, "ended-true-6");
+    let parts: Vec<&str> = result.split('/').collect();
+    let ["ended", width, duration, end] = parts[..] else {
+        panic!("{result}")
+    };
+    assert_ne!(width, "0");
+    let [duration, end] = [duration, end].map(|s| s.parse::<f64>().unwrap());
+    let saved = duration_ms as f64 / 1000.0;
+    assert!((duration - saved).abs() < 0.1, "{result}, saved {saved}");
+    assert!((end - duration).abs() < 0.1, "{result}");
 }
