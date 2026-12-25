@@ -454,6 +454,7 @@ jobs:
             "- The macOS build is Apple Silicon (arm64) only; Intel Macs are not built in this release." \
             "- Installers do not bundle the FFmpeg program or OBS Studio. Install FFmpeg on your PATH for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode." \
             "- In RetakeForge Replay, saving clips and Private Review now also work on Windows and macOS. They have passed automated tests there, but nobody has tried them on a physical Windows PC or Mac yet. Exporting a copy of a clip and Domain Packs still work on Linux only." \
+            "- While Live Delay runs, RetakeForge Replay asks the computer to keep its screen on. If the computer sleeps anyway, Live Delay starts again after it wakes, on the same screen and camera. This has been tested with a simulated sleep only. Nobody has tried it with a computer that really slept yet." \
             "- Live Delay from OBS needs 30 or 29.97 fps, 1-second keyframes, no B-frames, and 48 kHz stereo audio. Streams with 60 fps, 2-second keyframes, or 44.1 kHz audio are refused." \
             "- Default installers include the experimental pure-Rust ArtCraft backend, which contains H.264 and AAC decoders (craft-video and craft-audio)." \
             "- Direct computer-to-computer transfer (the optional remote-share-iroh feature) is not included in these builds." \
