@@ -104,7 +104,7 @@ impl Service {
         })
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub fn for_test(store: Store) -> Self {
         Self {
             store: Arc::new(OnceLock::from(Ok(store))),

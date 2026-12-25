@@ -96,6 +96,7 @@ pub enum Disabled {
     LibraryInvalid,
     LibraryTemporary,
     LibraryLinked,
+    LibrarySynced,
     LibraryInUse,
     PlatformUnsupported,
 }

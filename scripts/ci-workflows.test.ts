@@ -350,7 +350,13 @@ describe("CI/CD workflow contract ratchets (public-repo hardened)", () => {
       expect(errors, `${action.label} failed composite action security checks:\n${errors.join("\n")}`).toEqual([]);
     }
 
-    for (const file of ["sim-test.yml", "rust-check.yml", "dev-startup-contract.yml", "docs-check.yml"]) {
+    for (const [id, job] of Object.entries((parseYaml(readWorkflow("rust-check.yml")) as ParsedWorkflow).jobs ?? {})) {
+      if (job["runs-on"] === "macos-latest") {
+        expect((job as { if?: string }).if, `${id} must not run macos-latest on routine pushes`)
+          .toBe("github.event_name == 'workflow_dispatch'");
+      }
+    }
+    for (const file of ["sim-test.yml", "dev-startup-contract.yml", "docs-check.yml"]) {
       expect(readWorkflow(file), `${file} must not run macos-latest on routine pushes`).not.toContain("macos-latest");
     }
   });
@@ -442,9 +448,11 @@ runs:
   test("rust-check.yml runs on hardcoded GitHub-hosted runners and keeps external fixture, FFmpeg, air-gap, and Windows checks", () => {
     const rust = readWorkflow("rust-check.yml");
     const parsed = parseYaml(rust) as ParsedWorkflow;
-    expect(Object.keys(parsed.jobs ?? {})).toEqual(["check", "windows-check"]);
+    expect(Object.keys(parsed.jobs ?? {})).toEqual(["check", "windows-check", "macos-check"]);
     expect(parsed.jobs?.check?.["runs-on"]).toBe("ubuntu-latest");
     expect(parsed.jobs?.["windows-check"]?.["runs-on"]).toBe("windows-latest");
+    expect(parsed.jobs?.["macos-check"]?.["runs-on"]).toBe("macos-latest");
+    expect(rust.match(/cargo test --locked --bin retakeforge -- .* save_ clip_library/g)).toHaveLength(2);
 
     expect(rust).toContain("scripts/fixtures/**");
     expect(rust).toContain("scripts/with-media-libav.sh");

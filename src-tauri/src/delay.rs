@@ -45,9 +45,11 @@ mod pilot_tests {
     mod review_tests {
         include!("delay/review_tests.rs");
     }
-    #[cfg(target_os = "linux")]
     mod save_tests {
         include!("delay/save_tests.rs");
+    }
+    mod save_system_tests {
+        include!("delay/save_system_tests.rs");
     }
     #[cfg(target_os = "linux")]
     mod tv_satellite_tests {

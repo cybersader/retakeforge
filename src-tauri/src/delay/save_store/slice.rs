@@ -153,6 +153,7 @@ impl Store {
 
         Ok(Self {
             _dirs: dirs,
+            lock_file: None,
             locked: false,
             trims_pinned,
             tmp: base.join("tmp"),

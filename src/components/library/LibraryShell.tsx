@@ -354,6 +354,9 @@ export function LibraryShell(props: LibraryShellProps) {
           </Show>
         </div>
       </Show>
+      <Show when={c.availability() === "ready" && packs.unsupported()}>
+        <span class="text-xs text-text-tertiary" data-rf-packs-unsupported="true">Packs work only on Linux for now</span>
+      </Show>
       <Show when={c.availability() === "ready" && !packs.available() && packs.discoveryBusy()}>
         <button
           type="button"

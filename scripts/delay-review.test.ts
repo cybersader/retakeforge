@@ -946,7 +946,7 @@ describe("DelayStage review entry", () => {
       s.stop();
     });
   }
-  for (const reason of ["platform_unsupported", "library_temporary", "library_linked", "library_in_use",
+  for (const reason of ["platform_unsupported", "library_temporary", "library_linked", "library_synced", "library_in_use",
     "library_unconfigured", "library_invalid"] as const) {
     test(`${reason} keeps the desk controls reachable, and losing privacy still closes them`, async () => {
       const { s, overrides, report } = session();

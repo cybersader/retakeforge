@@ -252,8 +252,8 @@ describe("explicit Save and durable receipt", () => {
       client.close();
     }
     expect(golden.replies.filter(r => r.kind === "disabled").map(r => r.reason)).toEqual([...libraryReasons]);
-    expect(saveOffLabel.platform_unsupported).toContain("only on Linux");
-    expect(libraryProblemMessage.platform_unsupported).toContain("not available on Windows or Mac yet");
+    expect(JSON.stringify([saveOffLabel, libraryProblemMessage])).not.toContain("only on Linux");
+    expect(libraryProblemMessage.library_synced).toContain("stays on this computer");
   });
   test("only an initializing library schedules another describe and teardown cancels it", async () => {
     const starting = { ...ready, library_ready: false };

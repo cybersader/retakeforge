@@ -75,7 +75,7 @@ pub(in crate::delay) struct PendingMeta<'a> {
 
 impl PendingMeta<'_> {
     pub fn publish(self) -> io::Result<TakeMetaDto> {
-        self.tmp.persist(self.path).map_err(|e| e.error)?;
+        super::replace(self.tmp, &self.path)?;
         Ok(self.meta)
     }
 }

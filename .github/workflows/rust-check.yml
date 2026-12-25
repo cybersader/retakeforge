@@ -110,7 +110,7 @@ jobs:
   windows-check:
     name: Windows MSVC parity
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -136,3 +136,43 @@ jobs:
       - name: cargo check (Windows Studio parity)
         working-directory: src-tauri
         run: cargo check --locked --bins --lib
+
+      # The clip library has its own code for each system. These tests use the real user data
+      # folder, a second process, and a crash at every step of a Save.
+      - name: cargo test (saved clips)
+        working-directory: src-tauri
+        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_
+
+  macos-check:
+    name: macOS check + saved clips
+    # Started by hand only. Routine pushes and pull requests do not use macOS machines.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Stub frontend dist
+        run: mkdir -p dist && echo '<!doctype html><title>stub</title>' > dist/index.html
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: macos-check
+
+      - name: cargo check
+        working-directory: src-tauri
+        run: cargo check --locked --bins --lib
+
+      # The clip library has its own code for each system. These tests use the real user data
+      # folder, a second process, and a crash at every step of a Save.
+      - name: cargo test (saved clips)
+        working-directory: src-tauri
+        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_
