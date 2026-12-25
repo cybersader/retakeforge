@@ -1,11 +1,11 @@
 use super::{mirror, Rig, Target};
+use crate::clip_library::ClipFolders;
 use crate::delay::{
     playhead::VerifiedBinding,
     save::Service,
     save_store::Store,
     save_wire::{Code::*, Disabled, Intent, Reply, Request, SourceMode},
 };
-use crate::clip_library::ClipFolders;
 use crate::rtmp::dvr::AudioOrigin;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -950,7 +950,11 @@ fn crash_leftover_cleanup_removes_only_verified_save_temps_and_preserves_retry()
 
     let r = rig(&root);
     for path in &owned_temps {
-        assert!(!path.exists(), "expected leftover removed: {}", path.display());
+        assert!(
+            !path.exists(),
+            "expected leftover removed: {}",
+            path.display()
+        );
     }
     assert!(link_in_takes.is_symlink());
     assert!(object.is_file());

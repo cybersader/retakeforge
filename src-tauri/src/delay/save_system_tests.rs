@@ -555,10 +555,7 @@ print("playable \(asset.isPlayable), \(frames) frames, \(sound / 480) hundredths
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        said.contains("playable true, 180 frames"),
-        "{said}"
-    );
+    assert!(said.contains("playable true, 180 frames"), "{said}");
     let sound: u32 = said
         .split_whitespace()
         .rev()
