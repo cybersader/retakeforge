@@ -1138,6 +1138,7 @@ export function DelayStage(props: {
   let saveChecks = 0;
   createEffect(on(wakes, count => { if (count) saveChecks = 3; }));
   createEffect(on([room.state, wakes], ([state]) => {
+    if (state.kind !== "retry" && state.kind !== "saving") saveChecks = 0; // Later Saves are not about this sleep.
     if (state.kind !== "retry" || saveChecks <= 0) return;
     const again = setTimeout(() => { saveChecks--; void room.client.retry(); }, 2000);
     onCleanup(() => clearTimeout(again));
