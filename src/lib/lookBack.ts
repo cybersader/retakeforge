@@ -212,7 +212,9 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
       valid();
       const prev = pairs[pairs.length - 1]?.row;
       if (prev && BigInt(row.seq) <= BigInt(prev.seq)) continue;
-      if (keepRange && prev && row.v_start_ms >= keepRange.end_ms && waitingFor === undefined && latest && latest.safeEnd > keepRange.end_ms) break;
+      // One interval past the end of a repeated part is enough. Without it, a busy computer that misses
+      // the last frame would run out of video before the repeat.
+      if (keepRange && prev && prev.v_start_ms >= keepRange.end_ms && waitingFor === undefined && latest && latest.safeEnd > keepRange.end_ms) break;
       check(!prev || (prev.v_end_ms === row.v_start_ms && prev.a_end_ms === row.a_start_ms && BigInt(prev.seq) + 1n === BigInt(row.seq)));
       check(Math.min(row.v_start_ms, row.a_start_ms) >= origin && Math.max(row.v_end_ms, row.a_end_ms) <= plan.range.end_ms &&
         row.video_pts_ms[0] === row.v_start_ms && row.video_pts_ms.every((ms, i) => ms < (row.video_pts_ms[i + 1] ?? row.v_end_ms)));
