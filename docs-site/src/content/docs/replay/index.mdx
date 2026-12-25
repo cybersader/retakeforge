@@ -48,7 +48,7 @@ Pick up a remote, waterproof button, or local Phone Remote to pause, step frame-
 
 ### Selective local Save &amp; Room TV privacy
 
-Press **Save** once to keep a Take on your computer without waking menus or breaking the delay loop. Private Library review stays off the public Room TV by default. Saving and reviewing clips work on Linux only for now.
+Press **Save** once to keep a Take on your computer without waking menus or breaking the delay loop. Private Library review stays off the public Room TV by default. Saving and reviewing clips work on Linux, Windows and macOS, but nobody has tried it on a physical Windows PC or Mac yet.
 
 </div>
 </div>
@@ -90,7 +90,7 @@ Press **Save** once to keep a Take on your computer without waking menus or brea
 
 - **Linux is the first pilot target:** Hardware encoding and private display checks are in place on Linux (x86_64). Testing with a physical wired HDMI TV is still pending.
 - **Windows and macOS software has caught up:** Replay can now check whether a display is mirrored before opening the Private Library, and it can try hardware H.264 encoders on both systems. If it cannot confirm that the display is private, the Private Library stays closed. Both systems remain experimental until we test them on physical hardware.
-- **Saving clips is Linux only for now:** Save and Private Review do not work on Windows or macOS yet, and Replay says so on screen. Live Delay, Look-Back, updates, and phone pairing do not depend on saved clips.
+- **Saving clips works on all three systems:** On Windows and macOS, Save and Private Review have passed automated tests on GitHub's computers, but nobody has tried it on a physical Windows PC or Mac yet. Exporting a copy and Domain Packs still work on Linux only.
 - **OBS needs matching settings:** Live Delay accepts 30 or 29.97 fps, 1-second keyframes, no B-frames, and 48 kHz stereo audio. See [OBS settings for Live Delay](../getting-started/obs-setup/#replay-live-delay).
 - **Common camera rates work:** Direct Capture accepts 30 fps and 29.97 fps (NTSC) camera modes up to 1920x1080.
 - **HDMI timing still needs measuring:** Our top hardware task is to film a wired TV and confirm the delay at 12 and 45 seconds before general release.

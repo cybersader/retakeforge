@@ -8,7 +8,7 @@ RetakeForge is a Tauri + Rust desktop app with two launchers. Both use the same 
 | Launcher | What it does | Main video source |
 |----------|--------------|-------------------|
 | **RetakeForge** | Records from OBS, lets you rewind and retake, and exports a clean file | OBS over local RTMP |
-| **RetakeForge Replay** | Plays a delayed picture on a TV, with temporary Look-Back and optional local Save (Linux only for now) | A camera through Direct Capture, or OBS over local RTMP |
+| **RetakeForge Replay** | Plays a delayed picture on a TV, with temporary Look-Back and optional local Save | A camera through Direct Capture, or OBS over local RTMP |
 
 The recorder engine does not assume a particular sport or type of video. Optional Domain Packs add specialist terms and fields without changing the recorder.
 
@@ -72,7 +72,7 @@ The Windows and macOS capture, encoder, and display paths still need testing on 
 
 ## Optional Network Features
 
-Capture, Live Delay, and export work without internet or an account, and so do Save and Private Review on Linux. Two optional features can use a network after you turn them on:
+Capture, Live Delay, and export work without internet or an account, and so do Save and Private Review. Two optional features can use a network after you turn them on:
 
 - **Signed alpha updates:** Updates are off by default. When you check a channel, RetakeForge verifies the file against a public key built into the app before it stages the update. It refuses to stage or install an update during capture or Live Delay.
 - **Remote Clip Sharing (alpha, optional):** Saving a clip keeps it local and never releases it. Sharing defaults to Local only, requires two confirmations naming specific enrolled devices, permissions, and an expiry time, and encrypts clips locally before transfer with no unencrypted fallback. Supported transports are offline local bundles, an encrypted HTTPS mailbox you control, and an opt-in direct peer transfer (`remote-share-iroh`) that standard published installers leave out. Both sending and receiving live in Desk settings, though real two-computer testing is still pending.

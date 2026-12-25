@@ -772,6 +772,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")] // macOS has no pipe2.
     #[test]
     fn full_nonblocking_pipe_obeys_write_deadline() {
         let mut fds = [0; 2];

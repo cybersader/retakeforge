@@ -26,20 +26,35 @@ One installed app provides two separate launchers. They open in their own window
 | Launcher | Use it for | Command-line option |
 |----|----|----|
 | **RetakeForge** | Recording with OBS, retakes, and export | `--launcher studio` (the default) |
-| **RetakeForge Replay** | Live Delay, temporary Look-Back, and local Save (Save is Linux only for now) | `--launcher replay` |
+| **RetakeForge Replay** | Live Delay, temporary Look-Back, and local Save | `--launcher replay` |
 
 The `studio` option keeps its original slug so existing shortcuts continue to work. The Linux `.rpm` and `.deb` add both to your app menu. If your system shows only one RetakeForge shortcut after installation, start Replay by adding `--launcher replay` to the command.
 
 ### Where Replay keeps saved clips
 
-Saving clips works on Linux only for now. Replay creates these private folders when it first needs them:
+Replay creates a private folder for clips when it first needs it:
 
-| What | Folder | To choose another folder |
-|----|----|----|
-| Saved clips | `~/.local/share/retakeforge/dvr-library` | `RETAKEFORGE_DVR_LIBRARY_DIR` |
-| Exported copies | `~/.local/share/retakeforge/exports` | `RETAKEFORGE_DVR_EXPORT_DIR` |
+| System | Saved clips |
+|----|----|
+| Linux | `~/.local/share/retakeforge/dvr-library` |
+| Windows | `%LOCALAPPDATA%\retakeforge\dvr-library` |
+| macOS | `~/Library/Application Support/retakeforge/dvr-library` |
 
-If `XDG_DATA_HOME` is set, both folders are inside it instead. A folder you choose must be a full path on a permanent drive. Replay refuses temporary folders and paths that contain links, and says why on screen.
+To keep clips somewhere else, set `RETAKEFORGE_DVR_LIBRARY_DIR` to a full path on a permanent drive. Replay refuses temporary folders and paths that contain links, and says why on screen. Exported copies work on Linux only for now. They go to `~/.local/share/retakeforge/exports`, or to the folder in `RETAKEFORGE_DVR_EXPORT_DIR`. If `XDG_DATA_HOME` is set on Linux, both folders are inside it instead.
+
+On Windows and macOS there are a few more rules:
+
+- **The folder must stay on this computer.** Replay refuses the usual folders of OneDrive, iCloud, Dropbox and Google Drive, because saving a clip is not permission to upload it. On a Mac that includes Desktop and Documents, which iCloud can copy. Replay cannot recognize a sync service that uses some other folder.
+- **The drive must be able to keep other accounts out.** That means NTFS or ReFS on Windows, and APFS or Mac OS Extended on a Mac. Network drives, memory sticks and exFAT drives are refused.
+- **Only your account can open the clips.** Replay sets this on the folder it creates, and will not use a folder that lets other people in. Administrators can still get access.
+
+### What "Saved clip" means after a power cut
+
+Replay shows "Saved clip" only after the video and its records have been written and the system has been told to empty the drive's own cache. If the power fails earlier, the unfinished clip does not appear in your list, and the clips you already had are not touched.
+
+- **macOS:** Replay asks for a full flush (`F_FULLFSYNC`), which Apple provides for this purpose.
+- **Windows:** Replay flushes each file before and after it gets its final name, and then the folder. Microsoft documents what a flush writes, but makes no promise about a power cut in the middle of a rename.
+- **All systems:** A drive that says it has stored data when it has not can still lose a clip. We test by ending the app at every step of a Save. We have not tested by cutting the power.
 
 ## Where to find the logs
 

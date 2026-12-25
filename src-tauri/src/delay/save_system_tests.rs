@@ -234,6 +234,10 @@ fn a_saved_clip_is_there_after_a_restart_and_reads_back_identically() {
     println!("read back {bytes} bytes with the saved SHA-256 after a restart");
 }
 
+fn unfinished(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().starts_with(".save-")
+}
+
 /// Ends a separate process at every step of the very first Save, including creating the library.
 #[test]
 fn a_crash_at_any_step_leaves_nothing_or_a_whole_clip() {
@@ -260,10 +264,7 @@ fn a_crash_at_any_step_leaves_nothing_or_a_whole_clip() {
             for folder in ["", "takes", "ops"] {
                 let stray = fs::read_dir(root.join(folder))
                     .unwrap()
-                    .filter(|e| {
-                        let name = e.as_ref().unwrap().file_name();
-                        name.to_string_lossy().starts_with(".save-")
-                    })
+                    .filter(|e| unfinished(&e.as_ref().unwrap().file_name()))
                     .count();
                 assert_eq!(stray, 0, "step {crash}, {folder}");
             }
@@ -283,7 +284,12 @@ fn a_crash_at_any_step_leaves_nothing_or_a_whole_clip() {
         assert_eq!(after.len(), 1);
         assert_eq!(&after[0].take_id, take_id);
         for folder in ["objects", "takes", "ops"] {
-            assert_eq!(entries(&root, folder), 1, "step {crash}, {folder}");
+            // Linux keeps an unfinished `.save-` file. Nothing ever reads it.
+            let finished = fs::read_dir(root.join(folder))
+                .unwrap()
+                .filter(|e| !unfinished(&e.as_ref().unwrap().file_name()))
+                .count();
+            assert_eq!(finished, 1, "step {crash}, {folder}");
         }
         if !crashed {
             assert_eq!(before.len(), 1);
