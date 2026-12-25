@@ -69,7 +69,8 @@ export function browserStage(host: HTMLElement): StageIO {
       const url = URL.createObjectURL(source);
       video.playsInline = true;
       video.disablePictureInPicture = true;
-      video.className = "size-full object-contain";
+      // Each player fills the same place, so one can never push another off the screen.
+      video.className = "absolute inset-0 size-full object-contain";
       host.append(video);
       return { video, source, url, release() { video.remove(); URL.revokeObjectURL(url); } };
     },

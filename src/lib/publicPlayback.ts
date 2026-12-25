@@ -182,6 +182,9 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     armLease(until - io.now());
     setBounds(r.bounds);
     if (presented === null) setCursor(r.cursor_ms);
+    // New bounds can end the chosen part, and that returns to Live right here. A player made after
+    // that would never be removed.
+    if (mode() !== "replay" || stopped) return;
     if (!r.plan) { basis = undefined; tiles.clear(); return; }
     basis = { target, planId: r.plan.plan_id, wall: r.bounds.wall_ms };
     if (!decoder) {
@@ -309,6 +312,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
       decoder?.seek(); presented = null; setJumping(false); setShield(true);
     });
     setCursor(Math.max(b.oldest_ms, Math.min(Math.round(ms), b.wall_ms)));
+    if (mode() !== "replay" && mode() !== "entering") return;
     requestedSeek = true; void renew();
   }
   function repeatStart() {
