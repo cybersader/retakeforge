@@ -843,7 +843,7 @@ export function buildLocalRfbugBundle(
     {
       schema_version: 1,
       format: "retakeforge.rfbug.v1",
-      app_version: options.appVersion ?? "0.1.0-alpha.10",
+      app_version: options.appVersion ?? "0.1.0-alpha.11",
       launcher: options.launcher,
       platform: options.platform ?? "browser",
       arch: options.arch ?? "web",
