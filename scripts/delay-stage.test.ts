@@ -306,7 +306,9 @@ test("a video format Live Delay cannot play is named instead of blaming the setu
   await played.tick();
   expect(played.shown.at(-1)).toEqual(["warming", message]);
   expect(played.shown.map(([status]) => status)).not.toContain("unsupported");
-  await played.tick(); await played.tick();
+  await played.tick();
+  expect(played.b.requests.filter(r => r.op === "start").length).toBe(1);
+  for (let i = 0; i < 24; i++) await played.tick();
   expect(played.b.requests.filter(r => r.op === "start").length).toBe(2);
   await played.stage.stop();
 

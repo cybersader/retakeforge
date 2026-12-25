@@ -236,10 +236,12 @@ impl Trace {
                 .checked_sub(1)
                 .and_then(|index| update.edges.get(index));
             if let Some(&(e, _)) = edge.filter(|&&(e, at)| {
-                let contiguous = update
-                    .edges
-                    .get(split)
-                    .is_none_or(|&(next, _)| next.saturating_sub(e) <= 35);
+                // While the newest frame is overdue, the live edge is unknown. Counting it as still
+                // would look like drift and change the playback speed for nothing.
+                let contiguous = match update.edges.get(split) {
+                    Some(&(next, _)) => next.saturating_sub(e) <= 35,
+                    None => submitted - at <= 100,
+                };
                 contiguous && submitted - at <= 250 && now.saturating_sub(submitted) <= 500
             }) {
                 if update.drift.len() >= 64 {

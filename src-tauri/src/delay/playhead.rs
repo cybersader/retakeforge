@@ -1125,7 +1125,6 @@ impl Playhead {
             }
             let id = self.plan_id.checked_add(1).ok_or(ReadError::Limit)?;
             let plan = if stage {
-                coverage = coverage.after_fault(required_ms)?;
                 let fresh = h.fresh_edge()?;
                 if let Floor::Held {
                     ceiling,
@@ -1136,35 +1135,68 @@ impl Playhead {
                     if row.is_none() {
                         *row = coverage.rows.first().map(|r| AnchorRow::from_row(r));
                     }
-                    let Some(anchor) = *row else {
+                    let Some(mut anchor) = *row else {
                         return Ok(State::Warming {
                             buffered_ms: 0,
                             required_ms: *ceiling,
                         });
                     };
-                    coverage = coverage.since(anchor.seq)?;
+                    // Once the delay is set, its start may leave the buffer. What is left is newer.
+                    let first = |c: &super::fenced::Coverage| c.rows.first().map(|r| r.row.seq);
+                    if !(*locked && first(&coverage) > Some(anchor.seq)) {
+                        coverage = coverage.since(anchor.seq)?;
+                    }
+                    let needed = if *locked { delay_ms } else { *ceiling };
+                    let from = first(&coverage);
+                    let steady = coverage.after_fault(needed)?;
+                    // A player cannot cross the bad video. It starts again after it.
+                    if self.decoder.is_some() && steady.as_ref().and_then(first) != from {
+                        return Err(ReadError::Gap);
+                    }
+                    let Some(steady) = steady else {
+                        return Ok(State::Warming {
+                            buffered_ms: fresh.saturating_sub(anchor.end_ms).min(needed),
+                            required_ms: needed,
+                        });
+                    };
+                    coverage = steady;
+                    if first(&coverage) != from {
+                        anchor = AnchorRow::from_row(coverage.rows.first().ok_or(ReadError::Gap)?);
+                        *row = Some(anchor);
+                    }
                     coverage
                         .stage_fits((required_buffer_seconds_for_delay(*ceiling) + 1) * 1000)?;
+                    let elapsed = fresh.checked_sub(anchor.end_ms).ok_or(ReadError::Gap)?;
+                    if elapsed < needed {
+                        return Ok(State::Warming {
+                            buffered_ms: elapsed,
+                            required_ms: needed,
+                        });
+                    }
                     if !*locked {
-                        let elapsed = fresh.checked_sub(anchor.end_ms).ok_or(ReadError::Gap)?;
-                        if elapsed < *ceiling {
-                            return Ok(State::Warming {
-                                buffered_ms: elapsed,
-                                required_ms: *ceiling,
-                            });
-                        }
                         self.delay.lock(*ceiling);
                         *locked = true;
                     }
                     coverage.stage_timing()?;
-                } else if !coverage.stage_admitted(required_ms)? {
-                    if self.decoder.is_some() {
-                        return Err(ReadError::Gap);
-                    }
-                    return Ok(State::Warming {
-                        buffered_ms: coverage.duration_ms,
-                        required_ms,
-                    });
+                } else {
+                    let mut buffered_ms = coverage.duration_ms;
+                    let steady = match coverage.after_fault(required_ms)? {
+                        Some(steady) => {
+                            buffered_ms = steady.duration_ms;
+                            steady.stage_admitted(required_ms)?.then_some(steady)
+                        }
+                        None => None,
+                    };
+                    let Some(steady) = steady else {
+                        if self.decoder.is_some() {
+                            return Err(ReadError::Gap);
+                        }
+                        return Ok(State::Warming {
+                            buffered_ms,
+                            required_ms,
+                        });
+                    };
+                    coverage = steady;
                 }
                 sufficient = true;
                 if let Some(edge) = edge {

@@ -176,8 +176,12 @@ pub mod stage {
     const FRAME_MS: std::ops::RangeInclusive<u64> = 32..=35;
     const AUDIO_MS: std::ops::RangeInclusive<u64> = 20..=23;
     /// A sender that falls behind skips or delays a frame, and the one before it stays up longer.
-    /// Longer than this is a break in the video, which the feed already treats as one.
-    const UNEVEN_FRAME_MS: std::ops::RangeInclusive<u64> = 10..=250;
+    /// Longer than this is a break in the video. The player replaces itself after 250 ms without a
+    /// new frame, so an uneven frame has to stay clearly below that.
+    const UNEVEN_FRAME_MS: std::ops::RangeInclusive<u64> = 10..=200;
+    /// Late and skipped frames may make one interval this much longer. The player reads ahead by a
+    /// fixed time, and a longer interval would not fit.
+    const MOST_EXTRA_MS: u64 = 500;
 
     fn spans(times: &[u64], end: u64) -> impl Iterator<Item = u64> + '_ {
         let next = times.iter().skip(1).copied().chain([end]);
@@ -215,7 +219,9 @@ pub mod stage {
         let on_time = spans(video, row.next_video_ms)
             .filter(|ms| FRAME_MS.contains(ms))
             .count();
+        let length = row.next_video_ms.saturating_sub(video[0]);
         if on_time * 4 < video.len() * 3
+            || length.saturating_sub(even_ms(row)) > MOST_EXTRA_MS
             || !spans(video, row.next_video_ms).all(|ms| UNEVEN_FRAME_MS.contains(&ms))
             || !spans(audio, row.next_audio_ms).all(|ms| AUDIO_MS.contains(&ms))
         {

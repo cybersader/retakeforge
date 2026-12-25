@@ -462,30 +462,31 @@ impl Coverage {
         Self::measure(&self.axis, self.rows.split_off(first), self.edge)
     }
     /// Only the video after the newest interval that Live Delay cannot play. Without this, one bad
-    /// moment would stop Live Delay until it left the whole buffer. If the bad video is still
-    /// arriving once the delay is full, there is nothing to play and the error says why.
-    pub fn after_fault(self, required: u64) -> Result<Self, ReadError> {
+    /// moment would stop Live Delay until it left the whole buffer. `None` means that the newest
+    /// interval is bad and the delay is not full yet, so there is time to wait for better video.
+    pub fn after_fault(self, required: u64) -> Result<Option<Self>, ReadError> {
         let fault = |row: &RowEvidence| {
-            stage::playable(row)
-                .err()
-                .or_else(|| (stage::even_ms(row) > MAX_STAGE_GOP_MS).then_some(Limit))
+            if stage::even_ms(row) > MAX_STAGE_GOP_MS {
+                return Some(Limit);
+            }
+            stage::playable(row).err()
         };
         let Some(bad) = self.rows.iter().rposition(|r| fault(r).is_some()) else {
-            return Ok(self);
+            return Ok(Some(self));
         };
         if let Some(next) = self.rows.get(bad + 1) {
             let seq = next.row.seq;
-            return self.since(seq);
-        }
-        if self.duration_ms < required {
-            return Ok(self);
+            return self.since(seq).map(Some);
         }
         // Limit tells the viewer that the source settings do not fit. One interval cannot prove that.
         let before = bad.checked_sub(1).and_then(|i| fault(&self.rows[i]));
-        Err(match (fault(&self.rows[bad]), before) {
-            (Some(Limit), Some(Limit)) => Limit,
-            _ => InvalidMedia,
-        })
+        if (fault(&self.rows[bad]), before) == (Some(Limit), Some(Limit)) {
+            return Err(Limit);
+        }
+        if self.duration_ms < required {
+            return Ok(None);
+        }
+        Err(InvalidMedia)
     }
     pub fn stage_fits(&self, required: u64) -> Result<(), ReadError> {
         // The completed suffix must fit at the measured peak, not just at the

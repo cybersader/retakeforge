@@ -1412,6 +1412,75 @@ fn a_skipped_frame_plays_as_a_longer_one() {
     }
 }
 #[test]
+fn look_back_plays_a_skipped_frame() {
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.skip = vec![345];
+    src.until(24000);
+    let (target, p) = stage_ready(r.stage_start(12000));
+    let reply = r.stage_step(Request::LookBack {
+        target,
+        axis: p.range.axis.clone(),
+        switch_id: id("4"),
+        cursor_ms: 11400,
+    });
+    let Reply::ReplayWindow {
+        plan: Some(plan), ..
+    } = reply
+    else {
+        panic!("{reply:?}")
+    };
+    let rows = &plan.stage.as_ref().unwrap().rows;
+    assert!(rows.iter().any(|row| row.v_end_ms - row.v_start_ms > 1001));
+}
+#[test]
+fn a_held_start_moves_past_a_bad_moment() {
+    let r = Rig::new();
+    let (mut src, target) = r.held_program();
+    // Every other frame is missing between 30 and 31 seconds.
+    src.skip = (900..930).step_by(2).collect();
+    src.until(35000);
+    let query = || {
+        r.desk(Request::Query {
+            target: target.clone(),
+        })
+    };
+    let warming = query();
+    let Reply::Snapshot {
+        anchor_seq: Some(anchor),
+        state: State::Warming { .. },
+        ..
+    } = warming
+    else {
+        panic!("{warming:?}")
+    };
+    assert!(anchor > 27);
+    src.until(48000);
+    let (same, plan) = stage_ready(query());
+    assert_eq!(same, target);
+    assert!(plan.first_seq >= anchor);
+}
+#[test]
+fn a_held_start_outlives_its_first_frame_in_the_buffer() {
+    let r = Rig::new();
+    let (mut src, target) = r.held_program();
+    src.until(41000);
+    let (target, plan) = stage_ready(r.desk(Request::Query { target }));
+    let Reply::ReplayWindow { target: back, .. } = r.desk(Request::LookBack {
+        target,
+        axis: plan.range.axis.clone(),
+        switch_id: id("4"),
+        cursor_ms: 40000 - 5000,
+    }) else {
+        panic!()
+    };
+    src.until(95000);
+    stage_ready(r.desk(Request::ReturnLive {
+        target: back,
+        switch_id: id("5"),
+    }));
+}
+#[test]
 fn a_bad_moment_costs_one_refill_instead_of_the_whole_buffer() {
     let r = Rig::new();
     let mut src = Program::new(&r, 0, 30);
@@ -1463,8 +1532,12 @@ fn only_steady_thirty_fps_with_rare_gaps_is_playable() {
     assert!(stage::playable(&with(&[40; 25])).is_err());
     assert!(stage::playable(&with(&[17; 60])).is_err());
     assert!(stage::playable(&with(&[67; 15])).is_err());
-    one_skipped[12] = 251;
+    one_skipped[12] = 201;
     assert!(stage::playable(&with(&one_skipped)).is_err());
+    // Each gap is short enough, but together they make the interval too long to read ahead.
+    let mut many_skipped = vec![33; 30];
+    many_skipped[..5].fill(167);
+    assert!(stage::playable(&with(&many_skipped)).is_err());
 }
 #[test]
 fn wrap_or_republish() {

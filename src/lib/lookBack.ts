@@ -60,10 +60,13 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
   }
   // The final pair can run dry before another whole GOP clears the wall.
   // Keep one deadline across renewals; resume only after both tracks append.
+  const nextSample = () => pairs.flatMap(p => p.row.video_pts_ms).find(ms => ms > lastSample);
   function waitAtWall() {
     if (waitingFor !== undefined) return true;
     const tail = pairs[pairs.length - 1]?.row;
-    if (!latest || !tail || latest.safeEnd > latest.wall || latest.safeEnd - lastSample > 100 ||
+    if (!latest || !tail || latest.safeEnd > latest.wall ||
+      // The last frame before the wall can be a long one, if the sender skipped the next.
+      (latest.safeEnd - lastSample > 100 && (nextSample() ?? Infinity) < latest.safeEnd) ||
       Math.min(tail.v_end_ms, tail.a_end_ms) < latest.safeEnd) return false;
     waitingFor = latest.safeEnd;
     playToken++; video.muted = true; video.pause();
@@ -72,7 +75,9 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
   }
   function watch() {
     watchdog?.();
-    watchdog = io.timer(seeking ? 1000 : Math.max(350, Math.ceil(105 / speed) + 150), failed);
+    // Three frames, or two after a frame that stays up longer because the sender skipped the next.
+    const shown = Math.max(33, (nextSample() ?? 0) - lastSample);
+    watchdog = io.timer(seeking ? 1000 : Math.max(350, Math.ceil((shown + 72) / speed) + 150), failed);
   }
   function scheduleFrame() {
     const session = reads.signal;
