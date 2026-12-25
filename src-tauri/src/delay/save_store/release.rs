@@ -130,7 +130,7 @@ impl Store {
 
     pub(super) fn load_releases(&self) -> io::Result<()> {
         let mut journal = self.release_writer.lock().map_err(|_| invalid())?;
-        File::open(&self.releases)?.sync_all()?;
+        host::sync_folder(&self.releases)?;
         for entry in fs::read_dir(&self.releases)? {
             let entry = entry?;
             if !entry.file_type()?.is_file() {
@@ -173,7 +173,7 @@ impl Store {
             return Err(io::Error::other("injected intent unlink failure"));
         }
         fs::remove_file(self.releases.join(format!("{id}.pending.json")))?;
-        File::open(&self.releases)?.sync_all()
+        host::sync_folder(&self.releases)
     }
 
     fn retire_intent(&self, reserved: &mut HashSet<String>, r: &Release) -> bool {

@@ -117,6 +117,7 @@
     { "kind": "rejected", "code": "export_unavailable", "message": "The local export folder is unavailable on this computer." },
     { "kind": "disabled", "reason": "library_temporary" },
     { "kind": "disabled", "reason": "library_linked" },
+    { "kind": "disabled", "reason": "library_synced" },
     { "kind": "disabled", "reason": "library_in_use" },
     { "kind": "disabled", "reason": "platform_unsupported" }
   ]

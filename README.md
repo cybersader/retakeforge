@@ -59,7 +59,7 @@ It is made of parts you choose, so the same system can fit a pool deck, a gym or
 | **Screen** | Any TV or display connected to the computer |
 | **Controls** | A keyboard, a clicker or remote, or a phone on the same Wi-Fi |
 | **Sport or subject** | None by default. Add-ons called Domain Packs bring in special terms and fields. The first is [Diving Forge](docs-site/src/content/docs/replay/index.mdx), with dive codes and notes. |
-| **Clips** | Nothing is kept until you press **Save**, which works on Linux only for now. Clips stay on your computer unless you turn on sharing. |
+| **Clips** | Nothing is kept until you press **Save**, which works on Linux, Windows and macOS. Automated tests cover all three, but nobody has tried it on a physical Windows PC or Mac yet. Clips stay on your computer unless you turn on sharing. |
 
 Replay needs no internet connection, account or subscription. The code is open, so you can change any part of it. A local control API, so other software can work with Replay too, is on the [roadmap](ROADMAP.md).
 
@@ -90,7 +90,7 @@ Windows and macOS will show a warning the first time, because the installers are
 | --- | --- | --- | --- |
 | Record from OBS, retake and export | Yes | Yes, but not yet tried on a physical PC | Yes, but not yet tried on a physical Mac |
 | Watch with a delay and look back | Yes | Experimental | Experimental |
-| Save and review clips in Replay | Yes | Not yet | Not yet |
+| Save and review clips in Replay | Yes | Yes, but not yet tried on a physical PC | Yes, but not yet tried on a physical Mac |
 
 Known problems and limits:
 

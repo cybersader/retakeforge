@@ -8,7 +8,7 @@ export type SaveIntent = Readonly<SaveRange & { op: "save"; operation_id: Digest
 export type SaveRequest = { op: "describe" } | SaveIntent | { op: "status"; operation_id: Digest };
 /** Why the clip library is unavailable. Save, review, thumbnails, notes and packs share this list. */
 export const libraryReasons = ["not_pilot", "library_unconfigured", "library_invalid", "library_temporary",
-  "library_linked", "library_in_use", "platform_unsupported"] as const;
+  "library_linked", "library_synced", "library_in_use", "platform_unsupported"] as const;
 export type LibraryReason = typeof libraryReasons[number];
 export type LibraryProblem = Exclude<LibraryReason, "not_pilot">;
 const codes = ["expired", "not_ready", "busy", "invalid_range", "stale_session", "storage_error",

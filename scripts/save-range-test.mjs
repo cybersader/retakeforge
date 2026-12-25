@@ -265,6 +265,33 @@ export async function saveRangeTest(page, base) {
     return { PASS: saves.every(n => n === 1) && drags.every(d => d.badge.includes("Look-Back")), saves, drags };
   });
 
+  await run("aPressWhileLookBackOpensCounts", async () => {
+    // Press Save in the first moment it exists, before Replay knows which part it would keep.
+    const { identifier } = await page.evaluateOnNewDocument(() => {
+      const watch = () => {
+        const save = document.querySelector("[data-range-save]");
+        const lookBack = document.querySelector(".lb-badge")?.textContent?.includes("Look-Back");
+        if (!save || (location.hash === "#opening" && !lookBack)) return requestAnimationFrame(watch);
+        window.__early = save.getAttribute("aria-disabled") === "true";
+        save.click();
+      };
+      requestAnimationFrame(watch);
+    });
+    const tries = [];
+    try {
+      // "opening" waits for Look-Back. The others press before the picture changes, so nothing may be saved then.
+      for (const [i, when] of ["opening", "opening", "opening", "before", "before", "before"].entries()) {
+        await page.setViewport({ width: 390, height: 844 });
+        await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=lookback&n=${i}#${when}`);
+        await waitFor(page, () => window.__early !== undefined, 15_000);
+        await sleep(3000);
+        tries.push({ when, early: await page.evaluate(() => window.__early), saved: (await state()).commits.length, tip: (await state()).tip });
+      }
+    } finally { await page.removeScriptToEvaluateOnNewDocument(identifier); }
+    return { PASS: tries.some(t => t.early) && tries.every(t => t.saved === 1 ||
+      (t.when === "before" && t.saved === 0 && /Nothing was saved/.test(t.tip))), tries };
+  });
+
   await run("arrowsAndOkOnly", async () => {
     await open(1920, 1080, TV);
     await page.mouse.move(900, 300); await hiddenIs(true);

@@ -10,6 +10,11 @@
 //! - the folder is inside a temporary folder (`TMPDIR`, `/tmp` or `/var/tmp`), or
 //! - the launcher that created a throwaway profile named it in `RETAKEFORGE_DISPOSABLE_PROFILE`.
 //!
+//! A clip also stays on this computer until somebody shares it. On Windows and macOS, folders that
+//! OneDrive, iCloud and similar services copy to the internet are refused, because saving a clip
+//! is not permission to upload it, and those services may remove the local copy to save space.
+//! For the same reason Windows clips go to the local data folder, not the roaming one.
+//!
 //! `scripts/pilot-hdmi-launch.sh` does both. It points HOME and TMPDIR at the same new folder
 //! and names that folder, so either check still protects clips if the other one changes.
 use crate::delay::save_wire::Disabled;
@@ -28,6 +33,42 @@ pub(crate) struct Places {
     data: Option<PathBuf>,
     home: Option<PathBuf>,
     disposable: Vec<PathBuf>,
+    synced: Vec<PathBuf>,
+}
+
+/// Folders that a common service may upload. A service that uses another folder is not noticed.
+fn synced_folders(home: Option<&Path>) -> Vec<PathBuf> {
+    let (vars, names): (&[&str], &[&str]) = if cfg!(target_os = "windows") {
+        (
+            // A company can copy the roaming data folder to its server.
+            &[
+                "OneDrive",
+                "OneDriveConsumer",
+                "OneDriveCommercial",
+                "APPDATA",
+            ],
+            &["OneDrive", "iCloudDrive", "Dropbox", "Google Drive"],
+        )
+    } else if cfg!(target_os = "macos") {
+        // iCloud can also copy Desktop and Documents, and nothing in the path shows it.
+        (
+            &[],
+            &[
+                "Library/Mobile Documents",
+                "Library/CloudStorage",
+                "Desktop",
+                "Documents",
+                "Dropbox",
+            ],
+        )
+    } else {
+        (&[], &[])
+    };
+    let from_vars = vars.iter().filter_map(std::env::var_os).map(PathBuf::from);
+    let from_home = home
+        .into_iter()
+        .flat_map(|home| names.iter().map(|name| home.join(name)));
+    from_vars.chain(from_home).collect()
 }
 
 impl Places {
@@ -35,10 +76,15 @@ impl Places {
         let mut disposable = vec![std::env::temp_dir()];
         #[cfg(unix)]
         disposable.extend(["/tmp".into(), "/var/tmp".into()]);
+        #[cfg(target_os = "macos")]
+        disposable.push("/var/folders".into());
+        #[cfg(windows)]
+        disposable.extend(std::env::var_os("SystemRoot").map(|p| PathBuf::from(p).join("Temp")));
         disposable.extend(std::env::var_os(DISPOSABLE_ENV).map(PathBuf::from));
         Self {
             library: std::env::var_os(LIBRARY_ENV),
             exports: std::env::var_os(EXPORTS_ENV),
+            synced: synced_folders(home.as_deref()),
             data,
             home,
             disposable,
@@ -78,10 +124,13 @@ impl Places {
         {
             return Err(Disabled::LibraryInvalid);
         }
+        #[cfg(target_os = "linux")]
         let inside = |p: &PathBuf| {
             !p.as_os_str().is_empty()
                 && (folder.starts_with(p) || p.canonicalize().is_ok_and(|p| folder.starts_with(p)))
         };
+        #[cfg(not(target_os = "linux"))]
+        let inside = |p: &PathBuf| !p.as_os_str().is_empty() && within(folder, p);
         if self.disposable.iter().any(inside) {
             return Err(Disabled::LibraryTemporary);
         }
@@ -90,17 +139,44 @@ impl Places {
         if folder.ancestors().any(link) {
             return Err(Disabled::LibraryLinked);
         }
+        if self.synced.iter().any(inside) {
+            return Err(Disabled::LibrarySynced);
+        }
         Ok(())
     }
+}
+
+/// These systems usually ignore upper and lower case, and Windows also has short names such as
+/// `RUNNER~1`, so compare the real paths as well as the written ones.
+#[cfg(not(target_os = "linux"))]
+fn within(folder: &Path, place: &Path) -> bool {
+    let forms = |p: &Path| {
+        [p.to_owned(), real_path(p.to_owned())]
+            .map(|p| PathBuf::from(plain(p).to_string_lossy().to_lowercase()))
+    };
+    let places = forms(place);
+    forms(folder)
+        .iter()
+        .any(|f| places.iter().any(|p| f.starts_with(p)))
+}
+
+/// Windows answers with `\\?\C:\...`. Give people and comparisons the ordinary form.
+fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(short) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        if short.as_bytes().get(1) == Some(&b':') {
+            return short.into();
+        }
+    }
+    path
 }
 
 /// Some systems link /home or the data folder itself. Follow those links once, so that only
 /// the folders RetakeForge creates have to be free of links.
 fn real_path(path: PathBuf) -> PathBuf {
-    #[cfg(unix)]
     for parent in path.ancestors() {
         if let (Ok(real), Ok(rest)) = (parent.canonicalize(), path.strip_prefix(parent)) {
-            return real.join(rest);
+            return plain(real).join(rest);
         }
     }
     path
@@ -114,7 +190,12 @@ pub(crate) struct ClipFolders {
 
 impl ClipFolders {
     pub fn for_app<R: tauri::Runtime>(paths: &tauri::path::PathResolver<R>) -> Self {
-        let folders = Self::resolve(&Places::read(paths.data_dir().ok(), paths.home_dir().ok()));
+        let data = if cfg!(windows) {
+            paths.local_data_dir()
+        } else {
+            paths.data_dir()
+        };
+        let folders = Self::resolve(&Places::read(data.ok(), paths.home_dir().ok()));
         for (name, folder) in [("clip", &folders.library), ("export", &folders.exports)] {
             match folder {
                 Ok(path) => tracing::info!("The {name} folder is {}", path.display()),
@@ -129,6 +210,15 @@ impl ClipFolders {
             library: places.folder(&places.library, "dvr-library"),
             exports: places.folder(&places.exports, "exports"),
         }
+    }
+
+    /// What a normal start would choose if this were the user's data folder.
+    #[cfg(test)]
+    pub fn in_data_folder(data: &Path) -> Self {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let mut places = Places::read(Some(data.to_owned()), home.map(PathBuf::from));
+        (places.library, places.exports) = (None, None);
+        Self::resolve(&places)
     }
 
     /// Sharing can reach the folder before the first Save does, so it must be just as private.
@@ -171,10 +261,17 @@ pub(crate) fn explain(reason: Disabled, name: &str) -> String {
         Disabled::LibraryLinked => {
             format!("The path to the {name} folder contains a link. Choose the real folder.")
         }
+        Disabled::LibrarySynced => format!(
+            "The {name} folder is inside a folder that OneDrive, iCloud or a similar service may \
+             upload. Choose a folder that stays on this computer."
+        ),
         Disabled::LibraryInUse => {
             format!("Another copy of RetakeForge Replay is using the {name} folder.")
         }
-        Disabled::PlatformUnsupported => "Saving clips works only on Linux for now.".into(),
+        Disabled::PlatformUnsupported if name == "export" => {
+            "Exporting a copy works only on Linux for now. The clip stays saved in Replay.".into()
+        }
+        Disabled::PlatformUnsupported => "Saving clips does not work on this system.".into(),
         Disabled::LibraryInvalid | Disabled::NotPilot => format!(
             "The {name} folder could not be opened. It must be a full path to a folder that only \
              your account can open, on a permanent drive."
@@ -195,12 +292,13 @@ mod tests {
             data: Some(home.join("data")),
             home: Some(home.to_owned()),
             disposable: vec![],
+            synced: vec![],
         }
     }
 
     fn tmp() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().canonicalize().unwrap();
+        let real = plain(dir.path().canonicalize().unwrap());
         (dir, real)
     }
 
@@ -353,6 +451,47 @@ mod tests {
             ClipFolders::resolve(&trap).library,
             Err(Disabled::LibraryTemporary)
         );
+    }
+
+    #[test]
+    fn folders_that_a_cloud_service_uploads_are_refused() {
+        let (_dir, home) = tmp();
+        let cloud = home.join("OneDrive - Club");
+        fs::create_dir(&cloud).unwrap();
+        let refused = |library: PathBuf| {
+            ClipFolders::resolve(&Places {
+                library: Some(library.into()),
+                synced: vec![cloud.clone()],
+                ..places(&home)
+            })
+            .library
+        };
+        assert_eq!(refused(cloud.join("clips")), Err(Disabled::LibrarySynced));
+        let beside = home.join("OneDrive - Club clips");
+        assert_eq!(refused(beside.clone()), Ok(beside));
+        // Linux has no such list, and its behavior has not changed.
+        let listed = synced_folders(Some(&home));
+        assert_eq!(listed.is_empty(), cfg!(target_os = "linux"));
+        #[cfg(not(target_os = "linux"))]
+        {
+            let other_case = home.join("ONEDRIVE - club/clips");
+            assert_eq!(refused(other_case), Err(Disabled::LibrarySynced));
+        }
+        #[cfg(target_os = "macos")]
+        for name in [
+            "Library/Mobile Documents",
+            "Library/CloudStorage",
+            "Documents",
+        ] {
+            assert!(listed.contains(&home.join(name)), "{name}");
+        }
+        #[cfg(windows)]
+        for place in [
+            home.join("OneDrive"),
+            std::env::var_os("APPDATA").unwrap().into(),
+        ] {
+            assert!(listed.contains(&place), "{}", place.display());
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { createEffect, createMemo, For, onCleanup, Show, untrack } from "solid-j
 import type { PublicPlayback } from "../../lib/publicPlayback";
 import type { SaveChooser } from "../../lib/saveChooser";
 import { seconds, selectableFrom, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
-import { currentSaveRange, triggerRoomSave, type RoomSave } from "./SaveControl";
+import { currentSaveRange, type RoomSave } from "./SaveControl";
 
 const parts: readonly SpanPart[] = ["whole", "start", "end"];
 const partLabel: Record<SpanPart, string> = {
@@ -221,6 +221,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
   const tip = () => {
     if (kind() === "retry") return "Check the last save before you choose another part.";
     if (kind() === "saving") return "Saving...";
+    if (room.missed()) return "Nothing was saved yet. Press Save again.";
     if (kind() === "failed") return "That part was not saved. Try again, or choose another part.";
     if (c.saved() && props.byKeys) return "Saved. OK goes back to Live. Up changes the clip.";
     if (c.saved()) return "Saved. Go back to Live, or move an edge to save another part.";
@@ -236,7 +237,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     <p class="lb-range-tip" role="status">{tip()}</p>
     <div class="lb-save-slot" data-fr="lb-save">
       <button class="lb-save rf-num" data-range-save="" disabled={kind() === "saving" || kind() === "retry" || c.saved()}
-        aria-disabled={!currentSaveRange(room, p)} onClick={() => void triggerRoomSave(room, p)}>
+        aria-disabled={!currentSaveRange(room, p)} onClick={() => void room.press(p)}>
         {kind() === "saving" ? "Saving..." : c.saved() ? "Saved" : `Save${length()}`}
       </button>
     </div>

@@ -303,7 +303,7 @@ pub async fn review_thumb_step(request: Request, window: tauri::WebviewWindow) -
     .unwrap_or_else(|_| Code::StorageError.reject())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::buffer::SourceId;

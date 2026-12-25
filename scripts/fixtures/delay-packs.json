@@ -270,6 +270,10 @@
     },
     {
       "kind": "disabled",
+      "reason": "library_synced"
+    },
+    {
+      "kind": "disabled",
       "reason": "library_in_use"
     },
     {

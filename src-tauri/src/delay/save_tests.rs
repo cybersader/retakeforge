@@ -10,6 +10,7 @@ use crate::rtmp::dvr::AudioOrigin;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use tempfile::TempDir;
@@ -49,7 +50,7 @@ fn status(i: &Intent) -> Request {
         operation_id: i.operation_id.clone(),
     }
 }
-fn entries(dir: &Path, name: &str) -> usize {
+pub(super) fn entries(dir: &Path, name: &str) -> usize {
     fs::read_dir(dir.join(name)).unwrap().count()
 }
 
@@ -408,9 +409,11 @@ fn private_receipts_survive_restart_and_detect_corruption() {
     assert_eq!(m["release_authorized"], false);
     assert_eq!(m["bytes"], bytes.to_string());
     assert_eq!(m["audio_origin"], "real_paired");
+    #[cfg(unix)]
     for file in [&object, &manifest, &receipt] {
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
+    #[cfg(unix)]
     for folder in ["objects", "takes", "ops", "tmp"] {
         assert_eq!(
             root.join(folder).metadata().unwrap().permissions().mode() & 0o777,
@@ -486,6 +489,7 @@ fn storage_error_after_publication_recovers_without_duplicate_takes() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn production_rejects_tmpfs_before_creating_library() {
     let path = Path::new("/dev/shm/retakeforge-test");
@@ -504,6 +508,7 @@ fn production_rejects_tmpfs_before_creating_library() {
     assert_eq!(path.exists(), existed);
 }
 
+#[cfg(unix)]
 #[test]
 fn reject_refused_and_linked_roots_and_clean_only_owned_part_files() {
     let tmp = TempDir::new().unwrap();
@@ -553,6 +558,7 @@ fn reject_refused_and_linked_roots_and_clean_only_owned_part_files() {
     ));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_new_library_is_private_even_if_sharing_used_the_folder_first() {
     let tmp = TempDir::new().unwrap();

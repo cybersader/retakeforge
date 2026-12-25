@@ -194,8 +194,11 @@ impl Fence<'_> {
             None => return Err(Code::NotReady),
             #[cfg(target_os = "linux")]
             Some(Ok(store)) => storage::execute(self, store, request)?,
+            // Pack files still rely on Linux-only calls. "Denied" would also close Private Review.
             #[cfg(not(target_os = "linux"))]
-            Some(Ok(_)) => return Err(Code::Denied),
+            Some(Ok(_)) => Reply::Disabled {
+                reason: Disabled::PlatformUnsupported,
+            },
         };
         // The export paths perform their last probe at token issuance or
         // while the post-link commit guard is live.

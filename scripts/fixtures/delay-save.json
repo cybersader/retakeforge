@@ -49,6 +49,7 @@
     { "kind": "rejected", "code": "busy", "message": "Busy", "earliest_ms": null, "wall_ms": null },
     { "kind": "disabled", "reason": "library_temporary" },
     { "kind": "disabled", "reason": "library_linked" },
+    { "kind": "disabled", "reason": "library_synced" },
     { "kind": "disabled", "reason": "library_in_use" },
     { "kind": "disabled", "reason": "platform_unsupported" }
   ]

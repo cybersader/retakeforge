@@ -17,6 +17,9 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
   const ready = () => !closed && review.availability() === "ready";
   const locked = () => !ready() || review.navigationDisabled() || review.hasUnsavedTrim() || review.preparingExport() || !!review.preparedExport();
 
+  // Clips can be saved on Windows and macOS, but pack files cannot yet.
+  const [unsupported, setUnsupported] = createSignal(false);
+
   function close() {
     if (closed) return;
     closed = true;
@@ -56,7 +59,10 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
     }
     if (!ready() || reply.kind === "disabled") {
       close();
-      if (reply.kind === "disabled") void review.checkAvailability();
+      if (reply.kind === "disabled") {
+        setUnsupported(reply.reason === "platform_unsupported");
+        void review.checkAvailability();
+      }
       return;
     }
     return reply;
@@ -448,7 +454,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
     createEffect(reconcile);
     onCleanup(close);
   }
-  return { watch, syncAvailability, selectionChanged, close, available, discoveryBusy, slots, active, locked, menuOpen, setMenuOpen,
+  return { watch, syncAvailability, selectionChanged, close, available, unsupported, discoveryBusy, slots, active, locked, menuOpen, setMenuOpen,
     clips, groups, summaryOpen, summaryConfirming, noMatches, reconcile, player, editorOpen,
     clearFilters: () => batch(() => slots.forEach(slot => slot.changeFilter())) };
 }

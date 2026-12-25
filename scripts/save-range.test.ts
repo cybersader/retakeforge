@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import playback from "./fixtures/delay-lookback.json";
-import { currentSaveRange, triggerRoomSave, type RoomSave } from "../src/components/delay/SaveControl";
+import { currentSaveRange, pressSave, triggerRoomSave, type RoomSave } from "../src/components/delay/SaveControl";
 import { chosenSaveRange, createSaveClient, saveRange, type SaveSource } from "../src/lib/delaySave";
 import { canControlPublicStage } from "../src/lib/delayRemoteKeys";
 import { createSaveChooser } from "../src/lib/saveChooser";
@@ -117,6 +117,28 @@ describe("Save with and without a chosen range", () => {
     expect(currentSaveRange(r, player())).toBeUndefined();
     expect(await triggerRoomSave(r, player())).toBe(false);
     expect(r.sent).toEqual([]);
+  });
+  test("a press while Look-Back is still opening is kept and saves once it is open", async () => {
+    let mode: "entering" | "replay" = "entering", waits = 0;
+    const r = room(), p = player({ mode: () => mode, shield: () => mode === "entering" });
+    const wait = async () => { if (++waits === 3) mode = "replay"; };
+    const first = pressSave(r, p, wait);
+    // A second press while the first is kept must not make a second clip.
+    expect(await pressSave(r, p, wait)).toBe(true);
+    expect(await first).toBe(true);
+    expect(r.sent).toHaveLength(1);
+    expect(r.sent[0]).toMatchObject(span(44_300, 50_300));
+  });
+  test("a kept press never saves another picture, and says so when it cannot save", async () => {
+    let mode: "entering" | "live" = "entering";
+    const left = room();
+    expect(await pressSave(left, player({ mode: () => mode, shield: () => mode === "entering" }),
+      async () => { mode = "live"; })).toBe(false);
+    let waits = 0;
+    const covered = room();
+    expect(await pressSave(covered, player({ shield: () => true }), async () => { waits++; })).toBe(false);
+    expect(waits).toBe(30);
+    expect([...left.sent, ...covered.sent]).toEqual([]);
   });
   test("a retry repeats the frozen range and identity after the choice has changed", async () => {
     const calls: SaveRequest[] = [];

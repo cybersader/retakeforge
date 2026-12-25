@@ -1851,10 +1851,12 @@ mod tests {
     }
 
     fn test_script(path: &Path, body: &str, executable: bool) {
-        use std::os::unix::fs::PermissionsExt;
         fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
         let mode = if executable { 0o700 } else { 0o600 };
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        #[cfg(not(unix))]
+        let _ = mode;
     }
 
     fn install_command_project(

@@ -17,6 +17,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 mod gops;
+/// What the library needs from the operating system. Linux keeps its own code in this file and
+/// only gives it the names that the other systems share.
+#[cfg_attr(target_os = "macos", path = "save_store/host_macos.rs")]
+#[cfg_attr(target_os = "windows", path = "save_store/host_windows.rs")]
+#[cfg_attr(target_os = "linux", path = "save_store/host_linux.rs")]
+mod host;
 mod meta;
 mod release;
 mod slice;
@@ -137,21 +143,16 @@ fn valid_name(name: &str, suffix: &str) -> bool {
 }
 
 pub(super) fn regular(path: &Path) -> io::Result<File> {
-    #[cfg(not(unix))]
-    {
-        let meta = fs::symlink_metadata(path)?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(invalid());
-        }
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
+    #[cfg(windows)]
+    let file = host::open_regular(path)?;
     #[cfg(unix)]
-    {
+    let file = {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?
+    };
     if !file.metadata()?.is_file() {
         return Err(invalid());
     }
@@ -177,11 +178,72 @@ pub(super) fn publish_json_unsynced(
     name: &str,
     value: &impl Serialize,
 ) -> io::Result<()> {
+    flush_new_name(&publish_json(dir, name, value)?)
+}
+
+/// Windows is asked to flush a file again under its final name. The handle from before the
+/// rename still works, so no other program can get in the way.
+fn flush_new_name(_file: &File) -> io::Result<()> {
+    #[cfg(windows)]
+    _file.sync_all()?;
+    Ok(())
+}
+
+fn publish_json(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<File> {
     let mut tmp = tempfile::Builder::new().prefix(".save-").tempfile_in(dir)?;
     serde_json::to_writer(&mut tmp, value)?;
     tmp.as_file().sync_all()?;
-    tmp.persist_noclobber(dir.join(name)).map_err(|e| e.error)?;
-    Ok(())
+    crash_point();
+    let path = dir.join(name);
+    #[cfg(windows)]
+    let file = {
+        let mut tmp = Some(tmp);
+        host::patiently(|| {
+            // A failed attempt hands the staged file back for the next one.
+            let staged = tmp.take().ok_or_else(invalid)?;
+            staged.persist_noclobber(&path).map_err(|e| {
+                tmp = Some(e.file);
+                e.error
+            })
+        })?
+    };
+    #[cfg(not(windows))]
+    let file = tmp.persist_noclobber(path).map_err(|e| e.error)?;
+    crash_point();
+    Ok(file)
+}
+
+/// Swaps in a new version of an edit. The caller must sync the folder afterwards.
+fn replace(tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return host::replace(tmp, path);
+    #[cfg(not(windows))]
+    tmp.persist(path).map(drop).map_err(|e| e.error)
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return host::patiently(|| fs::remove_file(path));
+    #[cfg(not(windows))]
+    fs::remove_file(path)
+}
+
+/// Tests end the whole process at each of these in turn, as a crash or a power cut would.
+#[cfg(not(test))]
+fn crash_point() {}
+#[cfg(test)]
+pub(super) const CRASH_AT: &str = "RETAKEFORGE_TEST_CRASH_AT";
+#[cfg(test)]
+fn crash_point() {
+    static PASSED: AtomicU32 = AtomicU32::new(0);
+    let Ok(at) = std::env::var(CRASH_AT) else {
+        return;
+    };
+    let now = PASSED.fetch_add(1, Relaxed) + 1;
+    if at.parse() == Ok(now) {
+        eprintln!("crash point {now}");
+        std::process::abort();
+    }
 }
 
 fn verify_object(path: &Path, expected: &str, bytes: u64) -> io::Result<()> {
@@ -201,7 +263,7 @@ fn verify_object(path: &Path, expected: &str, bytes: u64) -> io::Result<()> {
 #[derive(Clone, Copy)]
 enum Backing {
     Durable,
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     TemporaryFixture,
 }
 
@@ -382,6 +444,8 @@ struct ObjectKey {
     modified: std::time::SystemTime,
     #[cfg(unix)]
     identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: host::Identity,
 }
 impl ObjectKey {
     fn read(file: &File, m: &Manifest) -> io::Result<Self> {
@@ -398,6 +462,8 @@ impl ObjectKey {
             modified: meta.modified()?,
             #[cfg(unix)]
             identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+            #[cfg(windows)]
+            identity: host::object_identity(file)?,
         })
     }
 }
@@ -413,7 +479,7 @@ pub(super) struct PendingTrim<'a> {
 impl PendingTrim<'_> {
     // Only the atomic replacement belongs inside the playback authority fence.
     pub fn publish(self) -> io::Result<ReviewTake> {
-        self.tmp.persist(self.path).map_err(|e| e.error)?;
+        replace(self.tmp, &self.path)?;
         Ok(self.take)
     }
 }
@@ -422,6 +488,8 @@ pub(crate) struct Store {
     // Keep the exclusive lock and directories alive. All children are opened
     // through these descriptors, never by following a replaced library path.
     _dirs: Vec<File>,
+    // Windows locks a file inside the folder. Elsewhere the first folder carries the lock.
+    lock_file: Option<File>,
     locked: bool,
     trims_pinned: bool,
     tmp: PathBuf,
@@ -459,7 +527,7 @@ pub(crate) struct Store {
 impl Drop for Store {
     fn drop(&mut self) {
         if self.locked {
-            if let Some(lock) = self._dirs.first() {
+            if let Some(lock) = self.lock_file.as_ref().or(self._dirs.first()) {
                 let _ = lock.unlock();
             }
         }
@@ -468,7 +536,6 @@ impl Drop for Store {
 
 impl Store {
     /// `ClipFolders` has already refused temporary, relative and linked folders.
-    #[cfg(target_os = "linux")]
     pub fn configured(folders: ClipFolders) -> Result<Self, Disabled> {
         let root = folders.library?;
         Self::open(&root, folders.exports, Backing::Durable).map_err(|error| {
@@ -480,28 +547,29 @@ impl Store {
         })
     }
 
-    /// Save relies on Linux directory handles and mount checks. Say so plainly on other systems
-    /// before looking at any folder.
-    #[cfg(not(target_os = "linux"))]
-    pub fn configured(_: ClipFolders) -> Result<Self, Disabled> {
-        Err(Disabled::PlatformUnsupported)
-    }
-
-    #[cfg(target_os = "linux")]
     pub fn prepare(root: &Path) -> io::Result<()> {
-        Backing::Durable.open_dir(root, false, true).map(drop)
+        let dir = Backing::Durable.open_dir(root, false, true)?;
+        // Sharing may create the folder before the first Save does.
+        #[cfg(not(target_os = "linux"))]
+        if fs::read_dir(host::dir_path(&dir)?)?.next().is_none() {
+            host::make_private(&dir)?;
+        }
+        drop(dir);
+        Ok(())
     }
 
-    #[cfg(not(target_os = "linux"))]
-    pub fn prepare(root: &Path) -> io::Result<()> {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.recursive(true).create(root)
-    }
-
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(super) fn open_fixture(root: &Path) -> io::Result<Self> {
+        // The temporary folder itself is behind a link on macOS and has a short name on Windows.
+        #[cfg(not(target_os = "linux"))]
+        let root = &root
+            .ancestors()
+            .skip(1)
+            .find_map(|parent| {
+                let rest = root.strip_prefix(parent).ok()?;
+                Some(parent.canonicalize().ok()?.join(rest))
+            })
+            .ok_or_else(invalid)?;
         Self::open(
             root,
             Err(Disabled::LibraryUnconfigured),
@@ -572,25 +640,24 @@ impl Store {
         child(&child(packs, id)?, leaf)
     }
 
-    #[cfg(target_os = "linux")]
     fn open(root: &Path, exports: Result<PathBuf, Disabled>, backing: Backing) -> io::Result<Self> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let mount = Self::mount;
+        use host::mount;
         let lock = backing.open_dir(root, false, true)?;
-        lock.try_lock().map_err(io::Error::from)?;
-        let base = fd_path(&lock);
+        let lock_file = host::lock(&lock)?;
+        let base = host::dir_path(&lock)?;
         // Remote Clip Sharing keeps its records in this folder and may run before the first Save.
         let mut new = true;
         for entry in fs::read_dir(&base)? {
-            new &= entry?.file_name() == "remote_releases";
+            let name = entry?.file_name();
+            new &= name == "remote_releases" || host::leftover(&name);
         }
         if !new {
             let marker: Marker = json(&base.join(MARKER))?;
-            if !marker.valid() || lock.metadata()?.mode() & 0o077 != 0 {
+            if !marker.valid() || !host::is_private(&lock)? {
                 return Err(invalid());
             }
         } else {
-            lock.set_permissions(fs::Permissions::from_mode(0o700))?;
+            host::make_private(&lock)?;
             let mut uuid = [0u8; 16];
             getrandom::fill(&mut uuid).map_err(|_| invalid())?;
             uuid[6] = uuid[6] & 0x0f | 0x40;
@@ -612,16 +679,16 @@ impl Store {
                     library_uuid,
                 },
             )?;
-            lock.sync_all()?;
+            host::sync_pin(&lock)?;
         }
         let mut dirs = vec![lock];
         let mount_id = mount(&dirs[0])?;
         let mut directory = |name: &str| -> io::Result<PathBuf> {
             let dir = backing.child(&dirs[0], name.as_ref(), false, true)?;
-            if mount(&dir)? != mount_id || dir.metadata()?.mode() & 0o077 != 0 {
+            if mount(&dir)? != mount_id || !host::is_private(&dir)? {
                 return Err(invalid());
             }
-            let path = fd_path(&dir);
+            let path = host::dir_path(&dir)?;
             dirs.push(dir);
             Ok(path)
         };
@@ -633,15 +700,19 @@ impl Store {
         let releases = directory("releases")?;
         let staging = directory("staging")?;
         let tmp = directory("tmp")?;
-        dirs[0].sync_all()?;
+        host::sync_pin(&dirs[0])?;
         // No destination I/O here: the optional mount is only needed for an
         // explicit export or an outstanding publication intent.
+        #[cfg(target_os = "linux")]
         let export_path = exports.and_then(|p| {
             if p.starts_with(root) || root.starts_with(&p) {
                 return Err(Disabled::LibraryInvalid);
             }
             Ok(p)
         });
+        // Exported copies still rely on Linux-only calls.
+        #[cfg(not(target_os = "linux"))]
+        let export_path = exports.and(Err(Disabled::PlatformUnsupported));
         for entry in fs::read_dir(&staging)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -665,7 +736,16 @@ impl Store {
                 }
             }
         }
-        for (dir, prefix) in [(&meta, ".meta-"), (&trims, ".trim-")] {
+        for (dir, prefix) in [
+            (&meta, ".meta-"),
+            (&trims, ".trim-"),
+            #[cfg(not(target_os = "linux"))]
+            (&base, ".save-"),
+            #[cfg(not(target_os = "linux"))]
+            (&takes, ".save-"),
+            #[cfg(not(target_os = "linux"))]
+            (&ops, ".save-"),
+        ] {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 if entry.file_type()?.is_file()
@@ -687,9 +767,10 @@ impl Store {
                 count = count.checked_add(1).ok_or_else(invalid)?;
             }
         }
-        File::open(&ops)?.sync_all()?;
+        host::sync_folder(&ops)?;
         let store = Self {
             _dirs: dirs,
+            lock_file,
             locked: true,
             trims_pinned: true,
             tmp,
@@ -751,7 +832,30 @@ impl Store {
                 return Err(io::Error::other("injected directory sync failure"));
             }
         }
-        File::open(dir)?.sync_all()
+        host::sync_folder(dir)?;
+        self.still_in_place()
+    }
+
+    /// Linux reaches every folder through its handle and Windows does not let a held folder move.
+    /// macOS has to look, so that no clip is acknowledged in a folder that was swapped away.
+    fn still_in_place(&self) -> io::Result<()> {
+        // The same order as in `open`. A read-only library holds no folders here.
+        let paths = [
+            &self.objects,
+            &self.takes,
+            &self.ops,
+            &self.trims,
+            &self.meta,
+            &self.releases,
+            &self.staging,
+            &self.tmp,
+        ];
+        if self.locked {
+            for (dir, path) in self._dirs.iter().skip(1).zip(paths) {
+                host::at(dir, path)?;
+            }
+        }
+        Ok(())
     }
 
     fn sync_receipts(&self) -> io::Result<()> {
@@ -773,7 +877,7 @@ impl Store {
     fn receipt(&self, manifest: &Manifest) -> io::Result<()> {
         // No reader can see the rename before publication is counted and synced.
         let _writer = self.receipt_writer.lock().map_err(|_| invalid())?;
-        publish_json_unsynced(
+        let file = publish_json(
             &self.ops,
             &format!("{}.json", manifest.operation_id),
             &Receipt {
@@ -783,6 +887,7 @@ impl Store {
         )?;
         self.published_count
             .fetch_add(1, std::sync::atomic::Ordering::Release);
+        flush_new_name(&file)?;
         self.sync_receipts()
     }
 
@@ -873,6 +978,7 @@ impl Store {
     // identify the same Take in both directions before the object is opened.
     fn committed(&self, take_id: &str) -> io::Result<Manifest> {
         wire::hex::<serde_json::Error>(take_id).map_err(|_| invalid())?;
+        self.still_in_place()?;
         let m: Manifest = json(&self.takes.join(format!("{take_id}.json")))?;
         if !m.valid_for(take_id) {
             return Err(invalid());
@@ -1113,7 +1219,15 @@ impl Store {
         if !self.locked {
             return Err(Code::StorageError);
         }
+        self.still_in_place()?;
         let part = self.tmp.join(format!("{}.mp4.part", request.operation_id));
+        // Only this job can own the name, so an older one is a failed attempt that something
+        // else kept open. Without this, a retry would fail until Replay restarts.
+        #[cfg(not(target_os = "linux"))]
+        match remove(&part) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+            _ => (),
+        }
         let mut options = OpenOptions::new();
         #[cfg(unix)]
         {
@@ -1129,6 +1243,7 @@ impl Store {
                     MuxError::Storage(_) => Code::StorageError,
                 })?;
             file.sync_all()?;
+            crash_point();
             let dest = self.objects.join(format!("{}.mp4", media.object_sha256));
             // A hard link publishes atomically without ever replacing a racing writer.
             match fs::hard_link(&part, &dest) {
@@ -1138,10 +1253,15 @@ impl Store {
                 }
                 Err(_) => return Err(Code::StorageError),
             }
-            File::open(&self.objects)?.sync_all()?;
+            crash_point();
+            flush_new_name(&file)?;
+            host::sync_folder(&self.objects)?;
+            crash_point();
             Ok(media)
         })();
-        fs::remove_file(part)?;
+        drop(file);
+        remove(&part)?;
+        crash_point();
         let media = result?;
         let m = Manifest {
             schema_version: SCHEMA,
@@ -1164,7 +1284,9 @@ impl Store {
         };
         publish_json_unsynced(&self.takes, &format!("{}.json", m.take_id), &m)?;
         self.sync_dir(&self.takes)?;
+        crash_point();
         self.receipt(&m)?;
+        crash_point();
         Ok(m.reply(false))
     }
 }
