@@ -135,6 +135,10 @@ In AppImages up to `v0.1.0-alpha.7`, video did not play on Fedora and similar sy
 
 In-app updates are off by default. If you choose the Alpha channel in update settings, RetakeForge checks for a new version only when you select **Check now**, and it verifies the Minisign signature before staging the file. On Linux, in-app updates deliver the AppImage, which can replace itself and keeps the previous version as a backup. If you installed the `.rpm` or `.deb`, download the newer package from GitHub Releases and install it with the same command instead. On Windows and macOS, close RetakeForge and run the verified file it staged.
 
+:::caution
+In versions up to `v0.1.0-alpha.11`, **Check now** never finishes when it asks GitHub. Download the newer version by hand once.
+:::
+
 See [Signed alpha updates](../early-access.md#signed-alpha-updates) for GitHub Releases, venue mirror, and offline USB options.
 
 ## Runtime Requirements (Required for Prebuilt Installers and Source Builds)

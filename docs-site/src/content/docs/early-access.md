@@ -44,6 +44,10 @@ Alpha update bundles for Linux, Windows, and macOS carry a Minisign signature th
 
 You can check against GitHub Releases, point the updater at an on-site local venue mirror, or verify an offline update bundle from a USB drive.
 
+:::caution
+In-app updates from GitHub do not work in versions up to `v0.1.0-alpha.11`: the check never finishes. Download the newer version by hand once from [GitHub Releases](https://github.com/cybersader/retakeforge/releases).
+:::
+
 These update signatures are separate from Windows Authenticode and Apple Developer ID code signing. Because alpha installers are unsigned, you will see [first-launch warnings](./getting-started/installation.md#first-launch-warnings) when installing a build.
 
 ## Remote Clip Sharing (alpha, optional)

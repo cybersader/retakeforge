@@ -134,6 +134,18 @@ fn map_updater_err(err: UpdaterError) -> UpdaterActionReply {
     }
 }
 
+/// A panic in the network code would otherwise leave the window waiting for a reply forever.
+#[cfg(feature = "remote-updates")]
+async fn finished<T>(
+    job: tauri::async_runtime::JoinHandle<Result<T, UpdaterError>>,
+) -> Result<T, UpdaterError> {
+    job.await.unwrap_or_else(|_| {
+        Err(UpdaterError::Network(
+            "the update task stopped unexpectedly. Nothing was installed.".into(),
+        ))
+    })
+}
+
 #[tauri::command]
 pub async fn updater_status(window: tauri::WebviewWindow) -> Result<UpdaterStatusDto, String> {
     tokio::task::spawn_blocking(move || {
@@ -238,17 +250,21 @@ pub async fn updater_check(window: tauri::WebviewWindow) -> UpdaterActionReply {
     #[cfg(feature = "remote-updates")]
     {
         use retakeforge::updater::fetch::{check_for_updates, CheckDecisionKind};
-        let mut ledger = UpdaterLedger::load(&data_dir);
-        match check_for_updates(
-            &settings,
-            env!("CARGO_PKG_VERSION"),
-            current_target_platform(),
-            &mut ledger,
-            &data_dir,
-        )
-        .await
-        {
-            Ok(res) => match res.decision {
+        let checked = finished(tauri::async_runtime::spawn(async move {
+            let mut ledger = UpdaterLedger::load(&data_dir);
+            let checked = check_for_updates(
+                &settings,
+                env!("CARGO_PKG_VERSION"),
+                current_target_platform(),
+                &mut ledger,
+                &data_dir,
+            )
+            .await;
+            checked.map(|res| (res, ledger))
+        }))
+        .await;
+        match checked {
+            Ok((res, ledger)) => match res.decision {
                 CheckDecisionKind::UpdateAvailable => UpdaterActionReply::UpdateAvailable {
                     current_version: res.current_version,
                     candidate_version: res.candidate_version,
@@ -329,17 +345,20 @@ pub async fn updater_stage(window: tauri::WebviewWindow) -> UpdaterActionReply {
     #[cfg(feature = "remote-updates")]
     {
         use retakeforge::updater::fetch::download_and_stage_update;
-        let mut ledger = UpdaterLedger::load(&data_dir);
-        match download_and_stage_update(
-            &settings,
-            env!("CARGO_PKG_VERSION"),
-            current_target_platform(),
-            &pk,
-            &mut ledger,
-            &data_dir,
-        )
-        .await
-        {
+        let staged = finished(tauri::async_runtime::spawn(async move {
+            let mut ledger = UpdaterLedger::load(&data_dir);
+            download_and_stage_update(
+                &settings,
+                env!("CARGO_PKG_VERSION"),
+                current_target_platform(),
+                &pk,
+                &mut ledger,
+                &data_dir,
+            )
+            .await
+        }))
+        .await;
+        match staged {
             Ok(staged) => UpdaterActionReply::Staged { staged },
             Err(err) => map_updater_err(err),
         }
@@ -548,4 +567,23 @@ pub async fn updater_apply_staged(window: tauri::WebviewWindow) -> UpdaterAction
     .unwrap_or_else(|e| UpdaterActionReply::Error {
         message: format!("Apply update task failed: {e}"),
     })
+}
+
+#[cfg(all(test, feature = "remote-updates"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_crashed_update_task_is_reported_instead_of_waiting_forever() {
+        let job = tauri::async_runtime::spawn(async {
+            if true {
+                panic!("the network code failed");
+            }
+            Ok::<(), UpdaterError>(())
+        });
+        let reply = finished(job).await.map_err(map_updater_err).unwrap_err();
+        assert!(
+            matches!(reply, UpdaterActionReply::Error { message } if message.contains("Nothing was installed"))
+        );
+    }
 }

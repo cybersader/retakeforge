@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **In-app updates from GitHub:** Checking for an update never finished in earlier versions. The window kept saying it was checking, and no update arrived. The check, the download and the signature check now work with the real GitHub release. Versions up to `v0.1.0-alpha.11` cannot update themselves, so download the next version by hand once.
+- **Updates on slow internet:** A download no longer fails after two minutes. It stops only when no data arrives for 30 seconds. If something goes wrong inside the update task, the window says so instead of waiting.
+- **Clip sharing through an HTTPS mailbox:** Sending to some mailbox servers could stop for the same reason as the update check.
+
 ## [0.1.0-alpha.11] - 2026-12-25
 
 ### Added

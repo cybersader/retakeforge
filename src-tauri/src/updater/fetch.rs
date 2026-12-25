@@ -112,8 +112,13 @@ fn build_http_client(
     });
     reqwest::Client::builder()
         .user_agent(UPDATER_USER_AGENT)
+        // This build has no HTTP/2 support, but the TLS layer still offers it. GitHub then picks
+        // HTTP/2 and the client panics.
+        .http1_only()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
+        // Venue Wi-Fi can need many minutes for the whole file. Give up when data stops arriving.
+        .read_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(60 * 60))
         .redirect(policy)
         .build()
         .map_err(|e| UpdaterError::Network(e.to_string()))

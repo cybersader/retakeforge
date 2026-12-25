@@ -93,6 +93,11 @@ jobs:
           umask 077
           cargo test --locked --all-targets -- --test-threads=1
 
+      # Downloads the newest published alpha from GitHub and checks its signature, as the app does.
+      - name: cargo test (real update channel)
+        working-directory: src-tauri
+        run: cargo test --locked --test live_update_channel -- --ignored
+
       - name: cargo check (opt-in remote-share-iroh)
         working-directory: src-tauri
         run: cargo check --locked --features remote-share-iroh --all-targets
@@ -143,6 +148,11 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake
 
+      # Downloads the newest published alpha from GitHub and checks its signature, as the app does.
+      - name: cargo test (real update channel)
+        working-directory: src-tauri
+        run: cargo test --locked --test live_update_channel -- --ignored
+
   macos-check:
     name: macOS check + saved clips
     # Started by hand only. Routine pushes and pull requests do not use macOS machines.
@@ -176,3 +186,8 @@ jobs:
       - name: cargo test (saved clips)
         working-directory: src-tauri
         run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake
+
+      # Downloads the newest published alpha from GitHub and checks its signature, as the app does.
+      - name: cargo test (real update channel)
+        working-directory: src-tauri
+        run: cargo test --locked --test live_update_channel -- --ignored
