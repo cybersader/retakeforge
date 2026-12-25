@@ -279,7 +279,7 @@ describe("explicit Save and durable receipt", () => {
       await client.save(moving); await first;
       expect(calls).toEqual([describeRequest, intent]);
       expect(Object.isFrozen(calls[1])).toBe(true);
-      expect(states).toEqual([{ kind: "idle" }, { kind: "saving", source_id, continuity }, { kind: "saved", source_id, continuity }]);
+      expect(states).toEqual([{ kind: "idle" }, { kind: "saving", source_id, continuity }, { kind: "saved", source_id, continuity, duration_ms: 6020 }]);
       client.dismiss(); await client.retry();
       expect(last()).toEqual({ kind: "idle" }); expect(calls).toHaveLength(2);
     }
@@ -291,7 +291,7 @@ describe("explicit Save and durable receipt", () => {
     await client.save({ ...range, session_id: "f".repeat(32), end_ms: 24000 });
     const retry = client.retry(); await client.retry(); await retry;
     expect(calls).toEqual([describeRequest, intent, status, intent]);
-    expect(Object.isFrozen(calls[3])).toBe(true); expect(last()).toEqual({ kind: "saved", source_id, continuity });
+    expect(Object.isFrozen(calls[3])).toBe(true); expect(last()).toEqual({ kind: "saved", source_id, continuity, duration_ms: 6020 });
   });
   test("retry samples the matching reader after status and refreshes only its three plan fields", async () => {
     for (const initial of [failure, busy, storageError]) {
@@ -306,7 +306,7 @@ describe("explicit Save and durable receipt", () => {
       resolve(missing); await pending;
       expect(calls).toEqual([describeRequest, intent, status, { ...intent, ...update }]);
       expect(Object.isFrozen(calls[3])).toBe(true);
-      expect(last()).toEqual({ kind: "saved", source_id, continuity });
+      expect(last()).toEqual({ kind: "saved", source_id, continuity, duration_ms: 6020 });
     }
   });
   test("missing status on another session, source or replacement publisher never renews onto the new feed", async () => {
@@ -328,7 +328,7 @@ describe("explicit Save and durable receipt", () => {
     expect(receiptMessage(last()!, nextContinuity)).toBe("Previous save unconfirmed");
     await client.retry();
     expect(receiptMessage(last()!, nextContinuity)).toBe("Saved previous clip");
-    expect(receiptMessage(last()!, continuity)).toBe("Saved clip");
+    expect(receiptMessage(last()!, continuity)).toBe("Saved clip, 6s");
     expect(calls).toEqual([describeRequest, intent, status, intent]);
   });
   test("timeout is unknown, late success is ignored and status can recover a reused receipt", async () => {
@@ -338,7 +338,7 @@ describe("explicit Save and durable receipt", () => {
     await client.describe(); await client.save(range);
     expect(last()).toEqual(unknown);
     resolve(saved); await settle(); expect(last()).toEqual(unknown);
-    await client.retry(); expect(last()).toEqual({ kind: "saved", source_id, continuity });
+    await client.retry(); expect(last()).toEqual({ kind: "saved", source_id, continuity, duration_ms: 6020 });
     expect(calls).toEqual([describeRequest, intent, status]);
   });
   test("in-progress, malformed or unrelated receipts never confirm or trigger a blind resend", async () => {

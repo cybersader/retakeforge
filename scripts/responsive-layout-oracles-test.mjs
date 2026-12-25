@@ -336,7 +336,7 @@ export async function responsiveLayoutOraclesTest(page, base) {
     });
 
     // 3. Look-Back with filmstrip drawer open (?fixture=capture&chrome=0&surface=desk&state=lookback)
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=lookback`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=lookback&adjust=off`);
     await waitFor(
       page,
       () =>

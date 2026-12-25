@@ -720,6 +720,61 @@ fn fmp4_paired_take_decodes_with_measured_duration() {
     );
 }
 
+/// The range handles land on the group edges in `bounds.keys`. A Save between two of them must keep
+/// exactly that video, while a request between edges grows to the groups around it. Only the last
+/// AAC packet, about 21 ms of sound, may reach past the final video frame.
+#[test]
+fn a_range_on_group_edges_is_kept_exactly_and_covers_the_request() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let mut source = super::Program::new(&r, 0, 30);
+    source.until(30_000);
+    let (t, _) = super::stage_ready(r.stage_start(12_000));
+    let b = r.bounds(&t);
+    let (target, plan) = r.enter(&t, b.keys[8].start_ms);
+    let plan = plan.unwrap().plan_id;
+    let sound_tail = |end: u64| end..=end + 22;
+    for (first, last) in [(8, 8), (5, 12), (3, 14)] {
+        let (start, end) = (
+            b.keys[first].start_ms,
+            b.keys[last].end_ms.min(b.safe_end_ms),
+        );
+        let mut chosen = intent(&target, plan, start, end);
+        chosen.source_mode = SourceMode::LookBack;
+        let Reply::Saved {
+            requested_start_ms,
+            requested_end_ms,
+            actual_start_ms,
+            actual_end_ms,
+            object_sha256,
+            ..
+        } = step(&r, Request::Save(chosen))
+        else {
+            panic!("chosen range {start}..{end} was not saved")
+        };
+        assert_eq!((requested_start_ms, requested_end_ms), (start, end));
+        assert_eq!(actual_start_ms, start);
+        assert!(sound_tail(b.keys[last].end_ms).contains(&actual_end_ms));
+        assert!(tmp
+            .path()
+            .join(format!("objects/{object_sha256}.mp4"))
+            .is_file());
+    }
+    let mut loose = intent(
+        &target,
+        plan,
+        b.keys[5].start_ms + 10,
+        b.keys[7].end_ms - 10,
+    );
+    loose.source_mode = SourceMode::LookBack;
+    assert!(matches!(
+        step(&r, Request::Save(loose)),
+        Reply::Saved { actual_start_ms, actual_end_ms, .. }
+            if actual_start_ms == b.keys[5].start_ms
+                && sound_tail(b.keys[7].end_ms).contains(&actual_end_ms)
+    ));
+}
+
 #[test]
 fn camera_silence_is_scoped_to_its_publisher() {
     use crate::capture::{

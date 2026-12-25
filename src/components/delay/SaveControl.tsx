@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { DelayPort } from "../../ipc/delayLoop";
 import {
+  chosenSaveRange,
   createSaveClient,
   observeSaveSource,
   saveFrozenIntent,
@@ -10,8 +11,10 @@ import {
   type SaveState,
   type SaveStep,
 } from "../../lib/delaySave";
+import { createFilmPictures } from "../../lib/filmPictures";
 import { saveOffLabel } from "../../lib/clipLibrary";
 import type { PublicPlayback } from "../../lib/publicPlayback";
+import { keptSpan, seconds, type Span } from "../../lib/saveSpan";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
 
 export const saveStepLive: SaveStep = async request => {
@@ -25,6 +28,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   const [source, setSource] = createSignal<SaveSource>();
   const [continuity, setContinuity] = createSignal<string>();
   const [visible, setVisible] = createSignal(false);
+  const [chosen, setChosen] = createSignal<Span>();
   const [remoteWatching, setRemoteWatching] = createSignal(false);
   const watching = () => visible() || remoteWatching();
   let active: SaveBasis | undefined;
@@ -49,9 +53,17 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     continuity,
     playbackPort,
     peekSource: playbackPort.peek,
+    film: createFilmPictures(),
+    /** The controls come up by themselves once, the first time Live Delay is steady. */
+    intro: { done: false },
+    chosen,
+    choose: (span?: Span) => { setChosen(span); },
     saveFrozenIntent: runFrozenIntent,
     watch(value: boolean) {
+      const appeared = value && !visible();
       setVisible(value);
+      // The controls have just come up. Ask once now, so the first press does not wait for the next poll.
+      if (appeared) void playbackPort.peek().then(now => { if (now && visible() && !source()) setSource(now); }, () => {});
       if (!value && !remoteWatching()) setSource(undefined);
     },
     watchRemote(value: boolean) {
@@ -79,22 +91,32 @@ function saveRangeFromSource(
   return saveRange(source, player.cursor());
 }
 
+type ChosenRange = Partial<Pick<RoomSave, "chosen">>;
+
+function rangeFor(source: SaveSource | undefined, room: ChosenRange, player: Pick<PublicPlayback, "shield" | "mode" | "cursor">) {
+  const chosen = room.chosen?.();
+  // A chosen range does not depend on the frame on screen, so a repeat or a seek cannot change it.
+  if (chosen) return source && player.mode() === "replay" ? chosenSaveRange(source, chosen) : undefined;
+  return saveRangeFromSource(source, player);
+}
+
+/** What Save sends if pressed now: the chosen range, or else the last 6 seconds. */
 export function currentSaveRange(
-  room: Pick<RoomSave, "source">,
+  room: Pick<RoomSave, "source"> & ChosenRange,
   player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
 ) {
-  return saveRangeFromSource(room.source(), player);
+  return rangeFor(room.source(), room, player);
 }
 
 const blindSavePending = new WeakSet<object>();
 
 export function triggerRoomSave(
-  room: Pick<RoomSave, "state" | "source" | "client" | "peekSource">,
+  room: Pick<RoomSave, "state" | "source" | "client" | "peekSource"> & ChosenRange,
   player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
 ): boolean | Promise<boolean> {
   const kind = room.state().kind;
   if (kind === "hidden" || kind === "saving" || kind === "retry") return false;
-  if (player.shield()) return false;
+  if (player.shield() && !room.chosen?.()) return false;
   const mode = player.mode();
   if (mode !== "live" && mode !== "replay") return false;
   const cached = currentSaveRange(room, player);
@@ -107,7 +129,7 @@ export function triggerRoomSave(
   return room.peekSource().then(peeked => {
     const nextKind = room.state().kind;
     if (nextKind === "hidden" || nextKind === "saving" || nextKind === "retry") return false;
-    const span = saveRangeFromSource(peeked, player);
+    const span = rangeFor(peeked, room, player);
     if (!span) return false;
     void room.client.save(span);
     return true;
@@ -116,11 +138,14 @@ export function triggerRoomSave(
   });
 }
 
-export function SaveControl(props: { room: RoomSave; player: PublicPlayback; hidden: boolean }) {
+export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
   const { room, player } = props;
-  createEffect(() => room.watch(shouldWatchSave(props.hidden, player, room.state())));
-  onCleanup(() => room.watch(false));
   const range = () => currentSaveRange(room, player);
+  // Whole keyframe groups are kept, so in Look-Back this can be a second more than was asked for.
+  const kept = (span: Span) => {
+    const bounds = room.source()?.bounds;
+    return (bounds && keptSpan(bounds, span)) ?? span;
+  };
   // The slot keeps its width while the Save range is still resolving, so the
   // rest of the dock does not shift under the pointer.
   const problem = () => {
@@ -133,7 +158,7 @@ export function SaveControl(props: { room: RoomSave; player: PublicPlayback; hid
     <div class="lb-save-slot" data-fr="lb-save">
       <Show when={range()} fallback={<button class="lb-save-ghost" disabled tabindex={-1} aria-hidden="true">Save</button>}>{span =>
         <button class="lb-save rf-num" disabled={room.state().kind === "saving" || room.state().kind === "retry"}
-          onClick={() => void room.client.save(span())}>{saveLabel(span())}</button>
+          onClick={() => void room.client.save(span())}>{saveLabel(kept(span()))}</button>
       }</Show>
     </div>
   </Show>;
@@ -143,7 +168,7 @@ export function receiptMessage(state: SaveState, activeKey?: string) {
   if (!("source_id" in state)) return;
   const previous = activeKey !== undefined && activeKey !== state.continuity && activeKey !== state.source_id;
   if (state.kind === "saving") return previous ? "Saving previous clip..." : "Saving clip...";
-  if (state.kind === "saved") return previous ? "Saved previous clip" : "Saved clip";
+  if (state.kind === "saved") return previous ? "Saved previous clip" : `Saved clip, ${seconds(state.duration_ms)}s`;
   if (state.kind === "retry") return previous ? "Previous save unconfirmed" : state.message;
   if (state.kind === "failed") return previous ? "Previous clip not saved" : state.message;
 }

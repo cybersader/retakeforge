@@ -7,6 +7,7 @@ import {
 } from "./delayStage";
 import { sameTarget } from "./delayLoopController";
 import { createLookBack } from "./lookBack";
+import { LAST_FRAME_MS, type Span } from "./saveSpan";
 import { createTiles, type TileBasis } from "./delayFilmstrip";
 
 type Handoff = NonNullable<ReturnType<ReturnType<typeof createStage>["prepareHandoff"]>>;
@@ -15,6 +16,7 @@ type Snapshot = Extract<Reply, { kind: "snapshot" }>;
 type Switch = { target: Target; switch_id: string; cancel: () => void };
 type Mode = "live" | "entering" | "replay" | "returning";
 const passed = "That moment has passed. Returning to Live.";
+const MOST_REBUILDS = 6, REBUILDS_WITHIN_MS = 10_000;
 function switchId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -35,6 +37,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   const [bounds, setBounds] = createSignal<Bounds>();
   const [cursor, setCursor] = createSignal(0);
   const [notice, setNotice] = createSignal("");
+  const [choosing, setChoosing] = createSignal(false);
   const [shield, setShield] = createSignal(false);
   const [warmup, setWarmup] = createSignal<{ bufferedMs: number; requiredMs: number } | "waiting" | undefined>("waiting");
   const tiles = createTiles(port, io);
@@ -46,6 +49,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let hideNotice: (() => void) | undefined, shortcut: number | undefined, presented: number | null = null;
   let windowBusy = false, requestedSeek = false, retryRenew = false, ticking = false, epoch = 0;
   let peek: Promise<void> | undefined;
+  let repeat: Span | undefined, holding = false, rebuilds: number[] = [], shownSince = true;
   let queuedEntry: (() => void) | undefined;
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
@@ -83,7 +87,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   function stopIdle() { warn?.(); idle?.(); }
   function activity() {
     stopIdle(); hideNotice?.(); setNotice("");
-    if (mode() === "live" || mode() === "returning") return;
+    if (mode() === "live" || mode() === "returning" || holding) return;
     warn = io.timer(55000, () => setNotice("Returning to Live in 5 seconds"));
     idle = io.timer(60000, returnLive);
   }
@@ -113,7 +117,8 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   function retire() {
     epoch++; cancelLease?.(); stopIdle(); queuedEntry = undefined;
     decoder?.close(); decoder = undefined;
-    windowBusy = requestedSeek = retryRenew = false; presented = null;
+    windowBusy = requestedSeek = retryRenew = holding = false; presented = null; shownSince = true;
+    repeat = undefined; setChoosing(false);
     tuck(); setBounds(undefined);
   }
   async function cancelSwitch(op: Switch): Promise<Released> {
@@ -157,6 +162,17 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (stopped || mode() !== "replay") return;
     setNotice(passed); setShield(true); returnLive();
   }
+  /** The video player failed, which says nothing about the footage. WebKit's can do so after a few quick
+   * seeks, and losing the moment someone is looking at would be worse than a short pause. Give them a
+   * new player. A stall, refused footage or a new player that shows nothing still return to Live. */
+  function playerFailed(broken: boolean) {
+    rebuilds = rebuilds.filter(at => io.now() - at < REBUILDS_WITHIN_MS);
+    if (!broken || stopped || mode() !== "replay" || !bounds() || !shownSince || rebuilds.length >= MOST_REBUILDS) return expired();
+    rebuilds.push(io.now()); shownSince = false;
+    const part = repeat;
+    decoder?.close(); decoder = undefined;
+    seek(part ? part.start_ms : cursor());
+  }
   function accept(r: WindowReply, sent: number) {
     const ttl = r.plan ? r.plan.expires_node_ms - r.node_ms : 1000;
     const until = sent + Math.min(ttl, 1000);
@@ -169,13 +185,15 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     basis = { target, planId: r.plan.plan_id, wall: r.bounds.wall_ms };
     if (!decoder) {
       decoder = createLookBack(io, target, {
-        silent, failed: expired, shield: () => setShield(true),
+        silent, failed: playerFailed, shield: () => setShield(true),
         renew() { retryRenew = true; void renew(); },
         presented(ms) {
           if (mode() !== "replay" || stopped) return;
-          presented = ms; setCursor(ms);
+          presented = ms; shownSince = true; setCursor(ms);
           if (shield()) { show("playing"); setShield(false); }
           if (shortcut !== undefined && ms >= shortcut) returnLive();
+          // A repeat is not something a person did, so it never postpones the return to Live.
+          else if (repeat && !paused() && ms >= repeat.end_ms - LAST_FRAME_MS) seek(repeat.start_ms);
         },
       });
       decoder.transport(paused(), speed());
@@ -290,7 +308,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (mode() === "live") return enter("shortcut");
     if (join || stopped) return;
     const entry = shortcut ?? bounds()?.wall_ms ?? handoff!.wallMs;
-    transport(false, 1); shortcut = entry;
+    transport(false, 1); shortcut = entry; repeat = undefined;
     setFrames(true); seek(cursor() - 10000);
   }
   function togglePause() {
@@ -305,7 +323,19 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (!Number.isFinite(ms)) return;
     if (mode() === "live") return enter("scrub", ms);
     if (join || stopped) return;
-    transport(true, speed()); seek(ms);
+    repeat = undefined; transport(true, speed()); seek(ms);
+  }
+  /** Someone is choosing what to save. Each repeat briefly covers the picture, and the controls must
+   * keep working through that. While `hold` is set, as during a drag, never return by itself. */
+  function choose(hold: boolean) {
+    if (mode() === "live" || mode() === "returning" || stopped) return;
+    setChoosing(true); holding = hold; activity();
+  }
+  /** Play one part over and over. `restart: false` only changes where it turns round. */
+  function playPart(part: Span, restart = true) {
+    if (mode() === "live" || mode() === "returning" || join || stopped) return;
+    if (restart) { transport(false, speed()); seek(part.start_ms); }
+    repeat = part;
   }
   function scrubBy(ms: number) {
     if (!Number.isFinite(ms)) return;
@@ -335,7 +365,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     else if (lost) { returnLive(); show("warming"); }
   }
   return { tick, stop, setSignalLost, resume: () => stage.resume(), mode, paused, speed, frames, bounds, cursor,
-    shield, notice, warmup, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames, tile: tiles.tile,
+    shield, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames, tile: tiles.tile,
     setVisibleTiles(ids: string[]) { if (frames()) tiles.setVisibleTiles(basis, ids); } };
 }
 export type PublicPlayback = ReturnType<typeof createPublicPlayback>;

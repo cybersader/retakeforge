@@ -341,6 +341,10 @@ export interface CaptureWorld {
   getSurface(): CaptureSurface;
   setSaveMode(mode: SaveOutcomeMode): void;
   getSaveMode(): SaveOutcomeMode;
+  /** Make every thumbnail arrive this late. */
+  setThumbDelay(ms: number): void;
+  /** Stop delivering the first frame after a seek, as a hung reload would. */
+  setSeekStall(stalled: boolean): void;
   setSignalLost(lost: boolean): void;
   /** Break the current video player, as a decoder error would. */
   failPlayer(): void;
@@ -370,6 +374,7 @@ export interface CaptureWorld {
     reviewOpen: boolean;
     activeCaptureRunId: string | null;
     liveStillRequests: number;
+    thumbRequests: number;
     captureStarts: number;
     previewActive: boolean;
     anchorSeq: string | null;
@@ -434,6 +439,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   let edgeArrivalMs = nodeNowMs();
 
   const plansById = new Map<string, StoredPlan>();
+  let thumbRequests = 0, thumbDelayMs = 0, seekStall = false;
   const thumbCache = new Map<string, Uint8Array>();
   let liveStillRequests = 0;
   let lastLiveStillAt: number | undefined;
@@ -1055,7 +1061,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         reused: false,
       };
       savedByOp.set(request.operation_id, savedReply);
-      log("save.committed", `take=${takeId.slice(0, 8)} ${durationMs}ms total=${reviewSim.getSavedCount()}`);
+      log("save.committed", `take=${takeId.slice(0, 8)} ${durationMs}ms from=${actualStartMs} total=${reviewSim.getSavedCount()}`);
       return parseSaveReply(savedReply);
     } finally {
       activeSaves = Math.max(0, activeSaves - 1);
@@ -1263,7 +1269,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       }
 
       private flushSeek() {
-        if (this.released || !this.seekPending || !this.frameCb) return;
+        if (this.released || !this.seekPending || !this.frameCb || seekStall) return;
         const now = nodeNowMs();
         this.seekPending = false;
         this.lastFrameIdx = this.seekFrameIdx;
@@ -1480,6 +1486,8 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           if (kind !== "thumb" || reader !== target.reader || rev !== target.revision || !seq) {
             return new Response(null, { status: 410, headers: protoHeaders });
           }
+          thumbRequests++;
+          if (thumbDelayMs) await new Promise(resolve => setTimeout(resolve, thumbDelayMs));
           const thumb = thumbBytesForSeq(seq);
           if (!thumb) {
             return new Response(null, { status: 404, headers: protoHeaders });
@@ -1564,6 +1572,8 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       log("world.save_mode", next);
     },
     getSaveMode: () => saveMode,
+    setThumbDelay(ms) { thumbDelayMs = Math.max(0, ms); },
+    setSeekStall(stalled) { seekStall = stalled; },
     failPlayer() {
       currentPlayer?.dispatchEvent(new Event("error"));
     },
@@ -1643,6 +1653,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         reviewOpen,
         activeCaptureRunId: cap.activeRun?.runId ?? null,
         liveStillRequests,
+        thumbRequests,
         captureStarts,
         previewActive: readerMode === "idle" && cap.activeRun?.sourceKind === "direct" && surface === "desk" && !reviewOpen,
         anchorSeq: held?.row?.seq ?? null,

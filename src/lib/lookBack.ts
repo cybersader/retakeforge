@@ -7,8 +7,10 @@ type Grant = { plan: ReplayPlan; wall: number; safeEnd: number; until: number };
 type Track = "v" | "a";
 const tracks = ["v", "a"] as const;
 const MiB = 1024 * 1024;
+/** The player's buffers are not in the state they must be in. WebKit does this after a few quick seeks. */
+class BrokenPlayer extends Error {}
 function check(ok: unknown): asserts ok {
-  if (!ok) throw new Error("Replay unavailable");
+  if (!ok) throw new BrokenPlayer("Replay unavailable");
 }
 
 /** A seek invalidates GETs and callbacks immediately, but never interrupts an updateend
@@ -17,7 +19,8 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
   silent(): boolean;
   presented(ms: number): void;
   shield(): void;
-  failed(): void;
+  /** `broken` means the video player itself reported an error, so the footage may be fine. */
+  failed(broken: boolean): void;
   renew(): void;
 }) {
   const media = io.create();
@@ -35,8 +38,8 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
   const pending = new Uint8Array(5 * MiB);
   let resident = 0;
   video.muted = true;
-  const failed = () => { if (!life.signal.aborted) hooks.failed(); };
-  video.addEventListener("error", failed, { signal: life.signal });
+  const failed = () => { if (!life.signal.aborted) hooks.failed(false); };
+  video.addEventListener("error", () => { if (!life.signal.aborted) hooks.failed(true); }, { signal: life.signal });
   source.addEventListener("sourceclose", failed, { signal: life.signal });
 
   function barrier(target: EventTarget, event: string, start: () => void) {
@@ -253,7 +256,7 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
           if (signal.aborted || life.signal.aborted) continue;
           if (!retry && error instanceof StageHttpError && error.status === 410) {
             retry = true; interrupt(); hooks.renew();
-          } else return failed();
+          } else return hooks.failed(error instanceof BrokenPlayer);
         }
       }
     } finally { writing = false; }

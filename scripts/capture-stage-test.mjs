@@ -172,7 +172,7 @@ export async function captureStageTest(page, base) {
 
   await run("liveDelayLookBackAndFrames", async () => {
     await page.setViewport({ width: 1440, height: 900 });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live&adjust=off`);
     await waitFor(page, () => document.querySelector(".lb-badge")?.textContent?.includes("Live Delay 12s"), 10_000);
     await waitForSettledLayout(page, { selectors: [".lb-badge", ".lb-dock"] });
     await snap(page, "03-live-delay-1440.png");
@@ -275,7 +275,7 @@ export async function captureStageTest(page, base) {
 
   await run("lookBackDockStability", async () => {
     await page.setViewport({ width: 1440, height: 900 });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live&adjust=off`);
     await waitFor(
       page,
       () =>
@@ -427,7 +427,7 @@ export async function captureStageTest(page, base) {
 
   await run("filmstripMotionContinuity", async () => {
     await page.setViewport({ width: 1440, height: 900 });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live&adjust=off`);
     await waitFor(
       page,
       () =>
@@ -688,6 +688,8 @@ export async function captureStageTest(page, base) {
       return { runId: state?.activeCaptureRunId ?? null, edgePtsMs: state?.edgePtsMs ?? 0 };
     });
 
+    // The controls stay away while Live Delay starts, until someone wants them.
+    await page.mouse.move(400, 300); await page.mouse.move(420, 310);
     await clickButtonByText(page, "Saved clips");
     await waitFor(
       page,
@@ -728,6 +730,7 @@ export async function captureStageTest(page, base) {
     });
 
     // Mid-review mirror revocation from parked live must keep capture warm without auto-resuming playback
+    await page.mouse.move(400, 300); await page.mouse.move(420, 310);
     await clickButtonByText(page, "Saved clips");
     await waitFor(
       page,
@@ -1022,6 +1025,12 @@ export async function captureStageTest(page, base) {
     await waitFor(page, () => !document.querySelector(".rf-demo-sheet") && !!document.querySelector(".lb-badge"), 10_000);
     await waitFor(page, () => document.querySelector('.rf-demo[data-playing="true"]'), 4_000);
 
+    await page.mouse.move(700, 300); await page.mouse.move(720, 310);
+    // Wait for the fade too: the layout check counts a transparent element as missing.
+    await waitFor(page, () => {
+      const panel = document.querySelector(".lb-panel");
+      return panel && !panel.hasAttribute("data-hidden") && getComputedStyle(panel).opacity === "1";
+    }, 4_000);
     const playingDisjoint = await assertDisjointRects(page, {
       targets: {
         pill: ".rf-demo-pill",
@@ -1423,11 +1432,11 @@ export async function captureStageTest(page, base) {
   await run("startDelaySettingsIsolation", async () => {
     await setup("preview=off");
     await waitFor(page, () => !!document.querySelector("[data-rf-more-trigger]"));
-    const isolated = await page.evaluate(() => !/Start view|Playback starts|Live corner|Live preview before Start/.test(document.body.innerText));
+    const isolated = await page.evaluate(() => !/Start view|Playback starts|Live corner|Live preview before Start|Let people adjust/.test(document.body.innerText));
     await page.click("[data-rf-more-trigger]");
     await page.click("[data-rf-start-settings-trigger]");
     const selector = "[data-rf-start-settings]";
-    await waitFor(page, () => document.querySelectorAll("[data-rf-start-settings] [aria-pressed=true]").length === 4);
+    await waitFor(page, () => document.querySelectorAll("[data-rf-start-settings] [aria-pressed=true]").length === 5);
     const borders = await assertZeroNestedBorders(page, { root: selector });
     const theme = await assertThemeMediaInvariance(page, { surfaces: { settings: { selector, property: "backgroundColor" } } });
     const contrast = await assertMediaOverlayContrast(page, { selectors: [selector] });

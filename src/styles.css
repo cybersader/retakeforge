@@ -1724,6 +1724,244 @@ label[for] {
   opacity: 0.48;
   cursor: default;
 }
+/* Choose what Save keeps */
+.lb [hidden] {
+  display: none;
+}
+.lb .lb-held {
+  position: absolute;
+  inset: 0;
+  object-fit: contain;
+  background: var(--token-media-hold);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.lb-tray--range {
+  width: min(calc(100% - 24px), max(912px, 62vw));
+}
+.lb-panel {
+  pointer-events: auto;
+  width: max-content;
+  max-width: 100%;
+  margin: auto;
+}
+/* One panel: the strip, then the usual controls. No blur, because it would run on every video frame. It fades in where it stays. If it slid in, a quick
+   first press could start on a button that has moved away by the time it is released. */
+.lb-tray--range .lb-panel {
+  width: auto;
+  padding: 8px 14px 8px;
+  border-radius: 18px;
+  background: var(--token-media-dock-bg);
+  box-shadow: inset 0 0 0 1px var(--token-media-dock-border);
+  transition: opacity 160ms var(--token-ease);
+}
+.lb-tray--range .lb-panel[data-hidden] {
+  visibility: hidden;
+  opacity: 0;
+}
+.lb-tray--range .lb-panel [inert] {
+  transform: none;
+  transition: none;
+}
+.lb-tray--range .lb-dock {
+  width: 100%;
+  min-height: 0;
+  margin-top: 4px;
+  padding: 0;
+  border-radius: 0;
+  justify-content: flex-start;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.lb-range {
+  --grip: 14px;
+  font-size: clamp(13.5px, 1vw, 19px);
+}
+.lb-range-label {
+  position: relative;
+  height: 1.75em;
+  margin-inline: 28px;
+  color: var(--token-media-rail);
+  font-weight: 640;
+}
+.lb-range-label b {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  font-weight: inherit;
+  white-space: nowrap;
+}
+.lb-range-strip {
+  position: relative;
+  height: clamp(56px, 7vh, 84px);
+  margin-inline: 28px;
+  touch-action: none;
+}
+.lb .lb-range-strip canvas {
+  display: block;
+  border-radius: 4px;
+  background: var(--token-media-control);
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.lb-range-shade,
+.lb-range-gone,
+.lb-range-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.lb-range-shade {
+  background: var(--token-media-dim);
+}
+.lb-range-gone {
+  left: 0;
+  background: repeating-linear-gradient(135deg, var(--token-media-stage) 0 6px, var(--token-media-hold) 6px 12px);
+}
+.lb-range-head {
+  width: 2px;
+  margin-left: -1px;
+  background: var(--token-media-playhead);
+  box-shadow: 0 0 0 1px var(--token-media-halo);
+}
+.lb-range-whole,
+.lb-range-start,
+.lb-range-end {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  outline: none;
+  touch-action: none;
+}
+.lb-range-whole {
+  border: solid var(--token-media-rail);
+  border-width: 3px 0;
+  cursor: grab;
+}
+.lb-range[data-state="dragging"] .lb-range-whole {
+  cursor: grabbing;
+}
+/* The touch area reaches outwards, so both edges of a one-second clip can still be grabbed. */
+.lb-range-start,
+.lb-range-end {
+  width: 48px;
+  cursor: ew-resize;
+}
+.lb-range-start {
+  margin-left: -36px;
+}
+.lb-range-end {
+  margin-left: -12px;
+}
+.lb-range-start::before,
+.lb-range-end::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: var(--grip);
+  background:
+    linear-gradient(var(--token-media-emphasis-text), var(--token-media-emphasis-text)) center / 2px 24px no-repeat,
+    var(--token-media-rail);
+}
+.lb-range-start::before {
+  right: 12px;
+  border-radius: 6px 0 0 6px;
+}
+.lb-range-end::before {
+  left: 12px;
+  border-radius: 0 6px 6px 0;
+}
+.rf-capture .lb-range-strip [role="slider"]:focus-visible {
+  outline: none;
+}
+.lb-range-start:focus-visible::before,
+.lb-range-end:focus-visible::before,
+.lb-range-whole:focus-visible {
+  box-shadow: 0 0 0 3px var(--token-media-focus);
+}
+.lb-range-axis {
+  position: relative;
+  height: 1.5em;
+  margin: 5px 28px 0;
+  color: var(--token-media-text-secondary);
+  font-size: 0.86em;
+}
+.lb-range-axis span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.lb-range-axis .last {
+  right: 0;
+  transform: none;
+}
+.lb-range-strip[data-film] {
+  cursor: pointer;
+}
+.rf-capture .lb-tray--range .lb-dock button {
+  outline-offset: 0;
+}
+.rf-capture .lb-tray--range .lb-dock button:focus-visible {
+  outline: 3px solid var(--token-media-focus);
+  outline-offset: 1px;
+}
+/* Read from across a room, so the text grows with the screen. */
+.rf-capture .lb-tray--range .lb-dock button {
+  font-size: clamp(13.5px, 0.9vw, 18px);
+}
+.lb-tray--range .lb-save-slot {
+  width: clamp(112px, 8vw, 160px);
+}
+.rf-capture .lb-tray--range .lb-save:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.66;
+}
+.lb-range-tip {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 2.6em;
+  margin: 0 8px 0 14px;
+  display: flex;
+  align-items: center;
+  color: var(--token-media-text-secondary);
+  font-size: clamp(13.5px, 0.95vw, 18px);
+  line-height: 1.3;
+}
+@media (max-width: 900px) {
+  .lb-tray--range .lb-dock {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .lb-range-tip {
+    flex-basis: 100%;
+    order: -1;
+    margin: 0 4px;
+    justify-content: center;
+    text-align: center;
+  }
+}
+@media (max-width: 600px) {
+  .lb-tray--range .lb-panel {
+    padding: 8px 9px;
+  }
+  .lb-tray--range .lb-save-slot {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+}
+@media (max-height: 540px) and (orientation: landscape) {
+  .lb-tray--range .lb-panel {
+    padding-block: 4px 6px;
+  }
+  .lb-range-strip {
+    height: 48px;
+  }
+  .lb-range-tip {
+    min-height: 1.4em;
+  }
+}
 .lb [inert] {
   visibility: hidden;
   opacity: 0;

@@ -6,7 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **See and change what Save keeps:** In RetakeForge Replay, a strip now comes up with the controls and marks the part of the recent video that Save will keep. Press Save once to keep it. To change it, drag either edge or the middle, or use the arrows and OK on a remote: Up, Left, Down, OK saves a clip that starts a second earlier. The chosen part plays on repeat until you save it or go back to Live. Edges move about a second at a time, because that is where the video can be cut without changing it. The longest clip is still 12 seconds.
+- **Setting for the shared TV:** "Let people adjust clips on the TV" is on by default, next to the other start delay settings. Turn it off for busy practices. One press of Save still works.
+
+### Changed
+- **One strip instead of Frames:** The strip also replaces the Frames filmstrip. Press or drag it outside the marked part to look back. Frames is still there when adjusting is off or saving is not available.
+- **Length in the save message:** After a Save, Replay now also says how long the saved clip is.
+
 ### Fixed
+- **Look-Back dropping to Live after a few quick steps:** On Linux, pressing Left three times could send Replay back to Live. The video player had failed, not the recording. Replay now starts a new player at the same moment.
 - **Live Delay stopping for good after repeated video problems:** If the video player failed three times within a minute, or the app was slow to answer once, Live Delay stopped until someone started it again. It now waits a few seconds, says so on screen and starts again by itself with the delay you chose. If it keeps failing, it waits longer between tries, up to 30 seconds. You can stop it or switch the camera at any time.
 - **Returning from Look-Back on a slow computer:** If the switch back to Live Delay took longer than a second, playback stopped for good. It now comes back by itself too.
 

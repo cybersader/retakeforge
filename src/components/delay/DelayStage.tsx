@@ -42,6 +42,7 @@ const LIVE_INSET_AUTOHIDE_MS = 10_000;
 
 type PreviewSetting = "off" | "desk";
 type StartMode = "auto" | "manual" | "early_play";
+type AdjustSetting = "on" | "off";
 function setting<T extends string>(key: string, values: readonly T[]): T {
   try {
     const value = localStorage.getItem(key);
@@ -477,6 +478,8 @@ export function DelayStage(props: {
   startMode?: StartMode;
   contained?: boolean;
   startView?: () => StartViewMode;
+  /** Fixtures only: overrides the setting and the private Desk check. */
+  adjustClips?: boolean;
   onStartViewChange?: (mode: StartViewMode) => void;
 }) {
   let host!: HTMLDivElement;
@@ -492,6 +495,9 @@ export function DelayStage(props: {
   const [hadFrame, setHadFrame] = createSignal(false);
   const [previewSetting, setPreviewSetting] = createSignal<PreviewSetting>(props.previewBeforeStart ?? setting("rf.delay.previewBeforeStart", ["off", "desk"]));
   const [startMode, setStartMode] = createSignal<StartMode>(props.startMode ?? setting("rf.delay.startMode", ["auto", "manual", "early_play"]));
+  const [adjustOnTv, setAdjustOnTv] = createSignal<AdjustSetting>(setting("rf.delay.adjustOnTv", ["on", "off"]));
+  // Nobody else watches a private Desk screen, so the TV setting does not limit it.
+  const mayAdjust = () => props.adjustClips ?? (deskPrivate() || adjustOnTv() === "on");
   const [duration, setDuration] = createSignal<StageDelay>(12000);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [visible, setVisible] = createSignal(!document.hidden);
@@ -1140,8 +1146,10 @@ export function DelayStage(props: {
             canControl={canUsePhysicalInput}
             suppressedCodes={suppressedCodes()}
             bindPhysicalInput={handler => { physicalInput = handler; }}
+            adjust={mayAdjust}
             audioLabel={camera().audioLabel()}
             onChromeHiddenChange={setChromeHidden}
+            picture={() => host.lastElementChild}
           />
         )}
       </Show>
@@ -1533,6 +1541,9 @@ export function DelayStage(props: {
             choices={[["off", "Off"], ["desk", "Desk only"]]} />
           <SettingRows<LiveCornerLifetime> label="Live corner" value={liveCornerLifetime()} change={updateLiveCornerLifetime}
             choices={[["buffering_only", "Buffering only"], ["hide_10s", "Hide after 10s"], ["stay_up", "Stay up"]]} />
+          <SettingRows<AdjustSetting> label="Let people adjust clips on the TV" value={adjustOnTv()}
+            change={value => { setAdjustOnTv(value); saveSetting("rf.delay.adjustOnTv", value); }}
+            choices={[["on", "On"], ["off", "Off, Save keeps the last 6 seconds"]]} />
           <Show when={physicalHost}>
             <section aria-label="Physical remote">
               <h3>Physical remote</h3>

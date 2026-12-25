@@ -93,6 +93,8 @@ export interface CaptureFixtureHandle {
   setSurface(surface: CaptureSurface, options?: { remount?: boolean }): void;
   setStartView(mode: StartViewMode): void;
   setSaveMode(mode: SaveOutcomeMode): void;
+  setThumbDelay(ms: number): void;
+  setSeekStall(stalled: boolean): void;
   setSignalLost(lost: boolean): void;
   failPlayer(): void;
   setNoDevices(noDevices: boolean): void;
@@ -114,13 +116,15 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
   const initialStartView = parseStartView(props.params.get("startView"));
   const timing = props.params.get("startMode");
   const initialPreset = parsePreset(props.params.get("state"));
+  // Seconds of video already in the buffer.
+  const history = (Number(props.params.get("history")) || 28) * 1000;
   const chromeHidden = props.params.get("chrome") === "0";
   const explicitRoomTv = props.params.get("surface") === "room_tv" || props.params.get("surface") === "tv";
 
   const world = createCaptureWorld({
     surface: initialSurface,
     noDevices: initialPreset === "obs",
-    prewarmMs: initialPreset === "buffering" ? 2_000 : 28_000,
+    prewarmMs: initialPreset === "buffering" ? 2_000 : history,
     saveMode: initialPreset === "retry" ? "unconfirmed_once" : "ok",
   });
 
@@ -264,7 +268,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setSaveMode("ok");
     }
 
-    const prewarm = nextPreset === "buffering" ? 2_000 : 28_000;
+    const prewarm = nextPreset === "buffering" ? 2_000 : history;
     world.resetRing(prewarm);
 
     if (!options.initial) {
@@ -411,6 +415,8 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setSurface,
       setStartView,
       setSaveMode,
+      setThumbDelay: world.setThumbDelay,
+      setSeekStall: world.setSeekStall,
       setSignalLost,
       failPlayer: () => world.failPlayer(),
       setNoDevices,
@@ -460,6 +466,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
               previewBeforeStart={props.params.get("preview") === "off" ? "off" : "desk"}
               startMode={timing === "manual" || timing === "early_play" ? timing : "auto"}
               onStartViewChange={setStartView}
+              adjustClips={props.params.get("adjust") === "off" ? false : undefined}
             />
           )}
         </Show>
