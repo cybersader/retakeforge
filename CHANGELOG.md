@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.1.0-alpha.10] - 2026-12-25
+
 ### Added
 - **Saving clips on Windows and macOS:** RetakeForge Replay can now save clips there, and you can watch and trim them in the private screen. "Saved clip" appears only after the clip has been written to the drive, and only your account can open it. If the app crashes during a Save, you find either the whole clip or none. Automated tests on GitHub's Windows and Mac computers cover this, but nobody has tried it on a physical Windows PC or Mac yet. Exporting a copy and Domain Packs still work on Linux only.
 - **Clip folders that sync are refused on Windows and macOS:** Replay does not save into the usual folders of OneDrive, iCloud, Dropbox or Google Drive, because saving a clip is not permission to upload it. It says so on screen.

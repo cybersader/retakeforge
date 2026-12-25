@@ -265,6 +265,15 @@ export async function saveRangeTest(page, base) {
     return { PASS: saves.every(n => n === 1) && drags.every(d => d.badge.includes("Look-Back")), saves, drags };
   });
 
+  await run("movingOverTheLiveCornerBringsTheControls", async () => {
+    await open();
+    await page.mouse.move(900, 300); await hiddenIs(true);
+    const live = await center(".rf-live-inset-img");
+    await page.mouse.move(live.x, live.y); await page.mouse.move(live.x + 6, live.y + 4);
+    await hiddenIs(false);
+    return { PASS: true };
+  });
+
   await run("aPressWhileLookBackOpensCounts", async () => {
     // Press Save in the first moment it exists, before Replay knows which part it would keep.
     const { identifier } = await page.evaluateOnNewDocument(() => {

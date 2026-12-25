@@ -172,8 +172,11 @@ export function LookBackOverlay(props: {
     surface.setPointerCapture(e.pointerId);
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, speed: 0, sign: 0, rail, wasHidden };
   }
-  function pointerMove(e: PointerEvent) {
+  function wake(e: PointerEvent) {
     if (e.pointerType !== "touch" && performance.now() >= tuckedUntil) show();
+  }
+  function pointerMove(e: PointerEvent) {
+    wake(e);
     if (!drag || drag.id !== e.pointerId || !drag.rail) return;
     const dx = e.clientX - drag.x;
     if (!drag.sign) {
@@ -287,6 +290,11 @@ export function LookBackOverlay(props: {
     const life = new AbortController();
     window.addEventListener("keydown", key, { signal: life.signal });
     surface.addEventListener("pointerdown", () => { pressed = performance.now(); }, { capture: true, signal: life.signal });
+    // The live corner lies on top of this layer, and covers the middle while it shrinks into its place.
+    // Movement over it has to bring the controls back too.
+    window.addEventListener("pointermove", e => {
+      if (!surface.contains(e.target as Node) && props.canControl()) wake(e);
+    }, { signal: life.signal });
     let sign = 1, last = -Infinity;
     surface.addEventListener("wheel", e => {
       if (e.ctrlKey || e.metaKey || !(e.target as Element).closest(".lb-drawer, .lb-range-strip[data-film]")) return;
