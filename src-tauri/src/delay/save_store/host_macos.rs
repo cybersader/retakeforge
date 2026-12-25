@@ -206,5 +206,5 @@ pub(super) fn lock(root: &File) -> io::Result<Option<File>> {
 
 /// A crash while the library was being created may leave an unnamed marker behind.
 pub(super) fn leftover(name: &OsStr) -> bool {
-    name.as_bytes().starts_with(b".save-")
+    super::is_save_temp(name)
 }

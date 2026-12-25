@@ -34,7 +34,19 @@ pub(super) use release::{Destination, DestinationIdentity};
 pub(crate) use slice::{ReadOnlyLibrary, TrimmedTakeSlice};
 
 const MARKER: &str = ".retakeforge-dvr-library.json";
+const SAVE_TEMP_PREFIX: &str = ".save-";
+const SAVE_TEMP_RAND_LEN: usize = 6;
+/// Markers, manifests and receipts are far smaller. A larger file is not one of them.
+const SAVE_TEMP_MAX_BYTES: u64 = 16 * 1024;
 const SCHEMA: u32 = 1;
+
+pub(super) fn is_save_temp(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|s| s.strip_prefix(SAVE_TEMP_PREFIX))
+        .is_some_and(|rest| {
+            rest.len() == SAVE_TEMP_RAND_LEN && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -190,7 +202,10 @@ fn flush_new_name(_file: &File) -> io::Result<()> {
 }
 
 fn publish_json(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<File> {
-    let mut tmp = tempfile::Builder::new().prefix(".save-").tempfile_in(dir)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(SAVE_TEMP_PREFIX)
+        .rand_bytes(SAVE_TEMP_RAND_LEN)
+        .tempfile_in(dir)?;
     serde_json::to_writer(&mut tmp, value)?;
     tmp.as_file().sync_all()?;
     crash_point();
@@ -647,9 +662,24 @@ impl Store {
         let base = host::dir_path(&lock)?;
         // Remote Clip Sharing keeps its records in this folder and may run before the first Save.
         let mut new = true;
+        let mut has_save_temp = false;
         for entry in fs::read_dir(&base)? {
-            let name = entry?.file_name();
-            new &= name == "remote_releases" || host::leftover(&name);
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == "remote_releases" {
+                continue;
+            }
+            if entry.file_type()?.is_file()
+                && host::leftover(&name)
+                && entry.metadata()?.len() <= SAVE_TEMP_MAX_BYTES
+            {
+                has_save_temp |= is_save_temp(&name);
+            } else {
+                new = false;
+            }
+        }
+        if has_save_temp && !host::is_private(&lock)? {
+            new = false;
         }
         if !new {
             let marker: Marker = json(&base.join(MARKER))?;
@@ -736,16 +766,7 @@ impl Store {
                 }
             }
         }
-        for (dir, prefix) in [
-            (&meta, ".meta-"),
-            (&trims, ".trim-"),
-            #[cfg(not(target_os = "linux"))]
-            (&base, ".save-"),
-            #[cfg(not(target_os = "linux"))]
-            (&takes, ".save-"),
-            #[cfg(not(target_os = "linux"))]
-            (&ops, ".save-"),
-        ] {
+        for (dir, prefix) in [(&meta, ".meta-"), (&trims, ".trim-")] {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 if entry.file_type()?.is_file()
@@ -755,6 +776,22 @@ impl Store {
                     if mount(&file)? == mount_id {
                         fs::remove_file(entry.path())?;
                     }
+                }
+            }
+        }
+        for dir in [&base, &takes, &ops, &releases] {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                if !is_save_temp(&entry.file_name()) || !entry.file_type()?.is_file() {
+                    continue;
+                }
+                // Nothing ever reads these files. One that cannot be checked or removed stays,
+                // because it must not keep the saved clips from opening.
+                let ours = regular(&entry.path()).and_then(|file| {
+                    Ok(mount(&file)? == mount_id && file.metadata()?.len() <= SAVE_TEMP_MAX_BYTES)
+                });
+                if ours.unwrap_or(false) {
+                    let _ = remove(&entry.path());
                 }
             }
         }

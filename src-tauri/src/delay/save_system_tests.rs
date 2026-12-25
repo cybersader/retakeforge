@@ -245,10 +245,6 @@ fn a_crash_at_any_step_leaves_nothing_or_a_whole_clip() {
     for crash in 1.. {
         assert!(crash < 40, "the child never finished");
         let dir = data_folder();
-        if cfg!(target_os = "linux") {
-            // Linux has always refused a folder whose marker was never finished.
-            drop(open(dir.path()).unwrap());
-        }
         let output = child("save", dir.path())
             .env(CRASH_AT, crash.to_string())
             .output()
@@ -260,14 +256,12 @@ fn a_crash_at_any_step_leaves_nothing_or_a_whole_clip() {
         let r = rig(open(dir.path()).unwrap_or_else(|e| panic!("step {crash}: {e:?}")));
         let root = library(dir.path());
         assert_eq!(entries(&root, "tmp"), 0, "step {crash}");
-        if !cfg!(target_os = "linux") {
-            for folder in ["", "takes", "ops"] {
-                let stray = fs::read_dir(root.join(folder))
-                    .unwrap()
-                    .filter(|e| unfinished(&e.as_ref().unwrap().file_name()))
-                    .count();
-                assert_eq!(stray, 0, "step {crash}, {folder}");
-            }
+        for folder in ["", "takes", "ops", "releases"] {
+            let stray = fs::read_dir(root.join(folder))
+                .unwrap()
+                .filter(|e| unfinished(&e.as_ref().unwrap().file_name()))
+                .count();
+            assert_eq!(stray, 0, "step {crash}, {folder}");
         }
         let before = listed(&r);
         assert!(before.len() <= 1);
@@ -284,12 +278,7 @@ fn a_crash_at_any_step_leaves_nothing_or_a_whole_clip() {
         assert_eq!(after.len(), 1);
         assert_eq!(&after[0].take_id, take_id);
         for folder in ["objects", "takes", "ops"] {
-            // Linux keeps an unfinished `.save-` file. Nothing ever reads it.
-            let finished = fs::read_dir(root.join(folder))
-                .unwrap()
-                .filter(|e| !unfinished(&e.as_ref().unwrap().file_name()))
-                .count();
-            assert_eq!(finished, 1, "step {crash}, {folder}");
+            assert_eq!(entries(&root, folder), 1, "step {crash}, {folder}");
         }
         if !crashed {
             assert_eq!(before.len(), 1);
@@ -566,10 +555,7 @@ print("playable \(asset.isPlayable), \(frames) frames, \(sound / 480) hundredths
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(
-        said.contains("playable true, 180 frames"),
-        "{said}"
-    );
+    assert!(said.contains("playable true, 180 frames"), "{said}");
     let sound: u32 = said
         .split_whitespace()
         .rev()
