@@ -36,6 +36,8 @@ pub(crate) use slice::{ReadOnlyLibrary, TrimmedTakeSlice};
 const MARKER: &str = ".retakeforge-dvr-library.json";
 const SAVE_TEMP_PREFIX: &str = ".save-";
 const SAVE_TEMP_RAND_LEN: usize = 6;
+/// Markers, manifests and receipts are far smaller. A larger file is not one of them.
+const SAVE_TEMP_MAX_BYTES: u64 = 16 * 1024;
 const SCHEMA: u32 = 1;
 
 pub(super) fn is_save_temp(name: &std::ffi::OsStr) -> bool {
@@ -667,7 +669,10 @@ impl Store {
             if name == "remote_releases" {
                 continue;
             }
-            if entry.file_type()?.is_file() && host::leftover(&name) {
+            if entry.file_type()?.is_file()
+                && host::leftover(&name)
+                && entry.metadata()?.len() <= SAVE_TEMP_MAX_BYTES
+            {
                 has_save_temp |= is_save_temp(&name);
             } else {
                 new = false;
@@ -777,11 +782,16 @@ impl Store {
         for dir in [&base, &takes, &ops, &releases] {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
-                if entry.file_type()?.is_file() && is_save_temp(&entry.file_name()) {
-                    let file = regular(&entry.path())?;
-                    if mount(&file)? == mount_id && file.metadata()?.len() <= 16 * 1024 {
-                        fs::remove_file(entry.path())?;
-                    }
+                if !is_save_temp(&entry.file_name()) || !entry.file_type()?.is_file() {
+                    continue;
+                }
+                // Nothing ever reads these files. One that cannot be checked or removed stays,
+                // because it must not keep the saved clips from opening.
+                let ours = regular(&entry.path()).and_then(|file| {
+                    Ok(mount(&file)? == mount_id && file.metadata()?.len() <= SAVE_TEMP_MAX_BYTES)
+                });
+                if ours.unwrap_or(false) {
+                    let _ = remove(&entry.path());
                 }
             }
         }

@@ -456,7 +456,11 @@ pub(super) fn lock(root: &File) -> io::Result<Option<File>> {
             ours = true;
             break;
         }
-        ours &= name == "remote_releases" || (entry.file_type()?.is_file() && leftover(&name));
+        // Replay makes the folder private before it writes anything else into it.
+        ours &= name == "remote_releases"
+            || (entry.file_type()?.is_file()
+                && leftover(&name)
+                && (name == LOCK || is_private(root)?));
     }
     if !ours {
         return Err(invalid());

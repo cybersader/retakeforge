@@ -945,6 +945,9 @@ fn crash_leftover_cleanup_removes_only_verified_save_temps_and_preserves_retry()
     }
     let oversized = root.join("takes/.save-Bi12Gg");
     fs::write(&oversized, vec![b'x'; 16 * 1024 + 1]).unwrap();
+    let unreadable = root.join("ops/.save-No12Rd");
+    fs::write(&unreadable, b"keep").unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
     let pending_release = root.join(format!("releases/{}.pending.json", "a".repeat(32)));
     fs::write(&pending_release, b"{}").unwrap();
 
@@ -964,6 +967,8 @@ fn crash_leftover_cleanup_removes_only_verified_save_temps_and_preserves_retry()
         assert!(path.is_file(), "loose name must stay: {}", path.display());
     }
     assert!(oversized.is_file());
+    // A file that cannot be checked stays, and the saved clips still open.
+    assert!(unreadable.is_file());
     assert!(pending_release.is_file());
 
     // Check / Retry with the same operation ID still finishes the receipt without duplicating.
@@ -1005,6 +1010,16 @@ fn crash_leftover_cleanup_removes_only_verified_save_temps_and_preserves_retry()
     fs::write(&loose_marker, b"keep").unwrap();
     assert!(Store::open_fixture(&foreign_loose).is_err());
     assert!(loose_marker.is_file());
+
+    let foreign_large = tmp.path().join("foreign-large");
+    fs::create_dir(&foreign_large).unwrap();
+    fs::set_permissions(&foreign_large, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        foreign_large.join(".save-Bi12Gg"),
+        vec![b'x'; 16 * 1024 + 1],
+    )
+    .unwrap();
+    assert!(Store::open_fixture(&foreign_large).is_err());
 
     let foreign_link = tmp.path().join("foreign-link");
     fs::create_dir(&foreign_link).unwrap();
