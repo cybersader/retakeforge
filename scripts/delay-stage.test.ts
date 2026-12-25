@@ -919,6 +919,40 @@ describe("coming back by itself", () => {
   });
 });
 
+test("a player that slept is hidden at its first frame, before any clock that stood still can tell", async () => {
+  const b = bench(); let slept = 0;
+  b.io.wall = () => b.clock.time + slept;
+  await b.tick(); await b.advance(4); expect(b.statuses.at(-1)).toBe("playing");
+  const old = b.video;
+  slept = 600; b.frame(33); expect(b.statuses.at(-1)).toBe("playing"); // A small correction of the time of day.
+  slept = 3_600_000; b.frame(33);
+  expect(b.statuses.at(-1)).toBe("warming"); expect(old.muted && old.paused).toBeTrue();
+  await b.stage.stop();
+});
+
+test("a delay picked before a sleep is reached again by a new player without a person", async () => {
+  const b = bench(); let from = 0, locked = 0;
+  const port: DelayPort = { async step(request) {
+    if (request.op === "start") { from = b.clock.time; locked = 0; expect(request).toMatchObject({ delay_ms: 12000, anchor: "held" }); }
+    const elapsed = b.clock.time - from;
+    if (request.op === "play") { locked = elapsed; b.rebase(); }
+    const reply = await b.port.step(request.op === "play" ? { op: "query", target: request.target } : request);
+    if (reply.kind !== "snapshot") return reply;
+    const held = { ...reply, anchor_seq: seq(0), configured_delay_ms: locked || 12000 };
+    if (locked && reply.state.kind === "ready") {
+      const edge = reply.state.plan.planned_target_ms + locked;
+      return { ...held, edge_pts_ms: edge, completed_start_ms: edge };
+    }
+    return { ...held, buffer_sufficient: false, state: { kind: "warming", buffered_ms: elapsed, required_ms: 12000 } };
+  } };
+  const player = createPublicPlayback(port, idle, 12000, b.io, s => { b.statuses.push(s); }, () => false, "held", 7250);
+  await player.tick(); expect(player.warmup()).toMatchObject({ requiredMs: 7250 });
+  for (let i = 0; i < 40; i++) { b.frame(125); b.frame(125); await player.tick(); await settle(); }
+  expect(b.statuses.at(-1)).toBe("playing");
+  expect(player.delay).toBeGreaterThanOrEqual(7250); expect(player.delay).toBeLessThanOrEqual(7290);
+  await player.stop();
+});
+
 test("camera reconnect shields the old decoder and resumes with a fresh reader", async () => {
   const b = bench(); await b.tick(); await b.advance(1);
   const old = b.video;

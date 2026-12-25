@@ -312,6 +312,37 @@ fn supervised_probe_is_private_until_identity_is_reconfirmed_and_eof_fences() {
     }
 }
 
+/// Sleeps once the first video from the camera has been checked.
+#[derive(Default)]
+struct Sleeper(std::sync::atomic::AtomicU64);
+impl Clock for Sleeper {
+    fn now(&self) -> u64 {
+        0
+    }
+    fn slept(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+#[test]
+fn a_camera_stream_from_before_a_sleep_ends_and_adds_nothing() {
+    let clock = Arc::new(Sleeper::default());
+    let feed = Arc::new(DvrFeed::new(SourceId::mint().unwrap(), clock.clone()).unwrap());
+    let mut pipe = Pipe::spawn(&mut synthetic_camera(30, 1), None).unwrap();
+    let control = Control::default();
+    let mut admitted = false;
+    let result = pipe.stream(&control, &feed, "fixture", &mut admitted, || {
+        clock.0.store(60_000, Ordering::SeqCst);
+        true
+    });
+    assert!(admitted && result.is_err());
+    // The rest of the clip was still waiting in the pipe. None of it went in.
+    assert_eq!(
+        serde_json::to_value(control.status().unwrap()).unwrap()["state"],
+        "warming"
+    );
+    assert!(feed.view().unwrap().snapshot().unwrap().is_empty());
+}
+
 fn generated_video() -> Vec<u8> {
     let out = synthetic_camera(30, 1).output().unwrap();
     assert!(

@@ -49,6 +49,8 @@ const healthyMs = 60000;
 type Cancel = () => void;
 export interface StageIO extends StageTransport {
   now(): number;
+  /** The time of day. Unlike `now`, it always moves on while the computer sleeps. */
+  wall?(): number;
   timer(ms: number, fire: () => void): Cancel;
   supports(mime: string): boolean;
   create(): { video: HTMLVideoElement; source: MediaSource; url: string; release(): void };
@@ -56,7 +58,7 @@ export interface StageIO extends StageTransport {
 export function browserStage(host: HTMLElement): StageIO {
   return {
     windows: /Windows/i.test(navigator.userAgent), fetch: (url, options) => fetch(url, options),
-    now: () => performance.now(),
+    now: () => performance.now(), wall: () => Date.now(),
     timer(ms, fire) { const id = setTimeout(fire, ms); return () => clearTimeout(id); },
     supports: mime => typeof MediaSource !== "undefined" && MediaSource.isTypeSupported(mime),
     create() {
@@ -208,6 +210,7 @@ class Decoder {
   private rateBoundaryPending = false;
   private lastSample = -1;
   private lastOrdinal = 0n;
+  private wallOffset?: number;
   private gesture = false;
   private resuming = false;
   private resident = 0;
@@ -489,9 +492,18 @@ class Decoder {
     }
     if (this.visible) this.show("playing");
   }
+  /** True once if the time of day jumped ahead of the clock that times playback. After a sleep the
+   * player would go on with video from before it. A changed clock only costs one new player. */
+  private jumped() {
+    if (!this.io.wall) return false;
+    const offset = this.io.wall() - this.io.now(), before = this.wallOffset;
+    this.wallOffset = offset;
+    return before !== undefined && offset - before > 1000;
+  }
   private onFrame: VideoFrameRequestCallback = (_, meta) => {
     if (this.life.signal.aborted) return;
     try {
+      requireStage(!this.jumped());
       this.check();
       // A busy page can deliver a late frame before the timer that should have caught the gap.
       if (this.established && this.io.now() - this.lastAdvance >= freezeMs) this.gap();
@@ -629,8 +641,8 @@ export async function releaseReader(port: DelayPort, target: Target): Promise<Re
 
 /** The mount owns only the CAS results of its own starts. Polls never confer ownership. */
 export function createStage(port: DelayPort, expected: Target, delay_ms: StageDelay, io: StageIO,
-  show: StageReporter, anchor: Anchor = "buffered") {
-  return stageController(port, expected, delay_ms, io, show, anchor);
+  show: StageReporter, anchor: Anchor = "buffered", playNowAt?: number) {
+  return stageController(port, expected, playNowAt ?? delay_ms, io, show, anchor, undefined, delay_ms);
 }
 
 type Clock = Awaited<ReturnType<typeof measureClock>>;
@@ -803,7 +815,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   async function step(own: number) {
     const current = () => !life.signal.aborted && turn === own;
     if (!clock) {
-      requireStage(expected.reader === null && (delay_ms === 12000 || delay_ms === 45000));
+      requireStage(expected.reader === null && (ceiling === 12000 || ceiling === 45000));
       await probePlatform(io, life.signal);
       warmMediaSource(io.supports);
     }

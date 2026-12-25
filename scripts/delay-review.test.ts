@@ -1073,6 +1073,8 @@ function warmSession() {
   let report!: StageReporter;
   let hidden = false;
   const stageEvents: { op: string; delay?: StageDelay; revision?: string }[] = [];
+  const sleep = { slept_ms: 0, timers: [] as (() => void)[],
+    async read() { return { awake_ms: 0, slept_ms: sleep.slept_ms, minimized: false, display: { shared: false, id: "desk" } }; } };
   const reviewPort: ReviewPort = {
     async step(request) {
       const override = f.overrides[request.op];
@@ -1116,9 +1118,11 @@ function warmSession() {
     },
     () => hidden,
     reviewPort,
+    { port: sleep, io: { now: () => 0, timer(_, fire) { sleep.timers.push(fire); return () => { sleep.timers = sleep.timers.filter(f => f !== fire); }; } } },
   );
   return {
     ...f,
+    sleep,
     sim,
     captureCalls,
     stageEvents,
@@ -1165,6 +1169,28 @@ describe("DelayStage background-ingest parking and warm Live Delay return", () =
 
       report("playing");
       expect(s.canReviewPlaying()).toBe(true);
+    } finally { s.stop(); }
+  });
+
+  test("sleep leaves private review and a parked camera as they were, and restarts what Back to camera resumed", async () => {
+    const { s, sleep, sim, stageEvents, report } = warmSession();
+    const wakeUp = async () => {
+      sleep.slept_ms += 3_600_000;
+      for (const fire of sleep.timers.splice(0)) fire();
+      await settle(); await settle();
+    };
+    const launched = () => stageEvents.filter(e => e.op === "stage_start").length;
+    try {
+      await s.camera().refresh(); await s.refreshReview(); await s.start(12000); report("playing");
+      await s.openReviewPlaying(); await settle();
+      await wakeUp();
+      expect(s.reviewing()).toBe(true); expect(s.status()).toBe("parked");
+      expect(sleep.timers).toEqual([]); expect(launched()).toBe(1);
+      const run = sim.getActiveRun()?.runId;
+      await s.backToCamera(); await settle(); report("playing");
+      expect(launched()).toBe(2); expect(sim.getActiveRun()?.runId).toBe(run);
+      await wakeUp();
+      expect(launched()).toBe(3); expect(s.status()).toBe("warming"); expect(s.reviewing()).toBe(false);
     } finally { s.stop(); }
   });
 

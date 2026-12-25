@@ -20,6 +20,8 @@ import { registerBackHandler, syncBackSentinel } from "../../lib/backNav";
 import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { UpdateSheet } from "../shared/UpdateSheet";
+import { sleepPortLive, type SleepPort } from "../../ipc/sleep";
+import { createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
 import { AudioMutedGlyph, CameraSetup, createCameraSetup } from "./CameraSetup";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
 import { LookBackOverlay } from "./LookBackOverlay";
@@ -80,13 +82,16 @@ export interface DelayHost {
   remote?: RemoteHostPort;
   remoteShare?: RemoteSharePort;
   updater?: UpdaterPort;
+  sleep?: SleepPort;
   stage(host: HTMLElement): StageIO;
   stillTransport?(): StageTransport;
   fullscreen(action: "read" | "toggle"): Promise<boolean | undefined>;
   library?: LibrarySource;
 }
 
-type Playback = Pick<ReturnType<typeof createStage>, "tick" | "stop" | "setSignalLost" | "resume">;
+type Playback = Pick<ReturnType<typeof createStage>, "tick" | "stop" | "setSignalLost" | "resume"> & { readonly delay?: number };
+/** `waking` waits for the screen and the camera after the computer slept. Nothing runs or plays meanwhile. */
+type SessionStatus = StageStatus | "identify" | "parked" | "waking";
 
 export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, toggle: () => void) {
   if (event.key !== "F11") return;
@@ -97,8 +102,9 @@ export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, 
 }
 
 export function createDelaySession(port: DelayPort, initial: Target, capture: CapturePort,
-  openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean) => Playback,
-  hidden = () => document.hidden, reviewPort: ReviewPort = reviewPortLive) {
+  openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean, playNowAt?: number) => Playback,
+  hidden = () => document.hidden, reviewPort: ReviewPort = reviewPortLive,
+  sleep: { port?: SleepPort; io?: WakeIO } = {}) {
   const [reviewing, setReviewing] = createSignal(false);
   const [reviewRefused, setReviewRefused] = createSignal(false);
   const [deskReviewEligible, setDeskReviewEligible] = createSignal(false);
@@ -119,12 +125,46 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   let poll: ReturnType<typeof setInterval> | undefined;
   let cameraPoll: ReturnType<typeof setInterval> | undefined;
   const [camera, setCamera] = createSignal(createCameraSetup(capture));
-  const [status, setStatus] = createSignal<StageStatus | "identify" | "parked">("identify");
+  const [status, setStatus] = createSignal<SessionStatus>("identify");
   const [detail, setDetail] = createSignal<string>();
   const [switching, setSwitching] = createSignal(false);
   const [lastDelay, setLastDelay] = createSignal<StageDelay>();
   let lifecycle = 0;
   let parking = false;
+  /** Names the newest player. A report from an older one is ignored. */
+  let launches = 0;
+  let tornDown: Promise<unknown> = Promise.resolve();
+  const [wakes, setWakes] = createSignal(0);
+  /** Started again after a sleep, and no delayed video has played since. */
+  const [afterWake, setAfterWake] = createSignal(false);
+  const wake = createWakeRestart(sleep.port, {
+    pause() {
+      lifecycle++;
+      launches++;
+      stopPolls();
+      const old = stage, lens = camera();
+      stage = undefined;
+      // OBS may only come back if its connection stays open. A camera is always opened again.
+      const release = lens.legacy() || lens.identity()?.source === "obs_backup" ? undefined : lens.stop();
+      tornDown = Promise.allSettled([old?.stop(), release]);
+      batch(() => {
+        setWakes(n => n + 1);
+        setAfterWake(true);
+        setDetail(undefined);
+        setStatus("waking");
+      });
+    },
+    restart,
+    waiting: problem => { setDetail(waitingFor[problem]); },
+    giveUp(problem) {
+      stopRun();
+      setDetail(gaveUp(problem));
+    },
+    playNowAt: () => {
+      const chosen = stage?.delay, ceiling = lastDelay();
+      return status() === "playing" && chosen !== undefined && ceiling !== undefined && chosen < ceiling ? chosen : undefined;
+    },
+  }, sleep.io);
   const idle = () => status() === "identify" || status() === "stopped" || status() === "parked";
   const canReview = () => deskPrivate() && idle() && !reviewing() && !switching() && !checkingReview() && review.availability() === "ready";
   const canReviewPlaying = () => status() === "playing" && !reviewing() && !switching() && !checkingReview() && deskReviewEligible() && !camera().busy();
@@ -144,16 +184,65 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     stopPolls();
     return camera().stop();
   }
-  function launchStage(current: ReturnType<typeof createCameraSetup>, delay: StageDelay, freshStart = false) {
+  async function restart(kept: Kept, current: () => boolean,
+    display: () => Promise<WakeProblem | undefined>): Promise<WakeProblem | undefined> {
+    await tornDown;
+    if (!current()) return;
+    if (hidden()) return "screen";
+    // Look at the screen first. A camera is not switched on for a screen that is not there.
+    let problem = await display();
+    if (problem || !current()) return problem;
+    let lens = camera();
+    const connected = lens.legacy() || (kept.camera.source === "obs_backup" && lens.running() && await lens.check());
+    if (!current()) return;
+    if (!connected) {
+      if (!await lens.stop()) return "camera";
+      if (!current()) return;
+      lens = createCameraSetup(capture);
+      setCamera(lens);
+      const started = await lens.restore(kept.camera);
+      if (!current()) { void lens.stop(); return; }
+      if (!started) return "camera";
+    }
+    const seen = await port.step({ op: "describe" }).catch(() => undefined);
+    // The camera can take seconds to open. Check the screen again right before the picture starts.
+    const ready = seen?.kind === "described" && seen.target.reader === null && !hidden() ? seen.target : undefined;
+    problem = !current() ? undefined : ready ? await display() : "screen";
+    if (problem || !ready || !current()) {
+      if (!connected) void lens.stop();
+      return problem;
+    }
+    target = ready;
+    if (!lens.legacy()) cameraPoll = setInterval(checkCamera, 1000);
+    launchStage(lens, kept.delay, false, kept.playNowAt);
+  }
+  function keepRunning(current: ReturnType<typeof createCameraSetup>, delay: StageDelay) {
+    const identity = current.identity();
+    if (identity) wake.keep({ delay, camera: identity });
+    else wake.forget();
+  }
+  function launchStage(current: ReturnType<typeof createCameraSetup>, delay: StageDelay, freshStart = false, playNowAt?: number) {
+    const launch = ++launches;
+    keepRunning(current, delay);
     setLastDelay(delay);
     setDetail(undefined);
     setStatus("warming");
     stage = openStage(target, delay, (next, message) => {
-      if (current !== camera() || reviewing() || parking) return;
+      if (launch !== launches || current !== camera() || reviewing() || parking) return;
+      if (next === "playing") {
+        wake.playing();
+        setAfterWake(false);
+      } else if (next === "unsupported" && message === videoFormatRejected) wake.forget();
+      else if (next === "unsupported" || next === "stopped") {
+        // Right after a wake the computer can be too busy for a first try.
+        if (wake.lost(next === "stopped" ? "screen" : "video")) return;
+        if (next === "stopped") wake.interrupted();
+        else wake.forget();
+      }
       setDetail(message);
       if (next === "unsupported" || next === "stopped") void releaseCamera();
       setStatus(next);
-    }, freshStart);
+    }, freshStart, playNowAt);
     stage.setSignalLost(current.reconnecting());
     stopStagePoll();
     poll = setInterval(() => void stage?.tick(), 250);
@@ -173,7 +262,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         cameraPoll = undefined;
         return;
       }
-      return stop();
+      return interrupt("camera");
     }
     stage?.setSignalLost(current.reconnecting());
   }
@@ -221,14 +310,34 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       return;
     }
     if (!current.legacy()) {
-      if (!(await current.start())) return;
-      if (current !== camera()) return void current.stop();
-      if (hidden() || status() !== "identify") return stop();
+      const before = lifecycle;
+      keepRunning(current, delay);
+      if (!(await current.start())) {
+        if (before === lifecycle) wake.forget();
+        return;
+      }
+      if (before !== lifecycle || current !== camera()) return void current.stop();
+      if (hidden() || status() !== "identify") return interrupt();
       cameraPoll = setInterval(checkCamera, 1000);
     }
     launchStage(current, delay, true);
   }
+  /** A person stopped it, or the window is going away. */
   function stop() {
+    wake.forget();
+    stopRun();
+  }
+  /** It cannot go on, but nobody asked it to stop. It stays stopped unless the computer slept. */
+  function interrupt(problem: WakeProblem = "screen") {
+    if (wake.lost(problem)) return;
+    stopRun();
+    wake.interrupted();
+  }
+  function stopRun() {
+    launches++;
+    // Keep the reason of an earlier stop, but not a promise that it comes back by itself.
+    if (status() !== "stopped" && status() !== "unsupported") setDetail(undefined);
+    setAfterWake(false);
     lifecycle++;
     parking = false;
     setLastDelay(undefined);
@@ -351,6 +460,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
           ((precheck.kind === "blocked" || precheck.kind === "rejected") && precheck.code === "playback_active");
         if (!canPark) return;
         stopStagePoll();
+        wake.forget();
         parking = true;
         let stopped = true;
         try {
@@ -384,6 +494,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         return;
       }
 
+      wake.forget();
       if (reviewing()) await (releasedMedia ?? review.close());
       if (before !== lifecycle || hidden()) return;
 
@@ -465,7 +576,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
-  return { camera, status, detail, lastDelay, start, stop, checkCamera, switchCamera, canSwitch, switching, resume: () => stage?.resume(),
+  return { camera, status, detail, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera };
 }
@@ -540,19 +651,19 @@ export function DelayStage(props: {
     clearLiveStill();
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep);
-  const { camera, status, detail, lastDelay, start, stop, checkCamera, switchCamera, canSwitch, switching, resume,
+  const { camera, status, detail, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera } = createDelaySession(
     props.port, props.expected, capturePort,
-    (target, delay, show, freshStart) => {
+    (target, delay, show, freshStart, playNowAt) => {
       const io = openStageIO(host);
       setStageTransport(io);
       setHeldReader(freshStart && heldMode());
       const playback = createPublicPlayback(room.playbackPort, target, delay, io, show,
-        () => !!camera().audioLabel(), heldReader() ? "held" : "buffered");
+        () => !!camera().audioLabel(), heldReader() || playNowAt !== undefined ? "held" : "buffered", playNowAt);
       setPlayer(playback);
       return playback;
-    }, () => document.hidden, reviewPort);
+    }, () => document.hidden, reviewPort, { port: props.host ? props.host.sleep : sleepPortLive });
   const heldMode = () => deskPrivate() && activeStartView() === "held_frame";
   const timing = () => heldMode() ? startMode() : "auto";
   const previewEligible = () => status() === "identify" && previewSetting() === "desk" && heldMode() &&
@@ -692,7 +803,7 @@ export function DelayStage(props: {
     const mode: RemotePlaybackMode =
       s === "playing" && p
         ? (p.mode() === "replay" || p.mode() === "entering" ? "look_back" : "live_delay")
-        : s === "warming"
+        : s === "warming" || s === "waking"
           ? "warming"
           : s === "stopped" || s === "unsupported"
             ? "stopped"
@@ -838,6 +949,9 @@ export function DelayStage(props: {
     if (next !== undefined) setFullscreen(next);
     toggling = false;
   }
+  // Only a person can start the stream in OBS again.
+  const obsHelp = () => afterWake() && (camera().legacy() || camera().backup())
+    ? "If the video does not come back, stop and start streaming in OBS." : "";
   const formatHelp = () => detail() === videoFormatRejected && camera().legacy()
     ? "In OBS, use 30 fps, a 1-second keyframe interval, no B-frames and 48 kHz stereo audio."
     : "";
@@ -845,11 +959,15 @@ export function DelayStage(props: {
   const retryText = () => retryNotice(detail());
   const holding = () => status() === "warming" && heldReader() && !camera().reconnecting() && !retryText();
   const warming = createMemo(() => {
+    if (status() === "waking") {
+      return { indeterminate: true, label: "The computer was asleep. Starting Live Delay again.",
+        need: 0, have: 0, ratio: 0, sub: detail() ?? "" };
+    }
     const notice = player()?.notice();
     const progress = player()?.warmup();
     const reconnecting = camera().reconnecting();
     if (reconnecting) {
-      return { indeterminate: true, label: "Video disconnected. Reconnecting…", need: 0, have: 0, ratio: 0, sub: "" };
+      return { indeterminate: true, label: "Video disconnected. Reconnecting…", need: 0, have: 0, ratio: 0, sub: obsHelp() };
     }
     const retry = retryText();
     if (retry) {
@@ -870,7 +988,7 @@ export function DelayStage(props: {
       return {
         indeterminate: true,
         label: camera().legacy() ? "Waiting for OBS video…" : "Connecting to camera…",
-        need: 0, have: 0, ratio: 0, sub: "",
+        need: 0, have: 0, ratio: 0, sub: obsHelp(),
       };
     }
     return { indeterminate: true, label: "Starting delayed video…", need: 0, have: 0, ratio: 0, sub: "" };
@@ -898,7 +1016,7 @@ export function DelayStage(props: {
     } else if (s === "warming") {
       setChromeHidden(false);
       ensureDeskPrivate();
-    } else if (s === "identify" || s === "stopped" || s === "parked" || s === "unsupported") {
+    } else if (s === "identify" || s === "stopped" || s === "parked" || s === "unsupported" || s === "waking") {
       setHadFrame(false);
       setChromeHidden(false);
       untrack(clearAllLiveStills);
@@ -1015,6 +1133,16 @@ export function DelayStage(props: {
     if (dispose) onCleanup(dispose);
   });
   createEffect(on(room.state, state => saveStateChanged(state.kind)));
+  // A Save that was running when the computer slept may have lost its answer. Ask about that same
+  // Save again, so it ends as saved or as a failure without a person.
+  let saveChecks = 0;
+  createEffect(on(wakes, count => { if (count) saveChecks = 3; }));
+  createEffect(on([room.state, wakes], ([state]) => {
+    if (state.kind !== "retry" && state.kind !== "saving") saveChecks = 0; // Later Saves are not about this sleep.
+    if (state.kind !== "retry" || saveChecks <= 0) return;
+    const again = setTimeout(() => { saveChecks--; void room.client.retry(); }, 2000);
+    onCleanup(() => clearTimeout(again));
+  }));
   const canPopStage = () =>
     !props.contained &&
     (moreMenuOpen() ||
@@ -1025,6 +1153,7 @@ export function DelayStage(props: {
       reviewing() ||
       status() === "playing" ||
       status() === "warming" ||
+      status() === "waking" ||
       status() === "parked");
   createEffect(() => {
     if (canPopStage()) syncBackSentinel();
@@ -1085,7 +1214,7 @@ export function DelayStage(props: {
               p.returnLive();
               return true;
             }
-            if (status() === "playing" || status() === "warming" || status() === "parked") {
+            if (status() === "playing" || status() === "warming" || status() === "waking" || status() === "parked") {
               stop();
               return true;
             }
@@ -1107,10 +1236,11 @@ export function DelayStage(props: {
       // Hiding still clears the gallery immediately. While visible the review
       // watcher revalidates the display without throwing away a draft.
       setVisible(!document.hidden);
-      if (status() !== "identify" && (document.hidden || !reviewing())) stop();
+      if (status() !== "identify" && (document.hidden || !reviewing())) interrupt();
+      if (!document.hidden) shown();
     }, options);
-    document.addEventListener("freeze", stop, options);
-    document.addEventListener("resume", stop, options);
+    document.addEventListener("freeze", () => interrupt(), options);
+    document.addEventListener("resume", () => interrupt(), options);
     window.addEventListener("pagehide", stop, options);
     window.addEventListener("pageshow", event => { if (event.persisted) stop(); }, options);
     onCleanup(() => {
@@ -1370,7 +1500,7 @@ export function DelayStage(props: {
                 </div>
               </div>
             </Match>
-            <Match when={status() === "warming"}>
+            <Match when={status() === "warming" || status() === "waking"}>
               <div class="grid justify-items-center gap-5">
                 <div class="rf-ring" classList={{ "rf-ring--indeterminate": warming().indeterminate }}
                   role="progressbar" aria-label={warming().label}
@@ -1480,7 +1610,7 @@ export function DelayStage(props: {
           <Show when={status() !== "identify" && camera().stopFailed()}>
             <button class="rf-cap-btn" onClick={camera().stop}>Retry stop</button>
           </Show>
-          <Show when={status() !== "identify" && camera().message()}>
+          <Show when={status() !== "identify" && status() !== "waking" && camera().message()}>
             <p class="rf-cap-alert" role="alert">
               <span class="rf-cap-alert-dot" aria-hidden="true" />
               <span>{camera().message()}</span>

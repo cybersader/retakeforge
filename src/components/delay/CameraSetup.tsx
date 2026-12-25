@@ -1,6 +1,7 @@
 import { batch, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { isU64 } from "../../types/delayLoop";
 import type { CapturePort } from "../../ipc/capture";
+import type { CameraIdentity } from "../../lib/wakeRestart";
 import type { CaptureDeviceDto, CaptureModeDto, CaptureReply, CaptureRequest, ProbeIssue, ProbeReply, U64 } from "../../types/capture";
 
 type Catalog = Extract<CaptureReply, { kind: "devices" }>;
@@ -161,6 +162,31 @@ export function createCameraSetup(port: CapturePort) {
     if (!camera || !list.devices.includes(camera) || !setting?.supported || !camera.modes.includes(setting)) return;
     return { op: "start", catalog_epoch: list.catalog_epoch, device_id: camera.device_id, mode_id: setting.mode_id,
       audio_mode: "silent_synthetic", source_kind: "direct" };
+  }
+  /** What is chosen now, in a form that can be found again after the computer slept. */
+  function identity(): CameraIdentity | undefined {
+    if (legacy()) return { source: "legacy" };
+    const chosen = choice();
+    if (!chosen) return;
+    return chosen.source_kind === "obs_backup" ? { source: "obs_backup" }
+      : { source: "direct", device_id: chosen.device_id, mode_id: chosen.mode_id, name: device()!.name };
+  }
+  /** Start exactly this camera with exactly this setting. Never fall back to another one. */
+  async function restore(wanted: CameraIdentity) {
+    await refresh();
+    if (closed || legacy() !== (wanted.source === "legacy")) return false;
+    if (wanted.source === "legacy") return true;
+    if (wanted.source === "obs_backup") {
+      if (locked() || !catalog()?.obs_backup_available) return false;
+      chooseBackup(true);
+    } else {
+      const same = catalog()?.devices.filter(d => d.device_id === wanted.device_id && d.name === wanted.name) ?? [];
+      const setting = same[0]?.modes.find(m => m.mode_id === wanted.mode_id && m.supported);
+      if (locked() || same.length !== 1 || !setting) return false;
+      setDevice(same[0]);
+      chooseMode(setting);
+    }
+    return start();
   }
   const canStart = () => !closed && !busy() && !probing() && !stopFailed() && (previewing() || (owned === undefined && !status())) && (legacy() || !!choice());
   const showProbe = () => !legacy() && choice()?.source_kind === "direct";
@@ -405,7 +431,7 @@ export function createCameraSetup(port: CapturePort) {
   }
   return { catalog, legacy, device, selectDevice, mode, setMode, backup, setBackup, busy, message,
     canStart, emptyMessage, audioLabel, refresh, start, check, stop, reconnecting, stopFailed, running,
-    showProbe, probe, probing, startProbe, cancelProbe, choice, startPreview, takePreview, releasePreview, previewing };
+    showProbe, probe, probing, startProbe, cancelProbe, choice, identity, restore, startPreview, takePreview, releasePreview, previewing };
 }
 
 const failure: Record<ProbeIssue, readonly [label: string, fix: string]> = {

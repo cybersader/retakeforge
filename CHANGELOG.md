@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **Live Delay starts again after the computer sleeps:** If Live Delay was running when the computer went to sleep, RetakeForge Replay now starts it again after the wake, with the same camera, setting and delay. The delay fills with new video first. Replay does this only on the same screen in the same role, shared TV or private Desk. If the screen or the camera is not back yet, it says what it is waiting for and tries again for up to five minutes. You can stop it at any time. If a person had stopped Live Delay or opened the saved clips, nothing starts by itself. If your video comes from OBS and does not return, stop and start streaming in OBS. Automated tests with a simulated sleep cover this, but nobody has tried it with a computer that really slept yet.
+
+### Fixed
+- **Video from before a sleep:** Replay no longer treats video from before a sleep as part of the video that follows it, so Live Delay, Look-Back and saved clips never cross a sleep.
+
 ## [0.1.0-alpha.10] - 2026-12-25
 
 ### Added

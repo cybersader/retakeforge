@@ -680,6 +680,76 @@ export async function captureStageTest(page, base) {
     };
   });
 
+  await run("startsAgainAfterSleep", async () => {
+    const pill = () => Boolean(document.querySelector(".lb-badge")?.textContent?.includes("Live Delay 12s"));
+    const waiting = () => document.body.innerText.includes("The computer was asleep. Starting Live Delay again.");
+    const look = () => page.evaluate(() => ({
+      text: document.querySelector("main.rf-capture")?.innerText ?? "",
+      picture: document.querySelectorAll("main.rf-capture canvas, main.rf-capture video, main.rf-capture img").length,
+      buttons: [...document.querySelectorAll("main.rf-capture button")].map(b => b.textContent?.trim()),
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      starts: window.__RF_CAPTURE_FIXTURE__.getState().captureStarts,
+    }));
+    const open = async surface => {
+      await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=live`);
+      await waitFor(page, pill, 10_000);
+      await page.evaluate(() => new Promise(done => setTimeout(done, 1500)));
+    };
+    const night = display => page.evaluate(d => {
+      const f = window.__RF_CAPTURE_FIXTURE__;
+      f.setDisplay(d); f.sleep(28_800_000);
+    }, display);
+
+    await page.setViewport({ width: 1920, height: 1080 });
+    await open("tv");
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSaveMode("unconfirmed_once"));
+    await page.mouse.move(400, 300); await page.mouse.move(420, 310);
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => !b.disabled && b.textContent?.startsWith("Save ")), 5_000);
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => !b.disabled && b.textContent?.startsWith("Save ")).click());
+    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getLog().some(e => e.category.startsWith("save.")), 3_000);
+    const saves = (await readSaveAudit(page)).savedCount;
+    await night("missing");
+    await waitFor(page, waiting, 3_000);
+    await waitFor(page, () => document.body.innerText.includes("Waiting for the screen to come back."), 3_000);
+    await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
+    await snap(page, "07c-after-sleep-waiting-1920.png");
+    const during = await look();
+    // The Save from before the sleep is settled without a person.
+    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getLog().some(e => e.category === "save.status") ||
+      !document.body.innerText.includes("Check / Retry"), 6_000);
+    await waitFor(page, () => !document.body.innerText.includes("Check / Retry"), 6_000);
+
+    // The TV is back. Nobody touches the page.
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setDisplay("same"));
+    await waitFor(page, () => document.body.innerText.includes("Buffering delayed video"), 12_000);
+    await snap(page, "07d-after-sleep-filling-1920.png");
+    const filling = await look();
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.advance(14_000));
+    await waitFor(page, pill, 10_000);
+    const back = await look();
+
+    await page.setViewport({ width: 390, height: 844 });
+    await open("desk");
+    await night("other");
+    await waitFor(page, () => document.body.innerText.includes("Waiting for the screen it used before."), 3_000);
+    await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
+    await snap(page, "07e-after-sleep-other-screen-390.png");
+    const phone = await look();
+    await clickButtonByText(page, "Stop");
+    await waitFor(page, () => document.body.innerText.includes("Live Delay stopped."), 1_000);
+    await page.evaluate(() => { window.__RF_CAPTURE_FIXTURE__.setDisplay("same"); });
+    await page.evaluate(() => new Promise(done => setTimeout(done, 3000)));
+    const stopped = await look();
+
+    return {
+      PASS: during.picture === 0 && during.buttons.includes("Stop") && during.overflowX === 0 &&
+        filling.picture === 0 && filling.starts === during.starts + 1 && back.picture > 0 &&
+        phone.picture === 0 && phone.overflowX === 0 && phone.buttons.join() === "Stop" &&
+        stopped.text.includes("Live Delay stopped.") && !stopped.text.includes("Waiting") && stopped.starts === phone.starts,
+      during, filling, back, phone, stopped, saves,
+    };
+  });
+
   await run("warmDeskReviewReturn", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
