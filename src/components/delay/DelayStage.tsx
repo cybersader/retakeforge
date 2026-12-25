@@ -21,7 +21,8 @@ import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { UpdateSheet } from "../shared/UpdateSheet";
 import { sleepPortLive, type SleepPort } from "../../ipc/sleep";
-import { createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
+import { createStageReport } from "../../lib/keepAwake";
+import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
 import { AudioMutedGlyph, CameraSetup, createCameraSetup } from "./CameraSetup";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
 import { LookBackOverlay } from "./LookBackOverlay";
@@ -125,7 +126,14 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   let poll: ReturnType<typeof setInterval> | undefined;
   let cameraPoll: ReturnType<typeof setInterval> | undefined;
   const [camera, setCamera] = createSignal(createCameraSetup(capture));
-  const [status, setStatus] = createSignal<SessionStatus>("identify");
+  const [status, showStatus] = createSignal<SessionStatus>("identify");
+  const [awakeRefused, setAwakeRefused] = createSignal(false);
+  const reportRunning = createStageReport(sleep.port, (sleep.io ?? browserIO).timer, setAwakeRefused);
+  function setStatus(next: SessionStatus) {
+    showStatus(next);
+    // Everything else is a screen that nobody is meant to watch for hours.
+    reportRunning(next === "warming" || next === "gesture" || next === "playing" || next === "waking");
+  }
   const [detail, setDetail] = createSignal<string>();
   const [switching, setSwitching] = createSignal(false);
   const [lastDelay, setLastDelay] = createSignal<StageDelay>();
@@ -576,7 +584,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
-  return { camera, status, detail, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, switching, resume: () => stage?.resume(),
+  return { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera };
 }
@@ -651,7 +659,7 @@ export function DelayStage(props: {
     clearLiveStill();
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep);
-  const { camera, status, detail, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, switching, resume,
+  const { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera } = createDelaySession(
     props.port, props.expected, capturePort,
@@ -1601,6 +1609,11 @@ export function DelayStage(props: {
               {libraryProblemMessage[problem()]}
             </p>
           }</Show>
+          <Show when={awakeRefused() && (status() === "identify" || status() === "stopped")}>
+            <p class="max-w-prose text-sm text-media-text-secondary" data-rf-awake-refused="true">
+              Replay could not keep this screen on. Turn off screen blanking and sleep in the computer's settings.
+            </p>
+          </Show>
           <Show when={canSwitch()}>
             <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Switch camera</button>
           </Show>

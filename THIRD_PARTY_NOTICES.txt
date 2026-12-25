@@ -10,7 +10,7 @@ upstream files on disk. Regenerate with: node scripts/generate-third-party-notic
 
 INPUT FINGERPRINTS (SHA-256)
 src-tauri/Cargo.lock: d680bd2a34fbb11b9ba458ed62ebfaf6c6eb711e32847f0cd7e8c8c51edbb821
-src-tauri/Cargo.toml: daa368abeb1e217ad3d2add61fdf2dd8cebeb4112e386ad016322d6f057d0b82
+src-tauri/Cargo.toml: 6e898b9c9e47561da23064ad44fa17506fe83ada44268ab1ea26bd69bb999599
 package-lock.json: 12bc4d138b1c5f96d323dbecdc11b12e9314adef1f9483cfcd10eec09a342450
 package.json: 1c9521ce9cfe566a2bf95dcbe7485ea1117496ee1a8ae6beb9ab82fc87942d63
 src/assets/fonts/OFL.txt: ffa25a3d27042fe5177c835212b9b23e081ccc39d7b23ba36df606d3b76e42a3

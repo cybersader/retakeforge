@@ -18,6 +18,8 @@
 //!   observed `DelayPhase`, and `consecutive_underruns`; every query starts from the ring's
 //!   newest stored seq, so `clear_buffer` behaves like a cold start (`WarmingUp`).
 
+pub(crate) mod awake;
+pub(crate) mod awake_system;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "capture/tests.rs"]
 mod capture_tests;

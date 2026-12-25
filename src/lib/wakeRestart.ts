@@ -42,7 +42,7 @@ export const gaveUp = (problem: WakeProblem) =>
   `Live Delay did not start again after the computer slept. ${why[problem]}`;
 
 export interface WakeIO { now(): number; timer(ms: number, fire: () => void): () => void }
-const browserIO: WakeIO = {
+export const browserIO: WakeIO = {
   now: () => performance.now(),
   timer(ms, fire) { const id = setTimeout(fire, ms); return () => clearTimeout(id); },
 };

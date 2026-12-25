@@ -99,6 +99,7 @@ export interface CaptureFixtureHandle {
   failPlayer(): void;
   sleep(ms: number): void;
   setDisplay(display: "same" | "other" | "missing"): void;
+  setAwakeRefused(refused: boolean): void;
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
   advance(ms: number): void;
@@ -424,6 +425,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       failPlayer: () => world.failPlayer(),
       sleep: world.sleep,
       setDisplay: world.setDisplay,
+      setAwakeRefused: world.setAwakeRefused,
       setNoDevices,
       setLegacyDisabled: disabled => {
         world.setLegacyDisabled(disabled);

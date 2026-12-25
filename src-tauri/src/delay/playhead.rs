@@ -318,6 +318,7 @@ pub struct Pilot {
     pub(super) review_thumb_decodes: std::sync::atomic::AtomicU32,
     pub(super) saves: super::save::Service,
     pub feed: Arc<DvrFeed>,
+    pub(crate) awake: Arc<super::awake::Awake>,
     pub(super) registry: Arc<Mutex<PlayheadRegistry>>,
     metadata: Semaphore,
     pub(super) media: Arc<Semaphore>,
@@ -352,6 +353,7 @@ impl Pilot {
             revision: 0,
         };
         // Thumbnails are pull-only. No per-seal preview callback on ingest.
+        let awake = Arc::new(super::awake::Awake::new(clock.clone()));
         let feed = DvrFeed::new(source, clock).map_err(|_| Unavailable)?;
         Ok(Self {
             review: super::review::Service::new(),
@@ -364,6 +366,7 @@ impl Pilot {
             review_thumb_decodes: std::sync::atomic::AtomicU32::new(0),
             saves: super::save::Service::new(),
             feed: Arc::new(feed),
+            awake,
             registry: Arc::new(Mutex::new(PlayheadRegistry {
                 target,
                 active: None,
@@ -392,6 +395,7 @@ impl Pilot {
     }
 
     pub fn detach(&self) {
+        self.awake.close();
         self.remote.shutdown();
         self.tv_satellite.shutdown();
         if let Ok(mut reg) = self.registry.lock() {
@@ -605,10 +609,14 @@ impl Pilot {
                 if let Some(edge) = h.view.edge() {
                     active.trace.edge(node_ms, edge);
                 }
+                let shown = presented.is_some();
                 let drift_ms =
                     active
                         .trace
                         .feedback(&mut active.delay, node_ms, presented, &events)?;
+                if shown {
+                    self.awake.picture();
+                }
                 Ok(Reply::Accepted {
                     target: target.clone(),
                     node_ms,
@@ -854,6 +862,9 @@ impl Pilot {
                     }
                     active.replay(&h, w, cursor_ms, seek)
                 });
+                if visible_ms.is_some() && result.is_ok() {
+                    self.awake.picture();
+                }
                 if seek || active.plans.is_empty() || result.is_err() {
                     self.clear_thumb();
                 }

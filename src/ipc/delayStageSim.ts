@@ -353,6 +353,7 @@ export interface CaptureWorld {
   /** The computer sleeps and wakes. The buffer starts empty, and the display may be another one or missing. */
   sleep(ms: number): void;
   setDisplay(display: "same" | "other" | "missing"): void;
+  setAwakeRefused(refused: boolean): void;
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
   setPrewarmMs(ms: number): void;
@@ -381,6 +382,7 @@ export interface CaptureWorld {
     liveStillRequests: number;
     thumbRequests: number;
     captureStarts: number;
+    keptAwake: boolean;
     previewActive: boolean;
     anchorSeq: string | null;
     firstSeq: string | null;
@@ -436,6 +438,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   let pendingDiscontinuity: ReadError | undefined;
   let reviewOpen = false;
   let sleptMs = 0;
+  let keptAwake = false, awakeRefused = false;
   let display: "same" | "other" | "missing" = "same";
   const displayEvidence = (): DisplayEvidence | null => display === "missing" ? null :
     { shared: surface === "room_tv", id: display === "same" ? surface : "another-screen" };
@@ -1601,7 +1604,11 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         log("world.signal", "reconnected");
       }
     },
-    sleepPort: { read: async () => ({ awake_ms: nodeNowMs(), slept_ms: sleptMs, minimized: false, display: displayEvidence() }) },
+    sleepPort: {
+      read: async () => ({ awake_ms: nodeNowMs(), slept_ms: sleptMs, minimized: false, display: displayEvidence() }),
+      async running(on) { keptAwake = on; return awakeRefused; },
+    },
+    setAwakeRefused(refused) { awakeRefused = refused; },
     sleep(ms) {
       sleptMs += Math.max(0, Math.round(ms));
       prewarmMs = 0; // A camera that opens after this has no history either.
@@ -1673,6 +1680,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         liveStillRequests,
         thumbRequests,
         captureStarts,
+        keptAwake,
         previewActive: readerMode === "idle" && cap.activeRun?.sourceKind === "direct" && surface === "desk" && !reviewOpen,
         anchorSeq: held?.row?.seq ?? null,
         firstSeq: liveOriginSeq?.toString() ?? null,
