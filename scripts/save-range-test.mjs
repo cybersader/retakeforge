@@ -389,7 +389,16 @@ export async function saveRangeTest(page, base) {
     for (let i = 0; i < 12 && !(await state()).badge?.includes("Live Delay"); i++) { await advance(1000); await sleep(280); }
     await live();
     const after = await state();
-    return { PASS: !!near && !!shorter && shorter.end === chosen.end && !after.commits.length, chosen, near, shorter, after };
+    // The badge alone proves nothing. The one player left has to be on the screen.
+    await sleep(600);
+    const players = await page.evaluate(() => [...document.querySelectorAll("canvas[data-rf-stage-canvas]")].map(el => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, left: r.left, width: r.width, height: r.height };
+    }));
+    const visible = players.length === 1 && players[0].top === 0 && players[0].left === 0 && players[0].height > 0;
+    await snap("15-back-to-live-1920x1080");
+    return { PASS: !!near && !!shorter && shorter.end === chosen.end && !after.commits.length && visible,
+      players, chosen, near, shorter, after };
   });
 
   await run("walkingAwayGoesBackToLive", async () => {
