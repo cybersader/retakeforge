@@ -5,7 +5,7 @@ description: Current alpha release status, what works today versus what still ne
 
 RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agreement and no commercial license offer) and is entering **public alpha**. Prebuilt alpha installers are published on [GitHub Releases](https://github.com/cybersader/retakeforge/releases) starting with `v0.1.0-alpha.6`, and you can plan a Replay rig with the interactive [Replay Setup Planner](./replay/setup.mdx).
 
-## Important limits for v0.1.0-alpha.9
+## Important limits for v0.1.0-alpha.10
 
 - **Unsigned installers and Apple Silicon only:** Windows and macOS installers are not code-signed yet, so SmartScreen and Gatekeeper show warnings on first launch. The macOS build is Apple Silicon (`arm64`) only.
 - **Saving clips on Windows and macOS is new:** Saving clips and Private Review pass automated tests there, but nobody has tried it on a physical Windows PC or Mac yet. Exporting a copy of a clip and Domain Packs still work on Linux only, and Replay says so on screen.
@@ -17,7 +17,7 @@ RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agre
 
 ## What is ready to test today
 
-The `0.1.0-alpha.9` release line ships two separate desktop launchers that share one local engine:
+The `0.1.0-alpha.10` release line ships two separate desktop launchers that share one local engine:
 
 - **RetakeForge (creator recorder with OBS):** Rewind while recording over local RTMP, keep every take without overwriting earlier attempts, and export MP4 files without re-encoding on Windows, macOS, and Linux.
 - **RetakeForge Replay (delayed TV playback):** Run Live Delay, look back temporarily without saving, and, on Linux, save chosen clips to local storage. Linux (`x86_64`) is the primary pilot target.
