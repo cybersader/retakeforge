@@ -31,6 +31,9 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   const [chosen, setChosen] = createSignal<Span>();
   const [remoteWatching, setRemoteWatching] = createSignal(false);
   const watching = () => visible() || remoteWatching();
+  const [missed, setMissed] = createSignal(false);
+  let forget: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(forget));
   let active: SaveBasis | undefined;
   const currentBasis = () => (playing() ? active : undefined);
   const client = createSaveClient(step, setState, currentBasis);
@@ -56,6 +59,14 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     film: createFilmPictures(),
     /** The controls come up by themselves once, the first time Live Delay is steady. */
     intro: { done: false },
+    /** A press of Save that saved nothing. It belongs to the room, because the panel can be rebuilt meanwhile. */
+    missed,
+    async press(player: Pick<PublicPlayback, "shield" | "mode" | "cursor">): Promise<void> {
+      clearTimeout(forget); setMissed(false);
+      if (await pressSave(this, player)) return;
+      setMissed(true);
+      forget = setTimeout(() => setMissed(false), 4000);
+    },
     chosen,
     choose: (span?: Span) => { setChosen(span); },
     saveFrozenIntent: runFrozenIntent,
@@ -136,6 +147,30 @@ export function triggerRoomSave(
   }).catch(() => false).finally(() => {
     blindSavePending.delete(room);
   });
+}
+
+const EARLY_STEP_MS = 50, EARLY_STEPS = 30;
+const pressing = new WeakSet<object>();
+
+/** A press of the Save button. The button can be on screen a moment before Replay knows the range, for
+ * example while Look-Back is still opening. Keep the press until the range is known instead of losing it.
+ * It never moves on to another picture than the one the person was looking at. False means nothing was saved. */
+export async function pressSave(room: Parameters<typeof triggerRoomSave>[0], player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
+  wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))): Promise<boolean> {
+  if (pressing.has(room)) return true;
+  const picture = () => { const mode = player.mode(); return mode === "entering" ? "replay" : mode; };
+  const meant = picture();
+  pressing.add(room);
+  try {
+    for (let step = 0; step < EARLY_STEPS && picture() === meant && meant !== "returning"; step++) {
+      if (await triggerRoomSave(room, player)) return true;
+      const { kind } = room.state();
+      if (kind === "saving") return true;
+      if (kind === "hidden" || kind === "retry") return false;
+      await wait(EARLY_STEP_MS);
+    }
+    return false;
+  } finally { pressing.delete(room); }
 }
 
 export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
