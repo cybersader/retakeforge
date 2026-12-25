@@ -40,7 +40,7 @@ export const startFailed = "Delayed video could not start on this computer. Tryi
 /** Playback worked before. The person watching has nothing to do. */
 export const pictureLost = "The delayed video stopped. It will come back by itself.";
 /** The message to show while Live Delay waits before it starts a new player. */
-export const retryNotice = (detail?: string) => [pictureLost, startFailed].find(text => text === detail);
+export const retryNotice = (detail?: string) => [pictureLost, startFailed, videoFormatRejected].find(text => text === detail);
 // Two quick replacements a minute cover a passing fault. After that each new try waits longer, so a
 // computer that cannot keep up is not kept busy by starting players.
 const retryWaits = [5000, 10000, 20000, 30000];
@@ -874,7 +874,10 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     const fault = reply.state.kind === "discontinuity" ? reply.state.reason : undefined;
     if (fault === "invalid_media") invalidSince ??= io.now(); else invalidSince = undefined;
     const lasting = invalidSince !== undefined && io.now() - invalidSince >= lastingMs;
+    const named = formatRejected;
     formatRejected = fault === "limit" || (fault === "invalid_media" && (newcomer || lasting));
+    // Usable video is arriving again. Show how the delay fills instead of the old complaint.
+    if (named && !fault) show("warming");
     if (reply.state.kind !== "ready") {
       // After playback has worked, keep trying: nobody may be near the screen to start it again.
       if (fault === "limit" && newcomer) void stop("unsupported", formatDetail());
