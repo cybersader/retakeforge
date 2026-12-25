@@ -268,7 +268,7 @@ mod stand_in {
     use std::io::BufReader;
 
     type List = Arc<Mutex<BTreeMap<u32, (String, String)>>>;
-    struct Service(List);
+    struct Service(List, Arc<AtomicU32>);
     #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
     impl Service {
         async fn inhibit(
@@ -287,10 +287,22 @@ mod stand_in {
         async fn un_inhibit(&self, cookie: u32) {
             self.0.lock().unwrap().remove(&cookie);
         }
+        async fn simulate_user_activity(&self) {
+            // It only counts after the request is gone.
+            assert!(self.0.lock().unwrap().is_empty());
+            self.1.fetch_add(1, SeqCst);
+        }
     }
-    async fn desktop(address: &str, list: List) -> zbus::Result<zbus::Connection> {
+    async fn desktop(
+        address: &str,
+        list: List,
+        restarts: Arc<AtomicU32>,
+    ) -> zbus::Result<zbus::Connection> {
         let connection = zbus::connection::Builder::address(address)?
-            .serve_at("/org/freedesktop/ScreenSaver", Service(list.clone()))?
+            .serve_at(
+                "/org/freedesktop/ScreenSaver",
+                Service(list.clone(), restarts),
+            )?
             .name("org.freedesktop.ScreenSaver")?
             .build()
             .await?;
@@ -331,9 +343,20 @@ mod stand_in {
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let list = List::default();
-        let service = runtime.block_on(desktop(&address, list.clone())).unwrap();
+        let restarts = Arc::new(AtomicU32::new(0));
+        let service = runtime
+            .block_on(desktop(&address, list.clone(), restarts.clone()))
+            .unwrap();
         let environment = [("DBUS_SESSION_BUS_ADDRESS", address.clone())];
         the_system_agrees(&environment, || show(&list));
+        // Once after Stop and once after the window closed. A killed process cannot do it.
+        for _ in 0..50 {
+            if restarts.load(SeqCst) == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(restarts.load(SeqCst), 2, "idle times start again");
 
         // The desktop's own service restarts and has forgotten everything.
         let mut app = Second::start(&environment);
@@ -341,7 +364,9 @@ mod stand_in {
         wait_until(&|| show(&list), true, "before the desktop restarts");
         runtime.block_on(service.close()).unwrap();
         let fresh = List::default();
-        let _service = runtime.block_on(desktop(&address, fresh.clone())).unwrap();
+        let _service = runtime
+            .block_on(desktop(&address, fresh.clone(), restarts))
+            .unwrap();
         wait_until(&|| show(&fresh), true, "after the desktop restarted");
     }
 }

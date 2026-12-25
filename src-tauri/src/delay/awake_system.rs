@@ -76,9 +76,15 @@ mod host {
             answer.is_ok_and(|reply| reply.body().deserialize().unwrap_or(false))
         }
         async fn release(self) {
-            let _ = self
-                .connection
+            let bus = &self.connection;
+            let _ = bus
                 .call_method(Some(NAME), PATH, Some(NAME), "UnInhibit", &self.cookie)
+                .await;
+            // KDE Plasma does not start its idle times again by itself. If nobody touched the
+            // computer, its screen would stay on and it would never sleep. GNOME needs no help and
+            // refuses this.
+            let _ = bus
+                .call_method(Some(NAME), PATH, Some(NAME), "SimulateUserActivity", &())
                 .await;
         }
     }
