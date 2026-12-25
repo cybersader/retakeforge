@@ -194,6 +194,8 @@ mod http {
                 })
                 .transpose()?;
             let client = Client::builder()
+                // Without this, HTTPS servers can pick HTTP/2, which this build cannot speak.
+                .http1_only()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
