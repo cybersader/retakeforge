@@ -107,9 +107,35 @@ export async function saveRangeTest(page, base) {
     };
   });
 
+  await run("liveDelayStartsBeforeTheControls", async () => {
+    // The controls come up once by themselves, only when Live Delay has been steady.
+    await page.setViewport({ width: 1920, height: 1080 });
+    await page.mouse.move(5, 5);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&state=live&history=55&${TV}`);
+    await live();
+    const from = Date.now(), atStart = await state();
+    await hiddenIs(false);
+    const cameUpMs = Date.now() - from;
+    await hiddenIs(true);
+    // Coming back from Look-Back leaves the picture alone, and loads nothing.
+    await page.keyboard.press("j"); await sleep(1500); await page.keyboard.press("Escape"); await sleep(150); await live();
+    const back = await state(), seen = [];
+    for (let i = 0; i < 20; i++) { await sleep(200); seen.push((await state()).hidden); }
+    const later = await state();
+    // Someone who does want them gets the marked part and Save at once. Pictures wait for a steady player.
+    await page.keyboard.press("j"); await sleep(1500); await page.keyboard.press("Escape"); await sleep(150); await live();
+    const before = (await state()).thumbs, asked = Date.now();
+    await page.mouse.move(700, 300); await page.mouse.move(720, 310); await hiddenIs(false); await saveReady();
+    const readyMs = Date.now() - asked; await sleep(800);
+    const early = (await state()).thumbs - before;
+    return { PASS: atStart.hidden && cameUpMs > 2000 && cameUpMs < 4500 && seen.every(Boolean) && later.thumbs === back.thumbs &&
+      !later.commits.length && readyMs < 1000 && early === 0, cameUpMs, seen, readyMs, early, back, later };
+  });
+
   await run("thumbnailsAreCheapAndNeverBlock", async () => {
     await open(1920, 1080, TV);
-    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getState().thumbRequests >= 10, 6000);
+    // Thumbnails start once Live Delay is steady, so someone has to keep the controls up until then.
+    for (let i = 0; i < 40 && (await state()).thumbs < 10; i++) { await page.mouse.move(600 + i % 2 * 12, 300); await sleep(250); }
     await sleep(600);
     const first = (await state()).thumbs;
     await page.mouse.move(900, 300); await hiddenIs(true);

@@ -11,6 +11,7 @@ import {
   type SaveState,
   type SaveStep,
 } from "../../lib/delaySave";
+import { createFilmPictures } from "../../lib/filmPictures";
 import { saveOffLabel } from "../../lib/clipLibrary";
 import type { PublicPlayback } from "../../lib/publicPlayback";
 import { keptSpan, seconds, type Span } from "../../lib/saveSpan";
@@ -52,6 +53,9 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     continuity,
     playbackPort,
     peekSource: playbackPort.peek,
+    film: createFilmPictures(),
+    /** The controls come up by themselves once, the first time Live Delay is steady. */
+    intro: { done: false },
     chosen,
     choose: (span?: Span) => { setChosen(span); },
     saveFrozenIntent: runFrozenIntent,

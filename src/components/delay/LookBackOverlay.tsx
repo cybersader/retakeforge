@@ -14,6 +14,8 @@ import { currentSaveRange, SaveControl, shouldWatchSave, triggerRoomSave, type R
 import { SaveRangeActions, SaveRangeStrip } from "./SaveRangeTray";
 
 const HELD_FRAME_MS = 600;
+/** A player that has just started falls behind easily, and catching up blanks the picture on Linux. */
+const STEADY_MS = 3000;
 
 export function LookBackOverlay(props: {
   player: PublicPlayback;
@@ -48,6 +50,22 @@ export function LookBackOverlay(props: {
   const range = createSaveChooser(p, quick, () => room.state().kind === "saving" || room.state().kind === "retry");
   /** One panel with the strip, or the plain bar with Frames where Save or adjusting is off. */
   const strip = createMemo(() => props.adjust() && room.state().kind !== "hidden");
+  // Building the panel while Live Delay is starting makes the picture drop out a second time. After a
+  // return nobody asked for the controls, so they stay away until the next press, touch or movement.
+  const startHidden = untrack(strip);
+  const [steady, setSteady] = createSignal(!startHidden);
+  if (startHidden) setHidden(true);
+  // The strip is not even built until the controls are first wanted.
+  const built = createMemo<boolean>(before => before || !hidden(), false);
+  onMount(() => {
+    room.film.back();
+    if (!startHidden) return;
+    const timer = setTimeout(() => {
+      setSteady(true);
+      if (!room.intro.done) show();
+    }, STEADY_MS);
+    onCleanup(() => clearTimeout(timer));
+  });
   createEffect(() => {
     const mode = p.mode(), open = range.open();
     if (mode === "returning") return;
@@ -80,7 +98,7 @@ export function LookBackOverlay(props: {
     ctx?.drawImage(from as CanvasImageSource, 0, 0, held.width, held.height);
     setHolding(true);
   });
-  onCleanup(() => { range.dispose(); room.choose(); room.watch(false); });
+  onCleanup(() => { range.dispose(); room.film.away(); room.choose(); room.watch(false); });
   const wall = createStripWall();
   const wallAt = (now: number) => wall.at(p.bounds(), p.cursor(), now);
   const age = () => (wallAt(performance.now()) - p.cursor()) / 1000;
@@ -91,6 +109,7 @@ export function LookBackOverlay(props: {
   function show() {
     setHidden(false); clearTimeout(hide); clearTimeout(away);
     if (strip()) {
+      room.intro.done = true;
       const idle = () => live() && !range.span();
       // Someone reading a hint on a remote needs longer than someone moving a mouse.
       hide = setTimeout(() => { if (idle() && !panel.matches(":hover")) hideControls(); },
@@ -280,9 +299,11 @@ export function LookBackOverlay(props: {
     }, { passive: false, signal: life.signal });
     onCleanup(() => { life.abort(); clearTimeout(hide); clearTimeout(away); clearGesture(); });
   });
+  let first = true;
   createEffect(() => {
     if (p.mode() === "returning") clearGesture();
     if (!strip()) p.frames();
+    if (first && startHidden) { first = false; return; }
     untrack(show);
   });
   createEffect(() => {
@@ -355,8 +376,8 @@ export function LookBackOverlay(props: {
           if (e.target.matches(":focus-visible") && performance.now() - pressed > 500) setByKeys(true);
           show();
         }}>
-      <Show when={strip()}>
-        <SaveRangeStrip chooser={range} player={p} room={room} hidden={hidden()} onScrub={scrubFilm}
+      <Show when={strip() && built()}>
+        <SaveRangeStrip chooser={range} player={p} room={room} hidden={hidden()} steady={steady()} onScrub={scrubFilm}
           onPointer={() => { setByKeys(false); show(); }} />
       </Show>
       <div ref={dock} class="lb-dock" data-fr="lb-dock" role="group" aria-label="Playback controls" inert={hidden()}

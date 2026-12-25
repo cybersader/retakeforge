@@ -1745,7 +1745,7 @@ label[for] {
   max-width: 100%;
   margin: auto;
 }
-/* One panel: the strip, then the usual controls. It fades in where it stays. If it slid in, a quick
+/* One panel: the strip, then the usual controls. No blur, because it would run on every video frame. It fades in where it stays. If it slid in, a quick
    first press could start on a button that has moved away by the time it is released. */
 .lb-tray--range .lb-panel {
   width: auto;
@@ -1753,7 +1753,6 @@ label[for] {
   border-radius: 18px;
   background: var(--token-media-dock-bg);
   box-shadow: inset 0 0 0 1px var(--token-media-dock-border);
-  backdrop-filter: blur(16px);
   transition: opacity 160ms var(--token-ease);
 }
 .lb-tray--range .lb-panel[data-hidden] {

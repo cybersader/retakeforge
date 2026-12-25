@@ -1,5 +1,4 @@
 import { createEffect, createMemo, For, onCleanup, Show, untrack } from "solid-js";
-import { glide } from "../../lib/delayFilmstrip";
 import type { PublicPlayback } from "../../lib/publicPlayback";
 import type { SaveChooser } from "../../lib/saveChooser";
 import { seconds, selectableFrom, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
@@ -11,8 +10,12 @@ const partLabel: Record<SpanPart, string> = {
 };
 /** Stays inside the 12 thumbnails the Look-Back filmstrip may ask for. */
 const MOST_CELLS = 10;
+/** How often to look for a new thumbnail, and so the shortest time between two of them. */
+const FILM_MS = 200;
 
 export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave; hidden: boolean;
+  /** Live Delay has played steadily for a while, so thumbnails may load. */
+  steady: boolean;
   onPointer: () => void;
   /** Look back to a moment by pressing or dragging the film outside the marked part. */
   onScrub: (ms: number, done: boolean) => void }) {
@@ -88,69 +91,60 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
     film(e);
   }
 
-  // Keep small copies of thumbnails already shown. Entering Look-Back or hiding the controls drops the
-  // shared ones. With copies, the strip never goes blank and only new video needs a thumbnail.
-  const kept = new Map<number, HTMLCanvasElement>();
-  let keptAxis = "", asked: string[] = [];
-  onCleanup(() => kept.clear());
-  createEffect(() => {
-    asked = [];
-    if (props.hidden) return;
-    const ctx = canvas.getContext("2d");
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-    let raf = 0, last = performance.now(), end: number | undefined;
-    function draw(now: number) {
-      raf = requestAnimationFrame(draw);
-      const v = c.shownView(), keys = c.bounds()?.keys;
-      const width = canvas.clientWidth, height = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
-      if (!ctx || !v || !keys?.length || !width || !height) return;
-      if (canvas.width !== Math.ceil(width * dpr)) canvas.width = Math.ceil(width * dpr);
-      if (canvas.height !== Math.ceil(height * dpr)) canvas.height = Math.ceil(height * dpr);
-      const cells = Math.max(3, Math.min(MOST_CELLS, Math.round(width / (height * 1.2))));
-      const axis = JSON.stringify(c.bounds()!.axis);
-      if (axis !== keptAxis) { kept.clear(); keptAxis = axis; }
-      const span = spanMs(v), step = Math.max(500, Math.ceil(span / cells / 500) * 500);
-      end = end === undefined ? v.end_ms : glide(end, v.end_ms, now - last, false, reduced.matches);
-      last = now;
-      const start = end - span, scale = width / span;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, width, height);
-      const wanted: { seq: string; away: number }[] = [], shown = c.shown();
-      const middle = shown ? (shown.start_ms + shown.end_ms) / 2 : v.end_ms;
-      for (let ms = Math.floor(start / step) * step; ms < end; ms += step) {
-        const at = Math.min(Math.max(ms, keys[0].start_ms), v.end_ms - 1);
-        const seq = keys.find(k => k.start_ms <= at && at < k.end_ms)?.seq;
-        const image = seq === undefined ? undefined : p.tile(seq);
-        // Named by time, so a picture stays in place after the video behind it rolls off.
-        if (image && !kept.has(ms)) {
-          const copy = document.createElement("canvas");
-          copy.width = image.width; copy.height = image.height;
-          copy.getContext("2d")?.drawImage(image, 0, 0);
-          kept.set(ms, copy);
-          if (kept.size > 24) kept.delete(kept.keys().next().value!);
-        }
-        const copy = kept.get(ms);
-        if (!copy) {
-          if (seq !== undefined && !wanted.some(w => w.seq === seq)) wanted.push({ seq, away: Math.abs(ms - middle) });
-          continue;
-        }
-        const x = (ms - start) * scale, w = step * scale;
-        const cropW = Math.min(copy.width, copy.height * w / height), cropH = Math.min(copy.height, copy.width * height / w);
-        ctx.drawImage(copy, (copy.width - cropW) / 2, (copy.height - cropH) / 2, cropW, cropH, x, 0, w - 1.5, height);
+  // Live Delay comes first. The marked part and Save need no pictures, so the film is only drawn when
+  // it changed, and thumbnails wait until the picture has been steady, then come one at a time.
+  const { film: pictures } = room;
+  let painted = "", asked: string | undefined;
+  function update() {
+    const v = c.shownView(), bounds = c.bounds(), keys = bounds?.keys;
+    const width = canvas.clientWidth, height = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
+    if (!v || !bounds || !keys?.length || !width || !height) return;
+    pictures.use(JSON.stringify(bounds.axis));
+    const cells = Math.max(3, Math.min(MOST_CELLS, Math.round(width / (height * 1.2))));
+    const span = spanMs(v), step = Math.max(500, Math.ceil(span / cells / 500) * 500);
+    const shown = c.shown(), middle = shown ? (shown.start_ms + shown.end_ms) / 2 : v.end_ms;
+    let next: string | undefined, nearest = Infinity, waiting = false;
+    const cellsShown: { ms: number; copy: HTMLCanvasElement }[] = [];
+    for (let ms = Math.floor(v.start_ms / step) * step; ms < v.end_ms; ms += step) {
+      const at = Math.min(Math.max(ms, keys[0].start_ms), v.end_ms - 1);
+      const seq = keys.find(k => k.start_ms <= at && at < k.end_ms)?.seq;
+      const image = seq === undefined ? undefined : p.tile(seq);
+      // Named by time, so a picture stays in place after the video behind it rolls off.
+      if (image) pictures.keep(ms, image);
+      const copy = pictures.at(ms);
+      if (copy) cellsShown.push({ ms, copy });
+      else if (seq !== undefined) {
+        if (seq === asked) waiting = true;
+        if (Math.abs(ms - middle) < nearest) { nearest = Math.abs(ms - middle); next = seq; }
       }
-      for (const ms of kept.keys()) if (ms + step < Math.min(keys[0].start_ms, v.start_ms)) kept.delete(ms);
-      // Thumbnails wait while a Save is running or the picture is being fetched.
-      if (locked() || p.shield()) return;
-      // Changing the list restarts the downloads, so finish the one under way before asking for more.
-      if (!wanted.length) asked = [];
-      else if (!wanted.every(w => asked.includes(w.seq))) {
-        const next = wanted.sort((a, b) => a.away - b.away).slice(0, 12).map(w => w.seq);
-        if (!asked.some(seq => next.includes(seq))) asked = next;
-      }
-      p.setVisibleTiles(asked);
     }
-    untrack(() => draw(last));
-    onCleanup(() => cancelAnimationFrame(raf));
+    pictures.dropBefore(Math.min(keys[0].start_ms, v.start_ms) - step);
+    const look = `${v.start_ms} ${v.end_ms} ${width} ${height} ${dpr} ${cellsShown.map(cell => cell.ms)}`;
+    if (look !== painted) paint(cellsShown, v, step, width, height, dpr), painted = look;
+    if (!props.steady || locked() || p.shield()) return;
+    if (!waiting) asked = next;
+    p.setVisibleTiles(asked === undefined ? [] : [asked]);
+  }
+  function paint(cells: { ms: number; copy: HTMLCanvasElement }[], v: Span, step: number, width: number, height: number, dpr: number) {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    canvas.width = Math.ceil(width * dpr); canvas.height = Math.ceil(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const scale = width / spanMs(v), w = step * scale;
+    for (const { ms, copy } of cells) {
+      const cropW = Math.min(copy.width, copy.height * w / height), cropH = Math.min(copy.height, copy.width * height / w);
+      ctx.drawImage(copy, (copy.width - cropW) / 2, (copy.height - cropH) / 2, cropW, cropH, (ms - v.start_ms) * scale, 0, w - 1.5, height);
+    }
+  }
+  createEffect(() => {
+    if (props.hidden) { asked = undefined; return; }
+    c.shownView();
+    untrack(update);
+  });
+  createEffect(() => {
+    if (props.hidden) return;
+    const timer = setInterval(update, FILM_MS);
+    onCleanup(() => clearInterval(timer));
   });
   createEffect(() => c.saveChanged(kind()));
 
