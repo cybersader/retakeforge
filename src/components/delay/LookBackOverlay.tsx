@@ -82,23 +82,31 @@ export function LookBackOverlay(props: {
     p.mode(); p.bounds(); p.shield(); p.frames(); room.source(); room.state();
     untrack(range.sync);
   });
-  // A seek empties the player. Keep the last frame up until the next one arrives, but only briefly:
-  // a frame that stays longer would look like video, so the normal cover takes over.
+  // Keep the last frame painted across a seek or repeat jump until the new frame arrives, but
+  // only briefly: a frame that stays longer would look like live video, so the cover takes over.
   const [holding, setHolding] = createSignal(false);
+  const cover = createMemo(() => p.shield() || p.jumping());
   createEffect(() => {
-    setHolding(false);
-    if (!p.shield() || !untrack(range.span)) return;
+    if (!range.span()) {
+      setHolding(false);
+      if (held) held.width = held.height = 0;
+    }
+  });
+  createEffect(() => {
+    if (!cover()) { setHolding(false); return; }
+    if (!untrack(range.span)) return;
     const limit = setTimeout(() => setHolding(false), HELD_FRAME_MS);
     onCleanup(() => clearTimeout(limit));
     const from = props.picture?.(), ctx = held.getContext("2d");
     const [w, h] = from instanceof HTMLVideoElement ? [from.videoWidth, from.videoHeight]
       : from instanceof HTMLCanvasElement ? [from.width, from.height] : [0, 0];
     if (!from || !w || !h) { held.width = held.height = 0; return; }
-    held.width = Math.min(1920, w); held.height = Math.round(h * held.width / w);
-    ctx?.drawImage(from as CanvasImageSource, 0, 0, held.width, held.height);
+    const nextW = Math.min(1920, w), nextH = Math.round(h * nextW / w);
+    if (held.width !== nextW || held.height !== nextH) { held.width = nextW; held.height = nextH; }
+    ctx?.drawImage(from as CanvasImageSource, 0, 0, nextW, nextH);
     setHolding(true);
   });
-  onCleanup(() => { range.dispose(); room.film.away(); room.choose(); room.watch(false); });
+  onCleanup(() => { if (held) held.width = held.height = 0; range.dispose(); room.film.away(); room.choose(); room.watch(false); });
   const wall = createStripWall();
   const wallAt = (now: number) => wall.at(p.bounds(), p.cursor(), now);
   const age = () => (wallAt(performance.now()) - p.cursor()) / 1000;

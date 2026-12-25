@@ -246,6 +246,33 @@ export async function saveRangeTest(page, base) {
     return { PASS: at >= 0 && timeline[at + 1]?.now === "covered" && heldMs >= 450 && heldMs <= 800, heldMs, timeline };
   });
 
+  await run("repeatingAChosenClipDoesNotReloadOrCover", async () => {
+    await open(1920, 1080, TV);
+    // Pick a 2-second part so two repeats happen quickly.
+    await drag(".lb-range-start", 4); await stateIs("chosen"); await saveReady();
+    await sleep(400);
+    const sample = await page.evaluate(async () => {
+      const strip = document.querySelector(".lb-range");
+      const start = Number(strip.dataset.startMs), end = Number(strip.dataset.endMs);
+      let shields = 0, repeats = 0, lastHead = NaN;
+      const from = performance.now();
+      while (performance.now() - from < 5500) {
+        if (document.querySelector(".lb .bg-media-hold")) shields++;
+        const head = parseFloat(strip.querySelector(".lb-range-head")?.style.left ?? "NaN");
+        if (Number.isFinite(lastHead) && Number.isFinite(head) && head < lastHead - 3) repeats++;
+        if (Number.isFinite(head)) lastHead = head;
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      return { start, end, shields, repeats };
+    });
+    await page.click(".lb-live"); await live();
+    const after = await state();
+    return {
+      PASS: sample.end - sample.start <= 3000 && sample.repeats >= 2 && sample.shields === 0 && after.badge.includes("Live Delay"),
+      sample, after,
+    };
+  });
+
   await run("theVeryFirstPressCounts", async () => {
     // Press the moment the panel is there, with no pause at all, on Save and then on an edge.
     const saves = [], drags = [];

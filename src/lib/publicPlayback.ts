@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import type { DelayPort } from "../ipc/delayLoop";
 import { sameAxis, type Anchor, type Bounds, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
 import {
@@ -39,6 +39,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   const [notice, setNotice] = createSignal("");
   const [choosing, setChoosing] = createSignal(false);
   const [shield, setShield] = createSignal(false);
+  const [jumping, setJumping] = createSignal(false);
   const [warmup, setWarmup] = createSignal<{ bufferedMs: number; requiredMs: number } | "waiting" | undefined>("waiting");
   const tiles = createTiles(port, io);
   let basis: TileBasis | undefined, snapshot: Snapshot | undefined, liveReady = false;
@@ -118,7 +119,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     epoch++; cancelLease?.(); stopIdle(); queuedEntry = undefined;
     decoder?.close(); decoder = undefined;
     windowBusy = requestedSeek = retryRenew = holding = false; presented = null; shownSince = true;
-    repeat = undefined; setChoosing(false);
+    repeat = undefined; setChoosing(false); setJumping(false);
     tuck(); setBounds(undefined);
   }
   async function cancelSwitch(op: Switch): Promise<Released> {
@@ -185,17 +186,24 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     basis = { target, planId: r.plan.plan_id, wall: r.bounds.wall_ms };
     if (!decoder) {
       decoder = createLookBack(io, target, {
-        silent, failed: playerFailed, shield: () => setShield(true),
+        silent, failed: playerFailed, shield: () => batch(() => { setJumping(false); setShield(true); }),
+        jumping: () => setJumping(true),
+        loopStalled() {
+          if (mode() !== "replay" || stopped || !repeat) return expired();
+          seek(repeat.start_ms);
+        },
         renew() { retryRenew = true; void renew(); },
         presented(ms) {
           if (mode() !== "replay" || stopped) return;
           presented = ms; shownSince = true; setCursor(ms);
+          if (jumping()) setJumping(false);
           if (shield()) { show("playing"); setShield(false); }
           if (shortcut !== undefined && ms >= shortcut) returnLive();
           // A repeat is not something a person did, so it never postpones the return to Live.
-          else if (repeat && !paused() && ms >= repeat.end_ms - LAST_FRAME_MS) seek(repeat.start_ms);
+          else if (repeat && !paused() && ms >= repeat.end_ms - LAST_FRAME_MS) repeatStart();
         },
       });
+      decoder.keep(repeat);
       decoder.transport(paused(), speed());
     }
     decoder?.renew({ plan: r.plan, wall: r.bounds.wall_ms, safeEnd: r.bounds.safe_end_ms, until });
@@ -297,9 +305,21 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   function seek(ms: number) {
     const b = bounds();
     if (!b) return;
-    decoder?.seek(); presented = null; setShield(true);
+    batch(() => {
+      decoder?.seek(); presented = null; setJumping(false); setShield(true);
+    });
     setCursor(Math.max(b.oldest_ms, Math.min(Math.round(ms), b.wall_ms)));
     requestedSeek = true; void renew();
+  }
+  function repeatStart() {
+    const b = bounds();
+    if (!b || !repeat) return;
+    const at = Math.max(b.oldest_ms, Math.min(Math.round(repeat.start_ms), b.wall_ms));
+    if (decoder?.jump(at)) {
+      setCursor(at);
+      return;
+    }
+    seek(repeat.start_ms);
   }
   function transport(pause: boolean, rate: ReplayRate) {
     activity(); shortcut = undefined; setPaused(pause); setRate(rate); decoder?.transport(pause, rate);
@@ -308,7 +328,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (mode() === "live") return enter("shortcut");
     if (join || stopped) return;
     const entry = shortcut ?? bounds()?.wall_ms ?? handoff!.wallMs;
-    transport(false, 1); shortcut = entry; repeat = undefined;
+    transport(false, 1); shortcut = entry; repeat = undefined; decoder?.keep(undefined);
     setFrames(true); seek(cursor() - 10000);
   }
   function togglePause() {
@@ -323,7 +343,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (!Number.isFinite(ms)) return;
     if (mode() === "live") return enter("scrub", ms);
     if (join || stopped) return;
-    repeat = undefined; transport(true, speed()); seek(ms);
+    repeat = undefined; decoder?.keep(undefined); transport(true, speed()); seek(ms);
   }
   /** Someone is choosing what to save. Each repeat briefly covers the picture, and the controls must
    * keep working through that. While `hold` is set, as during a drag, never return by itself. */
@@ -334,8 +354,9 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   /** Play one part over and over. `restart: false` only changes where it turns round. */
   function playPart(part: Span, restart = true) {
     if (mode() === "live" || mode() === "returning" || join || stopped) return;
-    if (restart) { transport(false, speed()); seek(part.start_ms); }
     repeat = part;
+    decoder?.keep(part);
+    if (restart) { transport(false, speed()); seek(part.start_ms); }
   }
   function scrubBy(ms: number) {
     if (!Number.isFinite(ms)) return;
@@ -365,7 +386,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     else if (lost) { returnLive(); show("warming"); }
   }
   return { tick, stop, setSignalLost, resume: () => stage.resume(), mode, paused, speed, frames, bounds, cursor,
-    shield, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames, tile: tiles.tile,
+    shield, jumping, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames, tile: tiles.tile,
     setVisibleTiles(ids: string[]) { if (frames()) tiles.setVisibleTiles(basis, ids); } };
 }
 export type PublicPlayback = ReturnType<typeof createPublicPlayback>;
