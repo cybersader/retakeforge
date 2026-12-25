@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Live Delay keeps going when OBS or a camera skips a frame:** One skipped video frame could end Live Delay with "Live Delay is unavailable on this setup", and one late frame could hide the picture for a minute. Frames that arrive late or are skipped, up to a quarter of a second, now play as they are. After a longer fault, Live Delay fills its delay with new video and comes back by itself.
+- **Saving a clip with a skipped frame:** Save no longer refuses a clip because the sender skipped a frame inside it.
+
 ## [0.1.0-alpha.11] - 2026-12-25
 
 ### Added

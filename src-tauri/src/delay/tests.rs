@@ -939,6 +939,8 @@ struct Program {
     frames: u64,
     v: u64,
     a: u64,
+    /// Frames the sender never encodes. Like OBS, it counts only encoded frames between keyframes.
+    skip: Vec<u64>,
 }
 impl Program {
     fn new(r: &Rig, base: u64, frames: u64) -> Self {
@@ -958,6 +960,7 @@ impl Program {
             frames,
             v: 0,
             a: 0,
+            skip: Vec::new(),
         }
     }
     fn until(&mut self, end: u64) {
@@ -971,8 +974,11 @@ impl Program {
                     .packet(false, (self.base + a) as u32, sample(&[0xaf, 1]))
                     .unwrap();
                 self.a += 1;
+            } else if self.skip.contains(&self.v) {
+                self.v += 1;
             } else if v <= end {
-                let index = (self.v % self.frames).min(14) as usize;
+                let skipped = self.skip.iter().filter(|&&s| s < self.v).count() as u64;
+                let index = ((self.v - skipped) % self.frames).min(14) as usize;
                 self.source
                     .tx
                     .packet(true, (self.base + v) as u32, self.video[index])
@@ -1383,6 +1389,78 @@ fn adjacent_av_boxes() {
         bad.iter_mut().find(|f| f.is_video).unwrap().data[4] = 1;
         assert!(stage::fragment(stage::Track::Video, 1, stage.origin_ms, &proof, &bad).is_err());
     }
+}
+#[test]
+fn a_skipped_frame_plays_as_a_longer_one() {
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.skip = vec![400];
+    src.until(24000);
+    let (t, p) = stage_ready(r.stage_start(12000));
+    let rows = &p.stage.as_ref().unwrap().rows;
+    let row = rows
+        .iter()
+        .find(|row| row.v_end_ms - row.v_start_ms > 1001)
+        .unwrap();
+    assert_eq!(row.video_pts_ms.len(), 30);
+    for track in [Track::V, Track::A] {
+        r.get(route(&t, &p, track, Some(row.seq))).unwrap();
+    }
+}
+#[test]
+fn a_bad_moment_costs_one_refill_instead_of_the_whole_buffer() {
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    // Every other frame is missing for a second, which is no longer 30 fps video.
+    src.skip = (60..90).step_by(2).collect();
+    src.until(5000);
+    assert!(matches!(
+        r.stage_start(12000),
+        Reply::Snapshot {
+            state: State::Warming { .. },
+            ..
+        }
+    ));
+    src.until(32000);
+    stage_ready(r.stage_start(12000));
+}
+#[test]
+fn only_steady_thirty_fps_with_rare_gaps_is_playable() {
+    use crate::stitcher::fmp4::stage;
+    let r = Rig::new();
+    let (_src, _, _) = r.program(30);
+    let row = r.pilot.feed.view().unwrap().snapshot().unwrap()[1].clone();
+    assert!(stage::timing(&row).is_ok());
+    let with = |spans: &[u64]| {
+        let mut row = (*row).clone();
+        let mut at = row.video_ms[0];
+        row.video_ms = spans
+            .iter()
+            .map(|ms| {
+                let start = at;
+                at += ms;
+                start
+            })
+            .collect();
+        row.next_video_ms = at;
+        row.audio_ms = (0..)
+            .map(|i| row.audio_ms[0] + (i * 64 + 1) / 3)
+            .take_while(|ms| *ms < at)
+            .collect();
+        row.next_audio_ms = row.audio_ms.last().unwrap() + 21;
+        row
+    };
+    let mut one_skipped = vec![33; 30];
+    one_skipped[12] = 67;
+    assert!(stage::timing(&with(&one_skipped)).is_err());
+    assert!(stage::playable(&with(&one_skipped)).is_ok());
+    assert!(stage::even_ms(&with(&one_skipped)) <= 1001);
+    // 25 fps, 60 fps, 15 fps, and a break longer than a quarter of a second.
+    assert!(stage::playable(&with(&[40; 25])).is_err());
+    assert!(stage::playable(&with(&[17; 60])).is_err());
+    assert!(stage::playable(&with(&[67; 15])).is_err());
+    one_skipped[12] = 251;
+    assert!(stage::playable(&with(&one_skipped)).is_err());
 }
 #[test]
 fn wrap_or_republish() {

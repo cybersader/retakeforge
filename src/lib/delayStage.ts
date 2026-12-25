@@ -145,6 +145,11 @@ function follows(row: StageRow, prior: StageRow) {
   return BigInt(row.seq) === BigInt(prior.seq) + 1n && row.n === prior.n + 1 &&
     prior.v_end_ms === row.v_start_ms && prior.a_end_ms === row.a_start_ms;
 }
+/** 29.97 or 30 fps, with at most a quarter of the frames late or skipped by a busy sender. */
+function playable(r: StageRow) {
+  const spans = r.video_pts_ms.map((pts, i) => (r.video_pts_ms[i + 1] ?? r.v_end_ms) - pts);
+  return spans.every(ms => ms >= 10 && ms <= 250) && spans.filter(ms => ms >= 32 && ms <= 35).length * 4 >= spans.length * 3;
+}
 function validatePlan(snapshot: Extract<Reply, { kind: "snapshot" }>, sent: number): Grant {
   requireStage(snapshot.state.kind === "ready" && snapshot.buffer_sufficient && snapshot.edge_pts_ms !== null &&
     snapshot.edge_arrival_ms !== null && snapshot.edge_arrival_ms <= snapshot.node_ms &&
@@ -158,10 +163,7 @@ function validatePlan(snapshot: Extract<Reply, { kind: "snapshot" }>, sent: numb
     stage.origin_ms <= first(rows[0]) && p.range.start_ms <= first(rows[0]) && p.range.end_ms >= last(end));
   rows.forEach((r, i) => {
     requireStage(r.n > 0 && (i === 0 || follows(r, rows[i - 1])) && r.a_start_ms < r.a_end_ms &&
-      r.video_pts_ms[0] === r.v_start_ms && r.video_pts_ms.every((pts, j) => {
-        const duration = (r.video_pts_ms[j + 1] ?? r.v_end_ms) - pts;
-        return duration >= 32 && duration <= 35;
-      }));
+      r.video_pts_ms[0] === r.v_start_ms && playable(r));
   });
   const ttl = p.expires_node_ms - snapshot.node_ms;
   requireStage(ttl > 0 && ttl <= 1000);
@@ -862,11 +864,13 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
       reply.configured_delay_ms === delay_ms && io.now() - sent < 1000);
     // One bad interval can still roll out of the buffer, so invalid media keeps
     // retrying. Name the cause only before first playback, when it is most likely
-    // the source settings rather than a passing glitch.
-    formatRejected = !createdDecoder && reply.state.kind === "discontinuity" &&
-      (reply.state.reason === "invalid_media" || reply.state.reason === "limit");
+    // the source settings rather than a passing glitch. A limit always means the settings.
+    const newcomer = !createdDecoder && !boot;
+    formatRejected = reply.state.kind === "discontinuity" &&
+      (reply.state.reason === "limit" || (newcomer && reply.state.reason === "invalid_media"));
     if (reply.state.kind !== "ready") {
-      if (reply.state.kind === "discontinuity" && reply.state.reason === "limit") void stop("unsupported", formatDetail());
+      // After playback has worked, keep trying: nobody may be near the screen to start it again.
+      if (reply.state.kind === "discontinuity" && reply.state.reason === "limit" && newcomer) void stop("unsupported", formatDetail());
       else if (decoder || reply.state.kind === "discontinuity") relock();
       else if (chosen !== undefined && reply.state.kind === "warming") {
         cancelAim?.();

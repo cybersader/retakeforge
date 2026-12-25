@@ -1125,6 +1125,7 @@ impl Playhead {
             }
             let id = self.plan_id.checked_add(1).ok_or(ReadError::Limit)?;
             let plan = if stage {
+                coverage = coverage.after_fault()?;
                 let fresh = h.fresh_edge()?;
                 if let Floor::Held {
                     ceiling,
