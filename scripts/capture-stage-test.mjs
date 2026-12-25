@@ -44,6 +44,14 @@ async function clickButtonByText(page, matchText) {
   if (!clicked) throw new Error(`Button not found or disabled: ${matchText}`);
 }
 
+/** One movement has to bring the controls back. Give them a moment to appear, as a person would. */
+async function moveThenClick(page, text) {
+  await page.mouse.move(400, 300); await page.mouse.move(420, 310);
+  await waitFor(page, wanted => [...document.querySelectorAll("button")]
+    .some(b => !b.disabled && !b.closest("[inert]") && b.textContent?.trim() === wanted), 2_000, text);
+  await clickButtonByText(page, text);
+}
+
 async function readSaveAudit(page) {
   return page.evaluate(() => {
     const state = window.__RF_CAPTURE_FIXTURE__?.getState();
@@ -689,8 +697,7 @@ export async function captureStageTest(page, base) {
     });
 
     // The controls stay away while Live Delay starts, until someone wants them.
-    await page.mouse.move(400, 300); await page.mouse.move(420, 310);
-    await clickButtonByText(page, "Saved clips");
+    await moveThenClick(page, "Saved clips");
     await waitFor(
       page,
       () =>
@@ -730,8 +737,7 @@ export async function captureStageTest(page, base) {
     });
 
     // Mid-review mirror revocation from parked live must keep capture warm without auto-resuming playback
-    await page.mouse.move(400, 300); await page.mouse.move(420, 310);
-    await clickButtonByText(page, "Saved clips");
+    await moveThenClick(page, "Saved clips");
     await waitFor(
       page,
       () => {
