@@ -17,7 +17,8 @@ function check(ok: unknown): asserts ok {
  * barrier. Only the writer touches the two buffers, even across successive scrubs. */
 export function createLookBack(io: StageIO, target: Target, hooks: {
   silent(): boolean;
-  presented(ms: number): void;
+  /** `last` marks the final frame of a repeated part, which can be a long one. */
+  presented(ms: number, last: boolean): void;
   shield(): void;
   jumping(): void;
   loopStalled(): void;
@@ -64,8 +65,15 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
   // The final pair can run dry before another whole GOP clears the wall.
   // Keep one deadline across renewals; resume only after both tracks append.
   const nextSample = () => pairs.flatMap(p => p.row.video_pts_ms).find(ms => ms > lastSample);
+  /** The player holds the rest of the repeated part, so it turns back before it needs newer video. */
+  function turnsBack() {
+    const tail = pairs[pairs.length - 1]?.row;
+    return !!keepRange && !!tail && lastSample >= keepRange.start_ms && lastSample < keepRange.end_ms &&
+      Math.min(tail.v_end_ms, tail.a_end_ms) >= keepRange.end_ms;
+  }
   function waitAtWall() {
     if (waitingFor !== undefined) return true;
+    if (turnsBack()) return false;
     const tail = pairs[pairs.length - 1]?.row;
     if (!latest || !tail || latest.safeEnd > latest.wall ||
       // The last frame before the wall can be a long one, if the sender skipped the next.
@@ -109,7 +117,7 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
           if (!paused && !waitAtWall()) watch();
         }
         if (waitingFor === undefined && !initial && !paused && !video.paused && speed === 1 && !hooks.silent()) video.muted = false;
-        hooks.presented(sample);
+        hooks.presented(sample, turnsBack() && (nextSample() ?? Infinity) >= keepRange!.end_ms);
       }
       if (session.aborted || life.signal.aborted || paused) return;
       if (frame === undefined) scheduleFrame();

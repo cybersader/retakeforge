@@ -193,14 +193,14 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
           seek(repeat.start_ms);
         },
         renew() { retryRenew = true; void renew(); },
-        presented(ms) {
+        presented(ms, last) {
           if (mode() !== "replay" || stopped) return;
           presented = ms; shownSince = true; setCursor(ms);
           if (jumping()) setJumping(false);
           if (shield()) { show("playing"); setShield(false); }
           if (shortcut !== undefined && ms >= shortcut) returnLive();
           // A repeat is not something a person did, so it never postpones the return to Live.
-          else if (repeat && !paused() && ms >= repeat.end_ms - LAST_FRAME_MS) repeatStart();
+          else if (repeat && !paused() && (last || ms >= repeat.end_ms - LAST_FRAME_MS)) repeatStart();
         },
       });
       decoder.keep(repeat);
