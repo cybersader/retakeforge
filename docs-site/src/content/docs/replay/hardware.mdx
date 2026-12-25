@@ -39,7 +39,12 @@ Your Core Node is the local computer that ingests video, holds the bounded GOP r
 - **Keep the Core Node dry:** Best placement is a dry office, timing booth, or AV closet with only video cabling running onto the pool deck. If you use a mobile cart, keep the PC elevated in a baffled, splash-shielded bay well clear of splash zones and wheel it into dry storage after practice.
 - **Protect storage with a compact UPS:** A 450 VA to 600 VA line-interactive UPS ($50 to $80) in a dry location protects the SSD and local Take index from sudden breaker trips and accidental cart unplugging.
 - **Enable BIOS Restore on AC Power Loss:** Set `Restore AC Power Loss` / `AC Recovery` to **Power On** in UEFI/BIOS (available across Beelink, GMKtec, Lenovo, Dell, and HP), then test by cutting mains power for 15 seconds. One switched power strip can now boot the whole station.
-- **Lock OS power and privacy boundaries:** Disable sleep, hibernate, screen blanking, and lid-close suspend. If the computer sleeps anyway while Live Delay runs, Replay is built to start it again after the wake on the same screen and camera. That has been tested only with a simulated sleep. Auto-login to a dedicated Replay account (never a personal account). On dual-screen rigs, always configure **Extended** display mode, never Mirrored, so Private Library can never appear on the public Room TV.
+- **Keep the TV on:** While Live Delay fills, plays or comes back by itself, Replay asks the computer to keep its screen on and not to sleep or lock by itself. Normal power settings return when you stop Live Delay or close Replay, and after 15 minutes without delayed video. If the screen has gone dark by then, press a key or move the mouse to bring it back. Some things are still up to you:
+  - Turn off the TV's own eco mode, sleep timer and "no activity" shutdown. Replay cannot reach them.
+  - Set the laptop to stay awake with its lid closed, or leave the lid open. Replay never blocks a closed lid, the Sleep button or a manual lock.
+  - On Windows, turn off the screen saver if someone has set one up. A company policy can also lock the computer.
+  - On Linux, this needs a desktop that accepts such requests from video players, such as KDE Plasma or GNOME. If yours refuses, Replay says so on its start screen. Then turn off sleep and screen blanking in the system settings.
+- **Lock privacy boundaries:** If the computer sleeps anyway while Live Delay runs, Replay is built to start it again after the wake on the same screen and camera. That has been tested only with a simulated sleep. Auto-login to a dedicated Replay account (never a personal account). On dual-screen rigs, always configure **Extended** display mode, never Mirrored, so Private Library can never appear on the public Room TV.
 
 ---
 
@@ -135,7 +140,7 @@ Every Day 1 bundle below is intentionally built out of **Band 1** boring hardwar
 
 Best for testing camera angle, Live Delay offset, and coach ergonomics before spending facility budget.
 
-- **Core Node:** Existing laptop on AC power with sleep and lid-close suspend disabled (install or boot Linux for full pilot hardware capture and verified display isolation; Windows and macOS work for experimental trials in **Extended** display mode).
+- **Core Node:** Existing laptop on AC power with lid-close suspend disabled (install or boot Linux for full pilot hardware capture and verified display isolation; Windows and macOS work for experimental trials in **Extended** display mode).
 - **Camera:** Built-in webcam, existing USB 3.0 webcam, or existing OBS rig over local loopback RTMP.
 - **Display:** Laptop screen (`desk` mode) or an existing offline TV over a short HDMI cable.
 - **Controls:** Keyboard shortcuts or free local Phone Remote PWA.

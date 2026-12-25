@@ -838,6 +838,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
             delay::pilot_window_fullscreen,
             delay::toggle_pilot_fullscreen,
             delay::wake::sleep_status,
+            delay::awake::stage_running,
             capture::ipc::capture_step,
             diag_ipc::diag_clock,
             diag_ipc::diag_freeze_bundle,
@@ -884,6 +885,10 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
                     pilot.feed.clone(),
                     state.rtmp_server.clone(),
                 )));
+            }
+            if let Some(pilot) = &state.pilot {
+                let awake = pilot.awake.clone();
+                tauri::async_runtime::spawn(awake.run(delay::awake_system::Host));
             }
             app.manage(state);
             spawn_interlock_watch(app.handle().clone());

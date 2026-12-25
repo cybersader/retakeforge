@@ -1073,7 +1073,8 @@ function warmSession() {
   let report!: StageReporter;
   let hidden = false;
   const stageEvents: { op: string; delay?: StageDelay; revision?: string }[] = [];
-  const sleep = { slept_ms: 0, timers: [] as (() => void)[],
+  const sleep = { slept_ms: 0, timers: [] as (() => void)[], reports: [] as boolean[],
+    async running(on: boolean) { sleep.reports.push(on); return false; },
     async read() { return { awake_ms: 0, slept_ms: sleep.slept_ms, minimized: false, display: { shared: false, id: "desk" } }; } };
   const reviewPort: ReviewPort = {
     async step(request) {
@@ -1134,7 +1135,7 @@ function warmSession() {
 
 describe("DelayStage background-ingest parking and warm Live Delay return", () => {
   test("opening Review while playing parks reader without stopping capture and Back to camera resumes warm", async () => {
-    const { s, sim, captureCalls, stageEvents, report } = warmSession();
+    const { s, sleep, sim, captureCalls, stageEvents, report } = warmSession();
     try {
       await s.camera().refresh();
       await s.refreshReview();
@@ -1152,6 +1153,7 @@ describe("DelayStage background-ingest parking and warm Live Delay return", () =
       await settle();
       expect(s.reviewing()).toBe(true);
       expect(s.status()).toBe("parked");
+      expect(sleep.reports).toEqual([true, false]); // The screen may go dark over saved clips.
       expect(s.camera().running()).toBe(true);
       expect(sim.getActiveRun()?.runId).toBe(runId);
       expect(captureCalls.filter(c => c.op === "stop")).toHaveLength(0);
@@ -1160,6 +1162,7 @@ describe("DelayStage background-ingest parking and warm Live Delay return", () =
       await s.backToCamera();
       expect(s.reviewing()).toBe(false);
       expect(s.status()).toBe("warming");
+      expect(sleep.reports).toEqual([true, false, true]);
       expect(s.camera().running()).toBe(true);
       expect(sim.getActiveRun()?.runId).toBe(runId);
       expect(captureCalls.filter(c => c.op === "start")).toHaveLength(1);

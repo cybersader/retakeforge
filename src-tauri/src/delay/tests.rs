@@ -1895,6 +1895,40 @@ fn pair_report(t: &Target, p: &Plan, at: u64, submitted: u64) -> Request {
 }
 
 #[test]
+fn only_delayed_video_on_screen_counts_as_a_picture() {
+    let r = Rig::new();
+    let (mut src, t, plan) = r.program(30);
+    assert_eq!(r.pilot.awake.last_picture(), 0);
+    r.clock.0.store(90, SeqCst);
+    let nothing = Request::Feedback {
+        target: t.clone(),
+        presented: None,
+        events: vec![],
+    };
+    assert!(matches!(r.stage_step(nothing), Reply::Accepted { .. }));
+    assert_eq!(r.pilot.awake.last_picture(), 0, "still covered");
+    for track in [Track::V, Track::A] {
+        r.get(route(&t, &plan, track, Some(plan.first_seq)))
+            .unwrap();
+    }
+    assert!(matches!(
+        r.stage_step(pair_report(&t, &plan, 90, 90)),
+        Reply::Accepted { .. }
+    ));
+    assert_eq!(r.pilot.awake.last_picture(), 90, "Live Delay");
+    r.clock.0.store(120, SeqCst);
+    src.until(24120);
+    let (back, _) = r.enter(&t, 11000);
+    r.window(&back, 11000, None, false);
+    assert_eq!(r.pilot.awake.last_picture(), 90, "Look-Back is opening");
+    assert!(matches!(
+        r.window(&back, 11000, Some(11000), false),
+        Reply::ReplayWindow { .. }
+    ));
+    assert_eq!(r.pilot.awake.last_picture(), 120, "Look-Back");
+}
+
+#[test]
 fn expired_pair_recovers_on_overlapping_grant() {
     for partial in [false, true] {
         let r = Rig::new();

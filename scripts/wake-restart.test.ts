@@ -35,6 +35,7 @@ function bench(options: { display?: DisplayEvidence | null; legacy?: boolean } =
   } };
   let revision = 0;
   const player = { delay: 12000 };
+  const awake = { reports: [] as boolean[], refuse: false, fail: false };
   const session = createDelaySession({ async step() {
     return { kind: "described", target: { ...idle, revision: String(++revision), reader: host.reader } };
   } }, idle, port, (target, delay, show, _, playNowAt) => {
@@ -45,6 +46,10 @@ function bench(options: { display?: DisplayEvidence | null; legacy?: boolean } =
   }, () => host.hidden, undefined, { io: { now: () => clock.time, timer }, port: { async read() {
     if (host.failReads) throw new Error("no answer");
     return { awake_ms: clock.time, slept_ms: host.slept, minimized: host.minimized, display: host.display };
+  }, async running(on) {
+    awake.reports.push(on);
+    if (awake.fail) throw new Error("no answer");
+    return awake.refuse;
   } } });
   async function advance(ms: number) {
     const end = clock.time + ms;
@@ -58,7 +63,7 @@ function bench(options: { display?: DisplayEvidence | null; legacy?: boolean } =
     clock.time = end;
     await settle();
   }
-  return { session, host, starts, captured, sim, camera, player, clock, advance,
+  return { session, host, awake, starts, captured, sim, camera, player, clock, advance,
     async play(delay: 12000 | 45000 = 12000) {
       await session.camera().refresh();
       await session.start(delay);
@@ -387,6 +392,66 @@ describe("OBS after a wake", () => {
       expect(b.starts).toHaveLength(2);
       expect(b.starts[1].target.revision).toBe("1");
       expect(b.camera.steps.every(op => op === "list")).toBeTrue();
+    } finally { b.session.stop(); }
+  });
+});
+
+describe("keeping the screen on", () => {
+  test("is asked for from the first fill to the end, and never in setup", async () => {
+    const b = bench();
+    await b.session.camera().refresh(); await b.advance(60_000);
+    expect(b.awake.reports).toEqual([]);
+    await b.session.start(12000); await settle();
+    expect(b.session.status()).toBe("warming");
+    expect(b.awake.reports).toEqual([true]);
+    b.starts[0].show("playing"); await b.advance(20_000);
+    b.starts[0].show("warming", pictureLost); await b.advance(20_000); // It comes back by itself.
+    b.starts[0].show("playing"); await b.advance(20_000);
+    expect(b.awake.reports.length).toBeGreaterThanOrEqual(12); // Repeated, so a dead window goes quiet.
+    expect(b.awake.reports.every(on => on)).toBeTrue();
+    b.session.stop();
+    expect(b.awake.reports.at(-1)).toBeFalse();
+    const ended = b.awake.reports.length;
+    await b.advance(60_000);
+    expect(b.awake.reports).toHaveLength(ended);
+  });
+
+  test("lasts while it comes back after a sleep, and ends when that is given up", async () => {
+    const b = bench();
+    await b.play(); b.host.display = null; await b.sleep();
+    expect(b.session.status()).toBe("waking");
+    expect(b.awake.reports.every(on => on)).toBeTrue();
+    await b.advance(GIVE_UP_MS);
+    expect(b.session.status()).toBe("stopped");
+    expect(b.awake.reports.at(-1)).toBeFalse();
+  });
+
+  test("ends when the window is hidden, the player gives up or the camera is gone", async () => {
+    for (const end of [
+      (b: ReturnType<typeof bench>) => b.session.interrupt(),
+      (b: ReturnType<typeof bench>) => b.starts[0].show("unsupported"),
+      (b: ReturnType<typeof bench>) => b.starts[0].show("stopped"),
+    ]) {
+      const b = bench();
+      await b.play();
+      expect(b.awake.reports.at(-1)).toBeTrue();
+      end(b); await settle();
+      expect(b.awake.reports.at(-1)).toBeFalse();
+      b.session.stop();
+    }
+  });
+
+  test("a refusal or no answer never touches playback", async () => {
+    const b = bench();
+    try {
+      b.awake.refuse = true;
+      await b.play(); await b.advance(6000);
+      expect(b.session.awakeRefused()).toBeTrue();
+      b.awake.fail = true; await b.advance(20_000);
+      expect(b.session.status()).toBe("playing");
+      expect(b.starts).toHaveLength(1);
+      b.awake.refuse = b.awake.fail = false; await b.advance(6000);
+      expect(b.session.awakeRefused()).toBeFalse();
     } finally { b.session.stop(); }
   });
 });

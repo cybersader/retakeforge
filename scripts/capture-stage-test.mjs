@@ -750,6 +750,42 @@ export async function captureStageTest(page, base) {
     };
   });
 
+  await run("keepsTheScreenOnOnlyWhileItRuns", async () => {
+    const kept = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getState().keptAwake);
+    const notice = () => page.evaluate(() => document.querySelector('[data-rf-awake-refused="true"]')?.textContent?.trim() ?? "");
+    const pill = text => waitFor(page, t => Boolean(document.querySelector(".lb-badge")?.textContent?.includes(t)), 10_000, text);
+    const stop = async () => {
+      await moveThenClick(page, "Stop");
+      await waitFor(page, () => document.body.innerText.includes("Live Delay stopped."), 3_000);
+    };
+    await page.setViewport({ width: 1920, height: 1080 });
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=tv&state=setup`);
+    await page.evaluate(() => new Promise(done => setTimeout(done, 500)));
+    const setup = await kept();
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=tv&state=live`);
+    await pill("Live Delay 12s");
+    const playing = await kept();
+    await page.keyboard.press("ArrowLeft");
+    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getState().readerMode === "replay", 5_000);
+    const lookBack = await kept();
+    await stop();
+    const stopped = { kept: await kept(), notice: await notice() };
+
+    // A computer that refuses: nothing changes on the shared TV, and the reason waits until after Stop.
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=tv&state=live`);
+    await pill("Live Delay 12s");
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setAwakeRefused(true));
+    await page.evaluate(() => new Promise(done => setTimeout(done, 5500)));
+    await pill("Live Delay 12s");
+    const during = await notice();
+    await stop();
+    const after = await notice();
+    await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
+    await snap(page, "07f-screen-may-go-dark-1920.png");
+    return { PASS: !setup && playing && lookBack && !stopped.kept && !stopped.notice && !during && after.includes("could not keep this screen on"),
+      setup, playing, lookBack, stopped, during, after };
+  });
+
   await run("warmDeskReviewReturn", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
