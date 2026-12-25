@@ -891,3 +891,123 @@ fn save_below_held_floor_is_rejected_as_expired() {
         Reply::Saved { .. }
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn crash_leftover_cleanup_removes_only_verified_save_temps_and_preserves_retry() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("library");
+    let r = rig(&root);
+    let (_src, t, p) = r.program(15);
+    let first = intent(&t, p.plan_id, 3000, 9000);
+    let Reply::Saved {
+        take_id,
+        object_sha256,
+        ..
+    } = step(&r, Request::Save(first.clone()))
+    else {
+        panic!("expected saved clip");
+    };
+    let object = root.join(format!("objects/{object_sha256}.mp4"));
+    let manifest = root.join(format!("takes/{take_id}.json"));
+    let receipt = root.join(format!("ops/{}.json", first.operation_id));
+    drop(r);
+
+    // Simulate a crash between manifest publication and receipt rename, plus stray `.save-` temps
+    // in every folder that uses `publish_json`.
+    fs::remove_file(&receipt).unwrap();
+    let owned_temps = [
+        root.join(".save-Ab12Cd"),
+        root.join("takes/.save-Ef34Gh"),
+        root.join("ops/.save-Ij56Kl"),
+        root.join("releases/.save-Mn78Op"),
+    ];
+    for path in &owned_temps {
+        fs::write(path, b"{\"partial\":true}").unwrap();
+    }
+
+    // Must never be deleted: symlinks, directories, loose names, oversized files, finished clips.
+    let link_in_takes = root.join("takes/.save-Sy12Mk");
+    symlink(&object, &link_in_takes).unwrap();
+    let dir_in_ops = root.join("ops/.save-Di12Rt");
+    fs::create_dir(&dir_in_ops).unwrap();
+    let nested_file = dir_in_ops.join("keep.txt");
+    fs::write(&nested_file, b"keep").unwrap();
+    let loose_names = [
+        root.join("takes/.save-notes.txt"),
+        root.join("takes/.save-12345"),
+        root.join("takes/.save-1234567"),
+        root.join("ops/.save-ab_123"),
+        root.join("releases/.save-backup.json"),
+    ];
+    for path in &loose_names {
+        fs::write(path, b"keep").unwrap();
+    }
+    let oversized = root.join("takes/.save-Bi12Gg");
+    fs::write(&oversized, vec![b'x'; 16 * 1024 + 1]).unwrap();
+    let pending_release = root.join(format!("releases/{}.pending.json", "a".repeat(32)));
+    fs::write(&pending_release, b"{}").unwrap();
+
+    let r = rig(&root);
+    for path in &owned_temps {
+        assert!(!path.exists(), "expected leftover removed: {}", path.display());
+    }
+    assert!(link_in_takes.is_symlink());
+    assert!(object.is_file());
+    assert!(manifest.is_file());
+    assert!(dir_in_ops.is_dir() && nested_file.is_file());
+    for path in &loose_names {
+        assert!(path.is_file(), "loose name must stay: {}", path.display());
+    }
+    assert!(oversized.is_file());
+    assert!(pending_release.is_file());
+
+    // Check / Retry with the same operation ID still finishes the receipt without duplicating.
+    assert!(matches!(step(&r, status(&first)), Reply::NotFound { .. }));
+    assert!(matches!(
+        step(&r, Request::Save(first.clone())),
+        Reply::Saved {
+            take_id: ref id,
+            reused: true,
+            ..
+        } if *id == take_id
+    ));
+    assert!(receipt.is_file());
+    assert_eq!(entries(&root, "objects"), 1);
+
+    // Brand-new private folder with an unfinished marker temp recovers cleanly on Linux.
+    let marker_crash = tmp.path().join("marker-crash");
+    fs::create_dir(&marker_crash).unwrap();
+    fs::set_permissions(&marker_crash, fs::Permissions::from_mode(0o700)).unwrap();
+    let marker_tmp = marker_crash.join(".save-Mk12Er");
+    fs::write(&marker_tmp, b"{\"schema_version\":1").unwrap();
+    drop(Store::open_fixture(&marker_crash).unwrap());
+    assert!(!marker_tmp.exists());
+    assert!(marker_crash.join(".retakeforge-dvr-library.json").is_file());
+
+    // Foreign folders (non-private, loose `.save-*`, or symlink `.save-XXXXXX`) are still refused.
+    let non_private = tmp.path().join("foreign-mode");
+    fs::create_dir(&non_private).unwrap();
+    fs::set_permissions(&non_private, fs::Permissions::from_mode(0o755)).unwrap();
+    let foreign_tmp = non_private.join(".save-Mk12Er");
+    fs::write(&foreign_tmp, b"keep").unwrap();
+    assert!(Store::open_fixture(&non_private).is_err());
+    assert!(foreign_tmp.is_file());
+
+    let foreign_loose = tmp.path().join("foreign-loose");
+    fs::create_dir(&foreign_loose).unwrap();
+    fs::set_permissions(&foreign_loose, fs::Permissions::from_mode(0o700)).unwrap();
+    let loose_marker = foreign_loose.join(".save-notes.txt");
+    fs::write(&loose_marker, b"keep").unwrap();
+    assert!(Store::open_fixture(&foreign_loose).is_err());
+    assert!(loose_marker.is_file());
+
+    let foreign_link = tmp.path().join("foreign-link");
+    fs::create_dir(&foreign_link).unwrap();
+    fs::set_permissions(&foreign_link, fs::Permissions::from_mode(0o700)).unwrap();
+    let link_marker = foreign_link.join(".save-Mk12Er");
+    symlink(&foreign_tmp, &link_marker).unwrap();
+    assert!(Store::open_fixture(&foreign_link).is_err());
+    assert!(link_marker.is_symlink());
+    assert!(foreign_tmp.is_file());
+}

@@ -450,12 +450,13 @@ pub(super) fn lock(root: &File) -> io::Result<Option<File>> {
     let base = dir_path(root)?;
     let mut ours = true;
     for entry in fs::read_dir(&base)? {
-        let name = entry?.file_name();
+        let entry = entry?;
+        let name = entry.file_name();
         if name == super::MARKER {
             ours = true;
             break;
         }
-        ours &= name == "remote_releases" || leftover(&name);
+        ours &= name == "remote_releases" || (entry.file_type()?.is_file() && leftover(&name));
     }
     if !ours {
         return Err(invalid());
@@ -479,7 +480,7 @@ pub(super) fn lock(root: &File) -> io::Result<Option<File>> {
 }
 
 pub(super) fn leftover(name: &OsStr) -> bool {
-    name == LOCK || name.to_string_lossy().starts_with(".save-")
+    name == LOCK || super::is_save_temp(name)
 }
 
 pub(super) fn open_regular(path: &Path) -> io::Result<File> {

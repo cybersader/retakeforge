@@ -40,6 +40,6 @@ pub(super) fn lock(root: &File) -> io::Result<Option<File>> {
     Ok(None)
 }
 
-pub(super) fn leftover(_name: &OsStr) -> bool {
-    false
+pub(super) fn leftover(name: &OsStr) -> bool {
+    super::is_save_temp(name)
 }
