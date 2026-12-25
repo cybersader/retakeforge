@@ -562,10 +562,14 @@ impl Store {
     pub(super) fn open_fixture(root: &Path) -> io::Result<Self> {
         // The temporary folder itself is behind a link on macOS and has a short name on Windows.
         #[cfg(not(target_os = "linux"))]
-        let root = &match (root.parent().map(Path::canonicalize), root.file_name()) {
-            (Some(Ok(parent)), Some(name)) => parent.join(name),
-            _ => root.to_owned(),
-        };
+        let root = &root
+            .ancestors()
+            .skip(1)
+            .find_map(|parent| {
+                let rest = root.strip_prefix(parent).ok()?;
+                Some(parent.canonicalize().ok()?.join(rest))
+            })
+            .ok_or_else(invalid)?;
         Self::open(
             root,
             Err(Disabled::LibraryUnconfigured),
