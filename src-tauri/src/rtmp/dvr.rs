@@ -20,9 +20,16 @@ const MAX_GOP: u64 = 2000;
 // Allow one video dispatch interval for interleaved AAC across an IDR boundary.
 const AUDIO_SKEW: u64 = 250;
 const SILENCE: u64 = 3000;
+/// After a sleep, packets that were already on their way still hold video from before it. A local
+/// sender delivers those at once, so everything that arrives this soon after the wake is dropped.
+const WAKE_DRAIN: u64 = 1500;
 pub type MonoMs = u64;
 pub trait Clock: Send + Sync {
     fn now(&self) -> MonoMs;
+    /// All the time the computer has slept. `now` may or may not include it, depending on the system.
+    fn slept(&self) -> u64 {
+        0
+    }
 }
 impl Clock for Instant {
     fn now(&self) -> MonoMs {
@@ -81,6 +88,8 @@ struct Head {
     init: Option<Arc<CodecEpoch>>,
     rows: VecDeque<Arc<RowEvidence>>,
     failed: bool,
+    slept: u64,
+    woke: Option<MonoMs>,
 }
 
 impl Head {
@@ -102,6 +111,10 @@ impl Head {
         self.failed = false;
         Ok(())
     }
+}
+
+pub fn slept_since(before: u64, now: u64) -> bool {
+    now.saturating_sub(before) >= crate::host_sleep::MIN_SLEEP_MS
 }
 
 pub struct DvrFeed {
@@ -253,6 +266,10 @@ impl DvrFeed {
         if source == SourceId::UNPROVEN {
             return Err(Unavailable);
         }
+        let head = Head {
+            slept: clock.slept(),
+            ..Default::default()
+        };
         Ok(Self {
             ring: RingBuffer::with_source(
                 BufferConfig {
@@ -261,7 +278,7 @@ impl DvrFeed {
                 },
                 source,
             ),
-            head: Mutex::new(Head::default()),
+            head: Mutex::new(head),
             clock,
             notify: None,
         })
@@ -270,8 +287,21 @@ impl DvrFeed {
         self.notify = Some(Box::new(notify));
         self
     }
+    /// Every reader and the publisher come through here, so nothing can use the old video or add to
+    /// it once the computer has slept.
     fn lock(&self) -> Result<View<'_>, ReadError> {
-        self.guarded_view(self.head.lock().map_err(|_| Unavailable)?)
+        let mut view = self.guarded_view(self.head.lock().map_err(|_| Unavailable)?)?;
+        let slept = self.clock.slept();
+        if slept_since(view.head.slept, slept) {
+            view.head.slept = slept;
+            view.head.woke = Some(view.now);
+            view.rotate(SignalLost)?;
+        }
+        Ok(view)
+    }
+    /// Compare two readings with [`slept_since`].
+    pub fn slept(&self) -> u64 {
+        self.clock.slept()
     }
     fn guarded_view<'a>(&'a self, head: MutexGuard<'a, Head>) -> Result<View<'a>, ReadError> {
         let now = self.clock.now();
@@ -295,6 +325,7 @@ impl DvrFeed {
             .head
             .unsealed_since
             .is_some_and(|t| view.now.saturating_sub(t) >= SILENCE)
+            || slept_since(view.head.slept, self.clock.slept())
         {
             return Err(SignalLost);
         }
@@ -555,6 +586,10 @@ impl DvrPublisher {
             self.pending = Pending::default();
         }
         let arrival = view.now;
+        let draining = view
+            .head
+            .woke
+            .is_some_and(|woke| arrival.saturating_sub(woke) < WAKE_DRAIN);
         drop(view);
         if data.get(1) == Some(&0) {
             let previous = if video {
@@ -598,6 +633,10 @@ impl DvrPublisher {
                 view.rotate(reason)?;
                 self.generation = view.generation();
             }
+            return Ok(());
+        }
+        if draining {
+            self.pending = Pending::default();
             return Ok(());
         }
         let (Some((_, avc)), Some((_, aac))) = (&self.avc, &self.aac) else {

@@ -1,4 +1,5 @@
 import { isBufferSufficient, sameTarget } from "../lib/delayLoopController";
+import type { DisplayEvidence, SleepPort } from "./sleep";
 import type { SaveStep } from "../lib/delaySave";
 import type { StageIO } from "../lib/delayStage";
 import type { LibrarySource } from "../lib/librarySource";
@@ -348,6 +349,10 @@ export interface CaptureWorld {
   setSignalLost(lost: boolean): void;
   /** Break the current video player, as a decoder error would. */
   failPlayer(): void;
+  sleepPort: SleepPort;
+  /** The computer sleeps and wakes. The buffer starts empty, and the display may be another one or missing. */
+  sleep(ms: number): void;
+  setDisplay(display: "same" | "other" | "missing"): void;
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
   setPrewarmMs(ms: number): void;
@@ -430,6 +435,10 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   let lastLivePlannedMs = 0;
   let pendingDiscontinuity: ReadError | undefined;
   let reviewOpen = false;
+  let sleptMs = 0;
+  let display: "same" | "other" | "missing" = "same";
+  const displayEvidence = (): DisplayEvidence | null => display === "missing" ? null :
+    { shared: surface === "room_tv", id: display === "same" ? surface : "another-screen" };
 
   const ring: RingRow[] = [];
   let ringAnchorNodeMs = nodeNowMs();
@@ -1592,6 +1601,15 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         log("world.signal", "reconnected");
       }
     },
+    sleepPort: { read: async () => ({ awake_ms: nodeNowMs(), slept_ms: sleptMs, minimized: false, display: displayEvidence() }) },
+    sleep(ms) {
+      sleptMs += Math.max(0, Math.round(ms));
+      prewarmMs = 0; // A camera that opens after this has no history either.
+      seedRing(0);
+      pendingDiscontinuity = "signal_lost";
+      log("world.sleep", `${ms}ms`);
+    },
+    setDisplay(next) { display = next; },
     setNoDevices(next) {
       captureSim.setNoDevices(next);
       log("world.no_devices", String(next));

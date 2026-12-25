@@ -121,6 +121,9 @@ impl VerifiedBinding {
     pub(crate) fn private_review_allowed(&self) -> bool {
         self.private_review_allowed && self.trusted() && !self.hdmi_mirror
     }
+    pub(super) fn output(&self) -> Option<&str> {
+        self.output.as_deref()
+    }
     pub(super) fn is_hdmi_mirror(&self) -> bool {
         self.hdmi_mirror
     }

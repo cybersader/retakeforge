@@ -10,7 +10,10 @@ use super::{
 };
 use crate::{
     buffer::{RingBuffer, SourceId},
-    rtmp::{dvr::ReadError, DvrFeed, RtmpServer},
+    rtmp::{
+        dvr::{slept_since, ReadError},
+        DvrFeed, RtmpServer,
+    },
 };
 #[cfg(target_os = "linux")]
 use std::{
@@ -298,10 +301,13 @@ impl Pipe {
         let last = std::cell::Cell::new(start);
         let mut streaming = false;
         let mut total = 0usize;
+        // After a sleep the pipe still holds video from before it. Open the camera again instead.
+        let slept = feed.slept();
+        let slept = || slept_since(slept, feed.slept());
         self.pump(
             control,
             |bytes| {
-                if last.get().elapsed() > Duration::from_secs(3) {
+                if slept() || last.get().elapsed() > Duration::from_secs(3) {
                     return Err(SignalLost);
                 }
                 if !*admitted {
@@ -351,7 +357,7 @@ impl Pipe {
                     Ok(())
                 })
             },
-            || last.get().elapsed() < Duration::from_secs(3),
+            || !slept() && last.get().elapsed() < Duration::from_secs(3),
         )
     }
 

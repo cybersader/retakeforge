@@ -141,7 +141,7 @@ jobs:
       # folder, a second process, and a crash at every step of a Save.
       - name: cargo test (saved clips)
         working-directory: src-tauri
-        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_
+        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake
 
   macos-check:
     name: macOS check + saved clips
@@ -175,4 +175,4 @@ jobs:
       # folder, a second process, and a crash at every step of a Save.
       - name: cargo test (saved clips)
         working-directory: src-tauri
-        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_
+        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake

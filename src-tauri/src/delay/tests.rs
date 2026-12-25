@@ -11,11 +11,15 @@ use std::sync::{
 };
 use tokio::sync::Semaphore;
 
+/// Time, and time asleep.
 #[derive(Default)]
-struct FakeClock(AtomicU64);
+struct FakeClock(AtomicU64, AtomicU64);
 impl Clock for FakeClock {
     fn now(&self) -> u64 {
         self.0.load(SeqCst)
+    }
+    fn slept(&self) -> u64 {
+        self.1.load(SeqCst)
     }
 }
 fn id(digit: &str) -> SourceId {
@@ -3613,4 +3617,72 @@ fn stage_admits_1001ms_ntsc_gops_and_rejects_1002ms_gops() {
     };
     assert_eq!(over.boundary_ms, 1002);
     assert_eq!(over.stage_admitted(56_000), Err(ReadError::Limit));
+}
+
+/// On Linux and macOS the buffer's own clock stops during sleep, and a sender on the same computer
+/// goes on with continuous timestamps. Without the sleep clock the two sides look like one video.
+#[test]
+fn sleep_ends_the_old_video_even_when_every_timestamp_continues() {
+    let r = Rig::new();
+    let (mut src, read) = r.ready();
+    let before = r.pilot.feed.view().unwrap().generation();
+    r.clock.1.store(8 * 3_600_000, SeqCst);
+
+    // A Save looks first, before anything else has noticed the sleep.
+    assert!(matches!(
+        r.pilot.feed.try_save_view().map(|_| ()),
+        Err(ReadError::SignalLost)
+    ));
+    // The plan from before the sleep reads nothing, and the reader is told why.
+    assert!(matches!(
+        r.step(read),
+        Reply::ReadFailed {
+            reason: ReadError::SignalLost,
+            ..
+        }
+    ));
+    {
+        let view = r.pilot.feed.view().unwrap();
+        assert_eq!(view.generation(), before + 1);
+        assert!(view.snapshot().unwrap().is_empty());
+        assert!(view.edge().is_none());
+    }
+
+    // Packets that were on their way when the computer slept are dropped with their keyframes.
+    src.seal(1000);
+    src.seal(1000);
+    assert!(r.pilot.feed.view().unwrap().snapshot().unwrap().is_empty());
+    let first_after = src.end.unwrap() + 200;
+    r.clock.0.store(1500, SeqCst);
+    src.pair(first_after, true);
+    src.end = Some(first_after);
+    src.seal(1000);
+    src.seal(1000);
+    let rows = r.pilot.feed.view().unwrap().snapshot().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].video_ms[0], u64::from(first_after));
+    assert_eq!(r.pilot.feed.view().unwrap().generation(), before + 1);
+    // The delay has to fill again before anything can play.
+    assert!(matches!(
+        r.start(12000),
+        Reply::Snapshot {
+            state: State::Warming {
+                buffered_ms: 1000,
+                ..
+            },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_pause_that_is_not_sleep_keeps_the_video() {
+    let r = Rig::new();
+    let (_src, _) = r.ready();
+    let before = r.pilot.feed.view().unwrap().generation();
+    r.clock.1.store(499, SeqCst);
+    r.clock.0.store(2000, SeqCst);
+    let view = r.pilot.feed.view().unwrap();
+    assert_eq!(view.generation(), before);
+    assert_eq!(view.snapshot().unwrap().len(), 2);
 }

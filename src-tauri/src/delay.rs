@@ -71,6 +71,7 @@ pub(crate) mod save_wire;
 pub(crate) mod thumb;
 mod trace;
 pub(crate) mod tv_satellite;
+pub(crate) mod wake;
 pub mod wire;
 
 use crate::AppState;

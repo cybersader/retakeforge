@@ -97,6 +97,8 @@ export interface CaptureFixtureHandle {
   setSeekStall(stalled: boolean): void;
   setSignalLost(lost: boolean): void;
   failPlayer(): void;
+  sleep(ms: number): void;
+  setDisplay(display: "same" | "other" | "missing"): void;
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
   advance(ms: number): void;
@@ -138,6 +140,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
     capture: world.capturePort,
     review: world.reviewPort,
     save: world.saveStep,
+    sleep: world.sleepPort,
     remoteShare: remoteShare.port,
     stage: host => world.canvasStage(host),
     fullscreen: action => world.fullscreen(action),
@@ -419,6 +422,8 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setSeekStall: world.setSeekStall,
       setSignalLost,
       failPlayer: () => world.failPlayer(),
+      sleep: world.sleep,
+      setDisplay: world.setDisplay,
       setNoDevices,
       setLegacyDisabled: disabled => {
         world.setLegacyDisabled(disabled);

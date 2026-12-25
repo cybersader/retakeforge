@@ -301,7 +301,7 @@ impl AppState {
             boot,
             buffer::SourceId::mint()?,
             buffer::SourceId::mint()?,
-            Arc::new(std::time::Instant::now()),
+            Arc::new(retakeforge::host_sleep::HostClock::start()),
         )
         .map_err(|_| "cannot initialize isolated DVR")?;
         pilot.configure_saves(clip_folders.clone());
@@ -837,6 +837,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
             delay::remote::remote_report_save_outcome,
             delay::pilot_window_fullscreen,
             delay::toggle_pilot_fullscreen,
+            delay::wake::sleep_status,
             capture::ipc::capture_step,
             diag_ipc::diag_clock,
             diag_ipc::diag_freeze_bundle,
