@@ -1415,14 +1415,14 @@ fn a_skipped_frame_plays_as_a_longer_one() {
 fn look_back_plays_a_skipped_frame() {
     let r = Rig::new();
     let mut src = Program::new(&r, 0, 30);
-    src.skip = vec![345];
+    src.skip = vec![250];
     src.until(24000);
     let (target, p) = stage_ready(r.stage_start(12000));
     let reply = r.stage_step(Request::LookBack {
         target,
         axis: p.range.axis.clone(),
         switch_id: id("4"),
-        cursor_ms: 11400,
+        cursor_ms: 8200,
     });
     let Reply::ReplayWindow {
         plan: Some(plan), ..
@@ -1470,7 +1470,7 @@ fn a_held_start_outlives_its_first_frame_in_the_buffer() {
         target,
         axis: plan.range.axis.clone(),
         switch_id: id("4"),
-        cursor_ms: 40000 - 5000,
+        cursor_ms: 28000,
     }) else {
         panic!()
     };
