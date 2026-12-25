@@ -13,7 +13,7 @@ import {
 } from "../../lib/delaySave";
 import { saveOffLabel } from "../../lib/clipLibrary";
 import type { PublicPlayback } from "../../lib/publicPlayback";
-import { seconds, type Span } from "../../lib/saveSpan";
+import { keptSpan, seconds, type Span } from "../../lib/saveSpan";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
 
 export const saveStepLive: SaveStep = async request => {
@@ -56,7 +56,10 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     choose: (span?: Span) => { setChosen(span); },
     saveFrozenIntent: runFrozenIntent,
     watch(value: boolean) {
+      const appeared = value && !visible();
       setVisible(value);
+      // The controls have just come up. Ask once now, so the first press does not wait for the next poll.
+      if (appeared) void playbackPort.peek().then(now => { if (now && visible() && !source()) setSource(now); }, () => {});
       if (!value && !remoteWatching()) setSource(undefined);
     },
     watchRemote(value: boolean) {
@@ -131,9 +134,14 @@ export function triggerRoomSave(
   });
 }
 
-export function SaveControl(props: { room: RoomSave; player: PublicPlayback; onAdjust: () => void }) {
+export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
   const { room, player } = props;
   const range = () => currentSaveRange(room, player);
+  // Whole keyframe groups are kept, so in Look-Back this can be a second more than was asked for.
+  const kept = (span: Span) => {
+    const bounds = room.source()?.bounds;
+    return (bounds && keptSpan(bounds, span)) ?? span;
+  };
   // The slot keeps its width while the Save range is still resolving, so the
   // rest of the dock does not shift under the pointer.
   const problem = () => {
@@ -146,12 +154,9 @@ export function SaveControl(props: { room: RoomSave; player: PublicPlayback; onA
     <div class="lb-save-slot" data-fr="lb-save">
       <Show when={range()} fallback={<button class="lb-save-ghost" disabled tabindex={-1} aria-hidden="true">Save</button>}>{span =>
         <button class="lb-save rf-num" disabled={room.state().kind === "saving" || room.state().kind === "retry"}
-          onClick={() => void room.client.save(span())}>{saveLabel(span())}</button>
+          onClick={() => void room.client.save(span())}>{saveLabel(kept(span()))}</button>
       }</Show>
     </div>
-    <button class="lb-adjust" data-save-adjust="" title="See and change which part Save keeps" onClick={props.onAdjust}>
-      <svg viewBox="0 0 24 20" aria-hidden="true"><path d="M7 2H4v16h3M17 2h3v16h-3M9.5 10h5" /></svg>Adjust
-    </button>
   </Show>;
 }
 

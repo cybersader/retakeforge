@@ -93,6 +93,8 @@ export interface CaptureFixtureHandle {
   setSurface(surface: CaptureSurface, options?: { remount?: boolean }): void;
   setStartView(mode: StartViewMode): void;
   setSaveMode(mode: SaveOutcomeMode): void;
+  setThumbDelay(ms: number): void;
+  setSeekStall(stalled: boolean): void;
   setSignalLost(lost: boolean): void;
   failPlayer(): void;
   setNoDevices(noDevices: boolean): void;
@@ -413,6 +415,8 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setSurface,
       setStartView,
       setSaveMode,
+      setThumbDelay: world.setThumbDelay,
+      setSeekStall: world.setSeekStall,
       setSignalLost,
       failPlayer: () => world.failPlayer(),
       setNoDevices,
@@ -462,6 +466,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
               previewBeforeStart={props.params.get("preview") === "off" ? "off" : "desk"}
               startMode={timing === "manual" || timing === "early_play" ? timing : "auto"}
               onStartViewChange={setStartView}
+              adjustClips={props.params.get("adjust") === "off" ? false : undefined}
             />
           )}
         </Show>

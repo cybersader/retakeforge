@@ -16,6 +16,7 @@ type Snapshot = Extract<Reply, { kind: "snapshot" }>;
 type Switch = { target: Target; switch_id: string; cancel: () => void };
 type Mode = "live" | "entering" | "replay" | "returning";
 const passed = "That moment has passed. Returning to Live.";
+const MOST_REBUILDS = 6, REBUILDS_WITHIN_MS = 10_000;
 function switchId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -48,7 +49,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let hideNotice: (() => void) | undefined, shortcut: number | undefined, presented: number | null = null;
   let windowBusy = false, requestedSeek = false, retryRenew = false, ticking = false, epoch = 0;
   let peek: Promise<void> | undefined;
-  let repeat: Span | undefined, holding = false;
+  let repeat: Span | undefined, holding = false, rebuilds: number[] = [], shownSince = true;
   let queuedEntry: (() => void) | undefined;
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
@@ -116,7 +117,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   function retire() {
     epoch++; cancelLease?.(); stopIdle(); queuedEntry = undefined;
     decoder?.close(); decoder = undefined;
-    windowBusy = requestedSeek = retryRenew = holding = false; presented = null;
+    windowBusy = requestedSeek = retryRenew = holding = false; presented = null; shownSince = true;
     repeat = undefined; setChoosing(false);
     tuck(); setBounds(undefined);
   }
@@ -161,6 +162,17 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (stopped || mode() !== "replay") return;
     setNotice(passed); setShield(true); returnLive();
   }
+  /** The video player failed, which says nothing about the footage. WebKit's can do so after a few quick
+   * seeks, and losing the moment someone is looking at would be worse than a short pause. Give them a
+   * new player. A stall, refused footage or a new player that shows nothing still return to Live. */
+  function playerFailed(broken: boolean) {
+    rebuilds = rebuilds.filter(at => io.now() - at < REBUILDS_WITHIN_MS);
+    if (!broken || stopped || mode() !== "replay" || !bounds() || !shownSince || rebuilds.length >= MOST_REBUILDS) return expired();
+    rebuilds.push(io.now()); shownSince = false;
+    const part = repeat;
+    decoder?.close(); decoder = undefined;
+    seek(part ? part.start_ms : cursor());
+  }
   function accept(r: WindowReply, sent: number) {
     const ttl = r.plan ? r.plan.expires_node_ms - r.node_ms : 1000;
     const until = sent + Math.min(ttl, 1000);
@@ -173,11 +185,11 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     basis = { target, planId: r.plan.plan_id, wall: r.bounds.wall_ms };
     if (!decoder) {
       decoder = createLookBack(io, target, {
-        silent, failed: expired, shield: () => setShield(true),
+        silent, failed: playerFailed, shield: () => setShield(true),
         renew() { retryRenew = true; void renew(); },
         presented(ms) {
           if (mode() !== "replay" || stopped) return;
-          presented = ms; setCursor(ms);
+          presented = ms; shownSince = true; setCursor(ms);
           if (shield()) { show("playing"); setShield(false); }
           if (shortcut !== undefined && ms >= shortcut) returnLive();
           // A repeat is not something a person did, so it never postpones the return to Live.

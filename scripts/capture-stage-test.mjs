@@ -172,7 +172,7 @@ export async function captureStageTest(page, base) {
 
   await run("liveDelayLookBackAndFrames", async () => {
     await page.setViewport({ width: 1440, height: 900 });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live&adjust=off`);
     await waitFor(page, () => document.querySelector(".lb-badge")?.textContent?.includes("Live Delay 12s"), 10_000);
     await waitForSettledLayout(page, { selectors: [".lb-badge", ".lb-dock"] });
     await snap(page, "03-live-delay-1440.png");
@@ -275,7 +275,7 @@ export async function captureStageTest(page, base) {
 
   await run("lookBackDockStability", async () => {
     await page.setViewport({ width: 1440, height: 900 });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live&adjust=off`);
     await waitFor(
       page,
       () =>
@@ -427,7 +427,7 @@ export async function captureStageTest(page, base) {
 
   await run("filmstripMotionContinuity", async () => {
     await page.setViewport({ width: 1440, height: 900 });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live&adjust=off`);
     await waitFor(
       page,
       () =>
@@ -1423,11 +1423,11 @@ export async function captureStageTest(page, base) {
   await run("startDelaySettingsIsolation", async () => {
     await setup("preview=off");
     await waitFor(page, () => !!document.querySelector("[data-rf-more-trigger]"));
-    const isolated = await page.evaluate(() => !/Start view|Playback starts|Live corner|Live preview before Start/.test(document.body.innerText));
+    const isolated = await page.evaluate(() => !/Start view|Playback starts|Live corner|Live preview before Start|Let people adjust/.test(document.body.innerText));
     await page.click("[data-rf-more-trigger]");
     await page.click("[data-rf-start-settings-trigger]");
     const selector = "[data-rf-start-settings]";
-    await waitFor(page, () => document.querySelectorAll("[data-rf-start-settings] [aria-pressed=true]").length === 4);
+    await waitFor(page, () => document.querySelectorAll("[data-rf-start-settings] [aria-pressed=true]").length === 5);
     const borders = await assertZeroNestedBorders(page, { root: selector });
     const theme = await assertThemeMediaInvariance(page, { surfaces: { settings: { selector, property: "backgroundColor" } } });
     const contrast = await assertMediaOverlayContrast(page, { selectors: [selector] });

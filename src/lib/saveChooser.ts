@@ -10,8 +10,8 @@ export type QuickSave = { bounds: Bounds; span: Span };
 const SETTLE_MS = 700;
 const SOON_MS = 8000;
 
-/** Choosing a range is an optional step on top of Look-Back. Opening it changes nothing on screen
- * but the strip. The first touch freezes the range and starts a Look-Back. Nothing here saves. */
+/** The strip follows the picture and shows what one press of Save keeps. The first touch on an edge
+ * freezes that range and plays it as a Look-Back. Nothing here saves. */
 export function createSaveChooser(player: Player, quick: () => QuickSave | undefined, locked: () => boolean,
   timer = (ms: number, fire: () => void) => { const id = setTimeout(fire, ms); return () => clearTimeout(id); }) {
   const [open, setOpen] = createSignal(false);
@@ -24,6 +24,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
   const [rolling, setRolling] = createSignal(false);
   let origin: Span | undefined, wanted: number | undefined, replay = false, oldest: number | undefined;
   let submitted: Span | undefined, cancelSettle: (() => void) | undefined;
+  let early: { part: SpanPart; direction: -1 | 1; times: number }[] = [];
 
   const bounds = () => player.mode() === "live" ? quick()?.bounds ?? player.bounds() : player.bounds();
   const shown = () => span() ?? quick()?.span;
@@ -32,13 +33,18 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
     return view() ?? (s && b && stripView(b, s));
   };
   function stopSettle() { cancelSettle?.(); cancelSettle = undefined; }
-  function reset() {
+  /** Let go of a chosen range, so the strip follows the picture again. */
+  function clear() {
     stopSettle();
-    origin = wanted = oldest = submitted = undefined; replay = false;
+    origin = wanted = submitted = undefined; replay = false; early = [];
     batch(() => {
-      setOpen(false); setSpan(); setView(); setPart("start"); setDragging(false);
-      setShortened(false); setSaved(false); setRolling(false);
+      setSpan(); setView(); setPart("start"); setDragging(false);
+      setShortened(false); setSaved(false);
     });
+  }
+  function reset() {
+    oldest = undefined;
+    batch(() => { clear(); setOpen(false); setRolling(false); });
   }
   function change(next: Span) {
     const now = span();
@@ -92,12 +98,13 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
       if (oldest !== undefined && b.oldest_ms > oldest) setRolling(true);
       oldest = b.oldest_ms;
     }
-    if (player.mode() !== "live") {
-      if (!span()) {
-        if (!take()) return;
-        player.choose(false);
-        player.playPart(span()!, !player.paused());
-      }
+    if (early.length && !span() && shown()) {
+      const presses = early, now = part();
+      early = [];
+      for (const press of presses) { setPart(press.part); nudge(press.direction, press.times); }
+      setPart(now);
+    }
+    if (player.mode() !== "live" && span()) {
       if (!player.choosing()) player.choose(dragging());
       if (replay) play();
       const s = span()!;
@@ -112,7 +119,21 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
     }
     pump();
   }
+  function nudge(direction: -1 | 1, times = 1) {
+    if (dragging()) return;
+    if (!take()) {
+      // The strip has only just appeared. Keep the press until the range is known.
+      if (open() && !locked() && !shown()) early.push({ part: part(), direction, times });
+      return;
+    }
+    const b = bounds(), v = view();
+    let next = span()!;
+    if (b && v) for (let i = 0; i < times; i++) next = nudgeSpan(b, v, next, part(), direction);
+    setShortened(false);
+    change(next); preview(); settle();
+  }
   return {
+    clear, nudge,
     open, span, shown, shownView, bounds, part, setPart, dragging, shortened, saved, sync,
     show() {
       if (open()) return;
@@ -143,14 +164,6 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
       if (!dragging()) return;
       setDragging(false); origin = undefined;
       play();
-    },
-    nudge(direction: -1 | 1, times = 1) {
-      if (dragging() || !take()) return;
-      const b = bounds(), v = view();
-      let next = span()!;
-      if (b && v) for (let i = 0; i < times; i++) next = nudgeSpan(b, v, next, part(), direction);
-      setShortened(false);
-      change(next); preview(); settle();
     },
     /** Home and End on a handle: as far as it can go. */
     toLimit(direction: -1 | 1) {

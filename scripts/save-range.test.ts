@@ -146,7 +146,7 @@ describe("Save with and without a chosen range", () => {
 
 function harness() {
   const log: string[] = [];
-  const s = { mode: "live", frames: false, shield: false, paused: false, choosing: false, cursor: 58_000, bounds: buffer(), locked: false };
+  const s = { mode: "live", frames: false, shield: false, paused: false, choosing: false, cursor: 58_000, bounds: buffer(), locked: false, known: true };
   let fire: (() => void) | undefined;
   const c = createSaveChooser({
     mode: () => s.mode as "live", paused: () => s.paused, frames: () => s.frames, bounds: () => s.bounds, cursor: () => s.cursor,
@@ -158,16 +158,28 @@ function harness() {
     passed() { s.mode = "live"; s.frames = s.choosing = false; log.push("passed"); },
     choose(hold) { s.choosing = true; log.push(`hold ${hold}`); },
     playPart(part, restart = true) { log.push(`play ${part.start_ms} ${part.end_ms} ${restart}`); },
-  }, () => ({ bounds: s.bounds, span: span(52_000, 58_000) }), () => s.locked, (_, cb) => { fire = cb; return () => { fire = undefined; }; });
+  }, () => s.known ? { bounds: s.bounds, span: span(52_000, 58_000) } : undefined, () => s.locked, (_, cb) => { fire = cb; return () => { fire = undefined; }; });
   return { c, s, log, settle: () => fire?.(), present() { s.shield = false; c.sync(); } };
 }
 
 describe("choosing", () => {
-  test("opening only shows the strip, and closing untouched stays on Live Delay", () => {
+  test("the strip follows the picture and changes nothing until an edge is touched", () => {
     const { c, s, log } = harness(); c.show();
     expect(c.span()).toBeUndefined(); expect(c.shown()).toEqual(span(52_000, 58_000)); expect(s.mode).toBe("live");
     c.close();
     expect(log).toEqual(["frames", "frames"]);
+    s.mode = "replay"; s.frames = true; c.show(); c.sync();
+    expect(c.span()).toBeUndefined(); expect(log).toEqual(["frames", "frames"]);
+  });
+  test("a key pressed before the range is known is kept, not lost", () => {
+    const { c, s } = harness(); s.known = false; c.show(); c.nudge(-1); c.nudge(-1);
+    c.setPart("end"); c.nudge(-1); c.setPart("start");
+    expect(c.span()).toBeUndefined();
+    s.known = true; c.sync(); expect(c.span()).toEqual(span(50_000, 57_000)); expect(c.part()).toBe("start");
+  });
+  test("letting go of a chosen range follows the picture again", () => {
+    const { c, settle, log } = harness(); c.show(); c.nudge(-1); c.clear(); log.length = 0; settle();
+    expect(c.open()).toBe(true); expect(c.span()).toBeUndefined(); expect(log).toEqual([]);
   });
   test("a drag holds off the return to Live, shows the frame at the handle, then plays the part", () => {
     const { c, log, present } = harness(); c.show(); log.length = 0;
@@ -203,10 +215,5 @@ describe("choosing", () => {
     expect(c.span()).toEqual(span(43_000, 46_000)); expect(c.shortened()).toBe(true); expect(c.dragging()).toBe(true);
     s.bounds = buffer(45_000, 69_000); c.sync();
     expect(log.at(-1)).toBe("passed"); c.sync(); expect(c.open()).toBe(false);
-  });
-  test("opening from Look-Back takes the part at the picture and keeps a pause", () => {
-    const { c, s, log } = harness(); s.mode = "replay"; s.frames = s.paused = true; c.show();
-    expect(c.span()).toEqual(span(52_000, 58_000)); expect(log.at(-1)).toBe("play 52000 58000 false");
-    c.close(); expect(log.at(-1)).toBe("live");
   });
 });

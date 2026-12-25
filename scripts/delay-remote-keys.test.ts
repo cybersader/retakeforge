@@ -421,7 +421,7 @@ describe("on-demand blind Save while HUD is tucked", () => {
         });
         await settle();
         expect(room.state().kind).toBe("saved");
-        expect(receiptMessage(room.state(), room.continuity())).toMatch(/^Saved clip, \d+\.\ds$/);
+        expect(receiptMessage(room.state(), room.continuity())).toMatch(/^Saved clip, \d+(\.\d)?s$/);
 
         // Pressing Save again while state is "saved" is allowed (matches the Save button).
         const secondSave = triggerRoomSave(room, player);

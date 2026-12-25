@@ -324,6 +324,21 @@ test("a chosen part repeats from its start without putting off the return to Liv
   expect(repeats).toBeGreaterThan(20);
   expect(b.count("return_live")).toBe(1); expect(b.player.choosing()).toBe(false); await b.player.stop();
 });
+test("a player error in Look-Back gets a new player at the same place, and only one that shows nothing returns to Live", async () => {
+  for (const part of [undefined, { start_ms: 5000, end_ms: 8000 }]) {
+    const b = bench(); await b.start(); b.player.toggleFrames(); await settle(); b.player.scrubTo(6000); await settle();
+    b.videos[1].present();
+    if (part) { b.player.choose(false); b.player.playPart(part); await settle(); b.videos[1].present(); b.videos[1].present(5.1); }
+    b.videos[1].dispatchEvent(new Event("error")); await settle();
+    expect(b.count("return_live")).toBe(0); expect(b.player.shield()).toBe(true);
+    expect(b.videos).toHaveLength(3); expect(b.videos[1].paused).toBe(true);
+    b.videos[2].present(); expect(b.player.shield()).toBe(false);
+    expect(b.player.cursor()).toBe(part ? 5000 : 6000); expect(b.videos[2].paused).toBe(!part);
+    b.videos[2].dispatchEvent(new Event("error")); await settle(); expect(b.videos).toHaveLength(4);
+    b.videos[3].dispatchEvent(new Event("error")); await settle();
+    expect(b.count("return_live")).toBe(1); await b.player.stop();
+  }
+});
 test("holding a handle never returns to Live, and letting go starts the full wait again", async () => {
   const b = bench(); await b.start(); b.player.togglePause(); await settle(); b.videos[1].present(); b.player.choose(true);
   const wait = async (ms: number) => { for (let i = 0; i < ms; i += 250) { b.advance(250); await b.player.tick(); await settle(); } };

@@ -328,7 +328,7 @@ describe("explicit Save and durable receipt", () => {
     expect(receiptMessage(last()!, nextContinuity)).toBe("Previous save unconfirmed");
     await client.retry();
     expect(receiptMessage(last()!, nextContinuity)).toBe("Saved previous clip");
-    expect(receiptMessage(last()!, continuity)).toBe("Saved clip, 6.0s");
+    expect(receiptMessage(last()!, continuity)).toBe("Saved clip, 6s");
     expect(calls).toEqual([describeRequest, intent, status, intent]);
   });
   test("timeout is unknown, late success is ignored and status can recover a reused receipt", async () => {

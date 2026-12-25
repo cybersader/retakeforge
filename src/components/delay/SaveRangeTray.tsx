@@ -1,9 +1,9 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
+import { createEffect, createMemo, For, onCleanup, Show, untrack } from "solid-js";
 import { glide } from "../../lib/delayFilmstrip";
 import type { PublicPlayback } from "../../lib/publicPlayback";
 import type { SaveChooser } from "../../lib/saveChooser";
 import { seconds, selectableFrom, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
-import { currentSaveRange, type RoomSave } from "./SaveControl";
+import { currentSaveRange, triggerRoomSave, type RoomSave } from "./SaveControl";
 
 const parts: readonly SpanPart[] = ["whole", "start", "end"];
 const partLabel: Record<SpanPart, string> = {
@@ -12,22 +12,23 @@ const partLabel: Record<SpanPart, string> = {
 /** Stays inside the 12 thumbnails the Look-Back filmstrip may ask for. */
 const MOST_CELLS = 10;
 
-export function SaveRangeTray(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave; hidden: boolean;
-  /** The last input was a key or a remote, so the hints name keys. */
-  byKeys: boolean; onPointer: () => void }) {
+export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave; hidden: boolean;
+  onPointer: () => void;
+  /** Look back to a moment by pressing or dragging the film outside the marked part. */
+  onScrub: (ms: number, done: boolean) => void }) {
   const { chooser: c, player: p, room } = props;
   let strip!: HTMLDivElement, canvas!: HTMLCanvasElement;
   const handles = {} as Record<SpanPart, HTMLDivElement>;
   let drag: { id: number; x: number; at: number } | undefined;
+  let scrub: { id: number; view: Span } | undefined;
+  let early: { part: SpanPart; id: number; x: number } | undefined;
   const live = () => !c.span();
-  const [onSave, setOnSave] = createSignal(false);
   const pct = (ms: number) => {
     const v = c.shownView();
     return v ? Math.max(0, Math.min(100, (ms - v.start_ms) / Math.max(1, spanMs(v)) * 100)) : 0;
   };
   const kind = () => room.state().kind;
   const locked = () => kind() === "saving" || kind() === "retry";
-  const request = () => currentSaveRange(room, p);
   const length = () => seconds(c.shown() ? spanMs(c.shown()!) : 0);
   const gone = () => {
     const b = c.bounds();
@@ -41,36 +42,25 @@ export function SaveRangeTray(props: { chooser: SaveChooser; player: PublicPlayb
     for (let back = step; back <= spanMs(v); back += step) out.push({ at: 100 - back / spanMs(v) * 100, label: `${back / 1000}s earlier` });
     return out;
   });
-  const cutStep = () => {
-    const keys = c.bounds()?.keys;
-    const last = keys?.[keys.length - 1];
-    return last ? seconds(last.end_ms - last.start_ms).replace(".0", "") : "1";
-  };
-  const tip = () => {
-    if (kind() === "retry") return "Check the last save before you choose another part.";
-    if (kind() === "saving") return "Saving the part you chose.";
-    if (kind() === "failed") return "That part was not saved. Try again, or choose another part.";
-    if (c.saved()) return "The clip is saved. Go back to Live, or move an edge to save another part.";
-    if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";
-    if (props.byKeys && onSave()) return "Press OK to save this part, or up to change it.";
-    if (c.longest()) return "12 seconds is the longest clip you can save.";
-    if (c.shortened()) return "The oldest video has rolled off, so this clip now starts later.";
-    if (props.byKeys) return c.part() === "start" ? "Press left or right to move the start, then OK."
-      : `Press left or right to move the ${c.part() === "end" ? "end" : "whole clip"}, then OK.`;
-    if (c.dragging()) return `Edges move in steps of about ${cutStep()}s, because that is where the video can be cut.`;
-    if (live()) return "Drag either edge to change the clip, or drag the middle to move it.";
-    return "The chosen part plays on repeat, so you can check it before you save.";
-  };
-
   function down(part: SpanPart, e: PointerEvent) {
     if (!e.isPrimary || e.button !== 0) return;
     e.preventDefault(); e.stopPropagation(); props.onPointer();
     handles[part].focus({ preventScroll: true });
-    if (!c.begin(part)) return;
-    const s = c.span()!;
     handles[part].setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, x: e.clientX, at: part === "end" ? s.end_ms : s.start_ms };
+    early = { part, id: e.pointerId, x: e.clientX };
+    grab();
   }
+  function grab() {
+    const press = early;
+    if (!press) return;
+    // Starting a drag changes what is shown, which runs this again.
+    early = undefined;
+    if (!c.begin(press.part)) { early = press; return; }
+    const s = c.span()!;
+    drag = { id: press.id, x: press.x, at: press.part === "end" ? s.end_ms : s.start_ms };
+  }
+  // A press can land before the range is known. Pick it up as soon as it is.
+  createEffect(() => { if (c.shown() && !locked()) untrack(grab); });
   function move(e: PointerEvent) {
     const v = c.shownView();
     if (!drag || drag.id !== e.pointerId || !v) return;
@@ -78,16 +68,34 @@ export function SaveRangeTray(props: { chooser: SaveChooser; player: PublicPlayb
     c.dragTo(drag.at + (e.clientX - drag.x) / Math.max(1, strip.clientWidth) * spanMs(v));
   }
   function up(e: PointerEvent) {
+    early = undefined;
     if (!drag || drag.id !== e.pointerId) return;
     e.stopPropagation();
     drag = undefined; c.drop();
   }
-  onMount(() => handles.start.focus({ preventScroll: true }));
+  function film(e: PointerEvent, done = false) {
+    if (!scrub || scrub.id !== e.pointerId) return;
+    e.stopPropagation();
+    const box = strip.getBoundingClientRect(), { view } = scrub;
+    if (done) scrub = undefined;
+    props.onScrub(Math.round(view.start_ms + (e.clientX - box.left) / Math.max(1, box.width) * spanMs(view)), done);
+  }
+  function pressFilm(e: PointerEvent) {
+    const view = c.shownView();
+    if (!e.isPrimary || e.button !== 0 || c.span() || !view) return;
+    strip.setPointerCapture(e.pointerId);
+    scrub = { id: e.pointerId, view };
+    film(e);
+  }
 
-  onMount(() => {
-    // Keep small copies of thumbnails already shown. Entering Look-Back drops the shared ones, and
-    // the strip should not go blank under someone's finger.
-    const kept = new Map<number, HTMLCanvasElement>();
+  // Keep small copies of thumbnails already shown. Entering Look-Back or hiding the controls drops the
+  // shared ones. With copies, the strip never goes blank and only new video needs a thumbnail.
+  const kept = new Map<number, HTMLCanvasElement>();
+  let keptAxis = "", asked: string[] = [];
+  onCleanup(() => kept.clear());
+  createEffect(() => {
+    asked = [];
+    if (props.hidden) return;
     const ctx = canvas.getContext("2d");
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     let raf = 0, last = performance.now(), end: number | undefined;
@@ -99,18 +107,20 @@ export function SaveRangeTray(props: { chooser: SaveChooser; player: PublicPlayb
       if (canvas.width !== Math.ceil(width * dpr)) canvas.width = Math.ceil(width * dpr);
       if (canvas.height !== Math.ceil(height * dpr)) canvas.height = Math.ceil(height * dpr);
       const cells = Math.max(3, Math.min(MOST_CELLS, Math.round(width / (height * 1.2))));
+      const axis = JSON.stringify(c.bounds()!.axis);
+      if (axis !== keptAxis) { kept.clear(); keptAxis = axis; }
       const span = spanMs(v), step = Math.max(500, Math.ceil(span / cells / 500) * 500);
       end = end === undefined ? v.end_ms : glide(end, v.end_ms, now - last, false, reduced.matches);
       last = now;
       const start = end - span, scale = width / span;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
-      const wanted: string[] = [];
+      const wanted: { seq: string; away: number }[] = [], shown = c.shown();
+      const middle = shown ? (shown.start_ms + shown.end_ms) / 2 : v.end_ms;
       for (let ms = Math.floor(start / step) * step; ms < end; ms += step) {
         const at = Math.min(Math.max(ms, keys[0].start_ms), v.end_ms - 1);
         const seq = keys.find(k => k.start_ms <= at && at < k.end_ms)?.seq;
         const image = seq === undefined ? undefined : p.tile(seq);
-        if (seq !== undefined && !wanted.includes(seq)) wanted.push(seq);
         // Named by time, so a picture stays in place after the video behind it rolls off.
         if (image && !kept.has(ms)) {
           const copy = document.createElement("canvas");
@@ -120,15 +130,27 @@ export function SaveRangeTray(props: { chooser: SaveChooser; player: PublicPlayb
           if (kept.size > 24) kept.delete(kept.keys().next().value!);
         }
         const copy = kept.get(ms);
-        if (!copy) continue;
+        if (!copy) {
+          if (seq !== undefined && !wanted.some(w => w.seq === seq)) wanted.push({ seq, away: Math.abs(ms - middle) });
+          continue;
+        }
         const x = (ms - start) * scale, w = step * scale;
         const cropW = Math.min(copy.width, copy.height * w / height), cropH = Math.min(copy.height, copy.width * height / w);
         ctx.drawImage(copy, (copy.width - cropW) / 2, (copy.height - cropH) / 2, cropW, cropH, x, 0, w - 1.5, height);
       }
-      p.setVisibleTiles(wanted.slice(-12));
+      for (const ms of kept.keys()) if (ms + step < Math.min(keys[0].start_ms, v.start_ms)) kept.delete(ms);
+      // Thumbnails wait while a Save is running or the picture is being fetched.
+      if (locked() || p.shield()) return;
+      // Changing the list restarts the downloads, so finish the one under way before asking for more.
+      if (!wanted.length) asked = [];
+      else if (!wanted.every(w => asked.includes(w.seq))) {
+        const next = wanted.sort((a, b) => a.away - b.away).slice(0, 12).map(w => w.seq);
+        if (!asked.some(seq => next.includes(seq))) asked = next;
+      }
+      p.setVisibleTiles(asked);
     }
     untrack(() => draw(last));
-    onCleanup(() => { cancelAnimationFrame(raf); kept.clear(); canvas.width = canvas.height = 0; });
+    onCleanup(() => cancelAnimationFrame(raf));
   });
   createEffect(() => c.saveChanged(kind()));
 
@@ -139,28 +161,29 @@ export function SaveRangeTray(props: { chooser: SaveChooser; player: PublicPlayb
   const time = (part: SpanPart, s: Span) => part === "end" ? s.end_ms : s.start_ms;
   function place(part: SpanPart) {
     const s = c.shown();
-    if (!s) return { visibility: "hidden" } as const;
+    if (!s) return { left: "100%", opacity: 0 };
     return part === "whole" ? { left: `${pct(s.start_ms)}%`, width: `${pct(s.end_ms) - pct(s.start_ms)}%` }
       : { left: `${pct(time(part, s))}%` };
   }
   return <div class="lb-range" data-fr="lb-range" data-state={c.dragging() ? "dragging" : live() ? "live" : "chosen"}
     data-start-ms={c.shown()?.start_ms} data-end-ms={c.shown()?.end_ms} data-view-ms={c.shownView() && spanMs(c.shownView()!)}
-    role="group" aria-label="Choose what to save" inert={props.hidden} onPointerDown={e => { e.stopPropagation(); props.onPointer(); }}>
+    role="group" aria-label="What Save keeps" inert={props.hidden} onPointerDown={e => { e.stopPropagation(); props.onPointer(); }}>
     <div class="lb-range-label rf-num">
-      <Show when={c.shown()} fallback={<b>Finding recent video...</b>}>{s =>
+      <Show when={c.shown()}>{s =>
         <b style={{ left: `clamp(5.5em, ${(pct(s().start_ms) + pct(s().end_ms)) / 2}%, 100% - 5.5em)` }}>
           {c.saved() ? "Saved, " : "Save keeps this "}{length()}s
         </b>
       }</Show>
     </div>
-    <div class="lb-range-strip" ref={strip}>
+    <div class="lb-range-strip" ref={strip} data-film={live() ? "" : undefined} onPointerDown={pressFilm}
+      onPointerMove={film} onPointerUp={e => film(e, true)} onPointerCancel={e => film(e, true)}>
       <canvas ref={canvas} width="0" height="0" aria-hidden="true" />
       <Show when={c.shown()}>{s => <>
         <i class="lb-range-shade" style={{ left: "0", width: `${pct(s().start_ms)}%` }} />
         <i class="lb-range-shade" style={{ right: "0", width: `${100 - pct(s().end_ms)}%` }} />
       </>}</Show>
       <Show when={gone() > 0}><i class="lb-range-gone" style={{ width: `${gone()}%` }} /></Show>
-      <Show when={!live() && p.mode() === "replay"}><i class="lb-range-head" style={{ left: `${pct(p.cursor())}%` }} /></Show>
+      <Show when={p.mode() === "replay"}><i class="lb-range-head" style={{ left: `${pct(p.cursor())}%` }} /></Show>
       <For each={parts}>{part =>
         <div ref={el => { handles[part] = el; }} class={`lb-range-${part}`} role="slider" tabindex="0"
           aria-label={partLabel[part]} aria-orientation="horizontal" aria-disabled={!c.shown() || locked()}
@@ -175,16 +198,53 @@ export function SaveRangeTray(props: { chooser: SaveChooser; player: PublicPlayb
     </div>
     <div class="lb-range-axis rf-num" aria-hidden="true">
       <For each={ticks()}>{tick => <span style={{ left: `clamp(3em, ${tick.at}%, 100%)` }}>{tick.label}</span>}</For>
-      <span class="last">{live() ? "now on screen" : "newest"}</span>
-    </div>
-    <div class="lb-range-dock" data-range-dock="">
-      <button class="lb-save rf-num" data-range-save="" disabled={locked() || c.saved()} aria-disabled={!request()}
-        onFocus={() => setOnSave(true)} onBlur={() => setOnSave(false)}
-        onClick={() => { const range = request(); if (range) void room.client.save(range); }}>
-        {kind() === "saving" ? "Saving..." : c.saved() ? "Saved" : `Save ${length()}s`}
-      </button>
-      <button class="lb-range-back" onClick={c.close}>{live() ? "Close" : "Back to Live"}</button>
-      <p class="lb-range-tip" role="status">{tip()}</p>
+      <span class="last">{p.mode() === "live" ? "now on screen" : "newest"}</span>
     </div>
   </div>;
+}
+
+/** The hint and Save, at the end of the usual controls. */
+export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave;
+  /** The last input was a key or a remote, so hints name keys. */
+  byKeys: boolean; focus: SpanPart | "save" | "other" | undefined }) {
+  const { chooser: c, player: p, room } = props;
+  const kind = () => room.state().kind;
+  const length = () => c.shown() ? ` ${seconds(spanMs(c.shown()!))}s` : "";
+  const cutStep = () => {
+    const keys = c.bounds()?.keys, last = keys?.[keys.length - 1];
+    return last ? seconds(last.end_ms - last.start_ms) : "1";
+  };
+  const keys = () => {
+    switch (props.focus) {
+      case "start": return "Left or right moves the start, OK goes to the end, down goes to Save.";
+      case "end": return "Left or right moves the end, OK goes to Save.";
+      case "whole": return "Left or right moves the whole clip, OK goes to Save.";
+      case "save": return `OK saves this${length()}. Up changes it.`;
+      case "other": return "OK presses the outlined button. Left or right picks another.";
+      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes what Save keeps, and down goes to Save.`;
+    }
+  };
+  const tip = () => {
+    if (kind() === "retry") return "Check the last save before you choose another part.";
+    if (kind() === "saving") return "Saving...";
+    if (kind() === "failed") return "That part was not saved. Try again, or choose another part.";
+    if (c.saved() && props.byKeys) return "Saved. OK goes back to Live. Up changes the clip.";
+    if (c.saved()) return "Saved. Go back to Live, or move an edge to save another part.";
+    if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";
+    if (c.shortened()) return "The oldest video has rolled off, so this clip now starts later.";
+    if (c.span() && c.longest() && props.focus !== "save") return "12 seconds is the longest clip you can save.";
+    if (props.byKeys) return keys();
+    if (c.dragging()) return `Edges move about ${cutStep()}s at a time, because that is where the video can be cut.`;
+    if (c.span()) return "This part repeats until you save it or go back to Live.";
+    return "Drag an edge to change the clip.";
+  };
+  return <>
+    <p class="lb-range-tip" role="status">{tip()}</p>
+    <div class="lb-save-slot" data-fr="lb-save">
+      <button class="lb-save rf-num" data-range-save="" disabled={kind() === "saving" || kind() === "retry" || c.saved()}
+        aria-disabled={!currentSaveRange(room, p)} onClick={() => void triggerRoomSave(room, p)}>
+        {kind() === "saving" ? "Saving..." : c.saved() ? "Saved" : `Save${length()}`}
+      </button>
+    </div>
+  </>;
 }

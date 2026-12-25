@@ -16,7 +16,7 @@ export type SpanPart = "start" | "end" | "whole";
 type Limits = Pick<Bounds, "oldest_ms" | "wall_ms" | "safe_end_ms" | "keys">;
 
 export const spanMs = (span: Span) => span.end_ms - span.start_ms;
-export const seconds = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1);
+export const seconds = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1).replace(".0", "");
 
 /** Save copies whole keyframe groups, so it keeps every group a request touches.
  * This is the part it will really keep. */
