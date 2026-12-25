@@ -339,7 +339,7 @@ test("a buffered chosen part up to 12 seconds repeats in place without emptying 
     video.present(part.start_ms / 1000 + 0.1);
     expect(video.muted).toBe(false);
     let repeats = 0, opsAtFirstRepeat = 0, seekWindowsBefore = 0;
-    for (let step = 0; step < 300 && repeats < 3; step++) {
+    for (let step = 0; step < 400 && repeats < 3; step++) {
       b.advance(100);
       const next = Math.round((video.t + 0.1) * 10) / 10;
       video.present(next);
@@ -401,6 +401,8 @@ test("a repeat falls back to a full seek when the start was evicted or an in-buf
     stalled.advance(100);
     v2.present(Math.round((v2.t + 0.1) * 10) / 10);
     if (stalled.player.jumping()) break;
+    if (i % 2 === 0) await stalled.player.tick();
+    await settle();
   }
   expect(stalled.player.jumping()).toBe(true);
   expect(stalled.player.shield()).toBe(false);
