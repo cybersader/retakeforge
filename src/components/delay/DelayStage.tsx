@@ -963,7 +963,7 @@ export function DelayStage(props: {
   const formatHelp = () => detail() === videoFormatRejected && camera().legacy()
     ? "In OBS, use 30 fps, a 1-second keyframe interval, no B-frames and 48 kHz stereo audio."
     : "";
-  // Set while Live Delay waits before it starts the player again.
+  // Set while Live Delay waits before it starts the player again, or while the video format does not fit.
   const retryText = () => retryNotice(detail());
   const holding = () => status() === "warming" && heldReader() && !camera().reconnecting() && !retryText();
   const warming = createMemo(() => {
@@ -979,7 +979,7 @@ export function DelayStage(props: {
     }
     const retry = retryText();
     if (retry) {
-      return { indeterminate: true, label: retry, need: 0, have: 0, ratio: 0, sub: "" };
+      return { indeterminate: true, label: retry, need: 0, have: 0, ratio: 0, sub: formatHelp() };
     }
     if (notice) {
       return { indeterminate: true, label: notice, need: 0, have: 0, ratio: 0, sub: "" };
@@ -989,8 +989,7 @@ export function DelayStage(props: {
       const have = Math.min(Math.floor(progress.bufferedMs / 1000), need);
       const ratio = Math.max(0, Math.min(1, progress.bufferedMs / progress.requiredMs));
       return { indeterminate: false, need, have, ratio,
-        label: detail() === videoFormatRejected ? videoFormatRejected : "Buffering delayed video",
-        sub: formatHelp() || `${have} of ${need} seconds ready` };
+        label: "Buffering delayed video", sub: `${have} of ${need} seconds ready` };
     }
     if (progress === "waiting") {
       return {

@@ -76,7 +76,8 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
   function watch() {
     watchdog?.();
     // Three frames, or two after a frame that stays up longer because the sender skipped the next.
-    const shown = Math.max(33, (nextSample() ?? 0) - lastSample);
+    const until = nextSample() ?? pairs[pairs.length - 1]?.row.v_end_ms ?? 0;
+    const shown = Math.max(33, until - lastSample);
     watchdog = io.timer(seeking ? 1000 : Math.max(350, Math.ceil((shown + 72) / speed) + 150), failed);
   }
   function scheduleFrame() {
