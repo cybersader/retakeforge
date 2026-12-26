@@ -7,11 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
-- **Start and stop with only a TV remote:** The start screen, the waiting screens and the screen after a stop now always have one selected button with a thick ring, and the arrows and OK work there. On the start screen, OK starts, Left and Right pick 12 or 45 seconds, Down goes to the saved clips when they may be shown, and Up goes to the camera and the menu with three dots. A second OK right after a screen changes does nothing, so a double press never stops what you just started. With a mouse, no ring appears.
-- **A small menu on Back:** While Live Delay plays, Back opens a menu with "Keep watching", "Saved clips" and "Stop Live Delay". The delayed video, recording and saving go on behind it. Back closes the menu, and it closes by itself after 20 seconds. Stopping goes straight to the start screen, also with video from OBS. In Look-Back, Back still returns to Live first, and while the controls show, Back hides them first. Where saved clips may not be shown, the menu says so. This works with Back on a remote, Escape, Backspace, the side button of a mouse and Alt+Left. Automated tests cover it, but nobody has tried it with a real remote and TV yet.
+- **Start and stop with only a TV remote:** The start screen, the waiting screens and the screen after a stop now always have one selected button with a thick ring, and the arrows and OK work there. On the start screen, OK starts, Left and Right pick 12 or 45 seconds, Down goes to the saved clips when they may be shown, and Up goes to the camera and the menu with three dots. A second OK right after a screen changes does nothing, so a double press never stops what you just started. The windows over the start screen, such as Updates and Pair phone, work in the same way. With a mouse, no ring appears.
+- **A small menu on Back:** While Live Delay plays, Back opens a menu with "Keep watching", "Saved clips" and "Stop Live Delay". The delayed video, recording and saving go on behind it. Back closes the menu, and it closes by itself after 20 seconds. Stopping goes straight to the start screen, also with video from OBS. In Look-Back, Back still returns to Live first, and if a key brought up the controls, Back hides them first. Where saved clips may not be shown, the menu says so. A remote that sends one press in two forms still counts as one press. This works with Back on a remote, Escape, Backspace, the side button of a mouse and Alt+Left. Automated tests cover it, but nobody has tried it with a real remote and TV yet.
 
 ### Changed
 - **Clearer words before the video starts:** The start screen says what Live Delay does, and names the display in the corner. While Live Delay gets ready, it counts down to the start. If no video arrives from OBS or the camera, it says what to do.
+
+### Fixed
+- **Every press of Save ends with a message:** If Live Delay stopped right after a press, the press could be lost without a word. Replay now says that the clip was saved, or that nothing was saved and why. The message also stays readable over the menu.
 
 ## [0.1.0-alpha.13] - 2026-12-26
 

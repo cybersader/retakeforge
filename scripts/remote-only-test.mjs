@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // A coach with only a TV remote: arrows, OK (Enter) and Back (Escape, BrowserBack, Backspace), over the real
 // playback state machine and a simulated camera. No scenario here clicks anything unless it is about a mouse.
-// Set REMOTE_SHOTS_DIR to keep pictures. Run one part with `bun scripts/remote-only-test.mjs edges` or `windows`,
+// Set REMOTE_SHOTS_DIR to keep pictures. Run one part with `bun scripts/remote-only-test.mjs edges`, `windows` or `press`,
 // or some sections with REMOTE_ONLY=name,name.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 if (import.meta.main) await withBase(async base => {
   process.env.BASE = base;
-  await standalone({ edges: remoteEdgesTest, windows: remoteWindowsTest }[process.argv[2]] ?? remoteAroundLiveDelayTest);
+  await standalone({ edges: remoteEdgesTest, windows: remoteWindowsTest, press: remoteOnePressTest }[process.argv[2]] ?? remoteAroundLiveDelayTest);
 });
 
 function sections(page, title) {
@@ -363,8 +363,12 @@ export async function remoteEdgesTest(page, base) {
 }
 
 /** Remotes that send Back in other ways, a mouse and a remote in turns, and the windows over the stage. */
-export async function remoteWindowsTest(page, base) {
-  const { results, run } = sections(page, "remote-only-windows");
+export const remoteWindowsTest = (page, base) => windowsAndForms(page, base, "remote-only-windows", name => !name.startsWith("onePress"));
+/** A scenario of its own, so that both stay within the time limit for one scenario. */
+export const remoteOnePressTest = (page, base) => windowsAndForms(page, base, "remote-only-one-press", name => name.startsWith("onePress"));
+async function windowsAndForms(page, base, title, wanted) {
+  const { results, run: section } = sections(page, title);
+  const run = async (name, fn) => { if (wanted(name)) await section(name, fn); };
   const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu } = helpers(page, base);
   await page.setViewport({ width: 1280, height: 720 });
   /** One physical press can arrive in several forms, a few milliseconds apart. */
