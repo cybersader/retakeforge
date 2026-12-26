@@ -162,3 +162,8 @@ debug = "line-tables-only"
 # lto = true
 # codegen-units = 1
 # strip = true
+
+# One corrected field, see vendor/tauri-runtime-wry/CHANGES.md. Remove this once Tauri is updated to a
+# version that no longer copies tao's window target on several threads.
+[patch.crates-io]
+tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }
