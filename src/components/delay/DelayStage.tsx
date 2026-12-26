@@ -233,6 +233,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       return problem;
     }
     target = ready;
+    forgetDesk(); // The screen was dark for a moment, so what was seen then does not count.
     if (!lens.legacy()) cameraPoll = setInterval(checkCamera, 1000);
     launchStage(lens, kept.delay, false, kept.playNowAt);
   }
@@ -373,7 +374,10 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function refreshReview(quietly = false) {
     if (!idle()) return;
     if (reviewing()) {
-      if (!switching()) await review.checkAvailability();
+      if (switching()) return;
+      // The clips closed while the window was hidden, so the way back is still open.
+      if (reviewRefused()) return transition("camera", undefined, true);
+      await review.checkAvailability();
       return;
     }
     if (!quietly) setCheckingReview(true);
@@ -403,6 +407,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (confirmsPrivateDisplay(reply) ||
           ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
         setDeskPrivate(true);
+        setDeskReviewEligible(!closedOnTv(reply) && review.availability() === "ready");
         deskChecked = true;
       } else if (deniesPrivateDisplay(reply)) {
         setDeskPrivate(false);
@@ -600,7 +605,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
-  return { onlyTv: reviewPort.onlyTv, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
+  return { onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera };
 }
@@ -676,7 +681,7 @@ export function DelayStage(props: {
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
     () => status() === "stopped" || status() === "unsupported" || status() === "identify");
-  const { onlyTv, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
+  const { onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera } = createDelaySession(
     props.port, props.expected, capturePort,
@@ -712,7 +717,7 @@ export function DelayStage(props: {
       void start(timing() === "manual" ? 45000 : duration());
     });
   }
-  const tvClips = createTvClips(props.host ? props.host.tvClips : tvClipsPortLive, () => void refreshReview());
+  const tvClips = createTvClips(props.host ? props.host.tvClips : tvClipsPortLive, () => { screenChanged(); void refreshReview(); });
   createEffect(() => { if (settingsOpen()) void tvClips.read(); });
   // Names on the sharing sheet were allowed for the screens of that moment only.
   createEffect(on(() => `${review.closedOnTv()} ${onlyTv()}`, () => setShareSheetOpen(false), { defer: true }));

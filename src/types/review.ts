@@ -61,7 +61,7 @@ export function deniesPrivateDisplay(reply: ReviewReply) {
       (reply.code === "mirrored_display" || reply.code === "denied");
 }
 export type ReviewReply =
-  | { kind: "disabled"; reason: LibraryReason }
+  | { kind: "disabled"; reason: LibraryReason; only_tv: boolean }
   | { kind: "blocked"; code: typeof blocks[number]; message: string; only_tv: boolean }
   | { kind: "ready"; saved_count: number; min_trim_ms: number; library_ready: boolean; only_tv: boolean }
   | { kind: "takes"; takes: ReviewTakeDto[] }
@@ -121,7 +121,7 @@ const prepared = exact<ExportPrepared>({ ...clipFields, kind: oneOf("export_prep
 const exported = exact<Variant<"exported">>({ kind: oneOf("exported"), release_id: isHex, take, filename: text,
   exported_bytes: bytes, exported_duration_ms: positive, trim_start_ms: count, trim_end_ms: count, confirmed_at_utc: text });
 const replies = [
-  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons) }),
+  exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons), only_tv: bool }),
   exact<Variant<"blocked">>({ kind: oneOf("blocked"), code: oneOf(...blocks), message: text, only_tv: bool }),
   exact<Variant<"ready">>({ kind: oneOf("ready"), saved_count: count, min_trim_ms: positive, library_ready: bool, only_tv: bool }),
   exact<Variant<"takes">>({ kind: oneOf("takes"), takes: v => Array.isArray(v) && v.every(take) }),

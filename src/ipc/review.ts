@@ -15,7 +15,7 @@ export const reviewPortLive: ReviewPort = {
     } catch (error) {
       if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window) ||
           /command ["'`]?review_step["'`]? not found/i.test(String(error))) {
-        return { kind: "disabled", reason: "not_pilot" };
+        return { kind: "disabled", reason: "not_pilot", only_tv: false };
       }
       throw error;
     }

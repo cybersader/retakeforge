@@ -160,6 +160,7 @@ wire::object_only!(ReviewTakeDto);
 pub enum Reply {
     Disabled {
         reason: Disabled,
+        only_tv: bool,
     },
     Blocked {
         code: BlockCode,

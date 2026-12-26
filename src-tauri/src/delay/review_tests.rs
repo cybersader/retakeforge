@@ -698,7 +698,7 @@ fn creator_registers_review_and_returns_not_pilot() {
         .unwrap();
     assert_eq!(
         serde_json::to_value(disabled).unwrap(),
-        json!({"kind":"disabled", "reason":"not_pilot"})
+        json!({"kind":"disabled", "reason":"not_pilot", "only_tv":false})
     );
 }
 
@@ -738,7 +738,12 @@ fn a_library_problem_is_reported_only_on_a_private_display() {
     ] {
         let mut r = Rig::new();
         r.pilot.saves = Service::unavailable(reason);
-        assert_eq!(step(&r, Request::Describe {}), Reply::Disabled { reason });
+        for (screen, only_tv) in [(caller(), false), (lone_tv(), true)] {
+            assert_eq!(
+                r.pilot.review_step(Request::Describe {}, || screen.clone()),
+                Reply::Disabled { reason, only_tv }
+            );
+        }
         for binding in [
             None,
             mirror(),

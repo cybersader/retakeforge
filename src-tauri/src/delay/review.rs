@@ -402,9 +402,10 @@ impl Pilot {
         let allowed = self.review_access(screen, Some(ticket), |_| Ok(()));
         match (allowed, self.saves.library()) {
             // Without a working clip folder there is nothing to open or to allow.
-            (Ok(()) | Err(Code::TvOnlyScreen), Some(Err(reason))) => {
-                Reply::Disabled { reason: *reason }
-            }
+            (Ok(()) | Err(Code::TvOnlyScreen), Some(Err(reason))) => Reply::Disabled {
+                reason: *reason,
+                only_tv,
+            },
             (Err(code), _) => code.refuse_describe(only_tv),
             (Ok(()), store) => {
                 let store = store.and_then(|s| s.as_ref().ok());
@@ -428,7 +429,12 @@ impl Pilot {
         let lone_tv = screen.as_ref().is_some_and(|b| b.only_tv());
         self.review_access(screen, Some(ticket), |_| Ok(()))?;
         let store = match self.saves.library() {
-            Some(Err(reason)) => return Ok(Reply::Disabled { reason: *reason }),
+            Some(Err(reason)) => {
+                return Ok(Reply::Disabled {
+                    reason: *reason,
+                    only_tv: lone_tv,
+                })
+            }
             Some(Ok(store)) => Some(store),
             None => None,
         };

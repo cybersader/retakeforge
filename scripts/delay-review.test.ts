@@ -7,6 +7,7 @@ import { pictureLost, type StageDelay, type StageReporter } from "../src/lib/del
 import type { CapturePort } from "../src/ipc/capture";
 import { createCaptureSim } from "../src/ipc/captureSim";
 import { createPrivateReview, reviewMime } from "../src/lib/privateReview";
+import { createScreenCheck } from "../src/lib/screenCheck";
 import type { Target } from "../src/types/delayLoop";
 import type { CaptureRequest } from "../src/types/capture";
 import { parseReviewReply, parseReviewRequest, type ReviewReply, type ReviewRequest, type ReviewTakeDto } from "../src/types/review";
@@ -22,7 +23,7 @@ const grant = (take_id: string): ReviewReply => ({ kind: "media_grant", take_id,
   bytes: newer.bytes, duration_ms: newer.duration_ms });
 const mirrored = { kind: "blocked", code: "mirrored_display", message: "Disconnect the mirrored display.", only_tv: false } as const;
 const active = { kind: "rejected", code: "playback_active", message: "Stop playback first." } as const;
-const disabled = { kind: "disabled", reason: "not_pilot" } as const;
+const disabled = { kind: "disabled", reason: "not_pilot", only_tv: false } as const;
 const denied = { kind: "rejected", code: "denied", message: "Access to saved clips was revoked." } as const;
 const settle = () => new Promise<void>(done => setImmediate(done));
 const trim = { op: "set_trim", take_id: a, expected_revision: newer.trim_revision, trim_start_ms: 500, trim_end_ms: 4000 } as const;
@@ -956,7 +957,7 @@ describe("DelayStage review entry", () => {
     test(`${reason} keeps the desk controls reachable, and losing privacy still closes them`, async () => {
       const { s, overrides, report } = session();
       try {
-        const broken = { kind: "disabled", reason } as const;
+        const broken = { kind: "disabled", reason, only_tv: false } as const;
         overrides.describe = broken;
         await s.refreshReview(); await s.camera().refresh();
         expect(s.deskPrivate()).toBe(true);
@@ -1059,9 +1060,9 @@ describe("DelayStage review entry", () => {
       const next = deferred(); overrides.describe = next.promise;
       const after = s.refreshReview();
       await settle();
-      old.resolve(ready); await before; await settle();
+      old.resolve(ready); await settle(); // Too old for everyone who waits.
       expect(s.deskPrivate()).toBe(false);
-      next.resolve(mirrored); await after;
+      next.resolve(mirrored); await before; await after;
       expect(s.deskPrivate()).toBe(false);
       overrides.describe = ready; await s.refreshReview();
       expect(s.deskPrivate()).toBe(true);
@@ -1102,9 +1103,9 @@ function warmSession() {
   let report!: StageReporter;
   let hidden = false;
   const stageEvents: { op: string; delay?: StageDelay; revision?: string }[] = [];
-  const sleep = { slept_ms: 0, timers: [] as (() => void)[], reports: [] as boolean[],
+  const sleep = { slept_ms: 0, dark: false, timers: [] as (() => void)[], reports: [] as boolean[],
     async running(on: boolean) { sleep.reports.push(on); return false; },
-    async read() { return { awake_ms: 0, slept_ms: sleep.slept_ms, minimized: false, display: { shared: false, id: "desk" } }; } };
+    async read() { return { awake_ms: 0, slept_ms: sleep.slept_ms, minimized: false, display: sleep.dark ? null : { shared: false, id: "desk" } }; } };
   const reviewPort: ReviewPort = {
     async step(request) {
       const override = f.overrides[request.op];
@@ -1163,6 +1164,44 @@ function warmSession() {
 }
 
 describe("one question about the screen at a time", () => {
+  test("a failed question closes at once, only busy waits", async () => {
+    const { s, overrides } = session();
+    await s.refreshReview(); await s.camera().refresh(); await s.openReview(); await settle();
+    overrides.describe = Promise.reject(new Error("gone"));
+    await s.refreshReview().then(settle);
+    expect([s.reviewing(), s.deskPrivate()]).toEqual([false, false]);
+    s.stop();
+  }, 1000);
+  test("after a change nobody gets the answer to an older question, and one new question follows", async () => {
+    const calls: string[] = [], answers: ((reply: ReviewReply) => void)[] = [];
+    const screen = createScreenCheck({ step(request) {
+      calls.push(request.op);
+      return new Promise(done => answers.push(done));
+    } });
+    const before = screen.step({ op: "describe" });
+    screen.forget(); screen.forget();
+    const after = screen.step({ op: "describe" });
+    expect(calls).toHaveLength(1);
+    answers[0](mirrored); await settle();
+    expect(calls).toHaveLength(2);
+    answers[1](ready);
+    expect(await Promise.all([before, after])).toEqual([ready, ready]);
+    expect(calls).toHaveLength(2);
+  });
+  test("an older answer never stands in for a new one that does not come", async () => {
+    const answers = [Promise.resolve(ready), new Promise<ReviewReply>(() => {})];
+    const screen = createScreenCheck({ step: () => answers.shift()! });
+    const asked = screen.step({ op: "describe" });
+    screen.forget();
+    expect(await asked).toMatchObject({ code: "denied" });
+  }, 5000);
+  test("a hung repeat still ends in time after busy answers", async () => {
+    let asked = 0;
+    const screen = createScreenCheck({ step: () => ++asked < 3 ? Promise.resolve(busy) : new Promise(() => {}) });
+    const started = performance.now();
+    expect(await screen.step({ op: "describe" })).toMatchObject({ kind: "rejected", code: "denied" });
+    expect(performance.now() - started).toBeLessThan(3080);
+  }, 5000);
   const busy = { kind: "rejected", code: "busy", message: "" } as const;
   test("busy keeps the last answer, and the same question goes on until it is answered", async () => {
     const { s, overrides, calls } = session();
@@ -1196,6 +1235,43 @@ describe("one question about the screen at a time", () => {
     expect([s.deskPrivate(), s.reviewing()]).toEqual([false, false]);
     s.stop();
   }, 8000);
+});
+
+test("a dark screen after sleep closes everything, and the restarted Live Delay asks again", async () => {
+  const { s, sleep, overrides, report } = warmSession();
+  const tick = async () => { for (const fire of sleep.timers.splice(0)) fire(); await settle(); await settle(); };
+  try {
+    await s.camera().refresh(); await s.refreshReview(); await s.start(12000); report("playing");
+    expect([s.deskPrivate(), s.canReviewPlaying()]).toEqual([true, true]);
+    await tick();
+    sleep.slept_ms += 3_600_000; sleep.dark = true; await tick();
+    expect(s.status()).toBe("waking");
+    overrides.describe = mirrored;
+    const clock = testClock(), dispose = s.watchReview(clock.host)!;
+    clock.tick(500); await settle();
+    expect(s.deskPrivate()).toBe(false);
+    dispose();
+    sleep.dark = false; delete overrides.describe; s.shown(); await settle(); await settle();
+    expect(s.status()).toBe("warming");
+    s.ensureDeskPrivate(); await settle(); // DelayStage asks when it starts to fill.
+    report("playing");
+    expect([s.deskPrivate(), s.canReviewPlaying()]).toEqual([true, true]);
+  } finally { s.stop(); }
+});
+
+test("clips that closed while the window was hidden lead back to the start screen, not to an empty list", async () => {
+  const { s, overrides, setHidden } = warmSession();
+  await s.camera().refresh(); await s.refreshReview(); await s.openReview(); await settle();
+  expect(s.reviewing()).toBe(true);
+  setHidden(true); overrides.describe = mirrored;
+  await s.refreshReview(); await settle();
+  expect(s.review.takes()).toEqual([]);
+  setHidden(false); delete overrides.describe;
+  await s.refreshReview(); await settle();
+  expect([s.reviewing(), s.status()]).toEqual([false, "identify"]);
+  await s.refreshReview(true); await s.openReview(); await settle();
+  expect(s.review.takes().length).toBeGreaterThan(0);
+  s.stop();
 });
 
 test("switching the camera during warming drops a screen check from before", async () => {
