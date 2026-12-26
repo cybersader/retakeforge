@@ -111,10 +111,11 @@ function GalleryCard(props: {
 
   onCleanup(() => {
     if (hoverTimer !== undefined) clearTimeout(hoverTimer);
+    props.thumbs.dropPoster(props.take.take_id);
   });
 
   createEffect(() => {
-    if (!inView()) return;
+    if (!inView()) return props.thumbs.dropPoster(props.take.take_id);
     props.thumbs.ensurePoster(
       props.take.take_id as Hex,
       props.take.trim_start_ms,
@@ -437,11 +438,11 @@ export function LibraryGallery(props: LibraryGalleryProps) {
   function key(pressed: RemoteKey, repeat: boolean): boolean {
     const now = document.activeElement as HTMLButtonElement;
     if (pressed === "ok") {
+      if (!props.couch) return false; // Reached with Tab, so Enter presses it as always.
       if (now instanceof HTMLButtonElement && (scroller.contains(now) || couchTop?.contains(now))) {
         props.onRemotePress(now);
         return true;
       }
-      if (!props.couch) return false; // A button of the mouse layout, reached with Tab.
       focus();
       return true;
     }

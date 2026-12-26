@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 - **Back works at once after "Edit details in Forge":** If you had opened Clip Info before, the first press of Back seemed to do nothing, because it closed a panel that was not on the screen.
+- **You can always leave the closed saved clips:** If the screen stopped being private twice while an unsaved pack note was still coming back, "Back to camera" did nothing. It now works, and Replay offers the note again next time.
+- **Escape stops an export that is still being prepared:** Before, it did nothing until the question about the copy appeared.
 - **Long lists of clips no longer keep loading pictures:** After you had scrolled past about 96 saved clips, Replay loaded the same small pictures again and again and slowed the computer down. It now loads only those near the part you see.
 
 ## [0.1.0-alpha.13] - 2026-12-26

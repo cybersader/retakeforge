@@ -24,7 +24,7 @@ import { LibraryGallery, type GalleryKeys } from "./LibraryGallery";
 import { LibraryInspector, type InspectorTab } from "./LibraryInspector";
 import { KeepStatusPill, type DetailsEditor } from "./LibraryMetaEditor";
 import { LibraryPlayer, type PlayerHandle, type SeekTarget } from "./LibraryPlayer";
-import { closesContextMenu, isTextField, keepsItsKeys, remoteInUse, remoteKey, SCREEN_CHANGE_HOLD_MS, setRemoteInUse, windowOnTop } from "./libraryRemote";
+import { closesContextMenu, isTextField, keepsItsKeys, remoteInUse, remoteKey, SCREEN_CHANGE_HOLD_MS, windowOnTop } from "./libraryRemote";
 import { UnsavedDialog } from "./UnsavedDialog";
 
 export type LibraryViewMode = "library" | "watch" | "forge";
@@ -83,7 +83,9 @@ export function LibraryShell(props: LibraryShellProps) {
     (Boolean(props.remoteSharePort) || hasTauriRemoteShareHost());
   /** Creator Mode keeps its own page and keys. */
   const forTv = source.kind === "dvr";
-  const couch = () => forTv && remoteInUse();
+  /** An open menu or export question. It stays visible, keeps its keys and takes Back first. */
+  const panelOpen = () => moreMenuOpen() || packs.menuOpen() || packs.summaryOpen() || exportOpen();
+  const couch = () => forTv && remoteInUse() && !panelOpen();
   /** The clip fills the screen. It was opened from all clips, or from the page of the clip. */
   const [full, setFull] = createSignal<"clips" | "page">();
   const [clipEnded, setClipEnded] = createSignal(false);
@@ -108,6 +110,8 @@ export function LibraryShell(props: LibraryShellProps) {
       setMoreMenuOpen(false);
       setLeaving(undefined);
       setFull(undefined);
+      // The controller keeps it now. Here it could no longer be asked about, so nobody could leave.
+      setResumedNote(undefined);
       if (issueSheetOpen()) {
         flightRecorder.recordAction("sheet_revoked");
         setIssueSheetOpen(false);
@@ -244,7 +248,7 @@ export function LibraryShell(props: LibraryShellProps) {
     const slot = packs.active().find(s => s.dirty()), note = slot?.unsavedNote(), take_id = c.selectedId();
     c.setNoteDraft(slot && note && take_id ? { pack_id: slot.pack.id, take_id, ...note } : resumedNote());
   });
-  const keptWork = () => !resumeLater() && !c.loading() && (c.takes().length > 0 || c.savedCount() === 0) ? c.keptWork() : undefined;
+  const keptWork = () => c.availability() === "ready" && !resumeLater() && !c.loading() && (c.takes().length > 0 || c.savedCount() === 0) ? c.keptWork() : undefined;
   const keptClipExists = () => c.takes().some(t => t.take_id === c.keptWork()?.take_id);
   function continueKeptWork() {
     const work = c.resumeWork();
@@ -391,6 +395,10 @@ export function LibraryShell(props: LibraryShellProps) {
 
   onMount(() => {
     const unregister = registerBackHandler(() => {
+      if (c.availability() !== "ready") {
+        if (forTv) leaveLibrary();
+        return forTv;
+      }
       if (leaving()) {
         stay();
         return true;
@@ -415,9 +423,16 @@ export function LibraryShell(props: LibraryShellProps) {
         packs.setMenuOpen(false);
         return true;
       }
-      if (c.availability() !== "ready") {
-        if (forTv) leaveLibrary();
-        return forTv;
+      if (packs.summaryOpen()) {
+        packs.active().forEach(slot => void slot.summary.cancel());
+        return true;
+      }
+      if (exportOpen()) {
+        if (!c.exporting()) {
+          void c.cancelExport();
+          exportTrigger?.focus();
+        }
+        return true;
       }
       if (full()) {
         if (full() === "page") showPage();
@@ -443,11 +458,15 @@ export function LibraryShell(props: LibraryShellProps) {
   let holdOkUntil = 0;
   /** Back with Escape or Backspace. People at a keyboard use these keys too, so they do not bring the large layout. */
   let goingBack = false;
-  createEffect(on([mode, full, question, c.availability], () => {
+  /** Whatever lies in front of the person now. */
+  const place: (() => unknown)[] = [mode, full, question, c.availability, createMemo(panelOpen), issueSheetOpen, () => !!remoteShareTarget()];
+  createEffect(on(place, () => {
     if (remoteInUse() || goingBack) holdOkUntil = performance.now() + SCREEN_CHANGE_HOLD_MS;
   }));
+  // A short clip can end within that second. Then the screen offers OK, so OK has to work.
+  createEffect(() => { if (clipEnded()) holdOkUntil = 0; });
   // Something is always chosen while a remote is in use, and never behind an open window.
-  createEffect(on([couch, mode, full, question, c.availability], () => {
+  createEffect(on([couch, ...place], () => {
     if (!couch()) {
       const now = document.activeElement;
       if (forTv && !full() && now instanceof HTMLElement && now.closest(".rf-clip-scroll") && screen.contains(now)) now.blur();
@@ -473,22 +492,27 @@ export function LibraryShell(props: LibraryShellProps) {
         event.stopImmediatePropagation();
       };
       if (key === "ok" && (event.repeat || performance.now() < holdOkUntil)) return used();
-      if (windowOnTop() || c.availability() !== "ready") return;
-      if (full()) {
+      const free = !windowOnTop() && !panelOpen() && c.availability() === "ready";
+      if (free && full()) {
         if (fullKeys?.key(key, event.repeat)) used();
-      } else if (mode() === "library") {
+      } else if (free && mode() === "library") {
         if (galleryKeys?.key(key, event.repeat)) used();
-      } else if (key !== "ok" && !screen.contains(document.activeElement)) {
+      } else if (free && key !== "ok" && !screen.contains(document.activeElement)) {
         fullButton?.focus();
         used();
+      }
+      // The browser presses a button only with Enter. Some remotes send another key for OK.
+      if (key === "ok" && event.key !== "Enter" && !event.defaultPrevented && document.activeElement instanceof HTMLButtonElement) {
+        used();
+        document.activeElement.click();
       }
     }, { capture: true, signal: life.signal });
     // After everything on the page, because an open menu or note closes first.
     window.addEventListener("keydown", event => {
       if (remoteKey(event) !== "back" || closesContextMenu(event)) return;
       if (event.defaultPrevented || isTextField(event.target) || windowOnTop()) return;
-      // An open note or export has its own Escape.
-      if (event.key === "Escape" && (packs.editorOpen() || exportOpen())) return;
+      // An open note has its own Escape.
+      if (event.key === "Escape" && packs.editorOpen()) return;
       event.preventDefault();
       if (event.repeat) return;
       goingBack = true;
@@ -517,7 +541,7 @@ export function LibraryShell(props: LibraryShellProps) {
     const fromLibrary = mode() === "library";
     // In one step, or the page would show for a moment before the full screen.
     batch(() => {
-      if (remotePress && forTv) setFull("clips");
+      if (remotePress && forTv) fillScreen("clips");
       setActiveQueueIds(queueIds);
       setMode(targetMode);
       if (fromLibrary || c.selectedId() !== takeId || !c.mediaGrant()) {
@@ -528,7 +552,12 @@ export function LibraryShell(props: LibraryShellProps) {
   function pressForRemote(button: HTMLButtonElement) {
     remotePress = true;
     try { button.click(); } finally { remotePress = false; }
-    if (full()) setRemoteInUse(true);
+  }
+  /** Nothing of the page may stay open behind the clip. */
+  function fillScreen(from: "clips" | "page") {
+    setMoreMenuOpen(false);
+    packs.setMenuOpen(false);
+    setFull(from);
   }
 
   function showFullScreen() {
@@ -539,7 +568,7 @@ export function LibraryShell(props: LibraryShellProps) {
       packs.active().forEach(slot => { if (slot.drawerOpen()) slot.dismiss(false); });
       pageMode = mode();
       setMode("watch");
-      setFull("page");
+      fillScreen("page");
     }));
   }
   function showPage() {

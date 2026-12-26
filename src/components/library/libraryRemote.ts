@@ -37,12 +37,15 @@ export const windowOnTop = () => !!document.querySelector("dialog[open], [data-o
 const [remoteInUse, setRemoteInUse] = createSignal(false);
 export { remoteInUse, setRemoteInUse };
 let pointerFrom: { x: number; y: number } | undefined;
-let contextMenu = false;
+/** Where a menu of the right mouse button opened, while it may still be open. */
+let contextMenu: { x: number; y: number } | undefined;
+/** Someone who walks with Tab uses a keyboard. Their Enter opens the page of today. */
+let tabbed = false;
 
 /** Right after a context menu, Escape only closes that menu. */
 export function closesContextMenu(event: KeyboardEvent) {
-  const closes = contextMenu && event.key === "Escape";
-  contextMenu = false;
+  const closes = !!contextMenu && event.key === "Escape";
+  contextMenu = undefined;
   return closes;
 }
 
@@ -58,24 +61,36 @@ export function pointerMoved(event: Pick<PointerEvent, "screenX" | "screenY">) {
 if (typeof window !== "undefined") {
   const options = { capture: true, passive: true };
   window.addEventListener("keydown", event => {
-    if (event.key === "Tab") return void setRemoteInUse(false);
+    if (event.key === "Tab") {
+      tabbed = true;
+      return void setRemoteInUse(false);
+    }
     pointerFrom = undefined;
     if (keepsItsKeys(event.target)) return;
     // Typed letters and Space say nothing about a remote.
     const key = remoteKey(event);
-    if (event.key === "BrowserBack" || event.key === "GoBack" || (key && key !== "ok" && key !== "back")) setRemoteInUse(true);
+    if (event.key === "BrowserBack" || event.key === "GoBack" || (key && key !== "ok" && key !== "back")) {
+      tabbed = false;
+      setRemoteInUse(true);
+    }
     // Inside the saved clips, OK decides this itself.
-    else if (key === "ok" && !document.activeElement?.closest("dialog, main[data-rf-library]")) setRemoteInUse(true);
+    else if (key === "ok" && !tabbed && !document.activeElement?.closest("dialog, main[data-rf-library]")) setRemoteInUse(true);
   }, options);
   window.addEventListener("pointermove", event => {
+    // An open menu keeps the mouse for itself. Browsers also report moves without any movement.
+    if (contextMenu && Math.hypot(event.screenX - contextMenu.x, event.screenY - contextMenu.y) >= POINTER_MOVE_PX) contextMenu = undefined;
     if (remoteInUse() && event.pointerType !== "touch" && pointerMoved(event)) setRemoteInUse(false);
   }, options);
   // After the click has reached its button. A layout that changes earlier would move the button away.
   window.addEventListener("click", event => {
-    contextMenu = false;
+    contextMenu = undefined;
+    tabbed = false;
     if (event.detail > 0 && remoteInUse()) setTimeout(() => setRemoteInUse(false));
   }, options);
-  window.addEventListener("contextmenu", () => { contextMenu = true; }, options);
+  // Most places have no menu. By the end of the event that is decided, so this does not listen on the way in.
+  window.addEventListener("contextmenu", event => {
+    contextMenu = event.defaultPrevented ? undefined : { x: event.screenX, y: event.screenY };
+  });
 }
 
 export interface Box { left: number; right: number; top: number; bottom: number }

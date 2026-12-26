@@ -329,6 +329,7 @@ export async function libraryRemoteWatchTest(page, base) {
     await snap("10-end");
     await press("Enter");
     await plays();
+    await until("the message goes", () => !document.querySelector(".rf-full-message"));
     const again = await state();
     return { PASS: again.video.at < 3 && !again.message, again: again.video };
   });
@@ -607,6 +608,11 @@ async function safety(page, base, name, wanted) {
     await until("the offer again", () => document.querySelector("dialog")?.innerText.includes("Continue"));
     await click("Continue");
     await until("the note", sel => document.querySelector(sel)?.value === "105BX", code);
+    // An open note would hold the page, and the next section could not load.
+    await click("Back to camera");
+    await until("the question", () => document.querySelector("dialog")?.open);
+    await click("Leave without saving");
+    await returned();
     return { PASS: true };
   });
 
