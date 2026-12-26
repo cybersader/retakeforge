@@ -41,6 +41,8 @@ export async function tvClipsTest(page, base) {
   const clean = l => l.clips === 0 && !l.review && !l.count && l.images === 0;
   const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-rf-tv-clips-choice") ??
     (document.activeElement?.hasAttribute("data-rf-tv-clips-open") ? "note" : document.activeElement?.tagName));
+  /** A person sees a new screen before pressing OK. Within the first second OK does nothing. */
+  const pressOk = async () => { await new Promise(done => setTimeout(done, 1_100)); await page.keyboard.press("Enter"); };
   const start = async (query = "&onlyScreen=tv") => {
     await page.setViewport({ width: 1280, height: 720 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=ring&preview=off${query}`);
@@ -56,7 +58,7 @@ export async function tvClipsTest(page, base) {
     await snap("01-closed");
     // Enter on the focused button is all a remote needs. A second press must not turn the setting on.
     await page.focus(OPEN);
-    await page.keyboard.press("Enter");
+    await pressOk();
     await until("the settings open on the choice that is set", () => document.activeElement?.getAttribute("data-rf-tv-clips-choice") === "off");
     await page.keyboard.press("Enter");
     await new Promise(done => setTimeout(done, 300));
@@ -65,10 +67,10 @@ export async function tvClipsTest(page, base) {
     await page.keyboard.press("Escape");
     await gone("dialog[open]");
     const back = await focused();
-    await page.keyboard.press("Enter");
+    await pressOk();
     await shown("dialog[open]");
     await page.focus('[data-rf-tv-clips-choice="on"]');
-    await page.keyboard.press("Enter");
+    await pressOk();
     await until("the setting is on", () => document.querySelector('[data-rf-tv-clips-choice="on"]')?.getAttribute("aria-pressed") === "true");
     const dialogStays = await page.evaluate(() => !!document.querySelector("dialog[open]"));
     await snap("03-setting-on");
@@ -140,14 +142,14 @@ export async function tvClipsTest(page, base) {
     await shown(NOTE);
     await act("setScreenCheckDelay", 300);
     await page.focus(OPEN);
-    await page.keyboard.press("Enter");
+    await pressOk();
     await shown("dialog[open]");
     await page.evaluate(() => {
       window.__closed = 0;
       new MutationObserver(() => { if (!document.querySelector("dialog[open]")) window.__closed++; }).observe(document.body, { childList: true, subtree: true });
     });
     await page.focus('[data-rf-tv-clips-choice="on"]');
-    await page.keyboard.press("Enter");
+    await pressOk();
     await new Promise(done => setTimeout(done, 4_000));
     const closed = await page.evaluate(() => window.__closed);
     if (!closed) await page.keyboard.press("Escape");
