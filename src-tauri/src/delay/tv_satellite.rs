@@ -1594,7 +1594,7 @@ async fn handle_plan_request(stream: &mut TcpStream, req: &ParsedRequest, handle
             if r.size > TV_MAX_PLAN_BYTES {
                 return Err((422, "media_limit"));
             }
-            stage::timing(r).map_err(|_| (422, "timing_unsupported"))?;
+            stage::playable(r).map_err(|_| (422, "timing_unsupported"))?;
             bytes = bytes.saturating_add(r.size);
             selected.push(r.as_ref().clone());
         }

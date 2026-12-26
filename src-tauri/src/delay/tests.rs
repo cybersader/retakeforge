@@ -939,6 +939,8 @@ struct Program {
     frames: u64,
     v: u64,
     a: u64,
+    /// Frames the sender never encodes. Like OBS, it counts only encoded frames between keyframes.
+    skip: Vec<u64>,
 }
 impl Program {
     fn new(r: &Rig, base: u64, frames: u64) -> Self {
@@ -958,6 +960,7 @@ impl Program {
             frames,
             v: 0,
             a: 0,
+            skip: Vec::new(),
         }
     }
     fn until(&mut self, end: u64) {
@@ -971,8 +974,11 @@ impl Program {
                     .packet(false, (self.base + a) as u32, sample(&[0xaf, 1]))
                     .unwrap();
                 self.a += 1;
+            } else if self.skip.contains(&self.v) {
+                self.v += 1;
             } else if v <= end {
-                let index = (self.v % self.frames).min(14) as usize;
+                let skipped = self.skip.iter().filter(|&&s| s < self.v).count() as u64;
+                let index = ((self.v - skipped) % self.frames).min(14) as usize;
                 self.source
                     .tx
                     .packet(true, (self.base + v) as u32, self.video[index])
@@ -1383,6 +1389,155 @@ fn adjacent_av_boxes() {
         bad.iter_mut().find(|f| f.is_video).unwrap().data[4] = 1;
         assert!(stage::fragment(stage::Track::Video, 1, stage.origin_ms, &proof, &bad).is_err());
     }
+}
+#[test]
+fn a_skipped_frame_plays_as_a_longer_one() {
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.skip = vec![345];
+    src.until(24000);
+    let (t, p) = stage_ready(r.stage_start(12000));
+    let rows = &p.stage.as_ref().unwrap().rows;
+    let row = rows
+        .iter()
+        .find(|row| row.v_end_ms - row.v_start_ms > 1001)
+        .unwrap();
+    assert_eq!(row.video_pts_ms.len(), 30);
+    // The player fetches in order, so the uneven interval has to be one of the first.
+    assert!(rows[..2].iter().any(|first| first.seq == row.seq));
+    for first in &rows[..2] {
+        for track in [Track::V, Track::A] {
+            r.get(route(&t, &p, track, Some(first.seq))).unwrap();
+        }
+    }
+}
+#[test]
+fn look_back_plays_a_skipped_frame() {
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.skip = vec![250];
+    src.until(24000);
+    let (target, p) = stage_ready(r.stage_start(12000));
+    let reply = r.stage_step(Request::LookBack {
+        target,
+        axis: p.range.axis.clone(),
+        switch_id: id("4"),
+        cursor_ms: 8200,
+    });
+    let Reply::ReplayWindow {
+        plan: Some(plan), ..
+    } = reply
+    else {
+        panic!("{reply:?}")
+    };
+    let rows = &plan.stage.as_ref().unwrap().rows;
+    assert!(rows.iter().any(|row| row.v_end_ms - row.v_start_ms > 1001));
+}
+#[test]
+fn a_held_start_moves_past_a_bad_moment() {
+    let r = Rig::new();
+    let (mut src, target) = r.held_program();
+    // Every other frame is missing between 30 and 31 seconds.
+    src.skip = (900..930).step_by(2).collect();
+    src.until(35000);
+    let query = || {
+        r.desk(Request::Query {
+            target: target.clone(),
+        })
+    };
+    let warming = query();
+    let Reply::Snapshot {
+        anchor_seq: Some(anchor),
+        state: State::Warming { .. },
+        ..
+    } = warming
+    else {
+        panic!("{warming:?}")
+    };
+    assert!(anchor > 27);
+    src.until(48000);
+    let (same, plan) = stage_ready(query());
+    assert_eq!(same, target);
+    assert!(plan.first_seq >= anchor);
+}
+#[test]
+fn a_held_start_outlives_its_first_frame_in_the_buffer() {
+    let r = Rig::new();
+    let (mut src, target) = r.held_program();
+    src.until(41000);
+    let (target, plan) = stage_ready(r.desk(Request::Query { target }));
+    let Reply::ReplayWindow { target: back, .. } = r.desk(Request::LookBack {
+        target,
+        axis: plan.range.axis.clone(),
+        switch_id: id("4"),
+        cursor_ms: 28000,
+    }) else {
+        panic!()
+    };
+    src.until(95000);
+    stage_ready(r.desk(Request::ReturnLive {
+        target: back,
+        switch_id: id("5"),
+    }));
+}
+#[test]
+fn a_bad_moment_costs_one_refill_instead_of_the_whole_buffer() {
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    // Every other frame is missing for a second, which is no longer 30 fps video.
+    src.skip = (60..90).step_by(2).collect();
+    src.until(5000);
+    assert!(matches!(
+        r.stage_start(12000),
+        Reply::Snapshot {
+            state: State::Warming { .. },
+            ..
+        }
+    ));
+    src.until(32000);
+    stage_ready(r.stage_start(12000));
+}
+#[test]
+fn only_steady_thirty_fps_with_rare_gaps_is_playable() {
+    use crate::stitcher::fmp4::stage;
+    let r = Rig::new();
+    let (_src, _, _) = r.program(30);
+    let row = r.pilot.feed.view().unwrap().snapshot().unwrap()[1].clone();
+    assert!(stage::timing(&row).is_ok());
+    let with = |spans: &[u64]| {
+        let mut row = (*row).clone();
+        let mut at = row.video_ms[0];
+        row.video_ms = spans
+            .iter()
+            .map(|ms| {
+                let start = at;
+                at += ms;
+                start
+            })
+            .collect();
+        row.next_video_ms = at;
+        row.audio_ms = (0..)
+            .map(|i| row.audio_ms[0] + (i * 64 + 1) / 3)
+            .take_while(|ms| *ms < at)
+            .collect();
+        row.next_audio_ms = row.audio_ms.last().unwrap() + 21;
+        row
+    };
+    let mut one_skipped = vec![33; 30];
+    one_skipped[12] = 67;
+    assert!(stage::timing(&with(&one_skipped)).is_err());
+    assert!(stage::playable(&with(&one_skipped)).is_ok());
+    assert!(stage::even_ms(&with(&one_skipped)) <= 1001);
+    // 25 fps, 60 fps, 15 fps, and a break longer than a quarter of a second.
+    assert!(stage::playable(&with(&[40; 25])).is_err());
+    assert!(stage::playable(&with(&[17; 60])).is_err());
+    assert!(stage::playable(&with(&[67; 15])).is_err());
+    one_skipped[12] = 201;
+    assert!(stage::playable(&with(&one_skipped)).is_err());
+    // Each gap is short enough, but together they make the interval too long to read ahead.
+    let mut many_skipped = vec![33; 30];
+    many_skipped[..5].fill(167);
+    assert!(stage::playable(&with(&many_skipped)).is_err());
 }
 #[test]
 fn wrap_or_republish() {

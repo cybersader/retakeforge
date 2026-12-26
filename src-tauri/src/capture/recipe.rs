@@ -307,6 +307,7 @@ pub(crate) fn probe(feed: &DvrFeed) -> Result<bool, ReadError> {
     if !(MIN_GOP_MS..=MAX_GOP_MS).contains(&ms) || !steady_rate(proof.video_ms.len() as u64, ms) {
         return Err(ReadError::Gap);
     }
+    stage::timing(&proof)?;
     for track in [stage::Track::Video, stage::Track::Audio] {
         stage::fragment(track, 1, proof.video_ms[0], &proof, &item.gop.frames)?;
     }

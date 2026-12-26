@@ -40,12 +40,14 @@ export const startFailed = "Delayed video could not start on this computer. Tryi
 /** Playback worked before. The person watching has nothing to do. */
 export const pictureLost = "The delayed video stopped. It will come back by itself.";
 /** The message to show while Live Delay waits before it starts a new player. */
-export const retryNotice = (detail?: string) => [pictureLost, startFailed].find(text => text === detail);
+export const retryNotice = (detail?: string) => [pictureLost, startFailed, videoFormatRejected].find(text => text === detail);
 // Two quick replacements a minute cover a passing fault. After that each new try waits longer, so a
 // computer that cannot keep up is not kept busy by starting players.
 const retryWaits = [5000, 10000, 20000, 30000];
 /** Playback that lasted this long makes the next wait short again. */
 const healthyMs = 60000;
+/** Video that cannot be played for this long is no passing glitch, so the source settings are named. */
+const lastingMs = 3000;
 type Cancel = () => void;
 export interface StageIO extends StageTransport {
   now(): number;
@@ -146,6 +148,14 @@ function follows(row: StageRow, prior: StageRow) {
   return BigInt(row.seq) === BigInt(prior.seq) + 1n && row.n === prior.n + 1 &&
     prior.v_end_ms === row.v_start_ms && prior.a_end_ms === row.a_start_ms;
 }
+/** 29.97 or 30 fps, with at most a quarter of the frames late or skipped by a busy sender. */
+function playable(r: StageRow) {
+  const spans = r.video_pts_ms.map((pts, i) => (r.video_pts_ms[i + 1] ?? r.v_end_ms) - pts);
+  const onTime = spans.filter(ms => ms >= 32 && ms <= 35);
+  const even = onTime.reduce((sum, ms) => sum + ms, 0) + 32 * (spans.length - onTime.length);
+  return spans.every(ms => ms >= 10 && ms <= 200) && onTime.length * 4 >= spans.length * 3 &&
+    r.v_end_ms - r.v_start_ms - even <= 500;
+}
 function validatePlan(snapshot: Extract<Reply, { kind: "snapshot" }>, sent: number): Grant {
   requireStage(snapshot.state.kind === "ready" && snapshot.buffer_sufficient && snapshot.edge_pts_ms !== null &&
     snapshot.edge_arrival_ms !== null && snapshot.edge_arrival_ms <= snapshot.node_ms &&
@@ -159,10 +169,7 @@ function validatePlan(snapshot: Extract<Reply, { kind: "snapshot" }>, sent: numb
     stage.origin_ms <= first(rows[0]) && p.range.start_ms <= first(rows[0]) && p.range.end_ms >= last(end));
   rows.forEach((r, i) => {
     requireStage(r.n > 0 && (i === 0 || follows(r, rows[i - 1])) && r.a_start_ms < r.a_end_ms &&
-      r.video_pts_ms[0] === r.v_start_ms && r.video_pts_ms.every((pts, j) => {
-        const duration = (r.video_pts_ms[j + 1] ?? r.v_end_ms) - pts;
-        return duration >= 32 && duration <= 35;
-      }));
+      r.video_pts_ms[0] === r.v_start_ms && playable(r));
   });
   const ttl = p.expires_node_ms - snapshot.node_ms;
   requireStage(ttl > 0 && ttl <= 1000);
@@ -685,7 +692,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   /** A reader whose stop got no clear answer. It is stopped again before the next start. */
   let unsure: Target | undefined;
   let handingOff = false, acquiredOnce = false, everPlayed = false;
-  let playingSince: number | undefined;
+  let playingSince: number | undefined, invalidSince: number | undefined;
   function rebuildLimit(now: number) {
     while (rebuilds.length && rebuilds[0] <= now - 60000) rebuilds.shift();
     return rebuilds.length >= 2;
@@ -705,7 +712,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     if (old?.started) everPlayed = true;
     old?.close();
   }
-  const waitDetail = () => everPlayed ? pictureLost : createdDecoder ? startFailed : undefined;
+  const waitDetail = () => formatRejected ? videoFormatRejected : everPlayed ? pictureLost : createdDecoder ? startFailed : undefined;
   // Keep the scoped reader, but discard all media from the previous connection.
   function setSignalLost(lost: boolean) {
     if (life.signal.aborted || lost === signalLost) return;
@@ -863,11 +870,19 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
       reply.configured_delay_ms === delay_ms && io.now() - sent < 1000);
     // One bad interval can still roll out of the buffer, so invalid media keeps
     // retrying. Name the cause only before first playback, when it is most likely
-    // the source settings rather than a passing glitch.
-    formatRejected = !createdDecoder && reply.state.kind === "discontinuity" &&
-      (reply.state.reason === "invalid_media" || reply.state.reason === "limit");
+    // the source settings rather than a passing glitch. A limit always means the settings.
+    const newcomer = !createdDecoder && !boot;
+    const fault = reply.state.kind === "discontinuity" ? reply.state.reason : undefined;
+    if (fault === "invalid_media") invalidSince ??= io.now(); else invalidSince = undefined;
+    const lasting = invalidSince !== undefined && io.now() - invalidSince >= lastingMs;
+    const named = formatRejected;
+    formatRejected = fault === "limit" || (fault === "invalid_media" && (newcomer || lasting));
+    // Usable video is arriving again. Show how the delay fills instead of the old complaint.
+    if (named && !fault) show("warming");
     if (reply.state.kind !== "ready") {
-      if (reply.state.kind === "discontinuity" && reply.state.reason === "limit") void stop("unsupported", formatDetail());
+      // After playback has worked, keep trying: nobody may be near the screen to start it again.
+      if (fault === "limit" && newcomer) void stop("unsupported", formatDetail());
+      else if (formatRejected && !newcomer) wait();
       else if (decoder || reply.state.kind === "discontinuity") relock();
       else if (chosen !== undefined && reply.state.kind === "warming") {
         cancelAim?.();

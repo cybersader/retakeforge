@@ -297,6 +297,25 @@ test("a video format Live Delay cannot play is named instead of blaming the setu
   await long.tick();
   expect(long.shown).toEqual([["unsupported", message]]);
 
+  // Once video has played, nobody may be near the screen to start it again. Say why and keep trying.
+  const states: Extract<Reply, { kind: "snapshot" }>["state"][] = [];
+  const played = await run(states);
+  await played.tick();
+  expect(played.b.video).toBeDefined();
+  states.push({ kind: "discontinuity", reason: "limit" });
+  await played.tick();
+  expect(played.shown.at(-1)).toEqual(["warming", message]);
+  expect(played.shown.map(([status]) => status)).not.toContain("unsupported");
+  await played.tick();
+  expect(played.b.requests.filter(r => r.op === "start").length).toBe(1);
+  for (let i = 0; i < 24; i++) await played.tick();
+  expect(played.b.requests.filter(r => r.op === "start").length).toBe(2);
+  // The complaint goes away as soon as usable video arrives, while the delay still fills.
+  states.push({ kind: "discontinuity", reason: "limit" }, { kind: "warming", buffered_ms: 1000, required_ms: 23000 });
+  for (let i = 0; i < 60 && played.shown.at(-1)![1] !== undefined || i < 2; i++) await played.tick();
+  expect(played.shown.at(-1)).toEqual(["warming", undefined]);
+  await played.stage.stop();
+
   // Frame or audio timing can recover once a bad interval leaves the buffer.
   // Keep retrying, but do not leave the viewer at an unexplained counter.
   const timing = await run([{ kind: "discontinuity", reason: "invalid_media" }, { kind: "discontinuity", reason: "invalid_media" }]);

@@ -124,7 +124,7 @@ impl Window {
             if end(r) > limit || bytes > 16 << 20 {
                 break;
             }
-            stage::timing(r)?;
+            stage::playable(r)?;
             let seq = r.row.seq;
             let n = seq
                 .checked_sub(cursor.base.first_seq)

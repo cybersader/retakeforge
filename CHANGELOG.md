@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Fixed
+- **Live Delay keeps going when OBS or a camera skips a frame:** One skipped video frame could end Live Delay with "Live Delay is unavailable on this setup", and one late frame could hide the picture for a minute. Late or skipped frames now play as slightly longer ones, for gaps of up to 0.2 seconds, in Live Delay and Look-Back. After a longer fault, Live Delay fills its delay with new video and comes back by itself. If the video format changes to one it cannot use, it says so and keeps checking.
+- **The "Held frame" start view keeps running:** Live Delay no longer starts over about a minute after a held start.
+- **Saving a clip with a skipped frame:** Save no longer refuses a clip because the sender skipped a frame inside it.
 - **Black picture after a chosen replay runs out:** If you picked a part in Look-Back and left it, Replay returned to Live after about 45 seconds, but the picture could stay black until someone opened Look-Back again. Live Delay now shows its picture again.
 - **In-app updates from GitHub:** Checking for an update never finished in earlier versions. The window kept saying it was checking, and no update arrived. The check, the download and the signature check now work with the real GitHub release. Versions up to `v0.1.0-alpha.11` cannot update themselves, so download the next version by hand once.
 - **Updates on slow internet:** A download no longer fails after two minutes. It stops only when no data arrives for 30 seconds. If something goes wrong inside the update task, the window says so instead of waiting.

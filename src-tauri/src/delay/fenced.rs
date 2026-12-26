@@ -356,7 +356,7 @@ impl Coverage {
             c.duration_ms += span;
             c.bytes += proof.size;
             c.peak_bps = c.peak_bps.max(proof.size as u64 * 8000 / span);
-            c.boundary_ms = c.boundary_ms.max(span);
+            c.boundary_ms = c.boundary_ms.max(stage::even_ms(proof));
             previous = Some(proof);
         }
         if c.duration_ms > c.limits.0 || c.bytes > c.limits.1 || c.rows.len() > c.limits.2 {
@@ -461,6 +461,33 @@ impl Coverage {
         }
         Self::measure(&self.axis, self.rows.split_off(first), self.edge)
     }
+    /// Only the video after the newest interval that Live Delay cannot play. Without this, one bad
+    /// moment would stop Live Delay until it left the whole buffer. `None` means that the newest
+    /// interval is bad and the delay is not full yet, so there is time to wait for better video.
+    pub fn after_fault(self, required: u64) -> Result<Option<Self>, ReadError> {
+        let fault = |row: &RowEvidence| {
+            if stage::even_ms(row) > MAX_STAGE_GOP_MS {
+                return Some(Limit);
+            }
+            stage::playable(row).err()
+        };
+        let Some(bad) = self.rows.iter().rposition(|r| fault(r).is_some()) else {
+            return Ok(Some(self));
+        };
+        if let Some(next) = self.rows.get(bad + 1) {
+            let seq = next.row.seq;
+            return self.since(seq).map(Some);
+        }
+        // Limit tells the viewer that the source settings do not fit. One interval cannot prove that.
+        let before = bad.checked_sub(1).and_then(|i| fault(&self.rows[i]));
+        if (fault(&self.rows[bad]), before) == (Some(Limit), Some(Limit)) {
+            return Err(Limit);
+        }
+        if self.duration_ms < required {
+            return Ok(None);
+        }
+        Err(InvalidMedia)
+    }
     pub fn stage_fits(&self, required: u64) -> Result<(), ReadError> {
         // The completed suffix must fit at the measured peak, not just at the
         // configured bitrate. Reserve a boundary even for a full rolling ring.
@@ -485,7 +512,7 @@ impl Coverage {
     }
     pub fn stage_timing(&self) -> Result<(), ReadError> {
         for row in self.rows.iter().rev() {
-            stage::timing(row)?;
+            stage::playable(row)?;
         }
         Ok(())
     }

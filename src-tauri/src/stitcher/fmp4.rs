@@ -172,20 +172,60 @@ pub mod stage {
         Ok([ftyp, moov].concat())
     }
 
+    /// How long one frame lasts at 29.97 or 30 fps, in whole milliseconds.
+    const FRAME_MS: std::ops::RangeInclusive<u64> = 32..=35;
+    const AUDIO_MS: std::ops::RangeInclusive<u64> = 20..=23;
+    /// A sender that falls behind skips or delays a frame, and the one before it stays up longer.
+    /// Longer than this is a break in the video. The player replaces itself after 250 ms without a
+    /// new frame, so an uneven frame has to stay clearly below that.
+    const UNEVEN_FRAME_MS: std::ops::RangeInclusive<u64> = 10..=200;
+    /// Late and skipped frames may make one interval this much longer. The player reads ahead by a
+    /// fixed time, and a longer interval would not fit.
+    const MOST_EXTRA_MS: u64 = 500;
+
+    fn spans(times: &[u64], end: u64) -> impl Iterator<Item = u64> + '_ {
+        let next = times.iter().skip(1).copied().chain([end]);
+        times.iter().zip(next).map(|(a, b)| b.saturating_sub(*a))
+    }
+
+    /// Every frame is on time. Camera checks need this. Playback and Save use `playable`.
     pub fn timing(row: &RowEvidence) -> Result<(), ReadError> {
-        for (times, end, valid) in [
-            (&row.video_ms, row.next_video_ms, 32..=35),
-            (&row.audio_ms, row.next_audio_ms, 20..=23),
-        ] {
-            if times.is_empty()
-                || times.len() > 256
-                || times
-                    .iter()
-                    .zip(times.iter().skip(1).chain([&end]))
-                    .any(|(a, b)| !valid.contains(&b.saturating_sub(*a)))
-            {
-                return Err(InvalidMedia);
-            }
+        if !spans(&row.video_ms, row.next_video_ms).all(|ms| FRAME_MS.contains(&ms)) {
+            return Err(InvalidMedia);
+        }
+        playable(row)
+    }
+
+    /// The length of the interval if no frame had been late or skipped. An encoder counts frames
+    /// between keyframes, so a skipped frame alone makes the interval longer.
+    pub fn even_ms(row: &RowEvidence) -> u64 {
+        spans(&row.video_ms, row.next_video_ms)
+            .map(|ms| {
+                if FRAME_MS.contains(&ms) {
+                    ms
+                } else {
+                    *FRAME_MS.start()
+                }
+            })
+            .sum()
+    }
+
+    /// 29.97 or 30 fps video with at most a quarter of its frames late or skipped, and steady sound.
+    pub fn playable(row: &RowEvidence) -> Result<(), ReadError> {
+        let (video, audio) = (&row.video_ms, &row.audio_ms);
+        if [video, audio].iter().any(|t| t.is_empty() || t.len() > 256) {
+            return Err(InvalidMedia);
+        }
+        let on_time = spans(video, row.next_video_ms)
+            .filter(|ms| FRAME_MS.contains(ms))
+            .count();
+        let length = row.next_video_ms.saturating_sub(video[0]);
+        if on_time * 4 < video.len() * 3
+            || length.saturating_sub(even_ms(row)) > MOST_EXTRA_MS
+            || !spans(video, row.next_video_ms).all(|ms| UNEVEN_FRAME_MS.contains(&ms))
+            || !spans(audio, row.next_audio_ms).all(|ms| AUDIO_MS.contains(&ms))
+        {
+            return Err(InvalidMedia);
         }
         if !row.idr
             || row.video_ms[0].abs_diff(row.audio_ms[0]) > 23
@@ -226,7 +266,7 @@ pub mod stage {
         row: &RowEvidence,
         frames: &[MediaFrame],
     ) -> Result<Vec<u8>, ReadError> {
-        timing(row)?;
+        playable(row)?;
         if n == 0 || frames.len() != row.video_ms.len() + row.audio_ms.len() {
             return Err(InvalidMedia);
         }
