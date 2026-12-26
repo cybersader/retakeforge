@@ -59,6 +59,7 @@ wire::object_only!(Request);
 #[serde(rename_all = "snake_case")]
 pub enum BlockCode {
     MirroredDisplay,
+    TvOnlyScreen,
     PlaybackActive,
 }
 
@@ -66,6 +67,7 @@ pub enum BlockCode {
 #[serde(rename_all = "snake_case")]
 pub enum Code {
     MirroredDisplay,
+    TvOnlyScreen,
     PlaybackActive,
     NotReady,
     NotFound,
@@ -83,6 +85,9 @@ impl Code {
     fn message(self) -> String {
         match self {
             Self::MirroredDisplay => "Private review is unavailable on the mirrored display.",
+            Self::TvOnlyScreen => {
+                "Saved clips are closed because a TV is the only screen of this computer."
+            }
             Self::PlaybackActive => "Stop playback before opening private review.",
             Self::NotReady => "The local library is starting up.",
             Self::NotFound => "This Take was not found.",
@@ -107,15 +112,17 @@ impl Code {
             message: self.message(),
         }
     }
-    pub fn refusal(self, describe: bool) -> Reply {
+    pub fn refuse_describe(self, only_tv: bool) -> Reply {
         let code = match self {
-            Self::MirroredDisplay if describe => BlockCode::MirroredDisplay,
-            Self::PlaybackActive if describe => BlockCode::PlaybackActive,
+            Self::MirroredDisplay => BlockCode::MirroredDisplay,
+            Self::TvOnlyScreen => BlockCode::TvOnlyScreen,
+            Self::PlaybackActive => BlockCode::PlaybackActive,
             _ => return self.reject(),
         };
         Reply::Blocked {
             code,
             message: self.message(),
+            only_tv,
         }
     }
 }
@@ -153,16 +160,20 @@ wire::object_only!(ReviewTakeDto);
 pub enum Reply {
     Disabled {
         reason: Disabled,
+        only_tv: bool,
     },
     Blocked {
         code: BlockCode,
         message: String,
+        /// A TV is the only screen, whatever else blocks the clips.
+        only_tv: bool,
     },
     Ready {
         saved_count: u32,
         #[serde(deserialize_with = "wire::ms")]
         min_trim_ms: u64,
         library_ready: bool,
+        only_tv: bool,
     },
     Takes {
         takes: Vec<ReviewTakeDto>,

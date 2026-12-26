@@ -191,7 +191,6 @@ impl Pilot {
                     max_concurrent: MAX_CONCURRENT,
                     active_saves,
                     library_ready: store.is_some(),
-                    saved_count: store.map_or(0, |s| s.saved_count.load(Relaxed)),
                 }
             }
             (_, None) => Reply::Rejected {

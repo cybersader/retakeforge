@@ -26,7 +26,7 @@ export type PackRequest =
   | { op: "confirm_summary_export"; pack_id: string; export_token: Hex; consent_confirmed: boolean }
   | { op: "cancel_summary_export"; pack_id: string };
 
-const blocks = ["mirrored_display", "playback_active"] as const;
+const blocks = ["mirrored_display", "tv_only_screen", "playback_active"] as const;
 const codes = [...blocks, "not_ready", "unknown_pack", "pack_disabled", "not_found", "invalid_payload",
   "stale_revision", "busy", "storage_error", "denied", "consent_required", "stale_export", "export_unavailable", "nothing_to_export"] as const;
 export type PackCode = typeof codes[number];

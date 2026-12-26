@@ -167,7 +167,6 @@ fn a_saved_clip_is_there_after_a_restart_and_reads_back_identically() {
     assert!(matches!(
         step(&r, Request::Describe {}),
         Reply::Ready {
-            saved_count: 1,
             library_ready: true,
             ..
         }

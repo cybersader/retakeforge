@@ -93,6 +93,7 @@ impl From<review_wire::Code> for Code {
     fn from(code: review_wire::Code) -> Self {
         match code {
             review_wire::Code::MirroredDisplay => Self::MirroredDisplay,
+            review_wire::Code::TvOnlyScreen => Self::TvOnlyScreen,
             review_wire::Code::PlaybackActive => Self::PlaybackActive,
             review_wire::Code::Busy => Self::Busy,
             _ => Self::Denied,

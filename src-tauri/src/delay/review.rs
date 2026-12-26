@@ -41,6 +41,7 @@ struct MediaGrant {
     take_id: String,
     expires_at: Instant,
     bytes: u64,
+    on_lone_tv: bool,
 }
 
 struct PendingRelease {
@@ -281,6 +282,12 @@ impl From<ReviewStoreError> for Code {
 }
 
 impl Pilot {
+    /// The one rule for clips and everything about them: nothing mirrors this screen, and if it is a
+    /// TV without another screen, a person has allowed it.
+    pub(crate) fn clips_private(&self, screen: &VerifiedBinding) -> bool {
+        screen.private_review_allowed() && (!screen.only_tv() || self.tv_clips.allowed())
+    }
+
     // Lock order: registry then access, just as in Start and detach. Never use
     // lock_owned here: a private observer must not retire a shared playhead.
     // Only atomic publication runs inside. Probe, hash and sync outside.
@@ -301,6 +308,7 @@ impl Pilot {
             return Err(Code::Denied);
         }
         let strict = super::require_mirror();
+        let lone_tv = binding.as_ref().is_some_and(|b| b.only_tv());
         let reason = if strict
             || binding
                 .as_ref()
@@ -308,12 +316,18 @@ impl Pilot {
         {
             Code::MirroredDisplay
         } else if registry.target.binding_epoch == 0
-            || !binding.is_some_and(|b| b.private_review_allowed())
+            || !binding.as_ref().is_some_and(|b| b.private_review_allowed())
         {
             Code::Denied
+        } else if !binding.is_some_and(|b| self.clips_private(&b)) {
+            Code::TvOnlyScreen
         } else if registry.active.is_some() {
             Code::PlaybackActive
         } else {
+            // A second screen has joined the TV this clip was opened on.
+            if !lone_tv && access.grant.as_ref().is_some_and(|g| g.on_lone_tv) {
+                access.close_media();
+            }
             return f(&mut access);
         };
         access.revoke();
@@ -376,9 +390,33 @@ impl Pilot {
             }
             return Reply::ExportCancelled {};
         }
-        let describe = matches!(request, Request::Describe {});
+        if matches!(request, Request::Describe {}) {
+            return self.describe_screen(&ticket, caller());
+        }
         self.review_request(&ticket, request, caller)
-            .unwrap_or_else(|code| code.refusal(describe))
+            .unwrap_or_else(Code::reject)
+    }
+
+    fn describe_screen(&self, ticket: &Dispatch, screen: Option<VerifiedBinding>) -> Reply {
+        let only_tv = screen.as_ref().is_some_and(|b| b.only_tv());
+        let allowed = self.review_access(screen, Some(ticket), |_| Ok(()));
+        match (allowed, self.saves.library()) {
+            // Without a working clip folder there is nothing to open or to allow.
+            (Ok(()) | Err(Code::TvOnlyScreen), Some(Err(reason))) => Reply::Disabled {
+                reason: *reason,
+                only_tv,
+            },
+            (Err(code), _) => code.refuse_describe(only_tv),
+            (Ok(()), store) => {
+                let store = store.and_then(|s| s.as_ref().ok());
+                Reply::Ready {
+                    saved_count: store.map_or(0, |s| s.saved_count.load(Relaxed)),
+                    min_trim_ms: MIN_TRIM_MS,
+                    library_ready: store.is_some(),
+                    only_tv,
+                }
+            }
+        }
     }
 
     fn review_request(
@@ -387,9 +425,16 @@ impl Pilot {
         request: Request,
         caller: impl Fn() -> Option<VerifiedBinding>,
     ) -> Result<Reply, Code> {
-        self.review_access(caller(), Some(ticket), |_| Ok(()))?;
+        let screen = caller();
+        let lone_tv = screen.as_ref().is_some_and(|b| b.only_tv());
+        self.review_access(screen, Some(ticket), |_| Ok(()))?;
         let store = match self.saves.library() {
-            Some(Err(reason)) => return Ok(Reply::Disabled { reason: *reason }),
+            Some(Err(reason)) => {
+                return Ok(Reply::Disabled {
+                    reason: *reason,
+                    only_tv: lone_tv,
+                })
+            }
             Some(Ok(store)) => Some(store),
             None => None,
         };
@@ -406,14 +451,10 @@ impl Pilot {
         };
         let mut grant = None;
         let reply = match request {
-            Request::Describe {} => {
-                return Ok(Reply::Ready {
-                    saved_count: store.map_or(0, |s| s.saved_count.load(Relaxed)),
-                    min_trim_ms: MIN_TRIM_MS,
-                    library_ready: store.is_some(),
-                })
+            // Answered before this point.
+            Request::Describe {} | Request::CloseMedia {} | Request::CancelExport {} => {
+                return Err(Code::Denied)
             }
-            Request::CloseMedia {} | Request::CancelExport {} => return Err(Code::Denied), // Completed inline at admission.
             Request::PrepareExport {
                 take_id,
                 expected_revision,
@@ -529,6 +570,7 @@ impl Pilot {
                     take_id: take_id.clone(),
                     expires_at: Instant::now() + Duration::from_secs(120),
                     bytes: take.bytes,
+                    on_lone_tv: lone_tv,
                 });
                 Reply::MediaGrant {
                     take_id,

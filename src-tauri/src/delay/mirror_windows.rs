@@ -1,36 +1,28 @@
+use super::tv_screen::{Link, Privacy, Screen};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 const OUTPUT_TECH_OTHER: u32 = 0xFFFF_FFFF;
-#[cfg(test)]
 const OUTPUT_TECH_HD15: u32 = 0;
-#[cfg(test)]
 const OUTPUT_TECH_SVIDEO: u32 = 1;
-#[cfg(test)]
 const OUTPUT_TECH_COMPOSITE_VIDEO: u32 = 2;
-#[cfg(test)]
 const OUTPUT_TECH_COMPONENT_VIDEO: u32 = 3;
-#[cfg(test)]
 const OUTPUT_TECH_DVI: u32 = 4;
 pub(crate) const OUTPUT_TECH_HDMI: u32 = 5;
-#[cfg(test)]
 const OUTPUT_TECH_LVDS: u32 = 6;
+const OUTPUT_TECH_D_JPN: u32 = 8;
+const OUTPUT_TECH_SDI: u32 = 9;
 pub(crate) const OUTPUT_TECH_DISPLAYPORT_EXTERNAL: u32 = 10;
-#[cfg(test)]
 const OUTPUT_TECH_DISPLAYPORT_EMBEDDED: u32 = 11;
-#[cfg(test)]
 const OUTPUT_TECH_UDI_EXTERNAL: u32 = 12;
-#[cfg(test)]
 const OUTPUT_TECH_UDI_EMBEDDED: u32 = 13;
-#[cfg(test)]
+const OUTPUT_TECH_SDTV_DONGLE: u32 = 14;
 const OUTPUT_TECH_MIRACAST: u32 = 15;
-#[cfg(test)]
 const OUTPUT_TECH_INDIRECT_WIRED: u32 = 16;
 #[cfg(test)]
 const OUTPUT_TECH_INDIRECT_VIRTUAL: u32 = 17;
 pub(crate) const OUTPUT_TECH_DISPLAYPORT_USB_TUNNEL: u32 = 18;
-#[cfg(test)]
 const OUTPUT_TECH_INTERNAL: u32 = 0x8000_0000;
 
 const DISPLAYCONFIG_PATH_ACTIVE: u32 = 0x0000_0001;
@@ -453,6 +445,65 @@ pub(crate) fn evaluate_private_output(
         == 1
 }
 
+fn link(tech: u32) -> Link {
+    match tech {
+        OUTPUT_TECH_HDMI
+        | OUTPUT_TECH_SVIDEO
+        | OUTPUT_TECH_COMPOSITE_VIDEO
+        | OUTPUT_TECH_COMPONENT_VIDEO
+        | OUTPUT_TECH_D_JPN
+        | OUTPUT_TECH_SDI
+        | OUTPUT_TECH_SDTV_DONGLE
+        | OUTPUT_TECH_MIRACAST => Link::Tv,
+        OUTPUT_TECH_DISPLAYPORT_EXTERNAL | OUTPUT_TECH_DISPLAYPORT_USB_TUNNEL => Link::DisplayPort,
+        OUTPUT_TECH_HD15
+        | OUTPUT_TECH_DVI
+        | OUTPUT_TECH_UDI_EXTERNAL
+        | OUTPUT_TECH_INDIRECT_WIRED => Link::OtherWired,
+        OUTPUT_TECH_INTERNAL
+        | OUTPUT_TECH_LVDS
+        | OUTPUT_TECH_DISPLAYPORT_EMBEDDED
+        | OUTPUT_TECH_UDI_EMBEDDED => Link::NotTv,
+        // Virtual screens and everything that Windows cannot name.
+        _ => Link::NotTv,
+    }
+}
+
+/// `size` answers in millimetres. It is asked only when there is a single screen.
+fn privacy(
+    paths: Option<&[WindowsDisplayPath]>,
+    window: Option<WindowState>,
+    require_mirror: bool,
+    size: impl FnOnce(&WindowsDisplayPath) -> (u32, u32),
+) -> Privacy {
+    let unmirrored = evaluate_private_output(paths, window, require_mirror);
+    let screens = match paths {
+        Some([only]) if unmirrored => vec![Screen {
+            link: link(only.output_technology),
+            mm: size(only),
+        }],
+        _ => Vec::new(),
+    };
+    Privacy::new(unmirrored, &screens)
+}
+
+/// Where Windows keeps the data block of the monitor behind a device path such as
+/// `\\\\?\\DISPLAY#GSM59F1#5&2a&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}`.
+fn edid_key(device_path: &str) -> Option<String> {
+    let mut parts = device_path.strip_prefix(r"\\?\")?.split('#');
+    let (bus, model, instance) = (parts.next()?, parts.next()?, parts.next()?);
+    if !bus.eq_ignore_ascii_case("DISPLAY")
+        || [model, instance]
+            .iter()
+            .any(|p| p.is_empty() || p.contains(['\\', '/']))
+    {
+        return None;
+    }
+    Some(format!(
+        r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{model}\{instance}\Device Parameters"
+    ))
+}
+
 pub(crate) fn evaluate_should_start_fullscreen(
     paths: Option<&[WindowsDisplayPath]>,
     require_mirror: bool,
@@ -474,7 +525,7 @@ pub(crate) fn evaluate_should_start_fullscreen(
 #[cfg(target_os = "windows")]
 mod native {
     use super::*;
-    use std::{sync::mpsc, time::Duration};
+    use std::{ffi::c_void, sync::mpsc, time::Duration};
     use tauri::WebviewWindow;
 
     const QDC_ONLY_ACTIVE_PATHS: u32 = 0x0000_0002;
@@ -499,6 +550,96 @@ mod native {
             mode_info_array: *mut DisplayConfigModeInfo,
             current_topology_id: *mut u32,
         ) -> i32;
+        fn DisplayConfigGetDeviceInfo(packet: *mut TargetDeviceName) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            key: *mut c_void,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut c_void,
+            bytes: *mut u32,
+        ) -> i32;
+    }
+
+    const DEVICE_INFO_GET_TARGET_NAME: u32 = 2;
+    const RRF_RT_REG_BINARY: u32 = 8;
+    const MAX_EDID_BYTES: usize = 4096;
+
+    /// DISPLAYCONFIG_TARGET_DEVICE_NAME, starting with its DISPLAYCONFIG_DEVICE_INFO_HEADER.
+    #[repr(C)]
+    struct TargetDeviceName {
+        kind: u32,
+        size: u32,
+        adapter_id: Luid,
+        id: u32,
+        flags: u32,
+        output_technology: u32,
+        manufacturer: u16,
+        product: u16,
+        connector: u32,
+        friendly_name: [u16; 64],
+        device_path: [u16; 128],
+    }
+    const _: () = assert!(std::mem::size_of::<TargetDeviceName>() == 420);
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    /// (0, 0) if Windows does not have the data block of this monitor.
+    pub(super) fn physical_mm(path: &WindowsDisplayPath) -> (u32, u32) {
+        read_edid(path).map_or((0, 0), |edid| crate::delay::tv_screen::edid_mm(&edid))
+    }
+
+    fn read_edid(path: &WindowsDisplayPath) -> Option<Vec<u8>> {
+        let mut name = TargetDeviceName {
+            kind: DEVICE_INFO_GET_TARGET_NAME,
+            size: std::mem::size_of::<TargetDeviceName>() as u32,
+            adapter_id: path.adapter_luid,
+            id: path.target_id,
+            flags: 0,
+            output_technology: 0,
+            manufacturer: 0,
+            product: 0,
+            connector: 0,
+            friendly_name: [0; 64],
+            device_path: [0; 128],
+        };
+        // SAFETY: the packet is writable, has the Win32 layout asserted above and states its size.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut name) } != ERROR_SUCCESS {
+            return None;
+        }
+        let end = name.device_path.iter().position(|&c| c == 0)?;
+        let key = wide(&edid_key(
+            &String::from_utf16(&name.device_path[..end]).ok()?,
+        )?);
+        let value = wide("EDID");
+        let mut data = vec![0u8; MAX_EDID_BYTES];
+        let mut bytes = MAX_EDID_BYTES as u32;
+        // HKEY_LOCAL_MACHINE is a predefined, sign-extended handle that is never closed.
+        let machine = 0x8000_0002_u32 as i32 as isize as *mut c_void;
+        // SAFETY: both strings end with a zero, and `data` holds the `bytes` it is said to hold.
+        let rc = unsafe {
+            RegGetValueW(
+                machine,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_BINARY,
+                std::ptr::null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        data.truncate(bytes as usize);
+        Some(data)
     }
 
     pub(super) fn query_active_paths() -> Option<Vec<WindowsDisplayPath>> {
@@ -588,10 +729,15 @@ pub(super) fn resolve_output(
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn private_output(window: &tauri::WebviewWindow) -> bool {
+pub(super) fn private_output(window: &tauri::WebviewWindow) -> Privacy {
     let paths = native::query_active_paths();
     let window_state = native::read_window_state(window);
-    evaluate_private_output(paths.as_deref(), window_state, super::require_mirror())
+    privacy(
+        paths.as_deref(),
+        window_state,
+        super::require_mirror(),
+        native::physical_mm,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -1004,5 +1150,77 @@ mod tests {
         let mut unavailable = raw_paths;
         unavailable[1].target_info.target_available = 0;
         assert!(extract_active_paths(&unavailable, &modes).is_none());
+    }
+
+    #[test]
+    fn a_lone_tv_is_told_apart_from_a_monitor() {
+        use crate::delay::tv_screen::{
+            edid_mm,
+            tests::{edid, MONITOR_27, TV_32, TV_55},
+        };
+        let window = Some(WindowState {
+            visible: true,
+            minimized: false,
+            inner_size: (1280, 720),
+            current_monitor: Some(PRIMARY_RECT),
+        });
+        let one = |tech, mm| {
+            let paths = [path(1, 0, 10, tech, PRIMARY_RECT)];
+            privacy(Some(&paths), window, false, |_| mm)
+        };
+        for (tech, mm, expected) in [
+            (OUTPUT_TECH_HDMI, TV_55, Privacy::OnlyTv),
+            (OUTPUT_TECH_HDMI, TV_32, Privacy::OnlyTv),
+            (OUTPUT_TECH_HDMI, (0, 0), Privacy::OnlyTv),
+            (OUTPUT_TECH_HDMI, edid_mm(&edid(16, 9)), Privacy::OnlyTv),
+            (OUTPUT_TECH_HDMI, MONITOR_27, Privacy::Private),
+            (OUTPUT_TECH_MIRACAST, (0, 0), Privacy::OnlyTv),
+            (OUTPUT_TECH_DISPLAYPORT_EXTERNAL, TV_32, Privacy::Private),
+            (OUTPUT_TECH_DISPLAYPORT_USB_TUNNEL, TV_55, Privacy::OnlyTv),
+            (OUTPUT_TECH_INTERNAL, TV_55, Privacy::Private),
+            // Virtual machines and remote desktops.
+            (OUTPUT_TECH_OTHER, (0, 0), Privacy::Private),
+            (OUTPUT_TECH_HD15, (0, 0), Privacy::Private),
+            (OUTPUT_TECH_INDIRECT_WIRED, (0, 0), Privacy::Private),
+            (OUTPUT_TECH_INDIRECT_VIRTUAL, (0, 0), Privacy::Private),
+        ] {
+            assert_eq!(one(tech, mm), expected, "{tech} {mm:?}");
+        }
+
+        let extended = [
+            path(1, 0, 10, OUTPUT_TECH_HDMI, PRIMARY_RECT),
+            path(1, 1, 11, OUTPUT_TECH_HDMI, SECOND_RECT),
+        ];
+        assert_eq!(
+            privacy(Some(&extended), window, false, |_| panic!()),
+            Privacy::Private
+        );
+        let mirrored = [
+            path(1, 0, 10, OUTPUT_TECH_HDMI, PRIMARY_RECT),
+            path(1, 0, 11, OUTPUT_TECH_INTERNAL, PRIMARY_RECT),
+        ];
+        assert_eq!(
+            privacy(Some(&mirrored), window, false, |_| panic!()),
+            Privacy::Shared
+        );
+        assert_eq!(privacy(None, window, false, |_| panic!()), Privacy::Shared);
+    }
+
+    #[test]
+    fn the_registry_key_comes_only_from_a_monitor_path() {
+        assert_eq!(
+            edid_key(r"\\?\DISPLAY#GSM59F1#5&2a&0&UID4352#{e6f07b5f}").as_deref(),
+            Some(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\GSM59F1\5&2a&0&UID4352\Device Parameters")
+        );
+        for bad in [
+            "",
+            r"\\?\DISPLAY",
+            r"\\?\DISPLAY##5#{x}",
+            r"\\?\USB#A#B#{x}",
+            r"\\?\DISPLAY#A\..#B#{x}",
+            "DISPLAY#A#B#{x}",
+        ] {
+            assert_eq!(edid_key(bad), None, "{bad}");
+        }
     }
 }

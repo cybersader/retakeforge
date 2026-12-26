@@ -20,6 +20,7 @@ export type ThumbRequest =
 
 const codes = [
   "mirrored_display",
+  "tv_only_screen",
   "playback_active",
   "not_ready",
   "not_found",

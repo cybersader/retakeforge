@@ -25,7 +25,7 @@ const TAKE_2 = "55555555555555555555555555555555";
 describe("review_thumb_step v1 contract and scheduler", () => {
   test("golden fixture parses strictly and rejects malformed frames or non-monotonic strips", () => {
     expect(thumbGolden.requests.length).toBe(4);
-    expect(thumbGolden.replies.length).toBe(21);
+    expect(thumbGolden.replies.length).toBe(22);
     for (const req of thumbGolden.requests) expect(parseThumbRequest(req)).toEqual(req);
     for (const rep of thumbGolden.replies) expect(parseThumbReply(rep)).toEqual(rep);
 

@@ -61,6 +61,7 @@ wire::object_only!(Request);
 #[serde(rename_all = "snake_case")]
 pub enum Code {
     MirroredDisplay,
+    TvOnlyScreen,
     PlaybackActive,
     NotReady,
     UnknownPack,
@@ -81,6 +82,9 @@ impl Code {
     pub fn refusal(self, describe: bool) -> Reply {
         let message = match self {
             Self::MirroredDisplay => "Private review is unavailable on the mirrored display.",
+            Self::TvOnlyScreen => {
+                "Saved clips are closed because a TV is the only screen of this computer."
+            }
             Self::PlaybackActive => "Stop playback before opening private review.",
             Self::NotReady => "The local library is starting up.",
             Self::UnknownPack => "This pack is not available.",
@@ -99,6 +103,7 @@ impl Code {
         .into();
         let code = match self {
             Self::MirroredDisplay if describe => BlockCode::MirroredDisplay,
+            Self::TvOnlyScreen if describe => BlockCode::TvOnlyScreen,
             Self::PlaybackActive if describe => BlockCode::PlaybackActive,
             _ => {
                 return Reply::Rejected {
@@ -227,7 +232,7 @@ mod tests {
             extra["path"] = json!("library");
             assert!(serde_json::from_value::<Reply>(extra).is_err());
         }
-        assert_eq!(codes.len(), 15);
+        assert_eq!(codes.len(), 16);
         for (i, key, bad) in [
             (6, "format", json!("mp4")),
             (7, "export_token", json!("0".repeat(32))),

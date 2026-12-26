@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **Setting for a TV that is the only screen:** "Show saved clips when a TV is the only screen" is in the start delay settings. It is off at first and is stored on this computer. It never shows anything on a TV that mirrors another screen.
+
+### Changed
+- **Saved clips are closed when a TV is the only screen:** If you use Replay on a computer whose only screen is a TV, you can no longer open your saved clips there until you allow it once. Until now everyone in the room could see them. The start screen now says why they are closed and has a button that opens the new setting. Your clips are still there, and saving works as before. Remote sharing on such a computer waits for the same setting. If you turn the setting off, or plug in or mirror a second screen, open clips close at once. Replay counts a screen as a TV if it is connected through HDMI and measures about 32 inches or more, or does not report its size. With other connections it needs about 40 inches. macOS does not say how a screen is connected, so there every external screen of about 32 inches or more counts, except those made by Apple. A large monitor can therefore be taken for a TV, and a small TV for a monitor.
+- **"Let people adjust clips on the TV" also counts on such a computer:** Until now, turning it off had no effect when the TV was the only screen.
+
 ## [0.1.0-alpha.13] - 2026-12-26
 
 ### Changed

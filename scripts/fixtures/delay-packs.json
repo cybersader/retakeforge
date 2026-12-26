@@ -279,6 +279,16 @@
     {
       "kind": "disabled",
       "reason": "platform_unsupported"
+    },
+    {
+      "kind": "blocked",
+      "code": "tv_only_screen",
+      "message": "Saved clips are closed because a TV is the only screen of this computer."
+    },
+    {
+      "kind": "rejected",
+      "code": "tv_only_screen",
+      "message": "Saved clips are closed because a TV is the only screen of this computer."
     }
   ]
 }

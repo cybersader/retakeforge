@@ -72,7 +72,10 @@ mod save_store;
 pub(crate) mod save_wire;
 pub(crate) mod thumb;
 mod trace;
+pub(crate) mod tv_clips;
 pub(crate) mod tv_satellite;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod tv_screen;
 pub(crate) mod wake;
 pub mod wire;
 
@@ -572,6 +575,7 @@ fn review_admission(
 ) -> Result<review::Dispatch, review_wire::Reply> {
     let pilot = pilot.ok_or(review_wire::Reply::Disabled {
         reason: save_wire::Disabled::NotPilot,
+        only_tv: false,
     })?;
     // A close only removes authority. Complete it inline even if every worker
     // is busy or the display is no longer private.
@@ -602,6 +606,7 @@ pub async fn review_step(
         let Some(pilot) = &state.pilot else {
             return Reply::Disabled {
                 reason: save_wire::Disabled::NotPilot,
+                only_tv: false,
             };
         };
         let reply = pilot.dispatch_review(ticket, request, || {

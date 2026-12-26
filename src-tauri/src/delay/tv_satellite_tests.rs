@@ -820,13 +820,7 @@ async fn satellite_save_pins_viewer_range_idempotent_expired_and_local_priority(
     assert_eq!(st_get_other, 404);
 
     // Core library has exactly 1 durable Take for this op.
-    let desc = r
-        .pilot
-        .save_step(SaveRequest::Describe {}, &mirror().unwrap());
-    assert!(matches!(
-        desc,
-        crate::delay::save_wire::Reply::Ready { saved_count: 1, .. }
-    ));
+    assert_eq!(super::save_tests::saved_count(&r), 1);
 
     // Roll the ring forward continuously past the 60s ring window so 2000..8000 is evicted ->
     // a NEW save intent for that rolled-off range returns 410 Expired (never substitutes HDMI's current range!).
@@ -866,13 +860,7 @@ async fn satellite_save_pins_viewer_range_idempotent_expired_and_local_priority(
     assert!(matches!(exp_receipt, TvSaveReceipt::Expired { .. }));
 
     // Confirm Core still only has 1 saved Take (no substitution commit!).
-    let desc2 = r
-        .pilot
-        .save_step(SaveRequest::Describe {}, &mirror().unwrap());
-    assert!(matches!(
-        desc2,
-        crate::delay::save_wire::Reply::Ready { saved_count: 1, .. }
-    ));
+    assert_eq!(super::save_tests::saved_count(&r), 1);
 
     r.pilot.remote.shutdown();
 }
