@@ -28,7 +28,7 @@ import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
 import { AudioMutedGlyph, CameraSetup, createCameraSetup } from "./CameraSetup";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
-import { LiveMenu } from "./LiveMenu";
+import { createMenuPress, LiveMenu } from "./LiveMenu";
 import { createStageKeys } from "./stageKeys";
 import { LookBackOverlay } from "./LookBackOverlay";
 import { RemotePairingSheet } from "./RemotePairingSheet";
@@ -402,6 +402,10 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       }
     } finally { if (!quietly) setCheckingReview(false); }
   }
+  /** While video plays, the answer says nothing about the clip library. Then only a known problem keeps the clips
+   * out of reach, because opening them asks again anyway. */
+  const offers = (reply: ReviewReply) => !closedOnTv(reply) &&
+    (reply.kind === "ready" ? reply.library_ready : reply.kind !== "disabled" && review.availability() !== "disabled");
   function ensureDeskPrivate() {
     if (deskChecked || deskCheckInFlight || reviewing()) return;
     deskCheckInFlight = true;
@@ -411,7 +415,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (confirmsPrivateDisplay(reply) ||
           ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
         setDeskPrivate(true);
-        setDeskReviewEligible(!closedOnTv(reply) && review.availability() === "ready");
+        setDeskReviewEligible(offers(reply));
         deskChecked = true;
       } else if (deniesPrivateDisplay(reply)) {
         setDeskPrivate(false);
@@ -446,7 +450,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       void reviewPort.step({ op: "describe" }).then(reply => {
         if (!away() || asked !== deskCheck) return;
         if (deniesPrivateDisplay(reply)) revokeDeskPrivate();
-        else if (closedOnTv(reply)) setDeskReviewEligible(false);
+        else if (closedOnTv(reply) || (deskPrivate() && (reply.kind === "blocked" || reply.kind === "rejected") &&
+          reply.code === "playback_active")) setDeskReviewEligible(offers(reply));
       });
     };
     host.addEventListener("focus", check);
@@ -772,9 +777,10 @@ export function DelayStage(props: {
   createEffect(() => { if (menuWanted() && !menuFits()) setMenuWanted(false); });
   createEffect(() => { if (status() !== "stopped" && status() !== "identify") setJustStopped(false); });
   const clipsNote = () => offersClips() && !menuRefused() ? undefined
-    : deskPrivate() && onlyTv() ? "Saved clips stay closed while a TV is the only screen. You can allow them in the settings on the start screen."
+    : review.closedOnTv() ? "Saved clips stay closed while a TV is the only screen. You can allow them in the settings on the start screen."
     : deskPrivate() ? (review.libraryProblem() && libraryProblemMessage[review.libraryProblem()!]) || "Saved clips cannot open right now."
       : "Saved clips are private, so they do not open on this screen.";
+  const menuPress = createMenuPress();
   let lookBackBack: (() => boolean) | undefined;
   const stageKeys = createStageKeys({
     whole: !props.contained,
@@ -966,6 +972,7 @@ export function DelayStage(props: {
   });
   function triggerIssueCapture() {
     if (deskPrivate()) {
+      setSettingsOpen(false); // The settings lie above every other window and would lock it.
       setIssueSheetOpen(true);
       return;
     }
@@ -1223,7 +1230,7 @@ export function DelayStage(props: {
     const options = { signal: life.signal };
     const stopDomWatch = flightRecorder.startDomWatch();
     void flightRecorder.syncClock();
-    const unregisterBack = registerBackHandler(() => {
+    const unregisterBack = registerBackHandler(form => {
           if (moreMenuOpen()) {
             setMoreMenuOpen(false);
             moreTrigger?.focus();
@@ -1254,13 +1261,19 @@ export function DelayStage(props: {
             return true;
           }
           if (menuOpen()) {
+            if (menuPress.isSecondForm(form)) return true;
+            menuPress.used(form);
             setMenuWanted(false);
             return true;
           }
           if (status() === "playing" && player()) {
             // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
             // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
-            if (!lookBackBack?.() && stageKeys.settled()) {
+            const second = menuPress.isSecondForm(form);
+            const done = lookBackBack?.();
+            if (second) return true;
+            menuPress.used(form);
+            if (!done && stageKeys.settled()) {
               setMenuRefused(false);
               setMenuWanted(true);
             }

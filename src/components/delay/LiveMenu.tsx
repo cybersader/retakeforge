@@ -1,7 +1,31 @@
 import { createEffect, onCleanup, onMount, Show } from "solid-js";
+import { backKey } from "../../lib/backNav";
 
 /** Long enough to read, short enough that a forgotten menu does not cover practice. */
 export const MENU_CLOSES_MS = 20_000;
+
+const SAME_PRESS_MS = 300;
+
+/**
+ * Some remotes and air mice send one press of Back in two forms, for example a key and the side button. The first
+ * opens or closes the menu, and the second must not undo that. It belongs to the same press while the key is down
+ * and for a moment after. The same form again is always a new press.
+ */
+export function createMenuPress() {
+  let last: { form: string; down: boolean; at: number } | undefined;
+  onMount(() => {
+    const letGo = (event: KeyboardEvent) => {
+      if (last?.down && last.form === (backKey(event) ?? event.key)) last = { ...last, down: false, at: performance.now() };
+    };
+    window.addEventListener("keyup", letGo, true);
+    onCleanup(() => window.removeEventListener("keyup", letGo, true));
+  });
+  return {
+    /** Back acted on Live Delay in this form. */
+    used(form: string) { last = { form, down: form !== "button" && form !== "history", at: performance.now() }; },
+    isSecondForm: (form: string) => !!last && last.form !== form && (last.down || performance.now() - last.at < SAME_PRESS_MS),
+  };
+}
 
 /** The small menu that Back opens over Live Delay. The delayed video goes on behind it. */
 export function LiveMenu(props: {

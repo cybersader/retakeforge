@@ -415,6 +415,82 @@ async function windowsAndForms(page, base, title, wanted) {
       once: once.menu, twice: twice.menu, quick: quick.menu };
   });
 
+  for (const other of ["button", "Escape"]) await run(`onePressHeldInTwoForms_${other}`, async () => {
+    await live();
+    // The key goes down, stays down for longer than a moment, and the other form comes when it is let go.
+    const held = () => page.evaluate(async other => {
+      const back = (type, repeat = false) => (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent(type, { key: "BrowserBack", code: "BrowserBack", repeat, bubbles: true, cancelable: true }));
+      back("keydown");
+      for (let i = 0; i < 8; i++) { await new Promise(done => setTimeout(done, 100)); back("keydown", true); }
+      if (other === "button") document.body.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
+      else document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: other, code: other, bubbles: true, cancelable: true }));
+      back("keyup");
+    }, other);
+    await held(); await sleep(400); const opened = (await look()).menu;
+    // A later press in the other form is a press of its own.
+    await send(other); await sleep(200); const closed = !(await look()).menu;
+    await sleep(1100); await send("BrowserBack"); await sleep(400); await held(); await sleep(1300);
+    const shut = !(await look()).menu;
+    return { PASS: opened && closed && shut, opened, closed, shut };
+  });
+
+  for (const only of ["", "&onlyScreen=tv"]) await run(`startingDuringTheScreenCheck${only ? "OnAnAllowedTv" : ""}`, async () => {
+    await open("setup", `desk${only}`);
+    await selected("Start Live Delay");
+    if (only) await fixture("setTvClips", true);
+    // The stage starts anew, and a person presses Start before the screen has been checked.
+    await fixture("setScreenCheckDelay", 900); await fixture("setSurface", "desk");
+    await waitFor(page, () => document.querySelector("[data-rf-start-delay]")?.disabled === false, 5000);
+    await page.evaluate(() => document.querySelector("[data-rf-start-delay]").click());
+    await badge("Live Delay 12s"); await fixture("setScreenCheckDelay", 0); await sleep(3500);
+    for (let i = 0; i < 6 && !(await look()).menu; i++) { await press("Escape"); await sleep(500); }
+    const now = await look(), offered = await page.evaluate(() => !!document.querySelector("[data-rf-menu-clips]"));
+    return { PASS: now.menu && offered && !now.text.includes("You can allow them"), offered, text: now.text };
+  });
+
+  await run("updatesKeepTheSelectionNearTheResult", async () => {
+    await open("setup", "desk&updates=1"); await selected("Start Live Delay"); await sleep(1100);
+    await page.focus("[data-rf-more-trigger]"); await press("Enter"); await selected("Start delay settings"); await sleep(1100);
+    await press("ArrowDown", 6); await press("Enter"); await windowIs(true); await sleep(1100);
+    const on = () => page.evaluate(() => ({ text: document.activeElement?.textContent?.trim().slice(0, 40), in: !!document.activeElement?.closest("[data-rf-updates-panel]") && document.activeElement.matches("button, input, summary") }));
+    const reach = async text => { for (let i = 0; i < 12 && !(await on()).text?.startsWith(text); i++) await press("ArrowDown"); return on(); };
+    const turnOn = await reach("Turn on"); await press("Enter"); await sleep(1500);
+    const after = await on(), check = await reach("Check now"); await press("Enter"); await sleep(1500);
+    const found = await on(); await snap("27-updates-found-1280");
+    await press("ArrowDown"); const next = await on();
+    return { PASS: turnOn.text.startsWith("Turn on") && after.in && check.text.startsWith("Check now") && found.in && next.in, turnOn, after, check, found, next };
+  });
+
+  await run("theReportOverTheSettings", async () => {
+    await open("setup", "desk"); await selected("Start Live Delay"); await sleep(1100);
+    await page.focus("[data-rf-more-trigger]"); await press("Enter"); await selected("Start delay settings"); await sleep(1100);
+    await press("Enter"); await windowIs(true); await sleep(200);
+    await page.keyboard.down("Control"); await page.keyboard.down("Shift"); await page.keyboard.press("KeyI"); await page.keyboard.up("Shift"); await page.keyboard.up("Control");
+    await sleep(400); const opened = await where(), settings = await page.evaluate(() => !!document.querySelector("dialog[open]"));
+    await press("ArrowDown"); const moved = await where(); await press("Escape"); await windowIs(false); await sleep(100);
+    const after = await look();
+    return { PASS: !settings && opened.inside && moved.inside && moved.on !== opened.on && after.on !== null, opened, moved, settings, after };
+  });
+
+  await run("backFromTheClipsShowsTheSelection", async () => {
+    await open("setup", "desk"); await selected("Start Live Delay");
+    await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000);
+    await mouseMoves(); await page.click("[data-rf-review-clips]"); await page.waitForSelector("button[data-take-id]"); await sleep(300);
+    await send("BrowserBack"); await selected("Start Live Delay"); await sleep(100);
+    const back = await look();
+    return { PASS: back.ring, back };
+  });
+
+  await run("theControlsAKeyWokeWithoutAdjusting", async () => {
+    await live("tv&adjust=off");
+    await press("ArrowDown"); await sleep(200);
+    const shown = await page.evaluate(() => !document.querySelector(".lb-panel").hasAttribute("data-hidden"));
+    await send("BrowserBack"); await sleep(400); const first = (await look()).menu;
+    await send("BrowserBack"); await sleep(200);
+    return { PASS: shown && !first && (await look()).menu, shown, first };
+  });
+
   await run("theControlsAMouseWokeNeedNoExtraBack", async () => {
     const seen = {};
     for (const form of ["Escape", "Backspace", "BrowserBack"]) {
