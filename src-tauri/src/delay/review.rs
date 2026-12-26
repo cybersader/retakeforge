@@ -315,7 +315,9 @@ impl Pilot {
                 .is_some_and(|b| b.trusted() && !b.private_review_allowed())
         {
             Code::MirroredDisplay
-        } else if registry.target.binding_epoch == 0 || binding.is_none() {
+        } else if registry.target.binding_epoch == 0
+            || !binding.as_ref().is_some_and(|b| b.private_review_allowed())
+        {
             Code::Denied
         } else if !binding.is_some_and(|b| self.clips_private(&b)) {
             Code::TvOnlyScreen
