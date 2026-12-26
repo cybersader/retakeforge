@@ -912,7 +912,12 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         if (refusals > 0) {
           refusals--;
           log("delay.look_back_refused", `cursor=${formatIngestClock(request.cursor_ms)}`);
-          return { kind: "rejected", reason: "busy" };
+          return { kind: "rejected", reason: "stale_plan" };
+        }
+        const bounds = buildBounds();
+        if (!bounds || request.cursor_ms < bounds.oldest_ms || request.cursor_ms > bounds.wall_ms) {
+          log("delay.look_back_stale", `cursor=${request.cursor_ms} oldest=${bounds?.oldest_ms} wall=${bounds?.wall_ms}`);
+          return { kind: "rejected", reason: "stale_plan" };
         }
         target = {
           ...target,
@@ -1478,7 +1483,11 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           const parts = url.slice(delayIdx + "/delay/v1/".length).split("/");
           const [reader, rev, planId, kind, track, seq] = parts;
           const stored = plansById.get(planId);
+          // As on the node: a plan it no longer holds is a conflict, one that ran out in Look-Back is gone.
           if (!stored || stored.reader !== reader || stored.revision !== rev || reader !== target.reader) {
+            return new Response(null, { status: 409, headers: protoHeaders });
+          }
+          if (readerMode === "replay" && stored.expiresNodeMs <= nodeNowMs()) {
             return new Response(null, { status: 410, headers: protoHeaders });
           }
           const contentType = track === "v" ? "video/mp4" : "audio/mp4";
@@ -1498,7 +1507,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           if (kind === "frag" && seq && isU64(seq)) {
             const row = stored.rows.get(seq);
             if (!row) {
-              return new Response(null, { status: 410, headers: protoHeaders });
+              return new Response(null, { status: 409, headers: protoHeaders });
             }
             const startMs = track === "v" ? row.v_start_ms : row.a_start_ms;
             const endMs = track === "v" ? row.v_end_ms : row.a_end_ms;
