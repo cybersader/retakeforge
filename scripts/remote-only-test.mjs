@@ -72,12 +72,17 @@ function helpers(page, base) {
   async function live(surface = "tv") {
     await open("live", surface);
     await badge("Live Delay 12s");
-    // The controls introduce themselves once after three seconds.
-    await waitFor(page, () => document.querySelector(".lb-panel") && !document.querySelector(".lb-panel").hasAttribute("data-hidden"), 8000);
-    await press("Escape"); await controlsHidden(); await sleep(100);
-    // Without a key press before, nobody asked for these controls, and the same Back opens the menu.
-    if ((await look()).menu) { await press("Escape"); await menuIs(false); }
-    await sleep(1100);
+    // The controls introduce themselves once after three seconds. On a busy computer the picture can start again
+    // meanwhile, so go on until it has played for a while with nothing over it.
+    await sleep(3400);
+    for (let quiet = 0, i = 0; quiet < 12; i++) {
+      if (i > 150) throw new Error(`Live Delay never came to rest. On screen: ${(await look()).text.slice(0, 200)}`);
+      const now = await page.evaluate(() => ({ plays: !!document.querySelector(".lb-badge")?.textContent.includes("Live Delay"),
+        over: !!document.querySelector("[data-rf-live-menu]") || document.querySelector(".lb-panel")?.hasAttribute("data-hidden") === false }));
+      if (now.plays && now.over) await press("Escape");
+      quiet = now.plays && !now.over ? quiet + 1 : 0;
+      await sleep(100);
+    }
   }
   async function menu(surface) { await live(surface); await press("Escape"); await menuIs(true); await selected("Keep watching"); }
   /** From any moment of Live Delay. The controls may have come up by themselves, and Back hides them first. */
@@ -383,7 +388,7 @@ export async function remoteWindowsTest(page, base) {
 
   for (const form of ["BrowserBack", "GoBack", "code"]) await run(`aMouseMovedBefore_${form}`, async () => {
     await live(); await mouseMoves();
-    await waitFor(page, () => !document.querySelector(".lb-panel").hasAttribute("data-hidden"), 3000);
+    await waitFor(page, () => document.querySelector(".lb-panel")?.hasAttribute("data-hidden") === false, 3000);
     await controlsHidden(); await send(form); await menuIs(true); await sleep(100);
     const opened = await look();
     return { PASS: opened.on === "Keep watching" && opened.ring, opened };
@@ -404,7 +409,7 @@ export async function remoteWindowsTest(page, base) {
     const seen = {};
     for (const form of ["Escape", "Backspace", "BrowserBack"]) {
       await live(); await mouseMoves();
-      await waitFor(page, () => !document.querySelector(".lb-panel").hasAttribute("data-hidden"), 3000);
+      await waitFor(page, () => document.querySelector(".lb-panel")?.hasAttribute("data-hidden") === false, 3000);
       await send(form); await sleep(200); seen[form] = (await look()).menu;
     }
     await live(); await press("ArrowDown"); await sleep(300); await send("BrowserBack"); await sleep(200);
