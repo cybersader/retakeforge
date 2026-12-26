@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.1.0-alpha.14] - 2026-12-26
+
 ### Added
 - **Saved clips with only a TV remote:** In RetakeForge Replay, the arrows now choose a saved clip, OK plays it and Back goes back one step. The newest clip is chosen first, or the one you just watched, and clips are shown larger while you use a remote. The search, the filters and the editing buttons return when you move the mouse.
 - **A saved clip can fill the whole screen:** A clip that you open with the remote takes the whole TV. OK pauses and plays, and Left and Right change the clip. Down leads to a few large buttons, for example for half and quarter speed. They go away by themselves. Nothing there can change, share or delete a clip. A click with the mouse still opens the page with the editing tools, which now has a "Full screen" button.
