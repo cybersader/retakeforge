@@ -27,7 +27,8 @@ function onPopState(event: PopStateEvent) {
   goBack();
 }
 
-function goBack() {
+/** For Back keys that a screen has to read itself, such as Escape and Backspace. */
+export function goBack() {
   for (let i = handlers.length - 1; i >= 0; i--) {
     if (handlers[i]()) return;
   }
@@ -48,8 +49,7 @@ function onBackKey(event: KeyboardEvent) {
   // On a Mac, Option and Left moves by a word in a text.
   const altLeft = event.key === "ArrowLeft" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
     !/mac/i.test(navigator.platform);
-  // While delayed video plays, a Back key belongs to the remote control of the picture.
-  const backKey = (event.key === "BrowserBack" || event.key === "GoBack") && !document.querySelector(".lb");
+  const backKey = event.key === "BrowserBack" || event.key === "GoBack";
   if (!altLeft && !backKey) return;
   event.preventDefault();
   event.stopImmediatePropagation();

@@ -4,6 +4,7 @@ import {
   createRemoteActionDeduper, executeDelayRemoteAction, readDelayRemoteKeyContext, resolveDelayRemoteKey,
   type DelayRemoteAction, type RemoteInputSource,
 } from "../../lib/delayRemoteKeys";
+import { goBack } from "../../lib/backNav";
 import type { PhysicalRemoteEvent } from "../../ipc/physicalRemote";
 import { flightRecorder } from "../../lib/flightRecorder";
 import type { PublicPlayback } from "../../lib/publicPlayback";
@@ -26,6 +27,12 @@ export function LookBackOverlay(props: {
   canControl: () => boolean;
   suppressedCodes: ReadonlySet<string>;
   bindPhysicalInput: (handler: ((event: PhysicalRemoteEvent) => void) | undefined) => void;
+  /** What Back does here: Look-Back returns to Live, then the controls hide. False when neither was there. */
+  bindBack: (handler: (() => boolean) | undefined) => void;
+  /** The menu lies on top. Only Save still works, so nobody loses a clip to an open menu. */
+  menuOpen: () => boolean;
+  /** Someone used a key or a remote to get here, so the first hints name keys. */
+  startByKeys: boolean;
   onChromeHiddenChange?: (hidden: boolean) => void;
   /** The element showing the video right now. */
   picture?: () => Element | null;
@@ -34,7 +41,7 @@ export function LookBackOverlay(props: {
   const [hidden, setHidden] = createSignal(false);
   let surface!: HTMLDivElement, dock!: HTMLDivElement, panel!: HTMLDivElement, canvas!: HTMLCanvasElement, held!: HTMLCanvasElement;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const [byKeys, setByKeys] = createSignal(false);
+  const [byKeys, setByKeys] = createSignal(untrack(() => props.startByKeys));
   const [focus, setFocus] = createSignal<SpanPart | "save" | "other">();
   let away: ReturnType<typeof setTimeout> | undefined;
   let hide: ReturnType<typeof setTimeout>, commit: ReturnType<typeof setTimeout> | undefined;
@@ -177,6 +184,15 @@ export function LookBackOverlay(props: {
     if (done) finish(); else commit = setTimeout(finish, 80);
   }
   function backToLive() { clearGesture(); p.returnLive(); }
+  function back(): boolean {
+    if (p.mode() === "returning") return true;
+    if (!live() || range.span() || p.frames()) { show(); backToLive(); return true; }
+    // A press that still waits for Look-Back to open is taken back, or it would open after Back.
+    if (goal !== undefined || p.entryWaits()) backToLive();
+    else if (hidden()) return false;
+    hideControls();
+    return true;
+  }
   function rewind() { range.clear(); p.rewind10s(); }
   function pointerDown(e: PointerEvent) {
     if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("button")) {
@@ -190,6 +206,7 @@ export function LookBackOverlay(props: {
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, speed: 0, sign: 0, rail, wasHidden };
   }
   function wake(e: PointerEvent) {
+    if (props.menuOpen()) return;
     if (e.pointerType !== "touch" && performance.now() >= tuckedUntil) show();
   }
   function pointerMove(e: PointerEvent) {
@@ -271,9 +288,6 @@ export function LookBackOverlay(props: {
       case "jump_oldest":
         if (!onEdge()) return false;
         range.toLimit(-1); return true;
-      case "return_live":
-        if (!live() || range.span()) return false;
-        hideControls(); return true;
       case "rewind_10s": range.clear(); return false;
       // The same range was just saved. A second press must not make a copy.
       case "save": return range.saved();
@@ -282,6 +296,8 @@ export function LookBackOverlay(props: {
   }
   const accept = createRemoteActionDeduper();
   function dispatch(action: DelayRemoteAction, source: RemoteInputSource, repeat: boolean) {
+    if (action.kind === "back") { if (!repeat) goBack(); return; }
+    if (props.menuOpen() && action.kind !== "save") return;
     if (!props.canControl() || (repeat && action.kind !== "scrub") || !accept(action, source)) return;
     if (strip()) {
       if (action.kind !== "save") { show(); setByKeys(true); }
@@ -294,6 +310,7 @@ export function LookBackOverlay(props: {
       player: p,
       move,
       backToLive,
+      back: goBack,
       triggerSave: () => triggerRoomSave(props.room, p),
       showHud: show,
     }, { repeat });
@@ -318,7 +335,8 @@ export function LookBackOverlay(props: {
     props.bindPhysicalInput(({ action, source, repeat }) => {
       dispatch(action.kind === "scrub" ? { kind: "scrub", deltaMs: action.delta_ms } : action, source, repeat);
     });
-    onCleanup(() => props.bindPhysicalInput(undefined));
+    props.bindBack(back);
+    onCleanup(() => { props.bindPhysicalInput(undefined); props.bindBack(undefined); });
     const life = new AbortController();
     window.addEventListener("keydown", key, { signal: life.signal });
     surface.addEventListener("pointerdown", () => { pressed = performance.now(); }, { capture: true, signal: life.signal });
@@ -382,7 +400,7 @@ export function LookBackOverlay(props: {
       canvas.width = canvas.height = 0;
     });
   });
-  return <div class="lb" ref={surface} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
+  return <div class="lb" ref={surface} inert={props.menuOpen()} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
     onLostPointerCapture={() => { drag = undefined; }} onPointerCancel={clearGesture}>
     <Show when={p.shield()}><div class="absolute inset-0 bg-media-hold" /></Show>
     <canvas ref={held} class="lb-held" width="0" height="0" hidden={!holding()} aria-hidden="true" />

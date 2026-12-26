@@ -216,7 +216,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
       case "whole": return "Left or right moves the whole clip, OK goes to Save.";
       case "save": return `OK saves this${length()}. Up changes it.`;
       case "other": return "OK presses the outlined button. Left or right picks another.";
-      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes what Save keeps, and down goes to Save.`;
+      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes what Save keeps, and down goes to Save. ${p.mode() === "live" ? "Back twice opens the menu." : "Back returns to Live."}`;
     }
   };
   const tip = () => {
