@@ -296,6 +296,27 @@ test("untouched shortcut returns at entry wall; deliberate slow motion takes ove
     expect(b.count("return_live")).toBe(deliberate ? 0 : 1);
   }
 });
+test("a speed change may stay silent for a moment or report an odd time, but not for longer than a second", async () => {
+  for (const chosen of [false, true]) {
+    const b = bench(); await b.start(); b.player.toggleFrames(); await settle(); b.player.scrubTo(5000); await settle();
+    const video = b.videos[1]; video.present();
+    if (chosen) { b.player.choose(false); b.player.playPart({ start_ms: 5000, end_ms: 8000 }); await settle(); video.present(); }
+    else b.player.togglePause();
+    b.advance(33); video.present(5.033);
+    // WebKitGTK reports a moment between two frames, then one just before the last, then nothing for a while.
+    b.player.setSpeed(.5); video.present(5.05); video.present(5); expect(b.player.mode()).toBe("replay");
+    for (let i = 0; i < 3; i++) { b.advance(250); await b.player.tick(); await settle(); }
+    expect(b.player.mode()).toBe("replay"); expect(b.player.shield()).toBe(false);
+    video.present(5.067); expect(b.player.cursor()).toBe(5067);
+    // Once frames arrive again, the usual limits are back.
+    video.present(5.08); expect(b.player.mode()).toBe("returning"); await settle(); await b.player.stop();
+
+    const c = bench(); await c.start(); c.player.toggleFrames(); await settle(); c.player.scrubTo(5000); await settle();
+    c.videos[1].present(); c.player.togglePause(); c.player.setSpeed(.25);
+    for (let i = 0; i < 4; i++) { c.advance(250); if (c.player.mode() === "replay") await c.player.tick(); await settle(); }
+    expect(c.player.mode()).not.toBe("replay"); await c.player.stop();
+  }
+});
 test("manual pause renews every 250 ms, warns at 55 s and returns at 60 s", async () => {
   const b = bench(); await b.start(); b.player.rewind10s(); await settle(); b.videos[1].present(); b.player.togglePause();
   for (let i = 1; i <= 240; i++) {

@@ -38,6 +38,9 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
   let frame: number | undefined, watchdog: (() => void) | undefined;
   let origin = 0, lastSample = -1, seeking = false, looping = false, wanted = 0, loopUntil = 0, playToken = 0;
   let keepRange: { start_ms: number; end_ms: number } | undefined;
+  // WebKitGTK empties its pipeline on every speed change. Until the next good frame it can stay silent
+  // for longer than usual, or report a moment between two frames or just before the last one.
+  let flushing = false;
   const pairs: { row: StageRow; bytes: number }[] = [];
   const pending = new Uint8Array(5 * MiB);
   let resident = 0;
@@ -93,7 +96,7 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
     // Three frames, or two after a frame that stays up longer because the sender skipped the next.
     const until = nextSample() ?? pairs[pairs.length - 1]?.row.v_end_ms ?? 0;
     const shown = Math.max(33, until - lastSample);
-    watchdog = io.timer(seeking ? 1000 : Math.max(350, Math.ceil((shown + 72) / speed) + 150), failed);
+    watchdog = io.timer(seeking || flushing ? 1000 : Math.max(350, Math.ceil((shown + 72) / speed) + 150), failed);
   }
   function scheduleFrame() {
     const session = reads.signal;
@@ -106,9 +109,12 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
       if (seeking && Math.abs(t - wanted) > 2) return scheduleFrame();
       if (looping && (t < wanted - 2 || t > loopUntil)) return scheduleFrame();
       const sample = pairs.flatMap(p => p.row.video_pts_ms).find(ms => Math.abs(ms - t) <= 2);
+      // Not evidence and not progress, so the deadline does not move.
+      if (flushing && (sample === undefined || sample < lastSample)) return scheduleFrame();
       if (sample === undefined || sample > latest.wall || sample < lastSample) return failed();
       const initial = seeking;
       seeking = looping = false;
+      if (sample > lastSample) flushing = false;
       if (sample > lastSample) {
         lastSample = sample;
         // A delayed callback after pause must not cancel the wall deadline.
@@ -133,6 +139,7 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
     paused = nextPaused; speed = nextSpeed;
     video.muted = true;
     try {
+      if (video.playbackRate !== speed) flushing = true;
       video.playbackRate = speed;
       check(video.playbackRate === speed);
     } catch { return failed(); }
@@ -153,7 +160,7 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
   function interrupt() {
     reads.abort(); reads = new AbortController();
     queued = latest = undefined; grants.length = 0; waitingFor = undefined;
-    reset = true; seeking = looping = false; loopUntil = 0; lastSample = -1; playToken++;
+    reset = true; seeking = looping = flushing = false; loopUntil = 0; lastSample = -1; playToken++;
     watchdog?.(); video.muted = true; video.pause();
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
     frame = undefined;
