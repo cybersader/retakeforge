@@ -39,8 +39,7 @@ button:disabled{opacity:.38;cursor:default}
 .btn-s[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
 .btn-save{height:72px;width:100%;font-size:19px;font-weight:700;background:var(--act);color:var(--act-t)}
 .btn-save:active:not(:disabled){opacity:.88}
-.receipt{height:56px;display:flex;align-items:center;justify-content:center;gap:12px;font-size:14px;font-weight:500;color:var(--text2)}
-.receipt-btn{height:48px;padding:0 16px;font-size:14px;font-weight:600;background:var(--ctrl-h)}
+.receipt{height:56px;text-align:center;display:flex;align-items:center;justify-content:center;gap:12px;font-size:14px;font-weight:500;color:var(--text2)}
 .gate{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}
 .gate h1{margin:0;font-size:24px;font-weight:600}
 .gate p{margin:0;font-size:15px;color:var(--text2);max-width:300px;line-height:1.45}
@@ -145,7 +144,7 @@ function randHex16(){
 }
 const $=id=>document.getElementById(id);
 const SAVE_KEY="rf_remote_pending_save";
-let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0;
+let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0,askTimer=0,askUntil=0;
 try{const raw=sessionStorage.getItem(SAVE_KEY);if(raw)pendingSave=JSON.parse(raw);}catch{}
 
 function persistSave(v){
@@ -204,32 +203,32 @@ function renderReceipt(){
   if(receipt.kind==="queued")span.textContent="Queued on phone";
   else if(receipt.kind==="saving")span.textContent="Saving on station";
   else if(receipt.kind==="saved")span.textContent="Saved clip";
-  else if(receipt.kind==="expired")span.textContent="Footage expired";
-  else if(receipt.kind==="unconfirmed")span.textContent="Couldn't confirm save";
-  else span.textContent=receipt.text||"Couldn't save clip";
+  else if(receipt.kind==="unconfirmed")span.textContent="Checking if the clip was saved";
+  else span.textContent=receipt.text;
   el.appendChild(span);
-  if(receipt.kind==="unconfirmed"&&pendingSave){
-    const btn=document.createElement("button");
-    btn.type="button";btn.className="receipt-btn";btn.textContent="Retry";
-    btn.onclick=()=>sendSaveIntent(pendingSave);
-    el.appendChild(btn);
-  }
 }
 function setReceipt(next,autoClear){
-  clearTimeout(clearTimer);
+  clearTimeout(clearTimer);clearTimeout(askTimer);
   receipt=next;
   render();
-  if(autoClear)clearTimer=setTimeout(()=>{if(receipt===next){receipt=null;render();}},3500);
+  if(next.kind==="saving"||next.kind==="unconfirmed")askTimer=setTimeout(askAgain,4000);
+  if(autoClear)clearTimer=setTimeout(()=>{if(receipt===next){receipt=null;render();}},next.kind==="saved"?3500:10000);
+}
+function askAgain(){
+  if(!pendingSave||revoked)return;
+  if(Date.now()<askUntil){sendSaveIntent(pendingSave);return;}
+  persistSave(null);
+  setReceipt({kind:"failed",text:"The station did not confirm this clip. Look for it in the saved clips."},true);
 }
 function applySaveOutcome(st){
   if(!st||!pendingSave||st.operation_id!==pendingSave.operation_id)return;
   if(st.kind==="saved"){persistSave(null);setReceipt({kind:"saved"},true);}
-  else if(st.kind==="expired"){persistSave(null);setReceipt({kind:"expired"},true);}
-  else if(st.kind==="saving"){setReceipt({kind:"saving"},false);}
+  else if(st.kind==="expired"){persistSave(null);setReceipt({kind:"failed",text:"Nothing was saved. That video is gone."},true);}
+  else if(st.kind==="saving"){if(!receipt||receipt.kind!=="unconfirmed")setReceipt({kind:"saving"},false);}
   else if(st.kind==="unconfirmed"){setReceipt({kind:"unconfirmed"},false);}
   else if(st.kind==="rejected"){
     if(st.reason==="busy"||st.reason==="not_ready"){setReceipt({kind:"unconfirmed"},false);}
-    else{persistSave(null);setReceipt({kind:"failed",text:"Couldn't save clip"},true);}
+    else{persistSave(null);setReceipt({kind:"failed",text:"Nothing was saved. Press Save again."},true);}
   }
 }
 function handleRevoked(){
@@ -254,10 +253,12 @@ async function sendAction(action){
 async function sendSaveIntent(intent){
   if(!intent||revoked)return;
   if(conn!=="connected"){setReceipt({kind:"queued"},false);return;}
-  setReceipt({kind:"saving"},false);
+  const k=receipt&&receipt.kind,on=k==="saving"||k==="unconfirmed";
+  if(!on)askUntil=Date.now()+90000;
+  setReceipt({kind:on?k:"saving"});
   const res=await sendAction(intent);
-  if(!res||res.status>=500){setReceipt({kind:"unconfirmed"},false);return;}
-  if(res.status===429){setReceipt({kind:"unconfirmed"},false);return;}
+  if(!pendingSave||pendingSave.operation_id!==intent.operation_id)return;
+  if(!res||res.status>=500||res.status===429){setReceipt({kind:"unconfirmed"},false);return;}
   if(res.data&&res.data.save_status){applySaveOutcome(res.data.save_status);return;}
   if(res.data&&!res.data.accepted){setReceipt({kind:"unconfirmed"},false);}
 }

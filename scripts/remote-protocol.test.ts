@@ -252,6 +252,53 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     bridge.close();
   });
 
+  test("a phone asks about an unconfirmed Save by itself, with the same operation ID, and always stops", async () => {
+    const sim = createRemoteSim({ startEnabled: true });
+    const asked: string[] = [];
+    let free = false;
+    const bridge = createRemoteBridge({
+      port: sim.hostPort,
+      stage: {
+        canControl: () => true, togglePause: () => {}, rewind10s: () => {}, setSpeed: () => {}, returnLive: () => {},
+        async saveFrozenIntent({ operation_id }) {
+          asked.push(operation_id);
+          return free ? { kind: "saved", operation_id, duration_ms: 6000, reused: false } : { kind: "unconfirmed", operation_id };
+        },
+      },
+    });
+    await bridge.start();
+    bridge.pushState({
+      ...initialPublicRemoteState("Display 1", "1"), mode: "live_delay", can_control: true, can_save: true,
+      save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16),
+        source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 },
+    });
+    let latest!: RemoteClientSnapshot;
+    const client = createRemoteClient({ transport: sim.clientTransport, onUpdate: snap => { latest = snap; }, askEveryMs: 20, askLimitMs: 150 });
+    await client.pairWithToken(sim.getCredentials().qrToken);
+    await client.save6s();
+    expect(latest.receipt.kind).toBe("unconfirmed");
+    expect(await client.save6s()).toBeNull();
+    setTimeout(() => { free = true; }, 50);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(latest.receipt.kind).toBe("saved");
+    expect(asked.length).toBeGreaterThan(1);
+    expect(new Set(asked).size).toBe(1);
+    expect(latest.pendingSave).toBeNull();
+
+    // Never confirmed: it stops, says so, and the next press works.
+    free = false;
+    await client.save6s();
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(latest.receipt).toMatchObject({ kind: "failed", message: "The station did not confirm this clip. Look for it in the saved clips." });
+    const stopped = asked.length;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(asked.length).toBe(stopped);
+    free = true;
+    await client.save6s();
+    expect(latest.receipt.kind).toBe("saved");
+    client.close(); bridge.close();
+  });
+
   test("remoteBridge throttles continuous updates to <= 4 Hz while publishing discrete changes immediately", () => {
     let clock = 1000;
     const published: PublicRemoteState[] = [];

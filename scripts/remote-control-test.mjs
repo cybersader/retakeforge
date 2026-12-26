@@ -235,22 +235,17 @@ export async function remoteControlTest(page, base) {
       6_000,
     );
 
-    // 2. Unconfirmed save -> Retry preserves exact operation_id -> Saved clip
+    // 2. Unconfirmed save -> the station asks again with the same operation_id -> Saved clip
     await page.evaluate(() => window.__RF_REMOTE_FIXTURE__?.setSaveMode("unconfirmed_once"));
     await page.click('[data-rf-remote-save="true"]');
-    await waitFor(
-      page,
-      () => document.querySelector('[data-rf-remote-receipt="true"]')?.textContent?.includes("Couldn't confirm save"),
-      6_000,
-    );
+    await waitFor(page, () => Boolean(window.__RF_REMOTE_FIXTURE__?.getState().phone.pendingSave), 6_000);
     const retryOpId = await page.evaluate(
       () => window.__RF_REMOTE_FIXTURE__?.getState().phone.pendingSave?.operation_id ?? null,
     );
-    await page.click('[data-rf-remote-retry="true"]');
     await waitFor(
       page,
       () => document.querySelector('[data-rf-remote-receipt="true"]')?.textContent?.includes("Saved clip"),
-      6_000,
+      8_000,
     );
     const afterRetrySavedCount = await page.evaluate(
       () => window.__RF_REMOTE_FIXTURE__?.getState().world.savedCount ?? 0,
@@ -262,12 +257,12 @@ export async function remoteControlTest(page, base) {
       6_000,
     );
 
-    // 3. Rolled-off footage -> Footage expired (never substitutes)
+    // 3. Rolled-off footage -> nothing was saved (never substitutes)
     await page.evaluate(() => window.__RF_REMOTE_FIXTURE__?.setSaveMode("rolled_off"));
     await page.click('[data-rf-remote-save="true"]');
     await waitFor(
       page,
-      () => document.querySelector('[data-rf-remote-receipt="true"]')?.textContent?.includes("Footage expired"),
+      () => document.querySelector('[data-rf-remote-receipt="true"]')?.textContent?.includes("Nothing was saved. That video is gone."),
       6_000,
     );
     const afterExpiredSavedCount = await page.evaluate(

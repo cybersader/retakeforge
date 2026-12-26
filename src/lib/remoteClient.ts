@@ -62,6 +62,9 @@ export interface RemoteClientOptions {
   storageKey?: string;
   nonce?: () => string;
   receiptDismissMs?: number;
+  /** How often to ask the station about an open Save, and when to stop. The station itself stops sooner. */
+  askEveryMs?: number;
+  askLimitMs?: number;
 }
 
 function defaultNonce(): string {
@@ -78,6 +81,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
   const { transport, onUpdate } = options;
   const nonceGen = options.nonce ?? defaultNonce;
   const dismissMs = options.receiptDismissMs ?? 3500;
+  const askEveryMs = options.askEveryMs ?? 4000, askLimitMs = options.askLimitMs ?? 90_000;
   const storageKey = options.storageKey;
 
   let connection: RemoteConnectionStatus = "unpaired";
@@ -91,6 +95,8 @@ export function createRemoteClient(options: RemoteClientOptions) {
     : { kind: "idle" };
   let unsub: (() => void) | undefined;
   let dismissTimer: ReturnType<typeof setTimeout> | undefined;
+  let askTimer: ReturnType<typeof setTimeout> | undefined;
+  let askUntil = 0;
   let closed = false;
 
   function loadStoredSave(): RemoteSaveAction | null {
@@ -136,16 +142,28 @@ export function createRemoteClient(options: RemoteClientOptions) {
 
   function setReceipt(next: PhoneSaveReceipt, autoClear = false) {
     clearTimeout(dismissTimer);
+    clearTimeout(askTimer);
     receipt = next;
     emit();
+    if (next.kind === "saving" || next.kind === "unconfirmed") askTimer = setTimeout(askAgain, askEveryMs);
     if (autoClear) {
       dismissTimer = setTimeout(() => {
         if (!closed && receipt === next) {
           receipt = { kind: "idle" };
           emit();
         }
-      }, dismissMs);
+      }, next.kind === "saved" ? dismissMs : Math.max(dismissMs, 10_000));
     }
+  }
+
+  /** Nobody has to press Retry. The same Save is asked about until the station settles it. */
+  function askAgain() {
+    if (closed || !pendingSave || connection === "revoked") return;
+    if (Date.now() < askUntil) { void sendFrozenSave(pendingSave); return; }
+    const { operation_id } = pendingSave;
+    persistSave(null);
+    setReceipt({ kind: "failed", operationId: operation_id,
+      message: "The station did not confirm this clip. Look for it in the saved clips." }, true);
   }
 
   function closeStream() {
@@ -171,7 +189,8 @@ export function createRemoteClient(options: RemoteClientOptions) {
       persistSave(null);
       setReceipt({ kind: "expired", operationId: valid.operation_id }, true);
     } else if (valid.kind === "saving") {
-      setReceipt({ kind: "saving", operationId: valid.operation_id });
+      // The station says this for every question, also while it is still checking.
+      if (receipt.kind !== "unconfirmed") setReceipt({ kind: "saving", operationId: valid.operation_id });
     } else if (valid.kind === "unconfirmed") {
       setReceipt({ kind: "unconfirmed", operationId: valid.operation_id });
     } else if (valid.kind === "rejected") {
@@ -180,7 +199,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
       } else {
         persistSave(null);
         setReceipt(
-          { kind: "failed", operationId: valid.operation_id, message: "Couldn't save clip" },
+          { kind: "failed", operationId: valid.operation_id, message: "Nothing was saved. Press Save again." },
           true,
         );
       }
@@ -319,7 +338,8 @@ export function createRemoteClient(options: RemoteClientOptions) {
       setReceipt({ kind: "queued", operationId: intent.operation_id });
       return;
     }
-    setReceipt({ kind: "saving", operationId: intent.operation_id });
+    if (receipt.kind !== "saving" && receipt.kind !== "unconfirmed") askUntil = Date.now() + askLimitMs;
+    setReceipt(receipt.kind === "unconfirmed" ? receipt : { kind: "saving", operationId: intent.operation_id });
     const res = await transport.action(csrfToken, intent);
     if (closed) return;
     if (!res.ok) {
@@ -327,6 +347,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
         enterRevoked();
         return;
       }
+      if (pendingSave?.operation_id !== intent.operation_id) return;
       setReceipt({ kind: "unconfirmed", operationId: intent.operation_id });
       return;
     }
@@ -335,7 +356,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
       applySaveOutcome(ack.save_status);
       return;
     }
-    if (!ack.accepted) {
+    if (!ack.accepted && pendingSave?.operation_id === intent.operation_id) {
       setReceipt({ kind: "unconfirmed", operationId: intent.operation_id });
     }
   }
@@ -379,11 +400,6 @@ export function createRemoteClient(options: RemoteClientOptions) {
     return frozen;
   }
 
-  async function retrySave(): Promise<void> {
-    if (closed || !pendingSave || connection === "revoked") return;
-    await sendFrozenSave(pendingSave);
-  }
-
   function resetToPair() {
     if (closed) return;
     closeStream();
@@ -396,6 +412,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
   function close() {
     closed = true;
     clearTimeout(dismissTimer);
+    clearTimeout(askTimer);
     closeStream();
   }
 
@@ -409,7 +426,6 @@ export function createRemoteClient(options: RemoteClientOptions) {
     setSpeed: (speed: ReplayRate) => sendTransportAction({ op: "set_speed", speed }),
     returnLive: () => sendTransportAction({ op: "return_live" }),
     save6s,
-    retrySave,
     resetToPair,
     close,
   };
