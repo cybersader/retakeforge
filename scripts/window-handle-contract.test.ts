@@ -7,6 +7,7 @@ const read = (path: string) =>
 // Copies of the window handle are made on many threads. With the published crate they share a counter
 // that is not safe for that, and the app ends after a while. See vendor/tauri-runtime-wry/CHANGES.md.
 test("the app is built with the corrected window handle", () => {
+  expect(read("Cargo.toml")).toMatch(/\n\[patch\.crates-io\]\ntauri-runtime-wry = \{ path = "vendor\/tauri-runtime-wry" \}\n/);
   const locked = read("Cargo.lock").split("[[package]]").filter(entry => entry.includes('\nname = "tauri-runtime-wry"\n'));
   expect(locked).toHaveLength(1);
   if (locked[0].includes("source = ")) {
