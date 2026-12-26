@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.1.0-alpha.13] - 2026-12-26
+
 ### Changed
 - **The Updates window uses plain words:** It now starts with your version, says whether there is a newer one, and shows one next step. Before each step it says what will happen, including what you must do yourself on Windows, macOS and with a `.rpm` or `.deb` package. Refusals and errors explain what went wrong and what to do. The update address, the folder or USB option and the file details moved to a closed section for technicians.
 
