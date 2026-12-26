@@ -303,13 +303,13 @@ test("a speed change may stay silent for a moment or report an odd time, but not
     if (chosen) { b.player.choose(false); b.player.playPart({ start_ms: 5000, end_ms: 8000 }); await settle(); video.present(); }
     else b.player.togglePause();
     b.advance(33); video.present(5.033);
-    // WebKitGTK reports a moment between two frames, then one just before the last, then nothing for a while.
-    b.player.setSpeed(.5); video.present(5.05); video.present(5); expect(b.player.mode()).toBe("replay");
+    // A frame already on its way, a moment between two frames, one just before the last, then nothing for a while.
+    b.player.setSpeed(.5); video.present(5.067); video.present(5.08); video.present(5.033); expect(b.player.mode()).toBe("replay");
     for (let i = 0; i < 3; i++) { b.advance(250); await b.player.tick(); await settle(); }
     expect(b.player.mode()).toBe("replay"); expect(b.player.shield()).toBe(false);
-    video.present(5.067); expect(b.player.cursor()).toBe(5067);
-    // Once frames arrive again, the usual limits are back.
-    video.present(5.08); expect(b.player.mode()).toBe("returning"); await settle(); await b.player.stop();
+    video.present(5.1); expect(b.player.cursor()).toBe(5100);
+    // A second after the change, the usual limits are back.
+    b.advance(260); video.present(5.133); video.present(5.15); expect(b.player.mode()).toBe("returning"); await settle(); await b.player.stop();
 
     const c = bench(); await c.start(); c.player.toggleFrames(); await settle(); c.player.scrubTo(5000); await settle();
     c.videos[1].present(); c.player.togglePause(); c.player.setSpeed(.25);
