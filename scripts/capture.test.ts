@@ -695,16 +695,24 @@ describe("in-place Live Delay camera recovery", () => {
     } finally { s.stop(); }
   });
 
-  test("legacy OBS stop never offers the picker or restarts capture", async () => {
-    const s = bench(disabled);
+  test("a stopped OBS session goes back to the start screen and plays only after another press", async () => {
+    const s = bench(disabled, disabled);
     await s.camera().refresh();
     await s.start(12000);
-    s.stop();
     expect(s.canSwitch()).toBe(false);
+    s.stop();
+    expect(s.canSwitch()).toBe(true);
+    s.display.target = { ...fresh, reader: `${"3".repeat(32)}-1` };
     await s.switchCamera();
     expect(s.status()).toBe("stopped");
-    expect(s.events).toEqual(["stop"]);
-    expect(s.calls).toEqual([list]);
+    expect(s.detail()).toBe("This screen is not ready yet. Check the TV or monitor, then try again.");
+    s.display.target = fresh;
+    await s.switchCamera();
+    expect(s.status()).toBe("identify");
+    expect(s.starts).toEqual([initial]);
+    await s.start(12000);
+    expect(s.starts).toEqual([initial, fresh]);
+    s.stop();
   });
 });
 

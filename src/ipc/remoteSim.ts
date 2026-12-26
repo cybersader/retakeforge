@@ -24,6 +24,9 @@ const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const CODE_MAX_FAILURES_PER_IP = 5;
 const CODE_GLOBAL_ROTATE_FAILURES = 15;
 const SAVE_LEDGER_CAP = 64;
+/** Like RemoteSaveStatus::is_terminal in Rust. */
+const isFinal = (s: RemoteSaveStatus) => s.kind === "saved" || s.kind === "expired" ||
+  (s.kind === "rejected" && s.reason !== "busy" && s.reason !== "not_ready");
 const CAPABILITIES = ["Control this TV", "Save clips"];
 
 export interface RemoteSimOptions {
@@ -100,8 +103,8 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
 
   function upsertLedger(status: RemoteSaveStatus) {
     const existing = ledger.get(status.operation_id);
-    if (existing && (existing.kind === "saved" || existing.kind === "expired")) {
-      if (status.kind !== "saved" && status.kind !== "expired") return;
+    if (existing && isFinal(existing)) {
+      if (status.kind !== "saved") return;
     } else if (!existing) {
       if (ledgerOrder.length >= SAVE_LEDGER_CAP) {
         const oldest = ledgerOrder.shift();
@@ -331,7 +334,7 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
           return { ok: false, status: 400 };
         }
         const existing = ledger.get(action.operation_id);
-        if (existing && (existing.kind === "saved" || existing.kind === "expired")) {
+        if (existing && isFinal(existing)) {
           return {
             ok: true,
             ack: {

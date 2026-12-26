@@ -150,14 +150,15 @@ describe("Save with and without a chosen range", () => {
       if (request.op === "status") return { kind: "not_found", operation_id: request.operation_id };
       throw new Error("lost");
     }, () => {}, () => undefined);
-    await client.describe(); await client.save(frozen);
+    await client.describe();
+    const run = client.save(frozen);
     await client.save(chosenSaveRange(from, span(40_000, 42_000))!);
-    await client.retry();
+    await Bun.sleep(400);
+    client.close(); await run;
     const saves = calls.filter((r): r is SaveIntent => r.op === "save");
     expect(saves).toHaveLength(2);
     expect(saves[1]).toEqual(saves[0]);
     expect(saves[0]).toMatchObject(span(30_000, 38_000));
-    client.close();
   });
   test("controls stay on through the short cover of each repeat", () => {
     expect(canControlPublicStage("playing", { shield: () => true }, false)).toBe(false);

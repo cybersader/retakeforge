@@ -12,8 +12,8 @@ import { hotkeyCrosslinks } from "./oneoff-hotkey-crosslinks.mjs";
 import { firstRun } from "./oneoff-first-run.mjs";
 import { projectDelete } from "./oneoff-project-delete.mjs";
 import { monitorSceneWizard } from "./monitor-scene-wizard-test.mjs";
-import { libraryShellTest } from "./library-shell-test.mjs";
-import { captureStageTest } from "./capture-stage-test.mjs";
+import { libraryShellTest, libraryUnsavedTest } from "./library-shell-test.mjs";
+import { backAndStartAgainTest, captureComingBackTest, captureScreensTest } from "./capture-stage-test.mjs";
 import { saveRangeControlsTest, saveRangeHandoverTest } from "./save-range-test.mjs";
 import { remoteControlTest } from "./remote-control-test.mjs";
 import { diagFlightRecorderTest } from "./diag-flight-recorder-test.mjs";
@@ -30,7 +30,10 @@ const scenarios = [
   { name: "oneoff-project-delete", run: projectDelete, heavy: false },
   { name: "monitor-scene-wizard-test", run: monitorSceneWizard, heavy: false },
   { name: "library-shell-test", run: libraryShellTest, heavy: false },
-  { name: "capture-stage-test", run: captureStageTest, heavy: true },
+  { name: "library-unsaved", file: "library-shell-test", run: libraryUnsavedTest, heavy: false },
+  { name: "back-and-start-again", file: "capture-stage-test", run: backAndStartAgainTest, heavy: false },
+  { name: "capture-stage-test", run: captureScreensTest, heavy: true },
+  { name: "capture-coming-back", file: "capture-stage-test", run: captureComingBackTest, heavy: true },
   { name: "save-range-controls", file: "save-range-test", run: saveRangeControlsTest, heavy: true },
   { name: "save-range-handover", file: "save-range-test", run: saveRangeHandoverTest, heavy: true },
   { name: "remote-control-test", run: remoteControlTest, heavy: false },

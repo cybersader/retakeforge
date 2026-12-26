@@ -1,6 +1,8 @@
 #!/usr/bin/env bun
 // Deterministic browser coverage for the shared v5 Library / Watch / Forge shell
 // across both DVR and Creator sources, using shared geometry, focus, a11y, and theme oracles.
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { clickText, createSectionRunner, navigate, standalone, waitFor } from "./lib/browser.mjs";
 import {
   assertAccessibleNames,
@@ -13,7 +15,7 @@ import {
   waitForSettledLayout,
 } from "./lib/uiOracles.mjs";
 
-if (import.meta.main) await standalone(libraryShellTest);
+if (import.meta.main) await standalone(process.argv[2] === "unsaved" ? libraryUnsavedTest : libraryShellTest);
 
 async function clickButtonByText(page, label) {
   const clicked = await page.evaluate(text => {
@@ -203,13 +205,11 @@ export async function libraryShellTest(page, base) {
     await page.keyboard.press("Enter");
     await page.type('textarea[aria-label="Clip note"]', "Hold steady finish");
 
-    const metaDirtyLocksNavNotBack = await page.evaluate(() => {
+    // Unsaved details switch nothing off without a word. These buttons ask first, see libraryUnsavedTest.
+    const unsavedKeepsButtonsOn = await page.evaluate(() => {
       const buttons = [...document.querySelectorAll("button")];
-      const lib = buttons.find(b => b.textContent?.trim() === "Library");
-      const watch = buttons.find(b => b.textContent?.trim() === "Watch");
-      const exp = buttons.find(b => b.textContent?.trim() === "Export");
-      const back = buttons.find(b => b.textContent?.trim() === "Back to camera");
-      return !!lib?.disabled && !!watch?.disabled && !!exp?.disabled && !back?.disabled;
+      return ["Library", "Watch", "Export", "Back to camera"].every(label =>
+        buttons.find(b => b.textContent?.trim() === label)?.disabled === false);
     });
 
     await clickButtonByText(page, "Save details");
@@ -345,7 +345,7 @@ export async function libraryShellTest(page, base) {
         spaceCloseFocus.PASS &&
         noFrameStep &&
         markerPinVisible &&
-        metaDirtyLocksNavNotBack &&
+        unsavedKeepsButtonsOn &&
         exportFilenamePrivate &&
         hasMomentsStripAndMeta &&
         exportTabSelected &&
@@ -748,4 +748,571 @@ export async function libraryShellTest(page, base) {
   ];
   const PASS = expected.every(k => results[k]?.PASS);
   return { PASS, results };
+}
+
+/** Nothing typed or trimmed disappears without a question. */
+export async function libraryUnsavedTest(page, base) {
+  const { results, run } = createSectionRunner(page, "library-unsaved");
+  const shotsDir = process.env.CAPTURE_SHOTS_DIR || "";
+  if (shotsDir) mkdirSync(shotsDir, { recursive: true });
+  const snap = async name => {
+    if (!shotsDir) return;
+    for (const [width, height] of [[1440, 900], [1280, 720]]) {
+      await page.setViewport({ width, height });
+      await page.screenshot({ path: join(shotsDir, `${name}-${width}.png`) });
+    }
+  };
+  // The browser's own question before a page with unsaved work goes away.
+  const browserAsks = [];
+  page.on("dialog", dialog => { browserAsks.push(dialog.type()); void dialog.accept(); });
+  const title = 'input[aria-label="Clip title"]';
+  const asked = () => waitFor(page, () => document.querySelector("dialog")?.open, 3_000);
+  const closed = () => waitFor(page, () => !document.querySelector("dialog"), 3_000);
+  const question = () => page.evaluate(() => ({
+    text: document.querySelector("dialog")?.innerText ?? "",
+    focus: document.activeElement?.textContent?.trim() ?? "",
+    fits: (r => !!r && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth)(document.querySelector("dialog")?.getBoundingClientRect()),
+  }));
+  const typed = () => page.evaluate(sel => document.querySelector(sel)?.value, title);
+  const position = () => page.evaluate(() => document.body.innerText.match(/(\d) of 4/)?.[1]);
+  const left = () => waitFor(page, () => document.body.innerText.includes("Returned from Library"), 3_000);
+  const edit = async () => {
+    await page.setViewport({ width: 1280, height: 720 });
+    await navigate(page, `${base}/?fixture=library`);
+    await page.waitForSelector("button[data-take-id]");
+    await openFirst();
+  };
+  const openFirst = async () => {
+    await page.click("button[data-take-id]");
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Forge"));
+    await clickButtonByText(page, "Forge");
+    await clickButtonByText(page, "Details");
+    await page.waitForSelector(title);
+  };
+
+  await run("backToCameraAsksAboutATitle", async () => {
+    await edit();
+    await page.type(title, "Good entry");
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    const first = await question();
+    await snap("10-title-question");
+    await page.keyboard.press("Escape");
+    await closed();
+    const stayed = await typed();
+    // Only the keyboard from here on: Stay has the focus, two steps back is Save and leave.
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Back to camera").focus());
+    await page.keyboard.press("Enter");
+    await asked();
+    await page.keyboard.down("Shift");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.up("Shift");
+    const chosen = (await question()).focus;
+    await page.keyboard.press("Enter");
+    await left();
+    await clickButtonByText(page, "Reopen Library");
+    await waitFor(page, () => document.body.innerText.includes("Good entry"));
+    return { PASS: first.focus === "Stay" && first.fits && first.text.includes("the details") && stayed === "Good entry" && chosen === "Save and leave",
+      first, stayed, chosen };
+  });
+
+  await run("leavingWithoutSavingDropsOnlyTheChange", async () => {
+    await edit();
+    await page.click('button[aria-label="Move In later by half a second"]');
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Save trim"));
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    const trim = await question();
+    await clickButtonByText(page, "Leave without saving");
+    await left();
+    await clickButtonByText(page, "Reopen Library");
+    await page.waitForSelector("button[data-take-id]");
+    await new Promise(done => setTimeout(done, 300));
+    const again = await page.evaluate(() => !!document.querySelector("dialog"));
+    await openFirst();
+    const text = await page.evaluate(() => document.body.innerText);
+    await clickButtonByText(page, "Next");
+    await waitFor(page, () => document.body.innerText.includes("2 of 4"));
+    await page.click('button[aria-label="Move In later by half a second"]');
+    await clickButtonByText(page, "Trim");
+    await asked();
+    await clickButtonByText(page, "Leave without saving");
+    await closed();
+    const trimClosed = await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Trim").getAttribute("aria-pressed") === "false");
+    return { PASS: trimClosed && trim.text.includes("the trim") && !again && text.includes("Full clip"), trim, again };
+  });
+
+  await run("everyWayOutAsks", async () => {
+    await edit();
+    await page.type(title, "Draft");
+    const seen = {};
+    for (const label of ["Library", "Watch", "Next", "Export", "Queue"]) {
+      await clickButtonByText(page, label);
+      await asked();
+      seen[label] = await typed();
+      await clickButtonByText(page, "Stay");
+      await closed();
+    }
+    await page.evaluate(() => { history.back(); });
+    await asked();
+    seen.history = await typed();
+    await page.evaluate(() => { history.back(); }); // Back again means Stay.
+    await closed();
+    // Forward is not Back, so it asks nothing.
+    await page.evaluate(() => { dispatchEvent(new PopStateEvent("popstate", { state: { rfBack: true } })); });
+    seen.forward = await page.evaluate(() => document.querySelector("dialog") ? "asked" : "Draft");
+    // The side button on Linux and macOS, as the desktop host sends it. The history may ignore it there.
+    const sideButton = () => page.evaluate(() => {
+      history.back = () => {};
+      const event = new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true });
+      document.elementFromPoint(400, 300).dispatchEvent(event);
+      if (!event.defaultPrevented) history.back();
+      delete history.back;
+    });
+    await sideButton();
+    await asked();
+    seen.sideButton = await typed();
+    await sideButton();
+    await closed();
+    // The same on Windows. One press asks once, a second one means Stay.
+    const altLeft = async () => { await page.keyboard.down("Alt"); await page.keyboard.press("ArrowLeft"); await page.keyboard.up("Alt"); };
+    for (const press of [() => page.mouse.click(400, 300, { button: "back" }), altLeft]) {
+      await press();
+      await asked();
+      await new Promise(done => setTimeout(done, 300));
+      if (!await page.evaluate(() => document.querySelector("dialog")?.open)) seen.twice = "one press acted twice";
+      await press();
+      await closed();
+    }
+    await clickButtonByText(page, "Next");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await waitFor(page, () => document.body.innerText.includes("2 of 4"));
+    await page.click('button[aria-label="Move In later by half a second"]');
+    await clickButtonByText(page, "Previous");
+    await asked();
+    const before = await position();
+    await clickButtonByText(page, "Leave without saving");
+    await waitFor(page, () => document.body.innerText.includes("1 of 4"));
+    await waitFor(page, sel => document.querySelector(sel)?.value === "Draft", 3_000, title);
+    return { PASS: Object.values(seen).every(v => v === "Draft") && before === "2", seen, before };
+  });
+
+  await run("aFailedSaveKeepsTheText", async () => {
+    await edit();
+    await page.type(title, "Keep me");
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = request => request.op === "set_meta"
+      ? { kind: "rejected", code: "storage_error", message: "The local library could not verify or save these details." } : undefined; });
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await waitFor(page, () => document.querySelector("dialog")?.innerText.includes("could not be saved"), 3_000);
+    const failed = await question();
+    await snap("11-save-failed");
+    await page.keyboard.press("Enter");
+    await closed();
+    const kept = await typed();
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = undefined; });
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await left();
+    return { PASS: failed.focus === "Stay" && failed.fits && kept === "Keep me", failed, kept };
+  });
+
+  await run("aTypedTagAndANoteCount", async () => {
+    await edit();
+    await page.type('input[aria-label="Add tag"]', "keeper");
+    await snap("12-typed-tag");
+    await clickButtonByText(page, "Library");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await page.waitForSelector("button[data-take-id]");
+    await waitFor(page, () => document.body.innerText.includes("keeper"));
+    await clickButtonByText(page, "Packs");
+    await page.click('input[role="switch"]');
+    await waitFor(page, () => document.body.innerText.includes("By dive"));
+    await openFirst();
+    await clickButtonByText(page, "Dive note");
+    await page.waitForSelector('input[placeholder^="e.g. 105B"]');
+    await page.type('input[placeholder^="e.g. 105B"]', "203C");
+    await page.keyboard.press("Escape");
+    await asked();
+    const note = await question();
+    await clickButtonByText(page, "Save and leave");
+    await closed();
+    await waitFor(page, () => !document.querySelector('input[placeholder^="e.g. 105B"]'), 3_000);
+    await clickButtonByText(page, "Dive note");
+    const saved = await waitFor(page, () => document.querySelector('input[placeholder^="e.g. 105B"]')?.value, 3_000);
+    return { PASS: note.text.includes("the note") && saved === "105B203C", note, saved };
+  });
+
+  await run("closingTheWindowAsksOnlyWhileSomethingIsUnsaved", async () => {
+    await edit();
+    // Stands in for the desktop host, which waits for the page only while it listens.
+    await page.evaluate(() => {
+      const handlers = new Map();
+      let id = 0;
+      window.__closing = { listening: 0, destroyed: 0, request: () => handlers.forEach(h => h({ event: "tauri://close-requested", id: 1, payload: null })) };
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+        transformCallback: callback => { handlers.set(++id, callback); return id; },
+        async invoke(command) {
+          if (command === "plugin:event|listen") { window.__closing.listening++; return id; }
+          if (command === "plugin:event|unlisten") window.__closing.listening--;
+          if (command === "plugin:window|destroy") window.__closing.destroyed++;
+        },
+      };
+    });
+    const state = () => page.evaluate(() => ({ listening: window.__closing.listening, destroyed: window.__closing.destroyed }));
+    const calm = await state();
+    await page.type(title, "Late idea");
+    await waitFor(page, () => window.__closing.listening === 1, 3_000);
+    await page.evaluate(() => window.__closing.request());
+    await asked();
+    const held = await state();
+    await clickButtonByText(page, "Save and leave");
+    await waitFor(page, () => window.__closing.destroyed === 1, 3_000);
+    await waitFor(page, () => window.__closing.listening === 0, 3_000);
+    return { PASS: calm.listening === 0 && held.destroyed === 0, calm, held };
+  });
+
+  await run("reloadingAsksOnlyWithUnsavedWork", async () => {
+    const before = browserAsks.length;
+    await edit();
+    await page.type(title, "Late idea");
+    await edit();
+    return { PASS: before === 0 && browserAsks.join() === "beforeunload", before, browserAsks };
+  });
+
+  const first = "4".repeat(32);
+  const codeField = 'input[placeholder^="e.g. 105B"]';
+  const openWithPack = async (reload = true) => {
+    if (reload) {
+      await page.setViewport({ width: 1280, height: 720 });
+      await navigate(page, `${base}/?fixture=library`);
+      await page.waitForSelector("button[data-take-id]");
+      await clickButtonByText(page, "Packs");
+      await page.click('input[role="switch"]');
+      await waitFor(page, () => document.body.innerText.includes("By dive"));
+    }
+    await openFirst();
+  };
+  const openNote = async () => {
+    await clickButtonByText(page, "Dive note");
+    await page.waitForSelector(codeField);
+  };
+  const retype = async (selector, text) => {
+    await page.$eval(selector, field => { field.focus(); field.select(); });
+    await page.keyboard.press("Backspace");
+    if (text) await page.type(selector, text);
+  };
+  const codeValue = () => page.evaluate(sel => document.querySelector(sel)?.value, codeField);
+  const later = '[aria-label="Move In later by half a second"]';
+  const problem = text => waitFor(page, t => document.querySelector("dialog")?.innerText.includes(t), 3_000, text);
+  const library = (port, request) => page.evaluate((port, request) => window.__RF_LIBRARY_FIXTURE__.library[port].step(request), port, request);
+  const noteElsewhere = () => library("packPort", { op: "set_annotation", pack_id: "diving-forge", take_id: first, expected_revision: "1",
+    payload: { dive_code: "101A", board: "1m", note: "Newer" } });
+  const savedNote = async () => (await library("packPort", { op: "list_annotations", pack_id: "diving-forge" })).annotations.find(a => a.take_id === first);
+  const savedTake = async () => (await library("reviewPort", { op: "list" })).takes.find(t => t.take_id === first);
+  /** A TV mirrors the private screen, and then it is private again. */
+  const loseTheScreen = async () => {
+    await page.evaluate(() => {
+      const fixture = window.__RF_LIBRARY_FIXTURE__;
+      fixture.intercept = r => r.op === "describe" ? { kind: "blocked", code: "mirrored_display", message: "Shared screen." } : undefined;
+      fixture.recheck();
+    });
+    await waitFor(page, () => document.body.innerText.includes("Shared screen."));
+    const silent = await page.evaluate(() => !document.querySelector("dialog"));
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = undefined; });
+    await clickButtonByText(page, "Back to camera");
+    await left();
+    return silent;
+  };
+
+  await run("aNoteConflictKeepsTheText", async () => {
+    await openWithPack();
+    await openNote();
+    await retype(codeField, "203C");
+    await noteElsewhere();
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await problem("changed somewhere else");
+    await clickButtonByText(page, "Stay");
+    await closed();
+    const kept = await codeValue();
+    return { PASS: kept === "203C" && (await savedNote()).data.dive_code === "101A", kept };
+  });
+
+  await run("aNoteAndATrimAreSavedTogether", async () => {
+    await openWithPack();
+    await openNote();
+    await retype(codeField, "203C");
+    await page.click(later);
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await left();
+    const note = await savedNote(), take = await savedTake();
+    return { PASS: note.data.dive_code === "203C" && take.trim_start_ms === 500, note, take };
+  });
+
+  await run("aNoteThatCannotBeSavedSaysWhy", async () => {
+    await openWithPack();
+    await openNote();
+    await retype(codeField, "a drill with far too long a name");
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await problem("at most 24 characters");
+    await clickButtonByText(page, "Stay");
+    await closed();
+    // The same text as before is not a change.
+    await retype(codeField, "105B");
+    await clickButtonByText(page, "Back to camera");
+    await left();
+    return { PASS: true };
+  });
+
+  await run("aTrimDoesNotLockANote", async () => {
+    await openWithPack();
+    await openNote();
+    await retype(codeField, "a drill with far too long a name");
+    await page.click(later);
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await problem("at most 24 characters");
+    await clickButtonByText(page, "Stay");
+    await closed();
+    const locked = await page.$eval(codeField, field => field.matches(":disabled"));
+    await retype(codeField, "203C");
+    await clickButtonByText(page, "Save note");
+    await waitFor(page, () => document.body.innerText.includes("Note saved."));
+    await clickButtonByText(page, "Cancel");
+    await waitFor(page, sel => !document.querySelector(sel), 3_000, codeField);
+    return { PASS: !locked && (await savedNote()).data.dive_code === "203C" && (await savedTake()).trim_start_ms === 0, locked };
+  });
+
+  for (const [op, port] of [["set_meta", "metaPort"], ["set_trim", "reviewPort"]]) {
+    await run(`leavingLeavesAHungSave_${op}`, async () => {
+      await edit();
+      if (op === "set_meta") await page.type(title, "Mine");
+      else await page.click(later);
+      await page.evaluate((op, port) => {
+        const fixture = window.__RF_LIBRARY_FIXTURE__;
+        fixture.intercept = r => r.op === op ? new Promise(done => { window.__late = () => done(fixture.library[port].step(r)); }) : undefined;
+      }, op, port);
+      await clickButtonByText(page, "Next");
+      await asked();
+      await clickButtonByText(page, "Save and leave");
+      await waitFor(page, () => [...document.querySelectorAll("dialog button")].some(b => !b.disabled && b.textContent.trim() === "Leave without saving"), 8_000);
+      await clickButtonByText(page, "Leave without saving");
+      await waitFor(page, () => document.body.innerText.includes("2 of 4"), 3_000);
+      await waitFor(page, sel => document.querySelector(sel)?.value === "", 3_000, title);
+      await page.type(title, "Next clip");
+      await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = undefined; window.__late(); });
+      await new Promise(done => setTimeout(done, 300));
+      const kept = await typed(), at = await position();
+      const clean = await page.evaluate(() => !/Trim saved|Details saved/.test(document.body.innerText));
+      await clickButtonByText(page, "Save details");
+      await waitFor(page, () => document.body.innerText.includes("Details saved."), 3_000);
+      await clickButtonByText(page, "Library");
+      await page.waitForSelector("button[data-take-id]");
+      return { PASS: kept === "Next clip" && at === "2" && clean, kept, at, clean };
+    });
+  }
+
+  await run("aFilterDoesNotDropATitle", async () => {
+    await openWithPack();
+    await clickButtonByText(page, "Queue");
+    await page.type('input[aria-label="Filter by dive code"]', "105B");
+    await waitFor(page, () => document.body.innerText.includes("1 of 2"));
+    await clickButtonByText(page, "Details");
+    await page.waitForSelector(title);
+    await page.type(title, "Good entry");
+    await openNote();
+    await retype(codeField, "203C");
+    await clickButtonByText(page, "Save note");
+    await waitFor(page, () => document.body.innerText.includes("Note saved."));
+    const kept = await typed();
+    await clickButtonByText(page, "Save details");
+    await waitFor(page, () => document.body.innerText.includes("1 of 1")); // Only now the filter may move on.
+    const meta = await library("metaPort", { op: "get_meta", take_id: first });
+    return { PASS: kept === "Good entry" && meta.meta?.body.title === "Good entry", kept, meta };
+  });
+
+  await run("aTrimConflictKeepsATitle", async () => {
+    await edit();
+    await page.type(title, "Good entry");
+    await page.click(later);
+    await library("reviewPort", { op: "set_trim", take_id: first, expected_revision: "0", trim_start_ms: 2000, trim_end_ms: 8000 });
+    await clickButtonByText(page, "Save trim");
+    await waitFor(page, () => document.body.innerText.includes("The latest trim is loaded"));
+    const kept = await typed();
+    return { PASS: kept === "Good entry" && (await savedTake()).trim_start_ms === 2000, kept };
+  });
+
+  await run("keptNoteWaitsForItsOwnClip", async () => {
+    await openWithPack();
+    await openNote();
+    await retype(codeField, "203C");
+    const silent = await loseTheScreen();
+    await page.evaluate(() => {
+      window.__RF_LIBRARY_FIXTURE__.intercept = r => r.op === "list_annotations" ? new Promise(done => { window.__packs = () => done(undefined); }) : undefined;
+    });
+    await clickButtonByText(page, "Reopen Library");
+    await asked();
+    await clickButtonByText(page, "Continue");
+    await closed();
+    await clickButtonByText(page, "Next"); // The pack is still loading, but the note exists.
+    await asked();
+    const waiting = await question();
+    await page.evaluate(() => window.__packs());
+    await new Promise(done => setTimeout(done, 300));
+    const stillAsking = await page.evaluate(() => !!document.querySelector("dialog"));
+    await clickButtonByText(page, "Stay");
+    await waitFor(page, sel => document.querySelector(sel)?.value === "203C", 3_000, codeField);
+    return { PASS: silent && waiting.text.includes("the note") && stillAsking && await position() === "1", silent, waiting, stillAsking };
+  });
+
+  await run("keptWorkNeverOverwritesNewerWork", async () => {
+    await openWithPack();
+    await page.type(title, "Mine");
+    await openNote();
+    await retype(codeField, "203C");
+    await page.click(later);
+    await loseTheScreen();
+    await noteElsewhere();
+    await library("reviewPort", { op: "set_trim", take_id: first, expected_revision: "0", trim_start_ms: 2000, trim_end_ms: 8000 });
+    await library("metaPort", { op: "set_meta", take_id: first, expected_revision: "0", body: { keep_status: "good", title: "Theirs", note: "", tags: [], markers: [] } });
+    await clickButtonByText(page, "Reopen Library");
+    await asked();
+    await clickButtonByText(page, "Continue");
+    await closed();
+    await page.waitForSelector(codeField);
+    await waitFor(page, () => /This note was changed somewhere else/.test(document.body.innerText) && /trim of this clip was changed somewhere else/.test(document.body.innerText), 3_000);
+    const shown = { title: await typed(), code: await codeValue() };
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await problem("could not be saved");
+    const note = await savedNote(), take = await savedTake(), meta = await library("metaPort", { op: "get_meta", take_id: first });
+    return { PASS: shown.title === "Mine" && shown.code === "203C" && note.data.dive_code === "101A" && take.trim_start_ms === 2000 && meta.meta.body.title === "Theirs",
+      shown, note, take, meta };
+  });
+
+  for (const others of [true, false]) await run(`keptWorkOfADeletedClipSaysSo_${others ? "others" : "none"}Left`, async () => {
+    await edit();
+    await page.type(title, "Mine");
+    await loseTheScreen();
+    await page.evaluate(async (id, others) => {
+      const { takes } = await window.__RF_LIBRARY_FIXTURE__.library.reviewPort.step({ op: "list" });
+      window.__RF_LIBRARY_FIXTURE__.intercept = r => r.op === "list" ? { kind: "takes", takes: takes.filter(t => others && t.take_id !== id) } : undefined;
+    }, first, others);
+    await clickButtonByText(page, "Reopen Library");
+    await asked();
+    const shown = await question();
+    await clickButtonByText(page, "Discard changes");
+    await closed();
+    return { PASS: shown.text.includes("no longer in the Library") && !shown.text.includes("Continue"), shown };
+  });
+
+  await run("theQuestionOwnsTheKeys", async () => {
+    await edit();
+    await page.type(title, "Mine");
+    const player = () => page.evaluate(() => ({
+      play: [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Play"),
+      trim: [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Trim")?.getAttribute("aria-pressed"),
+      markers: document.body.innerText.match(/\d+ moments?/)?.[0],
+    }));
+    const before = await player();
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await page.mouse.click(5, 5);
+    for (const key of ["i", "o", "m"]) await page.keyboard.press(key);
+    const inside = await page.evaluate(() => !!document.activeElement?.closest("dialog"));
+    // A save that never answers switches off the button that has the focus.
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = r => r.op === "set_meta" ? new Promise(() => {}) : undefined; });
+    await page.focus("dialog button");
+    await page.keyboard.press("Enter");
+    await new Promise(done => setTimeout(done, 200));
+    for (const key of ["i", "o", "m"]) await page.keyboard.press(key);
+    const after = await player();
+    const saving = await question();
+    await waitFor(page, () => [...document.querySelectorAll("dialog button")].some(b => !b.disabled && b.textContent.trim() === "Leave without saving"), 8_000);
+    const slow = await question();
+    await clickButtonByText(page, "Leave without saving");
+    await left();
+    return { PASS: JSON.stringify(before) === JSON.stringify(after) && inside && saving.focus === "Stay" && /longer than usual/.test(slow.text), before, after, inside, saving, slow };
+  });
+
+  await run("theQuestionWorksOverTheReportSheet", async () => {
+    await edit();
+    await page.evaluate(() => {
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__TAURI_INTERNALS__ = {
+        metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+        transformCallback: callback => { window.__close = () => callback({ event: "tauri://close-requested", id: 1, payload: null }); return 1; },
+        async invoke(command) { if (command === "plugin:event|listen") { window.__heard = true; return 1; } },
+      };
+    });
+    await page.type(title, "Mine");
+    await waitFor(page, () => window.__heard, 3_000);
+    await page.evaluate(() => { delete window.__TAURI_INTERNALS__; });
+    await page.keyboard.down("Control"); await page.keyboard.down("Shift");
+    await page.keyboard.press("KeyI");
+    await page.keyboard.up("Shift"); await page.keyboard.up("Control");
+    await waitFor(page, () => document.body.innerText.includes("Report"));
+    await page.waitForSelector('[data-overlay]:not(dialog)');
+    await page.evaluate(() => window.__close());
+    await asked();
+    await page.keyboard.press("Enter"); // Stay has the focus.
+    await closed();
+    await page.evaluate(() => window.__close());
+    await asked();
+    await page.keyboard.press("Escape");
+    await closed();
+    const sheet = await page.evaluate(() => !!document.querySelector("[data-overlay]:not(dialog)"));
+    return { PASS: sheet, sheet };
+  });
+
+  await run("aMarkerLabelCanBeSettled", async () => {
+    await edit();
+    await page.type('input[aria-label="Marker label"]', "Splash");
+    await clickButtonByText(page, "Save details");
+    await waitFor(page, () => document.body.innerText.includes("no marker for it yet"), 3_000);
+    await clickButtonByText(page, "Discard");
+    await clickButtonByText(page, "Back to camera");
+    await left();
+    return { PASS: true };
+  });
+
+  await run("textFieldsKeepTheirMenu", async () => {
+    await edit();
+    await page.evaluate(() => {
+      window.__menus = [];
+      window.addEventListener("contextmenu", e => window.__menus.push(e.defaultPrevented));
+    });
+    await page.click(title, { button: "right" });
+    await page.keyboard.press("Escape");
+    await page.click('[aria-label="Clip timeline"]', { button: "right" });
+    await page.keyboard.press("Escape");
+    await page.evaluate(sel => { document.querySelector(sel).readOnly = true; }, title);
+    await page.click(title, { button: "right" });
+    await page.keyboard.press("Escape");
+    // Selected text can be copied, other text has no menu.
+    await page.evaluate(() => getSelection().selectAllChildren(document.querySelector("dd")));
+    await page.click("dd", { button: "right" });
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await page.evaluate(() => document.querySelector("dt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    const menus = await page.evaluate(() => window.__menus);
+    return { PASS: menus.join() === "false,true,false,false,true", menus };
+  });
+
+  return { PASS: Object.values(results).every(r => r.PASS), results };
 }

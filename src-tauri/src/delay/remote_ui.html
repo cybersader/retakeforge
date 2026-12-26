@@ -39,8 +39,7 @@ button:disabled{opacity:.38;cursor:default}
 .btn-s[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
 .btn-save{height:72px;width:100%;font-size:19px;font-weight:700;background:var(--act);color:var(--act-t)}
 .btn-save:active:not(:disabled){opacity:.88}
-.receipt{height:56px;display:flex;align-items:center;justify-content:center;gap:12px;font-size:14px;font-weight:500;color:var(--text2)}
-.receipt-btn{height:48px;padding:0 16px;font-size:14px;font-weight:600;background:var(--ctrl-h)}
+.receipt{height:56px;text-align:center;display:flex;align-items:center;justify-content:center;gap:12px;font-size:14px;font-weight:500;color:var(--text2)}
 .gate{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}
 .gate h1{margin:0;font-size:24px;font-weight:600}
 .gate p{margin:0;font-size:15px;color:var(--text2);max-width:300px;line-height:1.45}
@@ -145,12 +144,12 @@ function randHex16(){
 }
 const $=id=>document.getElementById(id);
 const SAVE_KEY="rf_remote_pending_save";
-let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0;
-try{const raw=sessionStorage.getItem(SAVE_KEY);if(raw)pendingSave=JSON.parse(raw);}catch{}
+let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0,askTimer=0,askUntil=0,sent=false,lastEnd=0;
+try{const p=JSON.parse(sessionStorage.getItem(SAVE_KEY));if(p.until){pendingSave=p.save;askUntil=p.until;sent=p.sent;receipt=waiting();}}catch{}
 
 function persistSave(v){
   pendingSave=v;
-  try{if(v)sessionStorage.setItem(SAVE_KEY,JSON.stringify(v));else sessionStorage.removeItem(SAVE_KEY);}catch{}
+  try{if(v)sessionStorage.setItem(SAVE_KEY,JSON.stringify({save:v,until:askUntil,sent}));else sessionStorage.removeItem(SAVE_KEY);}catch{}
 }
 function showView(v){
   $("pairView").classList.toggle("hide",v!=="pair");
@@ -197,39 +196,35 @@ function render(){
   renderReceipt();
 }
 function renderReceipt(){
-  const el=$("receipt");
-  el.textContent="";
-  if(!receipt)return;
-  const span=document.createElement("span");
-  if(receipt.kind==="queued")span.textContent="Queued on phone";
-  else if(receipt.kind==="saving")span.textContent="Saving on station";
-  else if(receipt.kind==="saved")span.textContent="Saved clip";
-  else if(receipt.kind==="expired")span.textContent="Footage expired";
-  else if(receipt.kind==="unconfirmed")span.textContent="Couldn't confirm save";
-  else span.textContent=receipt.text||"Couldn't save clip";
-  el.appendChild(span);
-  if(receipt.kind==="unconfirmed"&&pendingSave){
-    const btn=document.createElement("button");
-    btn.type="button";btn.className="receipt-btn";btn.textContent="Retry";
-    btn.onclick=()=>sendSaveIntent(pendingSave);
-    el.appendChild(btn);
-  }
+  const el=$("receipt"),r=receipt;
+  const t=r?r.text||{queued:"Queued on phone",saving:"Saving on station",saved:"Saved clip",unconfirmed:"Checking if the clip was saved"}[r.kind]:"";
+  if(el.textContent!==t)el.textContent=t;
 }
+function waiting(){return {kind:sent?"unconfirmed":"queued"};}
 function setReceipt(next,autoClear){
-  clearTimeout(clearTimer);
+  clearTimeout(clearTimer);clearTimeout(askTimer);
   receipt=next;
   render();
-  if(autoClear)clearTimer=setTimeout(()=>{if(receipt===next){receipt=null;render();}},3500);
+  if(pendingSave)askTimer=setTimeout(askAgain,4000);
+  if(autoClear)clearTimer=setTimeout(()=>{if(receipt===next){receipt=null;render();}},next.kind==="saved"?3500:10000);
+}
+function askAgain(){
+  if(!pendingSave||revoked)return;
+  const now=Date.now();
+  if(now<lastEnd){clearTimeout(askTimer);askTimer=setTimeout(askAgain,1000);return;}
+  if(now<askUntil||(sent&&conn==="connected"&&!lastEnd)){sendSaveIntent(pendingSave);return;}
+  persistSave(null);
+  setReceipt({kind:"failed",text:sent?"The station did not confirm this clip. Look for it in the saved clips.":"Nothing was saved. That video is gone."},true);
 }
 function applySaveOutcome(st){
   if(!st||!pendingSave||st.operation_id!==pendingSave.operation_id)return;
   if(st.kind==="saved"){persistSave(null);setReceipt({kind:"saved"},true);}
-  else if(st.kind==="expired"){persistSave(null);setReceipt({kind:"expired"},true);}
-  else if(st.kind==="saving"){setReceipt({kind:"saving"},false);}
+  else if(st.kind==="expired"){persistSave(null);setReceipt({kind:"failed",text:"Nothing was saved. That video is gone."},true);}
+  else if(st.kind==="saving"){if(!receipt||receipt.kind!=="unconfirmed")setReceipt({kind:"saving"},false);}
   else if(st.kind==="unconfirmed"){setReceipt({kind:"unconfirmed"},false);}
   else if(st.kind==="rejected"){
     if(st.reason==="busy"||st.reason==="not_ready"){setReceipt({kind:"unconfirmed"},false);}
-    else{persistSave(null);setReceipt({kind:"failed",text:"Couldn't save clip"},true);}
+    else{persistSave(null);setReceipt({kind:"failed",text:"Nothing was saved. Press Save again."},true);}
   }
 }
 function handleRevoked(){
@@ -253,25 +248,23 @@ async function sendAction(action){
 }
 async function sendSaveIntent(intent){
   if(!intent||revoked)return;
-  if(conn!=="connected"){setReceipt({kind:"queued"},false);return;}
-  setReceipt({kind:"saving"},false);
+  if(conn!=="connected"){setReceipt(waiting());return;}
+  const now=Date.now(),end=lastEnd=now<askUntil?0:now+15000;
+  if(!sent){sent=true;persistSave(intent);}
+  setReceipt({kind:receipt&&receipt.kind==="unconfirmed"?"unconfirmed":"saving"});
   const res=await sendAction(intent);
-  if(!res||res.status>=500){setReceipt({kind:"unconfirmed"},false);return;}
-  if(res.status===429){setReceipt({kind:"unconfirmed"},false);return;}
+  if(end&&end===lastEnd)lastEnd=1;
+  if(!pendingSave||pendingSave.operation_id!==intent.operation_id)return;
+  if(!res||res.status>=500||res.status===429){setReceipt({kind:"unconfirmed"},false);return;}
   if(res.data&&res.data.save_status){applySaveOutcome(res.data.save_status);return;}
   if(res.data&&!res.data.accepted){setReceipt({kind:"unconfirmed"},false);}
-}
-function flushPendingSave(){
-  if(pendingSave&&conn==="connected"&&csrf&&!revoked&&(!receipt||receipt.kind==="queued")){
-    sendSaveIntent(pendingSave);
-  }
 }
 function openEvents(){
   if(es){es.close();es=null;}
   if(revoked||!csrf)return;
   es=new EventSource("/api/remote/v1/events");
   es.addEventListener("state",e=>{
-    try{state=JSON.parse(e.data);conn="connected";render();flushPendingSave();}catch{}
+    try{state=JSON.parse(e.data);conn="connected";render();if(!sent)askAgain();}catch{}
   });
   es.addEventListener("saves",e=>{
     try{const list=JSON.parse(e.data);if(Array.isArray(list))list.forEach(applySaveOutcome);}catch{}
@@ -297,7 +290,7 @@ async function checkSession(){
     const info=await res.json();
     csrf=info.csrf_token;state=info.state;conn="connected";
     if(Array.isArray(info.saves))info.saves.forEach(applySaveOutcome);
-    render();openEvents();flushPendingSave();
+    render();askAgain();openEvents();
   }catch{
     conn="lost";render();
     retryTimer=setTimeout(checkSession,2000);
@@ -314,7 +307,7 @@ async function pair(payload){
     }
     revoked=false;csrf=data.csrf_token;state=data.state;conn="connected";
     if(Array.isArray(data.saves))data.saves.forEach(applySaveOutcome);
-    render();openEvents();flushPendingSave();
+    render();askAgain();openEvents();
   }catch{$("pairErr").textContent="Could not reach the station.";}
 }
 $("pairBtn").onclick=()=>{
@@ -336,6 +329,7 @@ $("btnSave").onclick=()=>{
   const nonce=randHex16();
   const pre="retakeforge.save.v1\n"+nonce+"\n"+sw.station_id+"\n"+sw.session_id+"\n"+sw.source_id+"\n"+sw.start_ms+"\n"+sw.end_ms+"\n";
   const intent={op:"save_6s",operation_id:sha256(pre),nonce,station_id:sw.station_id,session_id:sw.session_id,source_id:sw.source_id,start_ms:sw.start_ms,end_ms:sw.end_ms,source_mode:sw.source_mode};
+  askUntil=Date.now()+90000;sent=false;lastEnd=0;
   persistSave(intent);
   sendSaveIntent(intent);
 };

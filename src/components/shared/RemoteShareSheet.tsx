@@ -14,6 +14,7 @@ export function RemoteShareSheet(props: RemoteShareSheetProps) {
   createEffect(() => {
     if (!props.open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector("[data-rf-unsaved]")) return; // A question on top has its own keys.
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

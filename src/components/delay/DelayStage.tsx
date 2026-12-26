@@ -16,7 +16,7 @@ import {
 import { canControlPublicStage, suppressedRemoteCodes } from "../../lib/delayRemoteKeys";
 import type { GlobalBindResult } from "../../lib/globalKeymap";
 import { flightRecorder } from "../../lib/flightRecorder";
-import { registerBackHandler, syncBackSentinel } from "../../lib/backNav";
+import { registerBackHandler } from "../../lib/backNav";
 import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { UpdateSheet } from "../shared/UpdateSheet";
@@ -91,6 +91,7 @@ export interface DelayHost {
 }
 
 type Playback = Pick<ReturnType<typeof createStage>, "tick" | "stop" | "setSignalLost" | "resume"> & { readonly delay?: number };
+const screenNotReady = "This screen is not ready yet. Check the TV or monitor, then try again.";
 /** `waking` waits for the screen and the camera after the computer slept. Nothing runs or plays meanwhile. */
 type SessionStatus = StageStatus | "identify" | "parked" | "waking";
 
@@ -112,6 +113,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const [deskPrivate, setDeskPrivate] = createSignal(false);
   let deskChecked = false;
   let deskCheckInFlight = false;
+  /** Names the newest question about the screen. An answer to an older one is ignored. */
+  let deskCheck = 0;
   const review = createPrivateReview(reviewPort, released => {
     if (!reviewing()) return;
     setReviewRefused(true);
@@ -176,8 +179,10 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const idle = () => status() === "identify" || status() === "stopped" || status() === "parked";
   const canReview = () => deskPrivate() && idle() && !reviewing() && !switching() && !checkingReview() && review.availability() === "ready";
   const canReviewPlaying = () => status() === "playing" && !reviewing() && !switching() && !checkingReview() && deskReviewEligible() && !camera().busy();
-  const canSwitch = () => !reviewing() && !camera().legacy() && (status() === "stopped" ||
-    (status() === "warming" && (camera().reconnecting() || !!retryNotice(detail()))));
+  /** Whatever ended Live Delay, a person can go back to the start screen and begin again. */
+  const ended = () => status() === "stopped" || status() === "unsupported";
+  const canSwitch = () => !reviewing() && (ended() ||
+    (!camera().legacy() && status() === "warming" && (camera().reconnecting() || !!retryNotice(detail()))));
 
   function stopStagePoll() {
     clearInterval(poll);
@@ -366,10 +371,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     setCheckingReview(true);
     try {
       // The stopped report precedes reader release. Wait for that same stop before describing.
-      const previous = stage;
+      const previous = stage, check = deskCheck;
       if (previous) await Promise.resolve().then(() => previous.stop());
       if (idle() && !reviewing()) {
         const ready = await review.checkAvailability();
+        if (check !== deskCheck) return;
         const avail = review.availability();
         setDeskReviewEligible(ready);
         setDeskPrivate(review.displayPrivate());
@@ -381,7 +387,9 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   function ensureDeskPrivate() {
     if (deskChecked || deskCheckInFlight || reviewing()) return;
     deskCheckInFlight = true;
+    const check = deskCheck;
     void reviewPort.step({ op: "describe" }).then(reply => {
+      if (check !== deskCheck) return;
       if (confirmsPrivateDisplay(reply) ||
           ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
         setDeskPrivate(true);
@@ -391,7 +399,15 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         setDeskReviewEligible(false);
         deskChecked = true;
       }
-    }).catch(() => {}).finally(() => { deskCheckInFlight = false; });
+    }).catch(() => {}).finally(() => { if (check === deskCheck) deskCheckInFlight = false; });
+  }
+  /** The screen can be another one now, so nothing is private until a new check has answered. */
+  function forgetDesk() {
+    deskCheck++;
+    deskChecked = false;
+    deskCheckInFlight = false;
+    setDeskPrivate(false);
+    setDeskReviewEligible(false);
   }
   function revokeDeskPrivate() {
     setDeskPrivate(false);
@@ -446,7 +462,9 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     };
   }
   function saveStateChanged(kind: SaveState["kind"]) {
-    if (!reviewing() && (kind === "saved" || (kind === "idle" && review.availability() === "initializing"))) {
+    if (reviewing()) {
+      if (kind === "saved") void review.refresh();
+    } else if (kind === "saved" || (kind === "idle" && review.availability() === "initializing")) {
       void refreshReview();
     }
   }
@@ -567,13 +585,21 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       // Stop may precede the first reader or advance its revision. Only describe can confirm idle.
       const display = await port.step({ op: "describe" }).catch(() => undefined);
       if (before !== lifecycle || hidden()) return;
-      if (display?.kind !== "described" || display.target.reader !== null) { setStatus("stopped"); return; }
+      if (display?.kind !== "described" || display.target.reader !== null) {
+        setStatus("stopped");
+        setDetail(screenNotReady);
+        return;
+      }
       target = display.target;
       const next = createCameraSetup(capture);
-      setCamera(next);
-      setDetail(undefined);
-      setStatus("identify");
-      setReviewing(false);
+      if (!reviewing()) void review.close(); // Also drops a check that is still on its way.
+      batch(() => {
+        if (!revoked) forgetDesk();
+        setCamera(next);
+        setDetail(undefined);
+        setStatus("identify");
+        setReviewing(false);
+      });
       await next.refresh();
     } finally {
       if (destination === "camera") setReviewing(false);
@@ -584,7 +610,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
-  return { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, switching, resume: () => stage?.resume(),
+  return { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera };
 }
@@ -658,8 +684,9 @@ export function DelayStage(props: {
     clearHeldStill();
     clearLiveStill();
   }
-  const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep);
-  const { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, switching, resume,
+  const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
+    () => status() === "stopped" || status() === "unsupported" || status() === "identify");
+  const { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera } = createDelaySession(
     props.port, props.expected, capturePort,
@@ -880,12 +907,13 @@ export function DelayStage(props: {
   });
   createEffect(() => {
     const watchSheet = issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen();
-    const watchIdleDesk = idle() && !reviewing() && deskPrivate();
+    const idleDesk = () => (idle() || ended()) && !reviewing() && deskPrivate();
+    const watchIdleDesk = idleDesk();
     if (!watchSheet && !watchIdleDesk) return;
     let inFlight = false;
     let epoch = 0;
     const recheckPrivate = () => {
-      if (inFlight || (!(issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen()) && !(idle() && !reviewing() && deskPrivate()))) return;
+      if (inFlight || (!(issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen()) && !idleDesk())) return;
       inFlight = true;
       const token = ++epoch;
       let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -1150,21 +1178,6 @@ export function DelayStage(props: {
     const again = setTimeout(() => { saveChecks--; void room.client.retry(); }, 2000);
     onCleanup(() => clearTimeout(again));
   }));
-  const canPopStage = () =>
-    !props.contained &&
-    (moreMenuOpen() ||
-      settingsOpen() ||
-      pairingSheetOpen() ||
-      updateSheetOpen() ||
-      issueSheetOpen() ||
-      reviewing() ||
-      status() === "playing" ||
-      status() === "warming" ||
-      status() === "waking" ||
-      status() === "parked");
-  createEffect(() => {
-    if (canPopStage()) syncBackSentinel();
-  });
   onMount(() => {
     void camera().refresh();
     void remoteBridge.start();
@@ -1189,44 +1202,42 @@ export function DelayStage(props: {
     void flightRecorder.syncClock();
     const unregisterBack = props.contained
       ? () => {}
-      : registerBackHandler({
-          active: canPopStage,
-          handle: () => {
-            if (moreMenuOpen()) {
-              setMoreMenuOpen(false);
-              return true;
-            }
-            if (settingsOpen()) {
-              closeSettings();
-              return true;
-            }
-            if (pairingSheetOpen()) {
-              setPairingSheetOpen(false);
-              return true;
-            }
-            if (updateSheetOpen()) {
-              setUpdateSheetOpen(false);
-              return true;
-            }
-            if (issueSheetOpen()) {
-              setIssueSheetOpen(false);
-              return true;
-            }
-            if (reviewing()) {
-              backToCamera();
-              return true;
-            }
-            const p = player();
-            if (status() === "playing" && p && (p.mode() === "replay" || p.mode() === "entering")) {
-              p.returnLive();
-              return true;
-            }
-            if (status() === "playing" || status() === "warming" || status() === "waking" || status() === "parked") {
-              stop();
-              return true;
-            }
-            return false;
-          },
+      : registerBackHandler(() => {
+          if (moreMenuOpen()) {
+            setMoreMenuOpen(false);
+            return true;
+          }
+          if (settingsOpen()) {
+            closeSettings();
+            return true;
+          }
+          if (pairingSheetOpen()) {
+            setPairingSheetOpen(false);
+            return true;
+          }
+          if (shareSheetOpen()) {
+            setShareSheetOpen(false);
+            return true;
+          }
+          if (updateSheetOpen()) {
+            setUpdateSheetOpen(false);
+            return true;
+          }
+          if (issueSheetOpen()) {
+            setIssueSheetOpen(false);
+            return true;
+          }
+          if (reviewing()) {
+            backToCamera();
+            return true;
+          }
+          const p = player();
+          if (status() === "playing" && p && (p.mode() === "replay" || p.mode() === "entering")) {
+            p.returnLive();
+            return true;
+          }
+          // A stray press must never end practice.
+          return false;
         });
     window.addEventListener("keydown", event => {
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === "KeyI" && !event.altKey) {
@@ -1545,7 +1556,7 @@ export function DelayStage(props: {
               <div class="grid justify-items-center gap-3">
                 <p class="text-2xl font-medium text-media-text">{detail() ?? "Live Delay is unavailable on this setup."}</p>
                 <Show when={formatHelp()}>
-                  <p class="text-base text-media-text-secondary">{formatHelp()} Then restart the app.</p>
+                  <p class="text-base text-media-text-secondary">{formatHelp()}</p>
                 </Show>
               </div>
             </Match>
@@ -1580,13 +1591,7 @@ export function DelayStage(props: {
                   <span class="rf-cap-alert-dot" aria-hidden="true" />
                   <span>{detail()}</span>
                 </p>
-                <Show when={camera().legacy()}>
-                  <p class="text-base text-media-text-secondary">Restart the app to check the display.</p>
-                </Show>
               </div>
-            </Match>
-            <Match when={status() === "stopped" && camera().legacy()}>
-              <p class="text-2xl font-medium text-media-text">Live Delay stopped. Restart the app to check the display.</p>
             </Match>
             <Match when={status() === "stopped"}>
               <p class="text-2xl font-medium text-media-text">Live Delay stopped.</p>
@@ -1614,7 +1619,14 @@ export function DelayStage(props: {
             </p>
           </Show>
           <Show when={canSwitch()}>
-            <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Switch camera</button>
+            <Show when={ended()} fallback={
+              <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Switch camera</button>
+            }>
+              <div class="grid justify-items-center gap-3">
+                <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-again="true" disabled={switching()} onClick={switchCamera}>Start again</button>
+                <p class="text-base text-media-text-secondary">You can check the screen again before it starts.</p>
+              </div>
+            </Show>
           </Show>
           <Show when={status() === "warming" || status() === "gesture"}>
             <Show when={camera().audioLabel()}><p class="rf-cap-audio-chip"><AudioMutedGlyph /><span>{camera().audioLabel()}</span></p></Show>

@@ -34,6 +34,10 @@ const UNSAFE_SCRIPT_SOURCES = [
 ];
 
 describe("Tauri window security contract", () => {
+  test("the page may close its own window after it asked about unsaved changes", () => {
+    expect(JSON.parse(read("src-tauri/capabilities/default.json")).permissions).toContain("core:window:allow-destroy");
+  });
+
   test("production CSP is non-null, forbids unsafe script sources, and allows local media and IPC", () => {
     const tauriConf = JSON.parse(read("src-tauri/tauri.conf.json"));
     const csp = tauriConf?.app?.security?.csp;

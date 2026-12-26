@@ -3,7 +3,7 @@ import golden from "./fixtures/delay-review.json";
 import { createDelaySession, handlePilotFullscreen } from "../src/components/delay/DelayStage";
 import { bindClipBoundary, cancelRelease, receiptText, releaseDetails } from "../src/lib/reviewPlayback";
 import { loadReviewClipBlob, reviewMediaUrl, reviewPortLive, type ReviewPort } from "../src/ipc/review";
-import type { StageDelay, StageReporter } from "../src/lib/delayStage";
+import { pictureLost, type StageDelay, type StageReporter } from "../src/lib/delayStage";
 import type { CapturePort } from "../src/ipc/capture";
 import { createCaptureSim } from "../src/ipc/captureSim";
 import { createPrivateReview, reviewMime } from "../src/lib/privateReview";
@@ -819,7 +819,8 @@ describe("non-destructive trim", () => {
     clips[0] = { ...older, trim_revision: "1", trim_start_ms: 2000, trimmed: true };
     overrides.set_trim = { kind: "rejected", code: "stale_revision", message: "Stale" };
     await c.saveTrim();
-    expect(calls.slice(-3).map(r => r.op)).toEqual(["set_trim", "list", "open_media"]);
+    expect(calls.slice(-2).map(r => r.op)).toEqual(["set_trim", "list"]);
+    expect(c.trimOpen()).toBe(false);
     expect(c.selectedTake()).toEqual(clips[0]);
     expect(c.draftStartMs()).toBe(2000);
     expect(c.trimNotice()).toContain("not saved");
@@ -1039,6 +1040,30 @@ describe("DelayStage review entry", () => {
     expect(events.slice(-2)).toEqual(["describe", "list"]);
     s.stop();
   });
+  for (const end of ["stopped", "unsupported"] as const) {
+    test(`starting again after ${end} is not private until a new check has answered`, async () => {
+      const { s, overrides, report } = session();
+      await s.camera().refresh(); await s.refreshReview();
+      await s.start(12000); report("playing"); report(end);
+      expect(s.deskPrivate()).toBe(true);
+      const old = deferred(); overrides.describe = old.promise;
+      const before = s.refreshReview(); // On its way while the person already presses the button.
+      await settle();
+      await s.switchCamera();
+      expect(s.status()).toBe("identify");
+      expect(s.deskPrivate()).toBe(false);
+      const next = deferred(); overrides.describe = next.promise;
+      const after = s.refreshReview();
+      await settle();
+      old.resolve(ready); await before; await settle();
+      expect(s.deskPrivate()).toBe(false);
+      next.resolve(mirrored); await after;
+      expect(s.deskPrivate()).toBe(false);
+      overrides.describe = ready; await s.refreshReview();
+      expect(s.deskPrivate()).toBe(true);
+      s.stop();
+    });
+  }
   test("stopping during the entry check cannot resurrect the gallery", async () => {
     const { s, overrides } = session();
     await s.refreshReview();
@@ -1129,9 +1154,27 @@ function warmSession() {
     stageEvents,
     s,
     setHidden(value: boolean) { hidden = value; },
-    report: (status: Parameters<StageReporter>[0]) => report(status),
+    report: (...args: Parameters<StageReporter>) => report(...args),
   };
 }
+
+test("switching the camera during warming drops a screen check from before", async () => {
+  const { s, overrides, report } = warmSession();
+  await s.camera().refresh(); await s.refreshReview();
+  const old = deferred(); overrides.describe = old.promise;
+  const before = s.refreshReview(); // The TV is not connected yet.
+  await settle();
+  await s.start(12000); report("warming", pictureLost);
+  expect(s.canSwitch()).toBe(true);
+  overrides.describe = mirrored; // Now it is.
+  await s.switchCamera();
+  expect(s.status()).toBe("identify");
+  const after = s.refreshReview();
+  old.resolve(ready); await before; await after;
+  expect(s.deskPrivate()).toBe(false);
+  expect(s.canReview()).toBe(false);
+  s.stop();
+});
 
 describe("DelayStage background-ingest parking and warm Live Delay return", () => {
   test("opening Review while playing parks reader without stopping capture and Back to camera resumes warm", async () => {

@@ -2,7 +2,15 @@ import { batch, createEffect, createSignal, on, onCleanup } from "solid-js";
 import { packPortLive, type PackPort } from "../ipc/packs";
 import type { PackData, PackFilter, ReviewPack } from "../packs/registry";
 import type { PackAnnotationDto, PackInfoDto, PackReply, PackRequest, SummaryFormat } from "../types/packs";
-import type { PrivateReviewController } from "./privateReview";
+import type { NoteDraft, PrivateReviewController } from "./privateReview";
+
+/** What an open pack editor hands out, so its text can be settled from outside. */
+export interface NoteEditor {
+  /** True only after the library confirmed it. Otherwise the text stays and `problem` says why. */
+  save(): Promise<boolean>;
+  problem(): string;
+  read(): Pick<NoteDraft, "data" | "base_revision">;
+}
 
 // Native cancellation is not token-scoped. A retired review can still owe a
 // second cancellation for a late prepare, even after another review mounts.
@@ -10,12 +18,15 @@ let cancellationBarrier: Promise<void> = Promise.resolve();
 
 export function createReviewPacks(review: PrivateReviewController, registry: readonly ReviewPack[], port: PackPort = packPortLive) {
   const [menuOpen, setMenuOpen] = createSignal(false);
+  /** The screen around the packs can ask about an unsaved note before it closes. */
+  let beforeLeavingNote = (leave: () => void) => leave();
   const [available, setAvailable] = createSignal(false);
   const [discoveryBusy, setDiscoveryBusy] = createSignal(false);
   let closed = false;
   let session = 0;
   const ready = () => !closed && review.availability() === "ready";
-  const locked = () => !ready() || review.navigationDisabled() || review.hasUnsavedTrim() || review.preparingExport() || !!review.preparedExport();
+  const busy = () => !ready() || review.navigationDisabled() || review.preparingExport() || !!review.preparedExport();
+  const locked = () => busy() || review.hasUnsavedTrim();
 
   // Clips can be saved on Windows and macOS, but pack files cannot yet.
   const [unsupported, setUnsupported] = createSignal(false);
@@ -86,6 +97,23 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
     const active = () => ready() && !!info()?.enabled && loaded();
     const annotation = (takeId: string) => annotations().get(takeId);
     let trigger: HTMLButtonElement | undefined;
+    let editor: NoteEditor | undefined;
+    let resumed: { note: NoteDraft; taken: () => void } | undefined;
+    function bindEditor(next: NoteEditor) {
+      editor = next;
+      return () => { if (editor === next) editor = undefined; };
+    }
+    const unsavedNote = () => dirty() ? editor?.read() : undefined;
+    /** Open the editor with text from before the private screen closed. `taken` runs when the editor has it. */
+    function resumeNote(note: NoteDraft, taken: () => void) {
+      resumed = { note, taken };
+      setDrawerOpen(true);
+    }
+    function takeResumedNote(use: (note: NoteDraft) => void) {
+      const held = resumed;
+      resumed = undefined;
+      if (held) batch(() => { use(held.note); held.taken(); });
+    }
     let seq = 0, draft = 0;
     let scan: Promise<void> | undefined;
 
@@ -233,9 +261,14 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       if (restoreFocus) trigger?.focus();
       trigger = undefined;
     }
+    /** Close the note, but ask first if it has text that is not saved. */
+    function leaveNote() {
+      if (dirty()) beforeLeavingNote(() => dismiss());
+      else dismiss();
+    }
     function toggleDrawer(button: HTMLButtonElement) {
       if (!active() || viewLocked()) return;
-      if (drawerOpen()) return dismiss();
+      if (drawerOpen()) return leaveNote();
       trigger = button;
       setDrawerOpen(true);
     }
@@ -284,6 +317,8 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
         if (reply.kind !== "annotations" || reply.pack_id !== pack_id ||
             !reply.annotations.every(a => a.pack_id === pack_id && pack.validData(a.data)) ||
             new Set(reply.annotations.map(a => a.take_id)).size !== reply.annotations.length) {
+          // An open text must outlive a failed look at the saved notes.
+          if (dirty()) return failed(reply, "Could not check the saved notes. Your text is still here. Try again.");
           setLoaded(false);
           setAnnotations(new Map());
           setFilter(undefined);
@@ -314,7 +349,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       if (enabled) await refresh();
     }
     async function write(takeId: string, payload: PackData | null, baseRevision: string) {
-      if (!active() || viewLocked() || saving() || toggling() || review.selectedId() !== takeId) return;
+      if (!active() || noteLocked() || saving() || toggling() || review.selectedId() !== takeId) return;
       if (baseRevision !== (annotation(takeId)?.revision ?? "0")) {
         setOutcome("stale");
         return;
@@ -322,7 +357,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       if (payload ? !pack.validPayload(payload) : !annotation(takeId)) return;
       summary.invalidate();
       const key = { pack_id, take_id: takeId, expected_revision: baseRevision };
-      const id = seq, editor = draft;
+      const id = seq, typed = draft;
       setWriting(true);
       setError("");
       setOutcome(undefined);
@@ -330,7 +365,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       if (!reply || id !== seq) return;
       if (reply.kind === "rejected" && reply.code === "stale_revision") {
         setWriting(false);
-        return refresh(editor);
+        return refresh(typed);
       }
       batch(() => {
         setWriting(false);
@@ -338,12 +373,12 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
         if (payload && reply.kind === "annotation_saved" && reply.annotation.pack_id === pack_id &&
             reply.annotation.take_id === takeId && pack.validData(reply.annotation.data)) {
           next.set(takeId, reply.annotation);
-          if (editor === draft) setOutcome("saved");
+          if (typed === draft) setOutcome("saved");
         } else if (!payload && reply.kind === "annotation_cleared" && reply.pack_id === pack_id && reply.take_id === takeId) {
           next.delete(takeId);
-          if (editor === draft) setOutcome("cleared");
+          if (typed === draft) setOutcome("cleared");
         } else return failed(reply, "Could not confirm this change. Check your entry and try again.");
-        if (editor === draft) setDirty(false);
+        if (typed === draft) setDirty(false);
         setAnnotations(next);
       });
     }
@@ -352,6 +387,8 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       dismiss(false);
     }
     const viewLocked = () => locked() || summary.open();
+    /** An unsaved trim does not lock an open note. Both can be waiting to be saved. */
+    const noteLocked = () => busy() || summary.open();
     function changeGrouping(value: boolean) {
       if (active() && !viewLocked() && pack.groupTakes) setGrouped(value);
     }
@@ -362,9 +399,9 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       const query = filter();
       return !query || pack.matches(annotation(takeId)?.data, query);
     };
-    return { pack, info, setInfo, active, setEnabled, toggling, refresh, selectionChanged, purge, locked: viewLocked, dirty, setDirty,
+    return { pack, info, setInfo, active, setEnabled, toggling, refresh, selectionChanged, purge, locked: viewLocked, noteLocked, dirty, setDirty,
       grouped, changeGrouping, summary, annotatedCount, annotation, filter, changeFilter, matches,
-      drawerOpen, toggleDrawer, dismiss, saving, write, outcome, error };
+      drawerOpen, toggleDrawer, dismiss, leaveNote, bindEditor, unsavedNote, resumeNote, takeResumedNote, editor: () => editor, saving, write, outcome, error };
   }
 
   const slots = registry.map(createSlot);
@@ -417,6 +454,8 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
   const noMatches = () => filtering() && !locked() && review.takes().length > 0 && !clips().length;
   let emptied = false;
   function reconcile() {
+    // Choosing another clip would drop what is typed about this one.
+    if (review.detailsDraft() || slots.some(slot => slot.dirty())) return;
     if (locked() || summaryConfirming() || (!filtering() && !emptied) || !review.takes().length) return;
     const matches = clips();
     if (!matches.length) {
@@ -454,7 +493,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
     createEffect(reconcile);
     onCleanup(close);
   }
-  return { watch, syncAvailability, selectionChanged, close, available, unsupported, discoveryBusy, slots, active, locked, menuOpen, setMenuOpen,
+  return { watch, askBeforeLeavingNote: (ask: typeof beforeLeavingNote) => { beforeLeavingNote = ask; }, syncAvailability, selectionChanged, close, available, unsupported, discoveryBusy, slots, active, locked, menuOpen, setMenuOpen,
     clips, groups, summaryOpen, summaryConfirming, noMatches, reconcile, player, editorOpen,
     clearFilters: () => batch(() => slots.forEach(slot => slot.changeFilter())) };
 }
