@@ -655,13 +655,13 @@ async function safety(page, base, name, wanted) {
 
   await run("aRestingMouseLeavesTheBarHidden", async () => {
     await openClip("&media=real");
+    await page.evaluate(() => window.addEventListener("pointermove", event => { window.__mouse = { screenX: event.screenX, screenY: event.screenY }; }));
     await page.mouse.move(400, 300);
     await page.mouse.move(440, 340);
     await until("the bar hides", () => document.querySelector("[data-rf-full-screen]").dataset.controls === "hidden", undefined, 7000);
     // Browsers report a move without any movement when something below the mouse changes.
     const bar = await page.evaluate(() => {
-      const at = { clientX: 440, clientY: 340, screenX: 440, screenY: 340, pointerType: "mouse", bubbles: true };
-      window.dispatchEvent(new PointerEvent("pointermove", at)); // The first one says where the mouse is.
+      window.dispatchEvent(new PointerEvent("pointermove", { ...window.__mouse, pointerType: "mouse", bubbles: true }));
       return new Promise(done => setTimeout(() => done(document.querySelector("[data-rf-full-screen]").dataset.controls), 100));
     });
     await page.mouse.move(520, 400);
