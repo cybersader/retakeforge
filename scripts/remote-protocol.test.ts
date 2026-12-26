@@ -288,6 +288,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
 
     // Never confirmed: it stops, says so, and the next press works.
     free = false;
+    await Bun.sleep(ONE_PRESS_MS + 50); // A new press, not the second click of the one before.
     await client.save6s();
     await new Promise(resolve => setTimeout(resolve, 350));
     expect(latest.receipt).toMatchObject({ kind: "failed", message: "The station did not confirm this clip. Look for it in the saved clips." });

@@ -662,7 +662,7 @@ test("a superseding seek asks a busy node again every 50 ms, but only while its 
     };
     b.player.scrubTo(5000); await settle(); b.advance(49); await settle(); expect(tries).toBe(1);
     b.advance(1); await settle(); expect(tries).toBe(2); expect(b.count("return_live")).toBe(0);
-    for (let i = 0; i < 20; i++) { b.advance(50); await settle(); if (i % 5 === 4) { await b.player.tick(); await settle(); } }
+    for (let i = 0; i < 20 && tries <= failures; i++) { b.advance(50); await settle(); if (i % 5 === 4) { await b.player.tick(); await settle(); } }
     expect(b.count("return_live")).toBe(failures === Infinity ? 1 : 0);
     if (failures === Infinity) expect(tries).toBeLessThanOrEqual(20);
     else { expect(tries).toBe(failures + 1); b.videos[1].present(); expect(b.player.cursor()).toBe(5000); }

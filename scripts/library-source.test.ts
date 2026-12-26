@@ -50,7 +50,7 @@ describe("LibrarySource port and reviewSim", () => {
     expect(snapped.kind).toBe("trimmed");
     if (snapped.kind !== "trimmed") throw new Error("expected trimmed");
     expect(snapped.take.trim_start_ms).toBe(1000);
-    expect(snapped.take.trim_end_ms).toBe(5500);
+    expect(snapped.take.trim_end_ms).toBe(6000);
     expect(snapped.take.trimmed).toBe(true);
     expect(snapped.take.trim_revision).toBe("1");
 

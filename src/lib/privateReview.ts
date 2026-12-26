@@ -534,23 +534,25 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     return edge === "start" ? { ...now, start_ms: Math.max(0, Math.min(at, now.end_ms - minTrimMs())) }
       : { ...now, end_ms: Math.min(selectedTake()!.duration_ms, Math.max(at, now.start_ms + minTrimMs())) };
   }
-  function editTrim(edge: TrimEdge, value: number, move: typeof dragTrim) {
+  /** `value` is a place or a distance. Without a usable number nothing changes. */
+  function editTrim(value: number, next: () => Span) {
     if (!selectedTake() || savingTrim() || exporting() || !Number.isFinite(value)) return;
     void cancelExport();
-    const limits = trimLimits();
-    showDraft(limits ? move(limits, draft(), edge, value) : anywhere(edge, value));
+    showDraft(next());
     setTrimNotice("");
   }
-  const setDraftStartMs = (value: number) => editTrim("start", value, dragTrim);
-  const setDraftEndMs = (value: number) => editTrim("end", value, dragTrim);
+  function moveTrim(edge: TrimEdge, value: number, move: typeof dragTrim) {
+    const limits = trimLimits();
+    editTrim(value, () => limits ? move(limits, draft(), edge, value) : anywhere(edge, value));
+  }
+  const setDraftStartMs = (value: number) => moveTrim("start", value, dragTrim);
+  const setDraftEndMs = (value: number) => moveTrim("end", value, dragTrim);
   function nudged(edge: TrimEdge, delta: number) {
     const limits = trimLimits(), now = draft();
     if (!selectedTake()) return now;
     return limits ? nudgeTrim(limits, now, edge, delta) : anywhere(edge, (edge === "start" ? now.start_ms : now.end_ms) + delta);
   }
-  function nudge(edge: TrimEdge, delta: number) {
-    if (Number.isFinite(delta)) editTrim(edge, delta, () => nudged(edge, delta));
-  }
+  const nudge = (edge: TrimEdge, delta: number) => editTrim(delta, () => nudged(edge, delta));
   /** How far one press would really move this edge. 0 when it cannot go further. */
   function nudgeStep(edge: TrimEdge, delta: number) {
     const now = draft(), next = nudged(edge, delta);
@@ -616,8 +618,8 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     setCuts, trimIsExact: () => !!trimLimits(), nudgeStep,
     nudgeStart: (delta: number) => nudge("start", delta),
     nudgeEnd: (delta: number) => nudge("end", delta),
-    setInAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => editTrim("start", video ? Math.round(video.currentTime * 1000) : currentTimeMs(), trimAt),
-    setOutAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => editTrim("end", video ? Math.round(video.currentTime * 1000) : currentTimeMs(), trimAt),
+    setInAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => moveTrim("start", video ? Math.round(video.currentTime * 1000) : currentTimeMs(), trimAt),
+    setOutAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => moveTrim("end", video ? Math.round(video.currentTime * 1000) : currentTimeMs(), trimAt),
     saveTrim: () => persistTrim(false), resetTrim: () => persistTrim(true), hasUnsavedTrim,
     detailsDraft, setDetailsDraft, setNoteDraft, keptWork, forgetKeptWork: () => setKeptWork(undefined), resumeWork,
     preparedExport, consentChecked, setConsentChecked, preparingExport, exporting, exportReceipt, exportError,
