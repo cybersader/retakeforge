@@ -766,7 +766,7 @@ export function DelayStage(props: {
   const clipsNote = () => offersClips() && !menuRefused() ? undefined
     : deskPrivate() ? (review.libraryProblem() && libraryProblemMessage[review.libraryProblem()!]) || "Saved clips cannot open right now."
       : "Saved clips are private, so they do not open on this screen.";
-  let lookBackBack: ((byMouse: boolean) => boolean) | undefined;
+  let lookBackBack: (() => boolean) | undefined;
   const stageKeys = createStageKeys({
     whole: !props.contained,
     screen: createMemo(() => {
@@ -1217,7 +1217,7 @@ export function DelayStage(props: {
     if (s === "identify") {
       if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${canReview() ? " Down goes to the saved clips." : ""}`;
       if (on === "clips") return "OK opens the saved clips. Up goes back to Start.";
-      if (on === "choice") return "Left or right changes the choice. Up or down goes on.";
+      if (on === "choice") return "OK changes the choice. The arrows go on.";
       return "OK presses the white button. The arrows go to another one.";
     }
     if ((s === "warming" || s === "waking") && on === "stop") return "You do not need to press anything. OK stops Live Delay.";
@@ -1305,7 +1305,7 @@ export function DelayStage(props: {
           if (status() === "playing" && player()) {
             // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
             // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
-            if (!lookBackBack?.(!stageKeys.keys()) && stageKeys.settled()) {
+            if (!lookBackBack?.() && stageKeys.settled()) {
               setMenuRefused(false);
               setMenuWanted(true);
             }

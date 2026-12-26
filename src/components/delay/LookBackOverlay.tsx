@@ -11,7 +11,7 @@ import type { PublicPlayback } from "../../lib/publicPlayback";
 import { createSaveChooser, type QuickSave } from "../../lib/saveChooser";
 import { keptSpan, spanMs, type SpanPart } from "../../lib/saveSpan";
 import { AudioMutedGlyph } from "./CameraSetup";
-import { currentSaveRange, SaveControl, shouldWatchSave, triggerRoomSave, type RoomSave } from "./SaveControl";
+import { currentSaveRange, SaveControl, shouldWatchSave, type RoomSave } from "./SaveControl";
 import { SaveRangeActions, SaveRangeStrip } from "./SaveRangeTray";
 
 const HELD_FRAME_MS = 600;
@@ -28,8 +28,8 @@ export function LookBackOverlay(props: {
   suppressedCodes: ReadonlySet<string>;
   bindPhysicalInput: (handler: ((event: PhysicalRemoteEvent) => void) | undefined) => void;
   /** What Back does here: Look-Back returns to Live, then the controls hide. False when neither was there.
-   * For a mouse the controls come up with every movement, so they never use up a press. */
-  bindBack: (handler: ((byMouse: boolean) => boolean) | undefined) => void;
+   * Controls that a mouse woke never use up a press, because they come up with every movement. */
+  bindBack: (handler: (() => boolean) | undefined) => void;
   /** The menu lies on top. Only Save still works, so nobody loses a clip to an open menu. */
   menuOpen: () => boolean;
   /** Someone used a key or a remote to get here, so the first hints name keys. */
@@ -43,6 +43,9 @@ export function LookBackOverlay(props: {
   let surface!: HTMLDivElement, dock!: HTMLDivElement, panel!: HTMLDivElement, canvas!: HTMLCanvasElement, held!: HTMLCanvasElement;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const [byKeys, setByKeys] = createSignal(untrack(() => props.startByKeys));
+  /** A key or a remote brought the controls up, or used them since. */
+  let wokenByKeys = false;
+  function usedKeys() { setByKeys(true); wokenByKeys = true; }
   const [focus, setFocus] = createSignal<SpanPart | "save" | "other">();
   let away: ReturnType<typeof setTimeout> | undefined;
   let hide: ReturnType<typeof setTimeout>, commit: ReturnType<typeof setTimeout> | undefined;
@@ -74,7 +77,7 @@ export function LookBackOverlay(props: {
     if (!startHidden) return;
     const timer = setTimeout(() => {
       setSteady(true);
-      if (!room.intro.done) show();
+      if (!room.intro.done) { wokenByKeys = byKeys(); show(); }
     }, STEADY_MS);
     onCleanup(() => clearTimeout(timer));
   });
@@ -126,7 +129,10 @@ export function LookBackOverlay(props: {
     const view = strip() && range.shownView();
     return view ? panel.clientWidth * 1000 / Math.max(1, spanMs(view)) : stripScale(canvas.clientWidth);
   };
+  let gone = false;
+  onCleanup(() => { gone = true; });
   function show() {
+    if (gone) return; // The answer to a Save can come after Live Delay has stopped.
     setHidden(false); clearTimeout(hide); clearTimeout(away); backToSave = false;
     if (strip()) {
       room.intro.done = true;
@@ -185,15 +191,16 @@ export function LookBackOverlay(props: {
     if (done) finish(); else commit = setTimeout(finish, 80);
   }
   function backToLive() { clearGesture(); p.returnLive(); }
-  function back(byMouse: boolean): boolean {
+  function back(): boolean {
     if (p.mode() === "returning") return true;
     // The strip needs the filmstrip data all the time. Only the old Frames drawer is something to close.
     if (!live() || range.span() || (!strip() && p.frames())) { show(); backToLive(); return true; }
     // A press that still waits for Look-Back to open is taken back, or it would open after Back.
     if (goal !== undefined || p.entryWaits()) backToLive();
     else if (hidden()) return false;
+    const usesThePress = wokenByKeys;
     hideControls();
-    return !byMouse;
+    return usesThePress;
   }
   function rewind() { range.clear(); p.rewind10s(); }
   function pointerDown(e: PointerEvent) {
@@ -303,7 +310,7 @@ export function LookBackOverlay(props: {
     if (props.menuOpen() && action.kind !== "save") return;
     if (!props.canControl() || (repeat && action.kind !== "scrub") || !accept(action, source)) return;
     if (strip()) {
-      if (action.kind !== "save") { show(); setByKeys(true); }
+      if (action.kind !== "save") { show(); usedKeys(); }
       if (panelAction(action)) {
         if (!hidden() && action.kind !== "save") show();
         return;
@@ -314,14 +321,14 @@ export function LookBackOverlay(props: {
       move,
       backToLive,
       back: goBack,
-      triggerSave: () => triggerRoomSave(props.room, p),
+      triggerSave: () => props.room.press(p),
       showHud: show,
     }, { repeat });
   }
   function key(e: KeyboardEvent) {
     const edge = strip() && props.canControl() && (e.target as Element).closest?.(".lb-range [role='slider']");
     if (edge && (e.key === "End" || e.key === "Enter")) {
-      e.preventDefault(); setByKeys(true);
+      e.preventDefault(); usedKeys();
       if (e.key === "End") range.toLimit(1);
       // OK on a basic remote: start, then end, then Save. It never saves by itself.
       else if (!e.repeat) { if (focus() === "start") focusPart("end"); else focusSave(); }
@@ -368,6 +375,7 @@ export function LookBackOverlay(props: {
     untrack(show);
   });
   createEffect(() => {
+    if (hidden()) wokenByKeys = false;
     props.onChromeHiddenChange?.(hidden());
   });
   onCleanup(() => props.onChromeHiddenChange?.(false));
@@ -434,7 +442,7 @@ export function LookBackOverlay(props: {
           const part = order.find(name => e.target.classList.contains(`lb-range-${name}`));
           setFocus(part ?? (e.target.matches("[data-range-save]") ? "save" : "other"));
           // Browsers also call focus "visible" when a touch puts it there.
-          if (e.target.matches(":focus-visible") && performance.now() - pressed > 500) setByKeys(true);
+          if (e.target.matches(":focus-visible") && performance.now() - pressed > 500) usedKeys();
           show();
         }}>
       <Show when={strip() && built()}>

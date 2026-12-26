@@ -12,11 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 - **Clearer words before the video starts:** The start screen says what Live Delay does, and names the display in the corner. While Live Delay gets ready, it counts down to the start. If no video arrives from OBS or the camera, it says what to do.
+
+## [0.1.0-alpha.13] - 2026-12-26
+
+### Changed
 - **The Updates window uses plain words:** It now starts with your version, says whether there is a newer one, and shows one next step. Before each step it says what will happen, including what you must do yourself on Windows, macOS and with a `.rpm` or `.deb` package. Refusals and errors explain what went wrong and what to do. The update address, the folder or USB option and the file details moved to a closed section for technicians.
 
 ### Fixed
 - **The app no longer closes by itself during a long practice:** On Linux, Replay could disappear after some minutes, mostly while clips were being saved. Part of the window library counted copies of the app window in a way that is not safe when several things happen at the same moment, and the app then ended. Clips that were already saved were not affected. Windows uses the same library code and gets the same correction.
-- **The Back button of a mouse no longer ends Live Delay:** Pressing the side button of a mouse, or choosing Back in the menu of the right mouse button, stopped Live Delay. Back no longer stops anything by itself. During Live Delay it opens the small menu, in Look-Back it returns to Live, and in the saved clips it goes back one step. The same applies to Alt+Left and to a Back key. The web browser menu no longer appears in RetakeForge and RetakeForge Replay, except in text fields, where you can still cut, copy and paste, and on selected text, which you can copy.
+- **The Back button of a mouse no longer ends Live Delay:** Pressing the side button of a mouse, or choosing Back in the menu of the right mouse button, stopped Live Delay. Back now does nothing during Live Delay. In Look-Back it returns to Live, and in the saved clips it goes back one step. The same applies to Alt+Left and to a Back key. The web browser menu no longer appears in RetakeForge and RetakeForge Replay, except in text fields, where you can still cut, copy and paste, and on selected text, which you can copy.
 - **Start again after Live Delay has stopped:** With video from OBS, the screen "Live Delay stopped" asked you to restart the app. It now has a "Start again" button for every video source. The button opens the start screen, so you can check the screen before you start.
 - **Unsaved titles and trims are no longer lost:** If you typed a title, tag or note, or changed a trim, "Back to camera" threw it away without a word. Leaving a clip now asks first, with "Save and leave", "Leave without saving" and "Stay". Closing the window asks too. If saving fails, your changes stay and the message says why. "Library", "Previous", "Next" and "Watch" are no longer greyed out while something is not saved.
 - **Unsaved changes survive when the saved clips have to close:** The saved clips close at once when their screen is no longer private. Replay now keeps your unsaved changes until you close the app, and offers them when you open the saved clips again.

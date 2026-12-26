@@ -225,7 +225,8 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     // Old news once another stream plays, unless that is the very thing it is about.
     if (state.kind === "failed" && (state.continuity === room.continuity() || state.hint === saveText.otherCamera.hint)) return state.hint;
     if (state.kind === "saving") return "Saving...";
-    if (room.missed()) return "Nothing was saved yet. Press Save again.";
+    const missed = room.missed();
+    if (missed) return missed.hint;
     if (c.saved() && props.byKeys) return "Saved. OK goes back to Live. Up changes the clip.";
     if (c.saved()) return "Saved. Go back to Live, or move an edge to save another part.";
     if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";

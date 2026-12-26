@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // A coach with only a TV remote: arrows, OK (Enter) and Back (Escape, BrowserBack, Backspace), over the real
 // playback state machine and a simulated camera. No scenario here clicks anything unless it is about a mouse.
-// Set REMOTE_SHOTS_DIR to keep pictures. Run one part with `bun scripts/remote-only-test.mjs edges`,
+// Set REMOTE_SHOTS_DIR to keep pictures. Run one part with `bun scripts/remote-only-test.mjs edges` or `windows`,
 // or some sections with REMOTE_ONLY=name,name.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 if (import.meta.main) await withBase(async base => {
   process.env.BASE = base;
-  await standalone(process.argv[2] === "edges" ? remoteEdgesTest : remoteAroundLiveDelayTest);
+  await standalone({ edges: remoteEdgesTest, windows: remoteWindowsTest }[process.argv[2]] ?? remoteAroundLiveDelayTest);
 });
 
 function sections(page, title) {
@@ -351,6 +351,136 @@ export async function remoteEdgesTest(page, base) {
     await page.mouse.click(30, 400); await menuIs(false);
     return { PASS: !ring.ring && !waiting.ring && !stopped.ring && keys.ring && keys.on === "Start again" && !menuRing.ring && menuRing.badge.includes("Live Delay"),
       ring, waiting, stopped, keys, menuRing };
+  });
+  return finish(results);
+}
+
+/** Remotes that send Back in other ways, a mouse and a remote in turns, and the windows over the stage. */
+export async function remoteWindowsTest(page, base) {
+  const { results, run } = sections(page, "remote-only-windows");
+  const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu } = helpers(page, base);
+  await page.setViewport({ width: 1280, height: 720 });
+  /** One physical press can arrive in several forms, a few milliseconds apart. */
+  const send = (...forms) => page.evaluate(async forms => {
+    for (const form of forms) {
+      const on = document.activeElement ?? document.body, init = { bubbles: true, cancelable: true };
+      if (form === "history") history.back();
+      else if (form === "button") {
+        on.dispatchEvent(new PointerEvent("pointerdown", { ...init, button: 3, buttons: 8, clientX: 640, clientY: 200 }));
+        on.dispatchEvent(new MouseEvent("mousedown", { ...init, button: 3 }));
+        on.dispatchEvent(new MouseEvent("mouseup", { ...init, button: 3 }));
+      } else {
+        const key = form === "code" ? { key: "Unidentified", code: "BrowserBack" } : { key: form, code: form };
+        on.dispatchEvent(new KeyboardEvent("keydown", { ...init, ...key }));
+        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keyup", { ...init, ...key }));
+      }
+      await new Promise(done => setTimeout(done, 12));
+    }
+  }, forms);
+  const mouseMoves = async () => { await page.mouse.move(300, 300); await page.mouse.move(340, 320); };
+
+  for (const form of ["BrowserBack", "GoBack", "code"]) await run(`aMouseMovedBefore_${form}`, async () => {
+    await live(); await mouseMoves();
+    await waitFor(page, () => !document.querySelector(".lb-panel").hasAttribute("data-hidden"), 3000);
+    await controlsHidden(); await send(form); await menuIs(true); await sleep(100);
+    const opened = await look();
+    return { PASS: opened.on === "Keep watching" && opened.ring, opened };
+  });
+
+  for (const pair of [["BrowserBack", "button"], ["button", "BrowserBack"], ["Escape", "button"], ["button", "Escape"],
+    ["button", "history"], ["history", "button"], ["code", "Escape"]]) await run(`onePressInTwoForms_${pair.join("_")}`, async () => {
+    await live();
+    await send(...pair); await sleep(350); const once = await look();
+    await sleep(400); await send(...pair); await sleep(350); const twice = await look();
+    // Two quick real presses are still two.
+    await sleep(1100); await send(...pair); await sleep(150); await send(...pair); await sleep(350); const quick = await look();
+    return { PASS: once.menu && !twice.menu && !quick.menu && quick.badge.includes("Live Delay") && quick.stops === once.stops,
+      once: once.menu, twice: twice.menu, quick: quick.menu };
+  });
+
+  await run("theControlsAMouseWokeNeedNoExtraBack", async () => {
+    const seen = {};
+    for (const form of ["Escape", "Backspace", "BrowserBack"]) {
+      await live(); await mouseMoves();
+      await waitFor(page, () => !document.querySelector(".lb-panel").hasAttribute("data-hidden"), 3000);
+      await send(form); await sleep(200); seen[form] = (await look()).menu;
+    }
+    await live(); await press("ArrowDown"); await sleep(300); await send("BrowserBack"); await sleep(200);
+    const byKeys = (await look()).menu;
+    await send("BrowserBack"); await sleep(200);
+    return { PASS: Object.values(seen).every(Boolean) && !byKeys && (await look()).menu, seen, byKeys };
+  });
+
+  const where = () => page.evaluate(() => {
+    const windows = [...document.querySelectorAll("[data-overlay], dialog[open]")], active = document.activeElement;
+    return { open: windows.length > 0, inside: windows.some(w => w.contains(active)), ring: !!active && getComputedStyle(active).outlineStyle !== "none" && parseFloat(getComputedStyle(active).outlineWidth) >= 3,
+      on: active?.getAttribute("aria-label") || active?.textContent?.trim().slice(0, 40), all: windows.map(w => w.querySelectorAll("button:not(:disabled), input, select, summary").length).join() };
+  });
+  const windowIs = want => waitFor(page, w => !!document.querySelector("[data-overlay], dialog[open]") === w, 5000, want);
+  for (const [name, item] of [["settings", "Start delay settings"], ["pair", "Pair phone"], ["report", "Report last 60s issue"], ["share", "Remote sharing"], ["updates", "Updates"]]) {
+    await run(`aWindowKeepsTheRemote_${name}`, async () => {
+      await open("setup", "desk"); await selected("Start Live Delay");
+      await waitFor(page, () => !!document.querySelector("[data-rf-more-trigger]"), 5000);
+      const openWindow = async () => {
+        await page.focus("[data-rf-more-trigger]"); await press("ArrowLeft"); await press("ArrowRight"); await press("Enter");
+        await selected("Start delay settings");
+        for (let i = 0; i < 6 && !(await look()).on?.startsWith(item.slice(0, 12)); i++) await press("ArrowDown");
+        await press("Enter"); await windowIs(true); await sleep(300);
+      };
+      await openWindow();
+      const first = await where(); await snap(`23-window-${name}-1280`);
+      const reached = new Set(), lost = [];
+      for (const key of [...Array(8).fill("ArrowDown"), "ArrowRight", "ArrowLeft", "ArrowUp", ...Array(24).fill("Tab")]) {
+        await press(key); const now = await where();
+        reached.add(now.on); if (!now.inside || !now.ring) lost.push([key, now.on]);
+      }
+      await send("BrowserBack"); await windowIs(false); await sleep(100);
+      const back = await where();
+      await openWindow(); await sleep(1100);
+      // The way out with OK. Every window has a button for it at the top.
+      await press("Enter"); await windowIs(false); await sleep(100);
+      const again = await where(), { starts } = await look();
+      return { PASS: first.inside && first.ring && lost.length === 0 && reached.size > 1 && back.on === "More options" && again.on === "More options" && starts === 0,
+        first, lost: lost.slice(0, 5), reached: [...reached].slice(0, 12), back, again, starts };
+    });
+  }
+
+  await run("bothCameraListsWithTheLivePreview", async () => {
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=setup`);
+    const preview = () => waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
+    await preview(); await selected("Start Live Delay");
+    const on = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent?.trim());
+    const path = [];
+    for (const key of ["ArrowUp", "ArrowUp", "ArrowLeft"]) { await press(key); path.push(await on()); }
+    const camera = () => page.evaluate(() => document.querySelector('select[aria-label="Camera"]').selectedIndex);
+    const before = await camera(); await press("Enter"); await sleep(300); await preview(); await sleep(1000);
+    const after = await camera(), kept = await on();
+    await press("ArrowRight"); const setting = await on(); await press("ArrowDown"); await press("ArrowDown"); const down = await on();
+    return { PASS: path[2] === "Camera" && before !== after && kept === "Camera" && setting === "Video setting" && down === "Start Live Delay",
+      path, before, after, kept, setting, down };
+  });
+
+  await run("saveThenStopAlwaysSaysWhatHappened", async () => {
+    const receipt = () => page.evaluate(() => document.querySelector(".rf-save-receipt")?.textContent?.trim() ?? "");
+    const said = [];
+    for (const wait of [0, 5, 60]) {
+      await menu();
+      await page.evaluate(async wait => {
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", bubbles: true, cancelable: true }));
+        if (wait) await new Promise(done => setTimeout(done, wait));
+        document.querySelector("[data-rf-menu-stop]").click();
+      }, wait);
+      await waitFor(page, () => /Saved clip|Nothing was saved|not saved|Could not confirm/.test(document.querySelector(".rf-save-receipt")?.textContent ?? ""), 5000).catch(() => {});
+      said.push(await receipt());
+    }
+    await snap("24-save-then-stop-1280");
+    const top = () => page.evaluate(() => {
+      const el = document.querySelector(".rf-save-receipt"), over = document.querySelector("[data-rf-live-menu]");
+      return !!el && !!over && Number(getComputedStyle(el).zIndex) > Number(getComputedStyle(over).zIndex);
+    });
+    await menu(); await press("s"); await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Saved clip"), 8000);
+    const readable = await top(); await snap("25-saved-over-menu-1280");
+    return { PASS: said.every(Boolean) && readable, said, readable };
   });
   return finish(results);
 }

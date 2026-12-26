@@ -1,13 +1,16 @@
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
-import { goBack } from "../../lib/backNav";
+import { goBack, watchBackKeys } from "../../lib/backNav";
 
 /** An OK this soon after the screen changed was meant for the screen before. */
 export const OK_GUARD_MS = 1000;
 /** Without the usual button, for example while no camera is found, something else is selected after this time. */
 const STOPGAP_MS = 700;
-const TARGETS = "button:not(:disabled), select:not(:disabled), a[href]";
+/** How long a button may be switched off, for example while the camera changes, before another one is selected. */
+const COMES_BACK_MS = 4000;
+const TARGETS = "button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary, a[href]";
 const WINDOW = "[data-overlay], dialog[open]";
-const TEXT = 'textarea, input, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+const TICK = 'input:is([type="checkbox"], [type="radio"])';
+const TEXT = `textarea, input:not([type="checkbox"], [type="radio"]), [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]`;
 
 type Arrow = "left" | "right" | "up" | "down";
 const arrows: Record<string, Arrow> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
@@ -54,63 +57,84 @@ export function createStageKeys(options: {
   let since = performance.now();
   /** Someone used another key since the screen changed, so they have seen it and mean the next OK. */
   let seen = false;
+  /** Where the selection was last, not counting windows and the small menus. It returns there. */
+  let came: HTMLElement | undefined, lostAt: number | undefined, hadWindow = false;
   let stopgap: Element | undefined, wait: ReturnType<typeof setTimeout> | undefined;
-  /** A list that was reached with the arrows. For anyone else it keeps its usual keys. */
+  /** A list or a text field that was reached with the arrows. For anyone else it keeps its usual keys. */
   let walkedTo: Element | undefined;
   let mouse: { x: number; y: number } | undefined;
 
   const ours = () => screen() !== "playing" && screen() !== "clips";
-  const windowOpen = () => !!document.querySelector(WINDOW);
+  /** Any window over the stage: the settings, Pair phone, Remote sharing, Updates and the issue report. */
+  const topWindow = () => root && [...root.querySelectorAll<HTMLElement>(WINDOW)].pop();
   const settled = () => performance.now() - since >= OK_GUARD_MS;
   const inUse = (el: Element | null) => !!el && el !== document.body && el.isConnected && !el.matches(":disabled") && !el.closest("[inert]");
   const visible = (el: Element) => !el.closest("[inert]") && el.getClientRects().length > 0;
 
   function focus(el: HTMLElement) {
     el.focus({ preventScroll: true });
-    el.scrollIntoView?.({ block: "nearest" });
+    if (keys()) el.scrollIntoView?.({ block: "nearest" });
   }
-  /** Puts the selection back whenever its button went away or was switched off. */
-  function keep() {
-    if (!root || !ours() || screen() === "more" || windowOpen()) return;
-    const active = document.activeElement;
+  function later(ms: number) {
+    clearTimeout(wait);
+    wait = setTimeout(() => { wait = undefined; keep(true); }, ms);
+  }
+  function keepInside(area: HTMLElement) {
+    if (area.contains(document.activeElement) && inUse(document.activeElement)) return true;
+    const first = [...area.querySelectorAll<HTMLElement>(TARGETS)].find(visible);
+    if (first) focus(first);
+    return false;
+  }
+  /** Puts the selection back whenever its button went away or was switched off, and into a window that opens. */
+  function keep(late = false) {
+    if (!root || screen() === "clips") return;
+    const area = topWindow();
+    if (area) { hadWindow = true; keepInside(area); return; }
+    const active = document.activeElement, closed = hadWindow;
+    hadWindow = false;
+    if (closed && !inUse(active) && came && inUse(came) && visible(came)) return focus(came);
+    if (!ours() || screen() === "more") return;
     if (active && active !== document.body && !root.contains(active)) return;
-    if (inUse(active) && active !== stopgap) return;
+    if (inUse(active) && active !== stopgap) { lostAt = undefined; return; }
+    if (came && came !== stopgap && came.isConnected && !came.closest("[inert]")) {
+      if (inUse(came)) { lostAt = undefined; return focus(came); }
+      lostAt ??= performance.now();
+      const left = lostAt + COMES_BACK_MS - performance.now();
+      if (left > 0) return later(left);
+    }
     const first = root.querySelector<HTMLElement>("[data-rf-first]:not(:disabled)");
     if (first) {
       clearTimeout(wait); wait = stopgap = undefined;
       focus(first);
-    } else if (!wait && !inUse(active)) wait = setTimeout(() => {
-      wait = undefined;
-      if (!root || !ours() || screen() === "more" || windowOpen() || inUse(document.activeElement)) return;
+    } else if (inUse(active)) return;
+    else if (!late) { if (!wait) later(STOPGAP_MS); }
+    else {
       const other = [...root.querySelectorAll<HTMLElement>(TARGETS)].find(el => visible(el) && !el.closest(".rf-cap-top-actions"));
       if (other) { stopgap = other; focus(other); }
-    }, STOPGAP_MS);
+    }
   }
   function move(arrow: Arrow, area: ParentNode) {
-    const active = document.activeElement;
+    const active = inUse(document.activeElement) ? document.activeElement : came?.isConnected ? came : null;
     const all = [...area.querySelectorAll<HTMLElement>(TARGETS)].filter(el => el !== active && visible(el) &&
       // The start button picks the delay with left and right, so these are not stops on the way.
       !el.closest("[data-rf-duration]"));
-    if (!inUse(active)) {
+    if (!active || !area.contains(active)) {
       const first = all.find(el => el.matches("[data-rf-first]")) ?? all[0];
       if (first) focus(first);
       return;
     }
-    const next = all[nearestBox(active!.getBoundingClientRect(), all.map(el => el.getBoundingClientRect()), arrow)];
+    const next = all[nearestBox(active.getBoundingClientRect(), all.map(el => el.getBoundingClientRect()), arrow)];
     if (!next) return;
     walkedTo = next;
     stopgap = undefined;
     focus(next);
   }
-  function choose(list: HTMLSelectElement, step: number, around = false) {
+  /** OK goes through the choices of a list, and the arrows always go on to the next part. */
+  function chooseNext(list: HTMLSelectElement) {
     const count = list.options.length;
-    for (let i = 1; i <= count; i++) {
-      let at = list.selectedIndex + step * i;
-      if (around) at = (at + count) % count;
-      const option = list.options[at];
-      if (!option) return;
-      if (option.disabled) continue;
-      if (at === list.selectedIndex) return;
+    for (let i = 1; i < count; i++) {
+      const at = (list.selectedIndex + i) % count;
+      if (list.options[at].disabled) continue;
       list.selectedIndex = at;
       list.dispatchEvent(new Event("change", { bubbles: true }));
       return;
@@ -121,20 +145,16 @@ export function createStageKeys(options: {
     if (!root || screen() === "clips") return;
     if (target !== document.body && target !== document.documentElement && !root.contains(target)) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
+    // A window belongs to the stage even when a click left the selection nowhere.
+    const area = topWindow();
     const arrow = arrows[e.key], ok = e.key === "Enter" || e.key === " ", text = !!target.closest(TEXT);
     const back = e.key === "Escape" || e.key === "Backspace";
-    if (arrow || ok || back || e.key === "Tab") { setKeys(true); setPressed(true); }
+    if (arrow || ok || e.key === "Tab") used();
     const take = () => { e.preventDefault(); e.stopImmediatePropagation(); };
     if (ok && !text && (e.repeat || !(seen || settled()))) return take();
     if (!ok && !back && !e.repeat) seen = true;
+    if (area) return onWindowKey(e, area, take, { arrow, ok, text });
     if (!ours() || text) return;
-    if (windowOpen()) {
-      // Every window closes itself with Escape.
-      if (e.key === "Backspace") { take(); if (!e.repeat) goBack(); return; }
-      const area = root.querySelector("dialog[open]");
-      if (arrow && area?.contains(document.activeElement)) { take(); move(arrow, area); }
-      return;
-    }
     if (back) { take(); if (!e.repeat) goBack(); return; }
     const menu = root.querySelector<HTMLElement>(screen() === "menu" ? "[data-rf-live-menu]" : ".rf-cap-more-popover");
     if (menu) {
@@ -148,14 +168,41 @@ export function createStageKeys(options: {
     const active = document.activeElement;
     if (active instanceof HTMLSelectElement) {
       if (active !== walkedTo) return;
-      if (ok || arrow === "left" || arrow === "right") { take(); choose(active, arrow === "left" ? -1 : 1, ok); return; }
+      if (ok) { take(); chooseNext(active); return; }
     }
     if (!arrow) return;
     take();
     if ((arrow === "left" || arrow === "right") && active?.matches("[data-rf-start-delay]") && options.pickDelay(arrow)) return;
     move(arrow, root);
   }
+  /** The same in every window: the selection stays inside, the arrows move it, OK presses, and Back closes. */
+  function onWindowKey(e: KeyboardEvent, area: HTMLElement, take: () => void, { arrow, ok, text }: { arrow?: Arrow; ok: boolean; text: boolean }) {
+    // Every window closes itself with Escape.
+    if (e.key === "Escape") return;
+    if (e.key === "Backspace" && !text) { take(); if (!e.repeat) goBack(); return; }
+    if (!arrow && !ok && e.key !== "Tab") return;
+    if (!keepInside(area)) return take();
+    const active = document.activeElement as HTMLElement;
+    if (e.key === "Tab") {
+      const all = [...area.querySelectorAll<HTMLElement>(TARGETS)].filter(visible), at = all.indexOf(active);
+      take(); walkedTo = undefined;
+      return focus(all[(at + (e.shiftKey ? -1 : 1) + all.length) % all.length]);
+    }
+    if (ok) {
+      if (e.key !== "Enter") return;
+      if (active.matches(TICK)) { take(); active.click(); }
+      else if (active === walkedTo && active instanceof HTMLSelectElement) { take(); chooseNext(active); }
+      return;
+    }
+    // A text keeps its arrows. Someone who came with the arrows can go on with up and down.
+    if (text && (active !== walkedTo || arrow === "left" || arrow === "right" || active.matches("textarea"))) return;
+    if (active instanceof HTMLSelectElement && active !== walkedTo) return;
+    take();
+    move(arrow!, area);
+  }
+  function used() { setKeys(true); setPressed(true); }
   function onPointer(e: PointerEvent) {
+    if (e.button === 3 || e.button === 4) return; // Back and Forward. An air mouse sends them for a key.
     // Browsers also report a movement when the page changes under a mouse that lies still.
     const moved = mouse && (mouse.x !== e.clientX || mouse.y !== e.clientY);
     mouse = { x: e.clientX, y: e.clientY };
@@ -163,6 +210,7 @@ export function createStageKeys(options: {
   }
   function onFocus() {
     const active = document.activeElement;
+    if (active instanceof HTMLElement && !active.closest(`${WINDOW}, [data-rf-live-menu], .rf-cap-more-popover`)) came = active;
     setSelected(!active ? "other" : active.matches("[data-rf-start-delay]") ? "start" : active.matches("[data-rf-review-clips]") ? "clips"
       : active.matches("[data-rf-stop]") ? "stop" : active === walkedTo && active instanceof HTMLSelectElement ? "choice" : "other");
   }
@@ -170,7 +218,7 @@ export function createStageKeys(options: {
   createEffect(on(screen, (now, before) => {
     if (before !== undefined) { since = performance.now(); seen = false; }
     if (now === "more") queueMicrotask(() => root?.querySelector<HTMLElement>(".rf-cap-more-popover button:not(:disabled)")?.focus({ preventScroll: true }));
-    else queueMicrotask(keep);
+    else queueMicrotask(() => keep());
   }));
   onMount(() => {
     if (!options.whole) return;
@@ -178,6 +226,7 @@ export function createStageKeys(options: {
     window.addEventListener("keydown", onKey, { capture: true, signal });
     window.addEventListener("pointermove", onPointer, { capture: true, passive: true, signal });
     window.addEventListener("pointerdown", onPointer, { capture: true, passive: true, signal });
+    onCleanup(watchBackKeys(() => { if (screen() !== "clips") used(); }));
     onCleanup(() => { life.abort(); clearTimeout(wait); });
   });
 
@@ -186,11 +235,15 @@ export function createStageKeys(options: {
     attach(el: HTMLElement) {
       if (!options.whole) return;
       root = el;
-      const watch = new MutationObserver(keep);
-      watch.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "inert"] });
+      const watch = new MutationObserver(() => keep());
+      watch.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "inert", "open"] });
       el.addEventListener("focusin", onFocus);
-      queueMicrotask(keep);
-      onCleanup(() => { watch.disconnect(); if (root === el) root = undefined; });
+      queueMicrotask(() => keep());
+      onCleanup(() => {
+        watch.disconnect();
+        clearTimeout(wait); wait = lostAt = came = undefined; hadWindow = false;
+        if (root === el) root = undefined;
+      });
     },
     /** Show the selection. False after a mouse or a finger was used. */
     keys,

@@ -1069,8 +1069,13 @@ label[for] {
 .rf-capture[data-rf-keys] .rf-cap-more-popover button:focus .rf-cap-more-shortcut {
   color: inherit;
 }
-.rf-capture[data-rf-keys] dialog button:focus {
-  outline: 3px solid var(--token-media-focus);
+.rf-capture[data-rf-keys] dialog :is(button, input, select):focus {
+  outline: 4px solid var(--token-media-focus);
+  outline-offset: 2px;
+}
+/* These windows follow the theme, which can be light. */
+.rf-capture[data-rf-keys] div[data-overlay] :is(button, input, select, textarea, summary, a):focus {
+  outline: 4px solid var(--token-text-primary);
   outline-offset: 2px;
 }
 .rf-cap-corner {
@@ -1157,6 +1162,8 @@ label[for] {
   padding: var(--edge);
   background: rgb(5 5 9 / 0.74);
 }
+/* The message about a Save stays readable over the menu, and never covers the buttons in the corner. */
+.rf-capture-slate ~ .rf-save-receipt { top: calc(var(--edge) + 48px); }
 .rf-live-menu-list {
   width: min(62.5vw, 1200px);
   display: grid;
@@ -1568,7 +1575,7 @@ label[for] {
   position: absolute;
   top: var(--edge);
   right: var(--edge);
-  z-index: 20;
+  z-index: 31;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
