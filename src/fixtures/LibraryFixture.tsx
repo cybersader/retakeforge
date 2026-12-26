@@ -45,7 +45,7 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
     props.params.get("damaged") === "1" ? ["66666666666666666666666666666666"] : undefined;
   const shortTwoGopTake = props.params.get("short") === "1";
 
-  const sim = createReviewSim(kind, { damagedTakeIds, shortTwoGopTake });
+  const sim = createReviewSim(kind, { damagedTakeIds, shortTwoGopTake, gopMs: Number(props.params.get("gop")) || undefined });
   // `clips=200` adds older clips, and a small number leaves only the newest ones.
   const wanted = Number(props.params.get("clips") ?? NaN);
   for (let i = sim.getSavedCount(); i < wanted; i++) {

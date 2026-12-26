@@ -1809,7 +1809,7 @@ export async function backAndStartAgainTest(page, base) {
     await clickButtonByText(page, "Forge");
     await clickButtonByText(page, "Details");
     await page.type('input[aria-label="Clip title"]', "Good entry");
-    await page.click('button[aria-label="Move In later by half a second"]');
+    await page.click('button[aria-label^="Move In later by"]');
     // A TV starts to mirror the private screen. It has to close at once, without a question.
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSurface("room_tv", { remount: false }));
     await waitFor(page, () => document.body.innerText.includes("Review closed."));

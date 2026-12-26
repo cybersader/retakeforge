@@ -158,7 +158,7 @@ export function LibraryInspector(props: LibraryInspectorProps) {
                         </div>
                         <div class="flex items-baseline justify-between gap-3 py-2">
                           <dt class="text-text-secondary">Trim</dt>
-                          <dd class="text-text-primary">{take().trimmed ? "Trimmed (GOP snapped)" : "Full clip"}</dd>
+                          <dd class="text-text-primary">{take().trimmed ? "Trimmed" : "Full clip"}</dd>
                         </div>
                         <div class="flex items-baseline justify-between gap-3 py-2">
                           <dt class="text-text-secondary">Audio</dt>

@@ -11,6 +11,8 @@ export interface LibraryTrimBarProps {
   durationMs: number;
   disabled: boolean;
   editable: boolean;
+  /** This library can only cut at certain pictures, so a trim is not exact until these are known. */
+  approximate: boolean;
   stripTiles?: readonly StripTileView[];
   markers?: readonly MarkerDto[];
   onSelectMarker?: (atMs: number) => void;
@@ -126,12 +128,30 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
     ensureTrimOpen();
     props.onPause();
     if (edge === "in") {
-      c.setDraftStartMs(c.draftStartMs() + deltaMs);
+      c.nudgeStart(deltaMs);
       props.onSeek(c.draftStartMs());
     } else {
-      c.setDraftEndMs(c.draftEndMs() + deltaMs);
+      c.nudgeEnd(deltaMs);
       props.onSeek(c.draftEndMs());
     }
+  }
+
+  /** Moves an edge by half a second, or to the next place where the video can be cut. It says how far that is. */
+  function StepButton(step: { edge: "in" | "out"; deltaMs: number }) {
+    const byMs = () => c.nudgeStep(step.edge === "in" ? "start" : "end", step.deltaMs);
+    const seconds = () => (byMs() || Math.abs(step.deltaMs)) / 1000;
+    const text = () => String(Number(seconds().toFixed(1)));
+    return (
+      <button
+        type="button"
+        disabled={props.disabled || !byMs()}
+        aria-label={`Move ${step.edge === "in" ? "In" : "Out"} ${step.deltaMs < 0 ? "earlier" : "later"} by ${text()} ${text() === "1" ? "second" : "seconds"}`}
+        onClick={() => adjustEdge(step.edge, step.deltaMs)}
+        class="rf-num h-7 rounded-md border border-hairline bg-surface-subtle px-2 text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
+      >
+        {step.deltaMs < 0 ? "-" : "+"}{text()}s
+      </button>
+    );
   }
 
   return (
@@ -396,24 +416,8 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
               <Scissors class="h-3 w-3 text-trim" aria-hidden="true" />
               <span>Set In</span>
             </button>
-            <button
-              type="button"
-              disabled={props.disabled}
-              aria-label="Move In earlier by half a second"
-              onClick={() => adjustEdge("in", -500)}
-              class="rf-num h-7 rounded-md border border-hairline bg-surface-subtle px-2 text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
-            >
-              -0.5s
-            </button>
-            <button
-              type="button"
-              disabled={props.disabled}
-              aria-label="Move In later by half a second"
-              onClick={() => adjustEdge("in", 500)}
-              class="rf-num h-7 rounded-md border border-hairline bg-surface-subtle px-2 text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
-            >
-              +0.5s
-            </button>
+            <StepButton edge="in" deltaMs={-500} />
+            <StepButton edge="in" deltaMs={500} />
 
             <button
               type="button"
@@ -427,24 +431,8 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
               <Scissors class="h-3 w-3 text-trim" aria-hidden="true" />
               <span>Set Out</span>
             </button>
-            <button
-              type="button"
-              disabled={props.disabled}
-              aria-label="Move Out earlier by half a second"
-              onClick={() => adjustEdge("out", -500)}
-              class="rf-num h-7 rounded-md border border-hairline bg-surface-subtle px-2 text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
-            >
-              -0.5s
-            </button>
-            <button
-              type="button"
-              disabled={props.disabled}
-              aria-label="Move Out later by half a second"
-              onClick={() => adjustEdge("out", 500)}
-              class="rf-num h-7 rounded-md border border-hairline bg-surface-subtle px-2 text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
-            >
-              +0.5s
-            </button>
+            <StepButton edge="out" deltaMs={-500} />
+            <StepButton edge="out" deltaMs={500} />
 
             <Show when={c.trimOpen() && c.hasUnsavedTrim()}>
               <button
@@ -484,7 +472,8 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
 
       <Show when={props.editable && c.trimOpen()}>
         <p class="text-[11px] text-text-tertiary">
-          Trims snap to keyframe boundaries (minimum 0.5 s). Original clip stays private and unchanged.
+          {props.approximate && (c.trimIsExact() ? "The handles stop where the video can be cut. " : "The start and the end can still move a little when you save. ")}
+          The original clip stays private and unchanged.
         </p>
       </Show>
     </div>
