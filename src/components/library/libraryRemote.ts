@@ -23,7 +23,7 @@ export function remoteKey(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKe
 
 const inside = (target: EventTarget | null, selector: string) => target instanceof Element && !!target.closest(selector);
 /** Text fields, sliders and menus use the arrows and OK themselves. */
-export const keepsItsKeys = (target: EventTarget | null) => inside(target, `${TEXT_FIELD}, [role="slider"], [role="menu"]`);
+export const keepsItsKeys = (target: EventTarget | null) => inside(target, `${TEXT_FIELD}, [role="slider"], [role="menu"], [data-own-arrows]`);
 /** In a text field, Backspace deletes and Escape belongs to the field. */
 export const isTextField = (target: EventTarget | null) => inside(target, TEXT_FIELD);
 
@@ -49,13 +49,15 @@ export function closesContextMenu(event: KeyboardEvent) {
   return closes;
 }
 
-/** True once the mouse really moved since the last key. */
+/** True when the mouse really moved since the last key, or since the last time this was true. */
 export function pointerMoved(event: Pick<PointerEvent, "screenX" | "screenY">) {
   if (!pointerFrom) {
     pointerFrom = { x: event.screenX, y: event.screenY };
     return false;
   }
-  return Math.hypot(event.screenX - pointerFrom.x, event.screenY - pointerFrom.y) >= POINTER_MOVE_PX;
+  if (Math.hypot(event.screenX - pointerFrom.x, event.screenY - pointerFrom.y) < POINTER_MOVE_PX) return false;
+  pointerFrom = { x: event.screenX, y: event.screenY };
+  return true;
 }
 
 if (typeof window !== "undefined") {
@@ -69,12 +71,19 @@ if (typeof window !== "undefined") {
     if (keepsItsKeys(event.target)) return;
     // Typed letters and Space say nothing about a remote.
     const key = remoteKey(event);
-    if (event.key === "BrowserBack" || event.key === "GoBack" || (key && key !== "ok" && key !== "back")) {
+    if (key && key !== "ok" && key !== "back") {
       tabbed = false;
       setRemoteInUse(true);
     }
     // Inside the saved clips, OK decides this itself.
     else if (key === "ok" && !tabbed && !document.activeElement?.closest("dialog, main[data-rf-library]")) setRemoteInUse(true);
+  }, options);
+  // `backNav` takes the press of a real Back key for itself, but not its release.
+  window.addEventListener("keyup", event => {
+    if (event.key !== "BrowserBack" && event.key !== "GoBack" && event.code !== "BrowserBack") return;
+    pointerFrom = undefined;
+    tabbed = false;
+    setRemoteInUse(true);
   }, options);
   window.addEventListener("pointermove", event => {
     // An open menu keeps the mouse for itself. Browsers also report moves without any movement.
@@ -84,8 +93,9 @@ if (typeof window !== "undefined") {
   // After the click has reached its button. A layout that changes earlier would move the button away.
   window.addEventListener("click", event => {
     contextMenu = undefined;
+    if (event.detail === 0) return; // Enter on a button is a click too.
     tabbed = false;
-    if (event.detail > 0 && remoteInUse()) setTimeout(() => setRemoteInUse(false));
+    if (remoteInUse()) setTimeout(() => setRemoteInUse(false));
   }, options);
   // Most places have no menu. By the end of the event that is decided, so this does not listen on the way in.
   window.addEventListener("contextmenu", event => {
