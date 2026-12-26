@@ -63,7 +63,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
     if (closed || epoch !== session) return;
     // A refusal is authoritative even if the selected clip has since changed.
     if ((reply.kind === "blocked" || reply.kind === "rejected") &&
-        (reply.code === "denied" || reply.code === "mirrored_display" || reply.code === "playback_active")) {
+        (reply.code === "denied" || reply.code === "mirrored_display" || reply.code === "tv_only_screen" || reply.code === "playback_active")) {
       const { code, message } = reply;
       batch(() => { close(); review.revokePrivacy(code, message); });
       return;

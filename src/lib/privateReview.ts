@@ -1,7 +1,7 @@
 import { batch, createSignal } from "solid-js";
 import { reviewMediaUrl, reviewPortLive, type ReviewPort } from "../ipc/review";
 import type { Hex } from "../types/delayLoop";
-import { confirmsPrivateDisplay, type ExportPrepared, type ReviewReply, type ReviewRequest, type ReviewTakeDto } from "../types/review";
+import { closedOnTv, confirmsPrivateDisplay, type ExportPrepared, type ReviewReply, type ReviewRequest, type ReviewTakeDto } from "../types/review";
 import type { LibraryProblem } from "../types/save";
 import type { MetaBody } from "../types/takeMeta";
 import { libraryProblem } from "./clipLibrary";
@@ -53,6 +53,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   const [availability, setAvailability] = createSignal<Availability>("unknown");
   // Separate from availability: Updates and pairing need a private display, not a clip library.
   const [displayPrivate, setDisplayPrivate] = createSignal(false);
+  const [tvClosed, setTvClosed] = createSignal(false);
   const [problem, setProblem] = createSignal<LibraryProblem>();
   const [savedCount, setSavedCount] = createSignal(0);
   const [minTrimMs, setMinTrimMs] = createSignal(0);
@@ -161,7 +162,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     });
     return work;
   }
-  function clear(state: Availability, message = "") {
+  function clear(state: Availability, message = "", onTv = false) {
     keepWork();
     galleryOpen = false;
     session++;
@@ -169,7 +170,8 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     availabilityTask = undefined;
     batch(() => {
       setAvailability(state);
-      setDisplayPrivate(false);
+      setDisplayPrivate(onTv);
+      setTvClosed(onTv);
       setProblem(undefined);
       setBlockMessage(message);
       setSavedCount(0);
@@ -183,18 +185,19 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     });
   }
 
-  function unavailable(state: Availability, message = "", closing = false) {
+  function unavailable(state: Availability, message = "", closing = false, onTv = false) {
     const revoke = galleryOpen;
-    clear(state, message);
+    clear(state, message, onTv);
     if (revoke) {
       const released = releaseReview(closing);
       onRevoked?.(released);
     }
   }
-  function revokePrivacy(code: "mirrored_display" | "playback_active" | "denied", message: string, closing = false) {
+  function revokePrivacy(code: "mirrored_display" | "tv_only_screen" | "playback_active" | "denied", message: string, closing = false) {
+    if (code === "tv_only_screen" && tvClosed()) return; // Nothing new. Keep what is on screen.
     const fallback = code === "playback_active" ? "Stop playback before opening private review." :
       "Private review is unavailable on this display.";
-    unavailable("blocked", message || fallback, closing);
+    unavailable("blocked", message || fallback, closing, code === "tv_only_screen");
   }
   async function step(request: ReviewRequest): Promise<ReviewReply> {
     const epoch = session, seq = openSeq;
@@ -212,7 +215,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       // That reset the session, so keep the display answer from this reply here.
       if (request.op === "describe") recordDisplay(reply);
     } else if ((reply.kind === "blocked" || reply.kind === "rejected") &&
-        (reply.code === "mirrored_display" || reply.code === "playback_active" || (reply.code === "denied" && !superseded))) {
+        (reply.code === "mirrored_display" || reply.code === "tv_only_screen" || reply.code === "playback_active" || (reply.code === "denied" && !superseded))) {
       revokePrivacy(reply.code, reply.message, closing);
     }
     return reply;
@@ -233,6 +236,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     const epoch = session;
     const reply = await step({ op: "describe" });
     if (epoch !== session) return false;
+    if (closedOnTv(reply)) return false; // `step` has recorded it.
     // Busy is neither a new admission nor a loss of existing display evidence.
     if (reply.kind === "rejected" && reply.code === "busy") {
       setDisplayPrivate(false); // An open gallery stays, but the desk controls wait for a clear answer.
@@ -244,6 +248,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       return false;
     }
     recordDisplay(reply);
+    setTvClosed(false);
     setMinTrimMs(reply.min_trim_ms);
     setSavedCount(reply.saved_count);
     setBlockMessage("");
@@ -551,7 +556,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   }
 
   return {
-    availability, displayPrivate, libraryProblem: problem, savedCount, minTrimMs, blockMessage, checkAvailability, revokePrivacy, list, refresh, close,
+    availability, displayPrivate, closedOnTv: tvClosed, libraryProblem: problem, savedCount, minTrimMs, blockMessage, checkAvailability, revokePrivacy, list, refresh, close,
     takes, selectedId, selectedTake, selectTake, clearSelection, mediaGrant, mediaUrl, loading, error,
     hasNext, hasPrev, navigationDisabled, nextTake, prevTake, playbackEnded, autoAdvance, setAutoAdvance, speed, setSpeed,
     playing, setPlaying, currentTimeMs, setCurrentTimeMs, activeStartMs, activeEndMs,

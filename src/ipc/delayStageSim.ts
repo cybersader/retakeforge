@@ -26,6 +26,7 @@ import { parseSaveReply, parseSaveRequest, type SaveReply, type SaveRequest } fr
 import { createCaptureSim, type CaptureSim, type CaptureSurface } from "./captureSim";
 import type { DelayPort } from "./delayLoop";
 import type { ReviewPort } from "./review";
+import type { TvClipsPort } from "./tvClips";
 import { createReviewSim, type ReviewSim } from "./reviewSim";
 
 /** `busy` and `unconfirmed` last until the mode changes. `lost` writes the clip, but its first answer never arrives. */
@@ -39,6 +40,7 @@ export interface FixtureLogEntry {
 
 export interface CaptureWorldOptions {
   surface?: CaptureSurface;
+  onlyTv?: boolean;
   saveMode?: SaveOutcomeMode;
   prewarmMs?: number;
   noDevices?: boolean;
@@ -340,6 +342,11 @@ export interface CaptureWorld {
   saveStep: SaveStep;
   canvasStage(host: HTMLElement): StageIO;
   fullscreen(action: "read" | "toggle"): Promise<boolean | undefined>;
+  /** A TV is the only screen. False is an ordinary computer, or a second screen that was plugged in. */
+  setOnlyTv(on: boolean): void;
+  tvClipsPort: TvClipsPort;
+  /** The next change of that setting cannot be stored. */
+  failTvClips(): void;
   setSurface(surface: CaptureSurface): void;
   getSurface(): CaptureSurface;
   setSaveMode(mode: SaveOutcomeMode): void;
@@ -445,6 +452,11 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   let lastLivePlannedMs = 0;
   let pendingDiscontinuity: ReadError | undefined;
   let reviewOpen = false;
+  let onlyTv = options.onlyTv ?? false;
+  let tvClipsAllowed = false;
+  let tvClipsFail = false;
+  /** The clips were opened while a TV was the only screen. */
+  let openedOnTv = false;
   let sleptMs = 0;
   let keptAwake = false, awakeRefused = false;
   let display: "same" | "other" | "missing" = "same";
@@ -590,7 +602,18 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         const reply = await reviewSim.reviewPort.step(request);
         return parseReviewReply(reply);
       }
-      if (surface === "room_tv") {
+      if (target.reader !== null) openedOnTv = false;
+      if (surface === "desk" && onlyTv && !tvClipsAllowed) {
+        reviewOpen = false;
+        log("review.blocked", `op=${request.op} tv_only_screen`);
+        return parseReviewReply({
+          kind: "blocked",
+          code: "tv_only_screen",
+          message: "Saved clips are closed because a TV is the only screen of this computer.",
+        });
+      }
+      if (surface === "room_tv" || (openedOnTv && !onlyTv)) {
+        if (request.op === "describe") openedOnTv = false;
         reviewOpen = false;
         log("review.blocked", `op=${request.op} mirrored_display`);
         return parseReviewReply({
@@ -610,6 +633,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       const reply = await reviewSim.reviewPort.step(request);
       if (request.op === "list" && reply.kind === "takes") {
         reviewOpen = true;
+        openedOnTv = onlyTv;
         log("review.open", `${reply.takes.length} takes`);
       }
       return parseReviewReply(reply);
@@ -1628,6 +1652,21 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     saveStep,
     canvasStage,
     fullscreen,
+    setOnlyTv(on) {
+      onlyTv = on;
+      log("world.only_tv", String(on));
+    },
+    tvClipsPort: {
+      read: async () => ({ allowed: tvClipsAllowed, saved: true, only_tv: onlyTv && surface === "desk" }),
+      async set(allowed) {
+        const saved = !tvClipsFail && !(allowed && surface === "room_tv");
+        tvClipsFail = false;
+        if (!allowed || saved) tvClipsAllowed = allowed;
+        log("world.tv_clips", `${allowed} saved=${saved}`);
+        return { allowed: tvClipsAllowed, saved, only_tv: onlyTv && surface === "desk" };
+      },
+    },
+    failTvClips() { tvClipsFail = true; },
     setSurface(next) {
       surface = next;
       captureSim.setSurface(next);

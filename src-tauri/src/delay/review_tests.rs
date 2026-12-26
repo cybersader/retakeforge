@@ -65,11 +65,14 @@ fn open(id: &str) -> Request {
     }
 }
 fn grant(r: &Rig, id: &str) -> ReviewGet {
+    grant_on(r, id, caller)
+}
+fn grant_on(r: &Rig, id: &str, screen: fn() -> Option<VerifiedBinding>) -> ReviewGet {
     let Reply::MediaGrant {
         media_token,
         take_id,
         ..
-    } = step(r, open(id))
+    } = r.pilot.review_step(open(id), screen)
     else {
         panic!("no grant")
     };
@@ -743,7 +746,9 @@ fn a_library_problem_is_reported_only_on_a_private_display() {
             Some(VerifiedBinding::replacement()),
             Some(VerifiedBinding::denied()),
         ] {
-            let reply = r.pilot.review_step(Request::Describe {}, || binding.clone());
+            let reply = r
+                .pilot
+                .review_step(Request::Describe {}, || binding.clone());
             assert!(
                 matches!(reply, Reply::Blocked { .. } | Reply::Rejected { .. }),
                 "{reply:?}"
@@ -2390,4 +2395,110 @@ fn read_trimmed_take_slice_works_alongside_live_store_and_decodes_cleanly() {
     assert_eq!(fs::read_dir(root.join("releases")).unwrap().count(), 0);
     assert_eq!(hashes(), before);
     assert_eq!(fs::read(&sidecar).unwrap(), saved_trim);
+}
+
+fn lone_tv() -> Option<VerifiedBinding> {
+    Some(VerifiedBinding::lone_tv())
+}
+
+#[test]
+fn a_lone_tv_shows_no_clip_until_the_setting_allows_it() {
+    use crate::delay::meta_wire::MetaBody;
+    use crate::delay::take_thumb_wire::ThumbSize;
+
+    let tmp = TempDir::new().unwrap();
+    let (r, take, ..) = saved(tmp.path());
+    let settings = TempDir::new().unwrap();
+    r.pilot.tv_clips.load(settings.path());
+    let refused = |r: &Rig| {
+        assert_blocked(
+            r,
+            &take,
+            lone_tv,
+            BlockCode::TvOnlyScreen,
+            Code::TvOnlyScreen,
+        );
+        assert_eq!(
+            review_thumb_tile(r, &take, 0, ThumbSize::Tile, lone_tv),
+            Err(Code::TvOnlyScreen)
+        );
+        assert_eq!(
+            review_meta_write(r, &take, 0, MetaBody::default(), lone_tv),
+            Err(Code::TvOnlyScreen)
+        );
+    };
+    refused(&r);
+    // The number of clips is private too.
+    let closed = r.pilot.review_step(Request::Describe {}, lone_tv);
+    assert!(!serde_json::to_string(&closed)
+        .unwrap()
+        .contains("saved_count"));
+    // The setting is only about a lone TV.
+    assert!(matches!(
+        step(&r, Request::Describe {}),
+        Reply::Ready { saved_count: 1, .. }
+    ));
+
+    r.pilot.tv_clips.set(true).unwrap();
+    assert!(matches!(
+        r.pilot.review_step(Request::Describe {}, lone_tv),
+        Reply::Ready { saved_count: 1, .. }
+    ));
+    let get = grant_on(&r, &take, lone_tv);
+    assert!(r.pilot.serve_review(&get, lone_tv).is_ok());
+
+    r.pilot.tv_clips.set(false).unwrap();
+    assert_eq!(r.pilot.serve_review(&get, lone_tv), Err(MediaError::Denied));
+    refused(&r);
+    // Turning it on again does not bring an old permission back.
+    r.pilot.tv_clips.set(true).unwrap();
+    assert_eq!(r.pilot.serve_review(&get, lone_tv), Err(MediaError::Denied));
+}
+
+#[test]
+fn a_second_screen_closes_clips_that_were_open_on_a_lone_tv() {
+    let tmp = TempDir::new().unwrap();
+    let (r, take, ..) = saved(tmp.path());
+    let settings = TempDir::new().unwrap();
+    r.pilot.tv_clips.load(settings.path());
+    r.pilot.tv_clips.set(true).unwrap();
+    let open = |r: &Rig| {
+        assert!(matches!(
+            r.pilot.review_step(Request::List {}, lone_tv),
+            Reply::Takes { .. }
+        ));
+        let get = grant_on(r, &take, lone_tv);
+        assert!(r.pilot.serve_review(&get, lone_tv).is_ok());
+        get
+    };
+
+    // Extended: the same TV is now one of two screens.
+    let get = open(&r);
+    assert_eq!(r.pilot.serve_review(&get, caller), Err(MediaError::Denied));
+    // The window has not heard of it yet, so every other question is refused as well.
+    assert_eq!(step(&r, Request::List {}), Code::MirroredDisplay.reject());
+    assert!(matches!(
+        step(&r, Request::Describe {}),
+        Reply::Blocked {
+            code: BlockCode::MirroredDisplay,
+            ..
+        }
+    ));
+    // From here on it is an ordinary computer with two screens.
+    assert!(matches!(
+        step(&r, Request::Describe {}),
+        Reply::Ready { .. }
+    ));
+
+    // Mirrored: the setting has no say.
+    let get = open(&r);
+    assert_eq!(r.pilot.serve_review(&get, mirror), Err(MediaError::Denied));
+    assert_blocked(
+        &r,
+        &take,
+        mirror,
+        BlockCode::MirroredDisplay,
+        Code::MirroredDisplay,
+    );
+    assert_eq!(r.pilot.serve_review(&get, lone_tv), Err(MediaError::Denied));
 }

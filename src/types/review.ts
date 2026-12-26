@@ -41,14 +41,19 @@ export type ReviewRequest =
   | { op: "confirm_export"; release_token: Hex; take_id: Hex; expected_revision: U64; consent_confirmed: boolean }
   | { op: "cancel_export" };
 
-const blocks = ["mirrored_display", "playback_active"] as const;
+const blocks = ["mirrored_display", "tv_only_screen", "playback_active"] as const;
 const codes = [...blocks, "not_ready", "not_found", "invalid_range", "stale_revision", "busy", "storage_error", "denied",
   "consent_required", "stale_release", "export_unavailable"] as const;
 export type ReviewCode = typeof codes[number];
 /** Rust checks the display before it looks at the clip library. A library problem therefore still
- * confirms a private display, but a host without Replay ("not_pilot") confirms nothing. */
+ * confirms a private display, but a host without Replay ("not_pilot") confirms nothing.
+ * A TV that is the only screen counts as well: the settings, updates and pairing have no other place. */
 export function confirmsPrivateDisplay(reply: ReviewReply) {
-  return reply.kind === "ready" || (reply.kind === "disabled" && reply.reason !== "not_pilot");
+  return reply.kind === "ready" || closedOnTv(reply) || (reply.kind === "disabled" && reply.reason !== "not_pilot");
+}
+/** Only the saved clips are closed, until someone allows them in the settings. */
+export function closedOnTv(reply: ReviewReply) {
+  return (reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "tv_only_screen";
 }
 export function deniesPrivateDisplay(reply: ReviewReply) {
   return reply.kind === "disabled" ? reply.reason === "not_pilot" :

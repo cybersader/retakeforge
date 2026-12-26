@@ -99,7 +99,7 @@ export function createTakeMeta(
     if (closed || epoch !== session) return;
     if (
       reply.kind === "rejected" &&
-      (reply.code === "mirrored_display" || reply.code === "playback_active" || reply.code === "denied")
+      (reply.code === "mirrored_display" || reply.code === "tv_only_screen" || reply.code === "playback_active" || reply.code === "denied")
     ) {
       const { code, message } = reply;
       batch(() => {

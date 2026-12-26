@@ -91,6 +91,9 @@ export interface CaptureFixtureHandle {
   getLog(): readonly FixtureLogEntry[];
   clearLog(): void;
   setSurface(surface: CaptureSurface, options?: { remount?: boolean }): void;
+  setOnlyTv(on: boolean): void;
+  setTvClips(allowed: boolean): void;
+  failTvClips(): void;
   setStartView(mode: StartViewMode): void;
   setSaveMode(mode: SaveOutcomeMode): void;
   setThumbDelay(ms: number): void;
@@ -129,6 +132,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
 
   const world = createCaptureWorld({
     surface: initialSurface,
+    onlyTv: props.params.get("onlyScreen") === "tv",
     noDevices: initialPreset === "obs",
     prewarmMs: initialPreset === "buffering" ? 2_000 : history,
     saveMode: initialPreset === "retry" ? "unconfirmed_once" : "ok",
@@ -145,6 +149,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
     review: world.reviewPort,
     save: world.saveStep,
     sleep: world.sleepPort,
+    tvClips: world.tvClipsPort,
     remoteShare: remoteShare.port,
     stage: host => world.canvasStage(host),
     fullscreen: action => world.fullscreen(action),
@@ -420,6 +425,9 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       getLog: () => world.getLog(),
       clearLog: () => world.clearLog(),
       setSurface,
+      setOnlyTv: world.setOnlyTv,
+      setTvClips: allowed => { void world.tvClipsPort.set(allowed); },
+      failTvClips: world.failTvClips,
       setStartView,
       setSaveMode,
       setThumbDelay: world.setThumbDelay,

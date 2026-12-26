@@ -72,7 +72,10 @@ mod save_store;
 pub(crate) mod save_wire;
 pub(crate) mod thumb;
 mod trace;
+pub(crate) mod tv_clips;
 pub(crate) mod tv_satellite;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod tv_screen;
 pub(crate) mod wake;
 pub mod wire;
 

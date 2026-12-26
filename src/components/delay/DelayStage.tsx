@@ -21,6 +21,8 @@ import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { UpdateSheet } from "../shared/UpdateSheet";
 import { sleepPortLive, type SleepPort } from "../../ipc/sleep";
+import { tvClipsPortLive, type TvClipsPort } from "../../ipc/tvClips";
+import { createTvClips, TvClipsNote, TvClipsRows } from "./TvClipsSetting";
 import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
 import { AudioMutedGlyph, CameraSetup, createCameraSetup } from "./CameraSetup";
@@ -33,7 +35,7 @@ import { saveRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
 import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
 import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
-import { confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewReply } from "../../types/review";
+import { closedOnTv, confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewReply } from "../../types/review";
 import { libraryProblemMessage } from "../../lib/clipLibrary";
 
 const RING_CIRCUMFERENCE = 339.29;
@@ -84,6 +86,7 @@ export interface DelayHost {
   remoteShare?: RemoteSharePort;
   updater?: UpdaterPort;
   sleep?: SleepPort;
+  tvClips?: TvClipsPort;
   stage(host: HTMLElement): StageIO;
   stillTransport?(): StageTransport;
   fullscreen(action: "read" | "toggle"): Promise<boolean | undefined>;
@@ -119,7 +122,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     if (!reviewing()) return;
     setReviewRefused(true);
     setDeskReviewEligible(false);
-    setDeskPrivate(false);
+    setDeskPrivate(review.displayPrivate()); // A lone TV keeps the settings. Everything else keeps nothing.
     deskChecked = true;
     void transition("camera", released, true);
   });
@@ -424,6 +427,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         void reviewPort.step({ op: "describe" }).then(reply => {
           if ((status() !== "playing" && status() !== "warming") || reviewing()) return;
           if (deniesPrivateDisplay(reply)) revokeDeskPrivate();
+          else if (closedOnTv(reply)) setDeskReviewEligible(false);
         }).catch(() => {}).finally(() => { inFlight = false; });
       };
       const timer = setInterval(recheckDesk, 500);
@@ -439,10 +443,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     }
     if (!idle()) return;
     const open = reviewing();
-    const pending = review.availability() === "initializing";
+    // Nobody presses anything on this screen when a second one is plugged in, so keep asking.
+    const pending = review.availability() === "initializing" || review.closedOnTv();
     if (!open && !pending && !reviewRefused()) return;
     const check = () => {
-      if (!switching() && open === reviewing() && (open || reviewRefused() || review.availability() === "initializing")) {
+      if (!switching() && open === reviewing() && (open || pending || reviewRefused())) {
         void refreshReview();
       }
     };
@@ -451,7 +456,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       host.addEventListener("resize", check);
       host.document.addEventListener("visibilitychange", check);
     }
-    const timer = open || pending ? host.setInterval(() => {
+    const timer = open || pending || reviewRefused() ? host.setInterval(() => {
       if (!checkingReview()) check();
     }, open ? 500 : 1000) : undefined;
     return () => {
@@ -642,7 +647,7 @@ export function DelayStage(props: {
   const [startMode, setStartMode] = createSignal<StartMode>(props.startMode ?? setting("rf.delay.startMode", ["auto", "manual", "early_play"]));
   const [adjustOnTv, setAdjustOnTv] = createSignal<AdjustSetting>(setting("rf.delay.adjustOnTv", ["on", "off"]));
   // Nobody else watches a private Desk screen, so the TV setting does not limit it.
-  const mayAdjust = () => props.adjustClips ?? (deskPrivate() || adjustOnTv() === "on");
+  const mayAdjust = () => props.adjustClips ?? ((deskPrivate() && !tvClips.onlyTv()) || adjustOnTv() === "on");
   const [duration, setDuration] = createSignal<StageDelay>(12000);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [visible, setVisible] = createSignal(!document.hidden);
@@ -722,9 +727,18 @@ export function DelayStage(props: {
       void start(timing() === "manual" ? 45000 : duration());
     });
   }
+  const tvClips = createTvClips(props.host ? props.host.tvClips : tvClipsPortLive, () => void refreshReview());
+  createEffect(on([status, deskPrivate, settingsOpen, review.closedOnTv], () => void tvClips.read()));
+  let settingsFromNote = false;
+  function openTvClipsSetting() {
+    settingsFromNote = true;
+    setSettingsOpen(true);
+  }
   function closeSettings() {
     setSettingsOpen(false);
-    moreTrigger?.focus();
+    const back = settingsFromNote ? document.querySelector<HTMLElement>("[data-rf-tv-clips-open]") : moreTrigger;
+    settingsFromNote = false;
+    back?.focus();
   }
   const [fullscreen, setFullscreen] = createSignal<boolean>();
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
@@ -1597,7 +1611,7 @@ export function DelayStage(props: {
               <p class="text-2xl font-medium text-media-text">Live Delay stopped.</p>
             </Match>
           </Switch>
-          <Show when={idle() && reviewRefused()}>
+          <Show when={idle() && reviewRefused() && !review.closedOnTv()}>
             <p class="rf-cap-alert" role="alert">
               <span class="rf-cap-alert-dot" aria-hidden="true" />
               <span>Review closed. A private, idle display is required.</span>
@@ -1608,6 +1622,7 @@ export function DelayStage(props: {
               Review saved clips ({review.savedCount()})
             </button>
           </Show>
+          <Show when={deskPrivate() && idle() && review.closedOnTv()}><TvClipsNote open={openTvClipsSetting} /></Show>
           <Show when={deskPrivate() && idle() && review.libraryProblem()}>{problem =>
             <p class="max-w-prose text-sm text-media-text-secondary" data-rf-library-problem={problem()}>
               {libraryProblemMessage[problem()]}
@@ -1683,7 +1698,12 @@ export function DelayStage(props: {
       <Show when={deskPrivate() && settingsOpen()}>
         <dialog class="rf-start-settings" data-rf-start-settings="true" data-overlay="true"
           aria-label="Start delay settings" onCancel={e => { e.preventDefault(); closeSettings(); }}
-          ref={dialog => queueMicrotask(() => { if (dialog.isConnected) dialog.showModal(); })}>
+          ref={dialog => queueMicrotask(() => {
+            if (!dialog.isConnected) return;
+            dialog.showModal();
+            // On the choice that is already set, so an OK too many changes nothing.
+            if (settingsFromNote) dialog.querySelector<HTMLElement>('[data-rf-tv-clips] [aria-pressed="true"]')?.focus();
+          })}>
           <header><h2>Start delay settings</h2><button type="button" onClick={closeSettings}>Done</button></header>
           <SettingRows<StartViewMode> label="Start view" value={activeStartView()} change={updateStartView}
             choices={[["ring", "Ring"], ["held_frame", "Held frame"]]} />
@@ -1698,6 +1718,7 @@ export function DelayStage(props: {
           <SettingRows<AdjustSetting> label="Let people adjust clips on the TV" value={adjustOnTv()}
             change={value => { setAdjustOnTv(value); saveSetting("rf.delay.adjustOnTv", value); }}
             choices={[["on", "On"], ["off", "Off, Save keeps the last 6 seconds"]]} />
+          <Show when={tvClips.available()}><TvClipsRows setting={tvClips} /></Show>
           <Show when={physicalHost}>
             <section aria-label="Physical remote">
               <h3>Physical remote</h3>

@@ -59,6 +59,8 @@ struct Access {
     release_serial: u64,
     release: Option<PendingRelease>,
     finalizing: usize,
+    /// The clips are open on a lone TV. Another screen that joins it closes them.
+    on_lone_tv: bool,
     thumb_epoch: u64,
     thumbs: super::take_thumb::Cache,
 }
@@ -301,6 +303,9 @@ impl Pilot {
             return Err(Code::Denied);
         }
         let strict = super::require_mirror();
+        let lone_tv = binding.as_ref().is_some_and(|b| b.only_tv());
+        // Live Delay can only play after the clips were closed.
+        access.on_lone_tv &= registry.active.is_none();
         let reason = if strict
             || binding
                 .as_ref()
@@ -311,6 +316,10 @@ impl Pilot {
             || !binding.is_some_and(|b| b.private_review_allowed())
         {
             Code::Denied
+        } else if lone_tv && !self.tv_clips.allowed() {
+            Code::TvOnlyScreen
+        } else if access.on_lone_tv && !lone_tv {
+            Code::MirroredDisplay
         } else if registry.active.is_some() {
             Code::PlaybackActive
         } else {
@@ -378,7 +387,19 @@ impl Pilot {
         }
         let describe = matches!(request, Request::Describe {});
         self.review_request(&ticket, request, caller)
-            .unwrap_or_else(|code| code.refusal(describe))
+            .unwrap_or_else(|code| {
+                if describe {
+                    // The window hears about this change now, and closes the clips itself.
+                    let mut access = self.review.access.lock().unwrap_or_else(|e| e.into_inner());
+                    access.on_lone_tv = false;
+                    drop(access);
+                    // Without a working clip folder there is nothing to allow. Say that instead.
+                    if let (Code::TvOnlyScreen, Some(Err(reason))) = (code, self.saves.library()) {
+                        return Reply::Disabled { reason: *reason };
+                    }
+                }
+                code.refusal(describe)
+            })
     }
 
     fn review_request(
@@ -387,7 +408,15 @@ impl Pilot {
         request: Request,
         caller: impl Fn() -> Option<VerifiedBinding>,
     ) -> Result<Reply, Code> {
-        self.review_access(caller(), Some(ticket), |_| Ok(()))?;
+        let screen = caller();
+        let lone_tv = screen.as_ref().is_some_and(|b| b.only_tv());
+        let opens = !matches!(request, Request::Describe {});
+        self.review_access(screen, Some(ticket), |access| {
+            if opens {
+                access.on_lone_tv = lone_tv;
+            }
+            Ok(())
+        })?;
         let store = match self.saves.library() {
             Some(Err(reason)) => return Ok(Reply::Disabled { reason: *reason }),
             Some(Ok(store)) => Some(store),

@@ -109,20 +109,19 @@ impl fmt::Debug for UpdateTransportInput {
     }
 }
 
+const CLOSED_ON_TV: &str = "Remote sharing shows people and clips, so it is closed while a TV is the only screen. You can allow it in the start delay settings, under \"Show saved clips when a TV is the only screen\".";
+
 fn check_private_gate(window: &tauri::WebviewWindow, state: &AppState) -> Result<(), String> {
-    if state.pilot.is_none() {
+    let Some(pilot) = &state.pilot else {
         if window.label() != "main" {
             return Err("Remote sharing is only available from the main desktop window.".into());
         }
         return Ok(());
-    }
-    let allowed = VerifiedBinding::verify_review(window)
-        .map(|b| b.private_review_allowed())
-        .unwrap_or(false);
-    if allowed {
-        Ok(())
-    } else {
-        Err("Remote sharing is blocked on a mirrored Room TV display.".into())
+    };
+    match VerifiedBinding::verify_review(window).filter(|b| b.private_review_allowed()) {
+        Some(b) if b.only_tv() && !pilot.tv_clips.allowed() => Err(CLOSED_ON_TV.into()),
+        Some(_) => Ok(()),
+        None => Err("Remote sharing is blocked on a mirrored Room TV display.".into()),
     }
 }
 
