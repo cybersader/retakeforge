@@ -77,8 +77,8 @@ export function RemotePhonePanel(props: RemotePhonePanelProps) {
     if (r.kind === "queued") return "Queued on phone";
     if (r.kind === "saving") return "Saving on station";
     if (r.kind === "saved") return "Saved clip";
-    if (r.kind === "expired") return "Footage expired";
-    if (r.kind === "unconfirmed") return "Couldn't confirm save";
+    if (r.kind === "expired") return "Nothing was saved. That video is gone.";
+    if (r.kind === "unconfirmed") return "Checking if the clip was saved";
     if (r.kind === "failed") return r.message;
     return "";
   };
@@ -239,16 +239,6 @@ export function RemotePhonePanel(props: RemotePhonePanelProps) {
               >
                 <Show when={receiptText()}>
                   <span>{receiptText()}</span>
-                </Show>
-                <Show when={snap().receipt.kind === "unconfirmed" && snap().pendingSave}>
-                  <button
-                    type="button"
-                    class="rf-remote-retry"
-                    data-rf-remote-retry="true"
-                    onClick={() => void props.client.retrySave()}
-                  >
-                    Retry
-                  </button>
                 </Show>
               </div>
             </div>

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { createStripWall, paintStrip, resolveStripPalette, stepStripCursor, stripScale } from "../../lib/delayFilmstrip";
 import {
   createRemoteActionDeduper, executeDelayRemoteAction, readDelayRemoteKeyContext, resolveDelayRemoteKey,
@@ -47,7 +47,11 @@ export function LookBackOverlay(props: {
     // A seek hides the range for a moment. Keep showing the last one instead of blinking.
     return span ? { bounds, span } : p.mode() === "replay" || p.mode() === "entering" ? before : undefined;
   });
-  const range = createSaveChooser(p, quick, () => room.state().kind === "saving" || room.state().kind === "retry");
+  const range = createSaveChooser(p, quick, () => room.state().kind === "saving" || room.state().kind === "retry", undefined,
+    // Someone who changes the part has read why the last Save failed.
+    () => { if (room.state().kind === "failed") room.client.dismiss(); });
+  /** The panel went away by itself while a remote was on Save and Replay was still asking. */
+  let backToSave = false;
   /** One panel with the strip, or the plain bar with Frames where Save or adjusting is off. */
   const strip = createMemo(() => props.adjust() && room.state().kind !== "hidden");
   // Building the panel while Live Delay is starting makes the picture drop out a second time. After a
@@ -115,24 +119,29 @@ export function LookBackOverlay(props: {
     return view ? panel.clientWidth * 1000 / Math.max(1, spanMs(view)) : stripScale(canvas.clientWidth);
   };
   function show() {
-    setHidden(false); clearTimeout(hide); clearTimeout(away);
+    setHidden(false); clearTimeout(hide); clearTimeout(away); backToSave = false;
     if (strip()) {
       room.intro.done = true;
       const idle = () => live() && !range.span();
-      // Someone reading a hint on a remote needs longer than someone moving a mouse.
-      hide = setTimeout(() => { if (idle() && !panel.matches(":hover")) hideControls(); },
-        place() ? 10_000 : 2600);
+      // Someone reading a hint needs longer than someone moving a mouse.
+      const { kind } = room.state();
+      hide = setTimeout(() => { if (idle() && !panel.matches(":hover")) hideControls(true); },
+        place() || kind === "failed" || kind === "retry" ? 10_000 : 2600);
       // A pointer left lying on the panel must not cover the picture for good.
-      away = setTimeout(() => { if (idle()) hideControls(); }, 60_000);
+      away = setTimeout(() => { if (idle()) hideControls(true); }, 60_000);
       return;
     }
     hide = setTimeout(() => {
       if (live() && !p.frames() && !dock.matches(":hover, :focus-within")) setHidden(true);
     }, 2600);
   }
-  function hideControls() {
+  function hideControls(byItself = false) {
+    const back = byItself && place() === "save" && range.locked();
     if (panel.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    // Losing focus calls show(), which starts these again for a panel that is going away.
+    clearTimeout(hide); clearTimeout(away);
     setHidden(true);
+    backToSave = back;
   }
   function tuckHud() {
     clearTimeout(hide);
@@ -224,6 +233,21 @@ export function LookBackOverlay(props: {
   }
   // The clip is safe, so the next OK on a remote goes back to Live.
   createEffect(() => { if (range.saved() && untrack(byKeys)) focusSave(); });
+  createEffect(on(() => room.state().kind, kind => {
+    // This also stops a second OK on Save from keeping nearly the same clip twice.
+    if (kind === "saved" && place() === "save") dock.querySelector<HTMLElement>(".lb-live")?.focus();
+    // A lost clip is said in the panel, and Save has to be within reach for another try.
+    if (kind === "failed" && steady()) {
+      const back = backToSave;
+      show();
+      // After this effect, because the panel cannot take focus until it shows.
+      if (back) queueMicrotask(() => {
+        if (!hidden() && props.canControl() && (document.activeElement ?? document.body) === document.body) focusSave();
+      });
+    }
+    // The hint has only just appeared. Without this, a panel under a mouse goes away before it can be read.
+    if (kind === "retry" && !hidden()) show();
+  }));
   /** Where a remote is. A button that was only clicked with a mouse does not count. */
   const place = () => byKeys() ? focus() : undefined;
   const onEdge = () => { const f = place(); return f === "start" || f === "end" || f === "whole"; };

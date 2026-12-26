@@ -301,6 +301,13 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       void closeMedia();
     }
   }
+  /** Show a clip that was saved while the list is open, without touching the clip that is playing. */
+  async function refresh() {
+    const epoch = session;
+    if (availability() !== "ready") return;
+    const reply = await step({ op: "list" });
+    if (epoch === session && reply.kind === "takes" && !savingTrim()) updateTakes(reply.takes);
+  }
   const hasNext = () => selectedIndex() >= 0 && selectedIndex() + 1 < takes().length;
   const hasPrev = () => selectedIndex() > 0;
   const nextTake = () => hasNext() && selectTake(takes()[selectedIndex() + 1].take_id);
@@ -544,7 +551,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   }
 
   return {
-    availability, displayPrivate, libraryProblem: problem, savedCount, minTrimMs, blockMessage, checkAvailability, revokePrivacy, list, close,
+    availability, displayPrivate, libraryProblem: problem, savedCount, minTrimMs, blockMessage, checkAvailability, revokePrivacy, list, refresh, close,
     takes, selectedId, selectedTake, selectTake, clearSelection, mediaGrant, mediaUrl, loading, error,
     hasNext, hasPrev, navigationDisabled, nextTake, prevTake, playbackEnded, autoAdvance, setAutoAdvance, speed, setSpeed,
     playing, setPlaying, currentTimeMs, setCurrentTimeMs, activeStartMs, activeEndMs,

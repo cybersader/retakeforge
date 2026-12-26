@@ -179,16 +179,24 @@ impl RemoteServerCore {
         Ok(())
     }
 
-    pub fn report_save_outcome(&self, status: RemoteSaveStatus) -> Result<(), String> {
-        {
+    /// Returns what the ledger holds now, because a final answer outlives later news.
+    pub fn report_save_outcome(
+        &self,
+        status: RemoteSaveStatus,
+    ) -> Result<RemoteSaveStatus, String> {
+        let status = {
             let mut auth = self
                 .auth
                 .lock()
                 .map_err(|_| "Remote auth lock poisoned".to_string())?;
             auth.ledger.upsert(status.clone());
-        }
-        let _ = self.events_tx.send(BroadcastEvent::SaveStatus(status));
-        Ok(())
+            let kept = auth.ledger.get(status.operation_id()).cloned();
+            kept.unwrap_or(status)
+        };
+        let _ = self
+            .events_tx
+            .send(BroadcastEvent::SaveStatus(status.clone()));
+        Ok(status)
     }
 
     pub fn ack_command(&self, ack: RemoteAck) -> Result<(), String> {
@@ -1051,8 +1059,7 @@ async fn handle_connection(
                         let st = RemoteSaveStatus::Unconfirmed {
                             operation_id: op_id.to_string(),
                         };
-                        let _ = core.report_save_outcome(st.clone());
-                        st
+                        core.report_save_outcome(st.clone()).unwrap_or(st)
                     });
                     RemoteAck {
                         command_id,

@@ -1434,9 +1434,6 @@ label[for] {
   border-radius: 9999px;
   flex: none;
 }
-.rf-save-receipt-dot--retry {
-  background: var(--token-media-lookback);
-}
 .rf-save-receipt-dot--failed {
   background: var(--token-media-alert);
 }
@@ -1445,16 +1442,6 @@ label[for] {
   height: 14px;
   flex: none;
   animation: rf-ring-spin 1.1s linear infinite;
-}
-.rf-save-receipt-retry {
-  border: 0;
-  background: transparent;
-  color: var(--token-media-text);
-  font: inherit;
-  font-weight: 640;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  padding: 4px 2px;
 }
 
 /* Live Delay / Look-Back overlay */
@@ -2977,7 +2964,6 @@ label[for] {
 
 .rf-remote-btn:focus-visible,
 .rf-remote-save:focus-visible,
-.rf-remote-retry:focus-visible,
 .rf-remote-gate-btn:focus-visible {
   outline: 2px solid var(--token-media-focus);
   outline-offset: 2px;
@@ -3042,19 +3028,6 @@ label[for] {
   color: var(--token-media-text-secondary);
 }
 
-.rf-remote-retry {
-  appearance: none;
-  min-height: 48px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 12px;
-  background: var(--token-media-control-hover);
-  color: var(--token-media-text);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
 
 .rf-remote-gate {
   flex: 1;
@@ -3688,18 +3661,6 @@ label[for] {
   pointer-events: auto;
 }
 
-.rf-tvsat-receipt-btn {
-  appearance: none;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--token-media-emphasis);
-  color: var(--token-media-emphasis-text);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
 
 .rf-tvsat-bottom {
   position: absolute;

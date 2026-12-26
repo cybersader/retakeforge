@@ -13,7 +13,6 @@ export interface TvSatelliteViewProps {
   snapshot: Accessor<TvSatelliteSnapshot>;
   onAction: (action: TvSatelliteKeyAction) => void;
   onTriggerSave: () => void;
-  onRetrySave: () => void;
   keyboardActive?: Accessor<boolean>;
 }
 
@@ -214,22 +213,10 @@ export function TvSatelliteView(props: TvSatelliteViewProps) {
                     );
                   }
                   if (r.kind === "expired") {
-                    return <span>Expired: footage rolled out of buffer before commit.</span>;
+                    return <span>Nothing was saved. That video is gone.</span>;
                   }
                   if (r.kind === "unconfirmed") {
-                    return (
-                      <>
-                        <span>Unconfirmed reply. Check status or retry exact range.</span>
-                        <button
-                          type="button"
-                          class="rf-tvsat-receipt-btn"
-                          data-rf-tvsat-retry="true"
-                          onClick={() => props.onRetrySave()}
-                        >
-                          Check / Retry
-                        </button>
-                      </>
-                    );
+                    return <span>Checking if the clip was saved. You do not need to do anything.</span>;
                   }
                   if (r.kind === "rejected") {
                     return <span>{r.message}</span>;

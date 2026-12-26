@@ -28,7 +28,8 @@ import type { DelayPort } from "./delayLoop";
 import type { ReviewPort } from "./review";
 import { createReviewSim, type ReviewSim } from "./reviewSim";
 
-export type SaveOutcomeMode = "ok" | "unconfirmed_once" | "rolled_off";
+/** `busy` and `unconfirmed` last until the mode changes. `lost` writes the clip, but its first answer never arrives. */
+export type SaveOutcomeMode = "ok" | "unconfirmed_once" | "unconfirmed" | "busy" | "lost" | "rolled_off";
 
 export interface FixtureLogEntry {
   atMs: number;
@@ -467,7 +468,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   const savedStartByTakeId = new Map<string, number>();
   const savedByOp = new Map<string, Extract<SaveReply, { kind: "saved" }>>();
   const unconfirmedOps = new Set<string>();
-  let activeSaves = 0;
+  const activeOps = new Set<string>();
 
   function currentFence(): ContinuityFence {
     return {
@@ -999,12 +1000,16 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         default_duration_ms: 6000,
         max_duration_ms: 12000,
         max_concurrent: 2,
-        active_saves: activeSaves,
+        active_saves: activeOps.size,
         library_ready: true,
         saved_count: reviewSim.getSavedCount(),
       });
     }
 
+    // Like save.rs: a Save that is being written answers for itself, and only two may run at once.
+    if (activeOps.has(request.operation_id)) {
+      return parseSaveReply({ kind: "in_progress", operation_id: request.operation_id });
+    }
     if (request.op === "status") {
       const existing = savedByOp.get(request.operation_id);
       if (existing) {
@@ -1015,6 +1020,12 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       return parseSaveReply({ kind: "not_found", operation_id: request.operation_id });
     }
 
+    const busy = () => {
+      log("save.rejected", `busy op=${request.operation_id.slice(0, 8)}`);
+      return parseSaveReply({ kind: "rejected", code: "busy", message: "Save is busy. Retry the same request.",
+        earliest_ms: null, wall_ms: null });
+    };
+    if (activeOps.size >= 2) return busy();
     const existing = savedByOp.get(request.operation_id);
     if (existing) {
       return parseSaveReply({ ...existing, reused: true });
@@ -1045,23 +1056,26 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       });
     }
 
-    if (request.end_ms > ringEnd || request.end_ms - request.start_ms < 1000) {
+    if (request.end_ms > ringEnd) {
       return parseSaveReply({
         kind: "rejected",
-        code: "invalid_range",
-        message: "Requested clip range is outside available footage.",
+        code: "not_ready",
+        message: "Both tracks must clear the delay boundary first.",
         earliest_ms: ringStart,
         wall_ms: bounds?.wall_ms ?? ringEnd,
       });
     }
 
-    activeSaves++;
+    // Rust checks the range before it reserves room for the clip, so rolled-off footage is never "busy".
+    if (saveMode === "busy") return busy();
+
+    activeOps.add(request.operation_id);
     try {
       if (saveDelayMs > 0) {
         await new Promise<void>(resolve => setTimeout(resolve, saveDelayMs));
       }
 
-      if (saveMode === "unconfirmed_once" && !unconfirmedOps.has(request.operation_id)) {
+      if (saveMode === "unconfirmed" || (saveMode === "unconfirmed_once" && !unconfirmedOps.has(request.operation_id))) {
         unconfirmedOps.add(request.operation_id);
         log("save.unconfirmed", `storage_error once op=${request.operation_id.slice(0, 8)}`);
         return parseSaveReply({
@@ -1109,9 +1123,13 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       };
       savedByOp.set(request.operation_id, savedReply);
       log("save.committed", `take=${takeId.slice(0, 8)} ${durationMs}ms from=${actualStartMs} total=${reviewSim.getSavedCount()}`);
+      if (saveMode === "lost") {
+        activeOps.delete(request.operation_id);
+        return await new Promise<never>(() => {});
+      }
       return parseSaveReply(savedReply);
     } finally {
-      activeSaves = Math.max(0, activeSaves - 1);
+      activeOps.delete(request.operation_id);
     }
   };
 

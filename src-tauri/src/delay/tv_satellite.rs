@@ -2070,7 +2070,10 @@ fn sanitize_save_reply(op_id: &str, reply: SaveReply) -> (u16, TvSaveReceipt) {
                 TvSaveReceipt::Rejected {
                     operation_id: op_id.to_string(),
                     code: TvSaveRejectCode::InvalidRange,
-                    message,
+                    // The request itself was checked before, so only its size is left to refuse.
+                    message:
+                        "Nothing was saved, because this part is too large. Choose a shorter part."
+                            .into(),
                     earliest_ms,
                     wall_ms,
                 },
@@ -2580,4 +2583,15 @@ async fn handle_save_status(
     .unwrap_or_else(|_| sanitize_save_reply(op_id, SaveCode::StorageError.reject()));
 
     write_save_receipt(stream, status, &receipt).await;
+}
+
+#[cfg(test)]
+#[test]
+fn a_part_that_is_too_large_says_so() {
+    let (status, receipt) = sanitize_save_reply("op", SaveCode::InvalidRange.reject());
+    assert_eq!(status, 400);
+    assert!(matches!(
+        receipt,
+        TvSaveReceipt::Rejected { message, .. } if message.contains("too large")
+    ));
 }
