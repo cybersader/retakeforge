@@ -302,14 +302,17 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     queuedEntry = undefined; epoch++; join = false;
     const scrub = action === "scrub" || action === "relative";
     handoff = won; target = won.target; tiles.clear(); basis = undefined;
-    setMode("entering"); setShield(true); activity();
-    setPaused(action === "pause" || scrub);
-    setRate(action === "speed" ? value as ReplayRate : 1);
     shortcut = action === "shortcut" ? won.wallMs : undefined;
     const at = action === "shortcut" ? won.wallMs - 10000 : action === "relative" ? b.wall_ms + value :
       action === "scrub" ? value : won.presentedMs;
-    setCursor(Math.max(b.oldest_ms, Math.min(Math.round(at), b.wall_ms)));
-    if (action === "shortcut" || scrub) setFrames(true);
+    // Someone may have let go of the chosen part while this waited. Then playing it has the last word.
+    batch(() => {
+      setMode("entering"); setShield(true); activity();
+      setPaused(action === "pause" || scrub);
+      setRate(action === "speed" ? value as ReplayRate : 1);
+      setCursor(Math.max(b.oldest_ms, Math.min(Math.round(at), b.wall_ms)));
+      if (action === "shortcut" || scrub) setFrames(true);
+    });
     void switchReader(true);
   }
   function seek(ms: number) {
