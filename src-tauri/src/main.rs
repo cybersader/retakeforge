@@ -257,7 +257,10 @@ impl AppState {
 
     /// May clips and everything about them leave this computer or show on this screen?
     pub(crate) fn clips_private(&self, screen: Option<&delay::playhead::VerifiedBinding>) -> bool {
-        self.pilot.is_none() || screen.is_some_and(|b| b.private_review_allowed())
+        match &self.pilot {
+            None => true,
+            Some(pilot) => screen.is_some_and(|b| pilot.clips_private(b)),
+        }
     }
 
     pub(crate) fn refresh_interlock_watch(&self, private_allowed: bool) {
@@ -708,16 +711,13 @@ fn spawn_interlock_watch(app_handle: tauri::AppHandle) {
             let handle = app_handle.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let state = handle.state::<AppState>();
-                let private_allowed = if state.pilot.is_none() {
-                    true
-                } else {
-                    handle
-                        .get_webview_window("main")
-                        .and_then(|window| delay::playhead::VerifiedBinding::verify_review(&window))
-                        .map(|b| b.private_review_allowed())
-                        .unwrap_or(false)
-                };
-                state.refresh_interlock_watch(private_allowed);
+                // Without a pilot nothing has to be asked.
+                let screen = state.pilot.as_ref().and_then(|_| {
+                    delay::playhead::VerifiedBinding::verify_review(
+                        &handle.get_webview_window("main")?,
+                    )
+                });
+                state.refresh_interlock_watch(state.clips_private(screen.as_ref()));
             })
             .await;
         }

@@ -171,7 +171,8 @@ fn trim_widen_reset_and_reopen_preserve_every_save_byte() {
         Reply::Ready {
             saved_count: 1,
             min_trim_ms: 500,
-            library_ready: true
+            library_ready: true,
+            only_tv: false
         }
     );
     let original = takes(&r).pop().unwrap();
@@ -2442,7 +2443,11 @@ fn a_lone_tv_shows_no_clip_until_the_setting_allows_it() {
     r.pilot.tv_clips.set(true).unwrap();
     assert!(matches!(
         r.pilot.review_step(Request::Describe {}, lone_tv),
-        Reply::Ready { saved_count: 1, .. }
+        Reply::Ready {
+            saved_count: 1,
+            only_tv: true,
+            ..
+        }
     ));
     let get = grant_on(&r, &take, lone_tv);
     assert!(r.pilot.serve_review(&get, lone_tv).is_ok());
@@ -2517,19 +2522,12 @@ fn a_second_screen_closes_clips_that_were_open_on_a_lone_tv() {
     // Extended: the same TV is now one of two screens.
     let get = open(&r);
     assert_eq!(r.pilot.serve_review(&get, caller), Err(MediaError::Denied));
-    // The window has not heard of it yet, so every other question is refused as well.
-    assert_eq!(step(&r, Request::List {}), Code::MirroredDisplay.reject());
+    assert_eq!(r.pilot.serve_review(&get, lone_tv), Err(MediaError::Denied));
+    // From here on it is an ordinary computer with two screens. The window is told that this is no
+    // longer the lone TV, and closes the list.
     assert!(matches!(
         step(&r, Request::Describe {}),
-        Reply::Blocked {
-            code: BlockCode::MirroredDisplay,
-            ..
-        }
-    ));
-    // From here on it is an ordinary computer with two screens.
-    assert!(matches!(
-        step(&r, Request::Describe {}),
-        Reply::Ready { .. }
+        Reply::Ready { only_tv: false, .. }
     ));
 
     // Mirrored: the setting has no say.

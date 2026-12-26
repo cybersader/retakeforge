@@ -12,7 +12,7 @@ import type { CaptureRequest } from "../src/types/capture";
 import { parseReviewReply, parseReviewRequest, type ReviewReply, type ReviewRequest, type ReviewTakeDto } from "../src/types/review";
 
 const a = "a".repeat(32), b = "b".repeat(32), token = "c".repeat(32), zero = "0".repeat(32);
-const ready = { kind: "ready", saved_count: 2, min_trim_ms: 1000, library_ready: true } as const;
+const ready = { kind: "ready", saved_count: 2, min_trim_ms: 1000, library_ready: true, only_tv: false } as const;
 const newer: ReviewTakeDto = { take_id: a, created_at_utc: "2026-12-17T10:00:00Z", duration_ms: 6000,
   bytes: "9007199254740993", audio_origin: "synthetic_silence", trim_start_ms: 1000, trim_end_ms: 5000,
   trimmed: true, trim_revision: "9007199254740995", release_authorized: false, release_count: 0 };
@@ -20,7 +20,7 @@ const older: ReviewTakeDto = { ...newer, take_id: b, created_at_utc: "2026-12-16
   trimmed: false, trim_start_ms: 0, trim_end_ms: 6000, trim_revision: "0" };
 const grant = (take_id: string): ReviewReply => ({ kind: "media_grant", take_id, media_token: token,
   bytes: newer.bytes, duration_ms: newer.duration_ms });
-const mirrored = { kind: "blocked", code: "mirrored_display", message: "Disconnect the mirrored display." } as const;
+const mirrored = { kind: "blocked", code: "mirrored_display", message: "Disconnect the mirrored display.", only_tv: false } as const;
 const active = { kind: "rejected", code: "playback_active", message: "Stop playback first." } as const;
 const disabled = { kind: "disabled", reason: "not_pilot" } as const;
 const denied = { kind: "rejected", code: "denied", message: "Access to saved clips was revoked." } as const;
@@ -865,8 +865,9 @@ describe("DelayStage review entry", () => {
     clock.host.dispatchEvent(new Event("focus"));
     clock.tick(500);
     expect(calls.slice(before)).toEqual([{ op: "describe" }]);
+    overrides.describe = ready;
     checking.resolve({ kind: "rejected", code: "busy", message: "Try again shortly." });
-    await settle();
+    await settle(); await new Promise(done => setTimeout(done, 150)); await settle();
     expect(s.reviewing()).toBe(true);
     expect(s.review.availability()).toBe("ready");
     expect(s.review.mediaGrant()).toEqual(grant(a));
@@ -879,7 +880,7 @@ describe("DelayStage review entry", () => {
     dispose(); s.stop();
   });
   for (const [event, refusal] of [["visibilitychange", mirrored], ["resize", mirrored], ["focus", active], ["interval", disabled],
-    ["interval", denied], ["resize", { ...mirrored, kind: "rejected" }], ["focus", { ...active, kind: "blocked" }]] as const) {
+    ["interval", denied], ["resize", { ...mirrored, kind: "rejected" }], ["focus", { ...active, kind: "blocked", only_tv: false }]] as const) {
     test(`${event} revalidates a playing gallery and exits on ${refusal.kind} ${"code" in refusal ? refusal.code : ""}`, async () => {
       const { s, calls, overrides } = session();
       await s.refreshReview(); await s.openReview(); await settle(); expect(s.review.mediaGrant()).toEqual(grant(a));
@@ -927,7 +928,7 @@ describe("DelayStage review entry", () => {
     s.stop();
   });
   for (const trigger of ["timer", "Save ready"]) {
-    test(`pending startup recovers via ${trigger} while idle and stops checking once ready`, async () => {
+    test(`pending startup recovers via ${trigger} while idle, and the button stays while it checks on`, async () => {
       const { s, overrides, calls } = session();
       overrides.describe = { ...ready, library_ready: false };
       await s.refreshReview();
@@ -942,8 +943,11 @@ describe("DelayStage review entry", () => {
       await settle();
       expect(s.canReview()).toBe(true);
       expect(calls.map(r => r.op)).toEqual(["describe", "describe", "describe"]);
+      const slow = deferred(); overrides.describe = slow.promise;
+      clock.tick(1000); await settle();
+      expect(s.canReview()).toBe(true);
+      slow.resolve(ready); await settle();
       dispose(); expect(clock.timers.size).toBe(0);
-      expect(s.watchReview(clock.host)).toBeUndefined();
       s.stop();
     });
   }
@@ -959,7 +963,7 @@ describe("DelayStage review entry", () => {
         expect(s.review.libraryProblem()).toBe(reason);
         expect(s.canReview()).toBe(false);
         expect(s.review.availability()).toBe("disabled");
-        for (const lost of [mirrored, denied, disabled, active, { kind: "rejected", code: "busy", message: "" }] as const) {
+        for (const lost of [mirrored, denied, disabled, active] as const) {
           overrides.describe = lost;
           await s.refreshReview();
           expect(s.deskPrivate()).toBe(false);
@@ -1106,7 +1110,7 @@ function warmSession() {
       const override = f.overrides[request.op];
       if (!override && request.op === "describe" && readerOpen) {
         f.calls.push(parseReviewRequest(request));
-        return { kind: "blocked", code: "playback_active", message: "Stop playback before opening private review." };
+        return { kind: "blocked", code: "playback_active", message: "Stop playback before opening private review.", only_tv: false };
       }
       return f.port.step(request);
     },
@@ -1157,6 +1161,42 @@ function warmSession() {
     report: (...args: Parameters<StageReporter>) => report(...args),
   };
 }
+
+describe("one question about the screen at a time", () => {
+  const busy = { kind: "rejected", code: "busy", message: "" } as const;
+  test("busy keeps the last answer, and the same question goes on until it is answered", async () => {
+    const { s, overrides, calls } = session();
+    await s.refreshReview();
+    expect(s.deskPrivate()).toBe(true);
+    overrides.describe = busy;
+    const asking = s.refreshReview();
+    await settle();
+    expect(s.deskPrivate()).toBe(true);
+    const before = calls.length;
+    void s.refreshReview(); s.ensureDeskPrivate(); await settle();
+    expect(calls).toHaveLength(before);
+    overrides.describe = mirrored;
+    await asking;
+    expect(s.deskPrivate()).toBe(false);
+    s.stop();
+  });
+  test("busy opens nothing, and without an answer the screen stops being private", async () => {
+    const { s, overrides } = session();
+    overrides.describe = busy;
+    const first = s.refreshReview(); await settle();
+    expect([s.deskPrivate(), s.canReview()]).toEqual([false, false]);
+    delete overrides.describe; await first;
+    expect(s.deskPrivate()).toBe(true);
+    await s.camera().refresh(); await s.openReview(); await settle();
+    overrides.describe = busy;
+    const started = performance.now();
+    await s.refreshReview(); await settle();
+    expect(performance.now() - started).toBeGreaterThan(2500);
+    expect(performance.now() - started).toBeLessThan(4500);
+    expect([s.deskPrivate(), s.reviewing()]).toEqual([false, false]);
+    s.stop();
+  }, 8000);
+});
 
 test("switching the camera during warming drops a screen check from before", async () => {
   const { s, overrides, report } = warmSession();

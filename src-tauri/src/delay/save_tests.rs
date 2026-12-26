@@ -23,6 +23,10 @@ pub(super) fn rig(path: &Path) -> Rig {
 fn step(r: &Rig, request: Request) -> Reply {
     r.pilot.save_step(request, &mirror().unwrap())
 }
+pub(super) fn saved_count(r: &Rig) -> u32 {
+    let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
+    store.saved_count.load(std::sync::atomic::Ordering::Relaxed)
+}
 pub(super) fn intent(target: &Target, plan: u64, start: u64, end: u64) -> Intent {
     let mut i = Intent {
         operation_id: String::new(),
@@ -138,7 +142,6 @@ async fn initialization_does_not_block_playback_or_save_queries() {
             Reply::Ready {
                 library_ready: false,
                 active_saves: 0,
-                saved_count: 0,
                 ..
             }
         ));
@@ -164,7 +167,6 @@ async fn initialization_does_not_block_playback_or_save_queries() {
                 reply,
                 Reply::Ready {
                     library_ready: true,
-                    saved_count: 0,
                     ..
                 }
             ));
@@ -434,10 +436,7 @@ fn private_receipts_survive_restart_and_detect_corruption() {
     let r = rig(root);
     assert_eq!(step(&r, status(&i)), reused);
     assert_eq!(step(&r, Request::Save(i.clone())), reused);
-    assert!(matches!(
-        step(&r, Request::Describe {}),
-        Reply::Ready { saved_count: 1, .. }
-    ));
+    assert_eq!(saved_count(&r), 1);
     // Simulate a crash after the manifest and before the receipt rename.
     drop(r);
     fs::remove_file(&receipt).unwrap();
@@ -468,10 +467,7 @@ fn storage_error_after_publication_recovers_without_duplicate_takes() {
         drop(source); // Recovery must not need another pin or even a live source.
         assert_eq!(entries(root, "takes"), 1);
         assert_eq!(entries(root, "ops"), usize::from(fault == "ops"));
-        assert!(matches!(
-            step(&r, Request::Describe {}),
-            Reply::Ready { saved_count: 0, .. }
-        ));
+        assert_eq!(saved_count(&r), 0);
         let recovered = if fault == "takes" {
             assert!(matches!(step(&r, status(&i)), Reply::NotFound { .. }));
             step(&r, Request::Save(i.clone()))
@@ -484,10 +480,7 @@ fn storage_error_after_publication_recovers_without_duplicate_takes() {
         );
         assert_eq!(step(&r, Request::Save(i.clone())), recovered);
         assert_eq!(step(&r, status(&i)), recovered);
-        assert!(matches!(
-            step(&r, Request::Describe {}),
-            Reply::Ready { saved_count: 1, .. }
-        ));
+        assert_eq!(saved_count(&r), 1);
         for dir in ["objects", "takes", "ops"] {
             assert_eq!(entries(root, dir), 1);
         }

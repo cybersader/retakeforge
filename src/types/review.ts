@@ -62,8 +62,8 @@ export function deniesPrivateDisplay(reply: ReviewReply) {
 }
 export type ReviewReply =
   | { kind: "disabled"; reason: LibraryReason }
-  | { kind: "blocked"; code: typeof blocks[number]; message: string }
-  | { kind: "ready"; saved_count: number; min_trim_ms: number; library_ready: boolean }
+  | { kind: "blocked"; code: typeof blocks[number]; message: string; only_tv: boolean }
+  | { kind: "ready"; saved_count: number; min_trim_ms: number; library_ready: boolean; only_tv: boolean }
   | { kind: "takes"; takes: ReviewTakeDto[] }
   | { kind: "media_grant"; take_id: Hex; media_token: Hex; bytes: U64; duration_ms: Ms }
   | { kind: "closed" }
@@ -122,8 +122,8 @@ const exported = exact<Variant<"exported">>({ kind: oneOf("exported"), release_i
   exported_bytes: bytes, exported_duration_ms: positive, trim_start_ms: count, trim_end_ms: count, confirmed_at_utc: text });
 const replies = [
   exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons) }),
-  exact<Variant<"blocked">>({ kind: oneOf("blocked"), code: oneOf(...blocks), message: text }),
-  exact<Variant<"ready">>({ kind: oneOf("ready"), saved_count: count, min_trim_ms: positive, library_ready: bool }),
+  exact<Variant<"blocked">>({ kind: oneOf("blocked"), code: oneOf(...blocks), message: text, only_tv: bool }),
+  exact<Variant<"ready">>({ kind: oneOf("ready"), saved_count: count, min_trim_ms: positive, library_ready: bool, only_tv: bool }),
   exact<Variant<"takes">>({ kind: oneOf("takes"), takes: v => Array.isArray(v) && v.every(take) }),
   exact<Variant<"media_grant">>({ kind: oneOf("media_grant"), take_id: isHex, media_token: isHex, bytes, duration_ms: positive }),
   exact<Variant<"closed">>({ kind: oneOf("closed") }),

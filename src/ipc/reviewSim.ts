@@ -444,6 +444,7 @@ export function createReviewSim(kind: LibrarySourceKind = "dvr", options: Review
             saved_count: takes.size,
             min_trim_ms: MIN_TRIM_MS,
             library_ready: true,
+            only_tv: false,
           };
           break;
         case "list":

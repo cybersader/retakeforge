@@ -99,7 +99,6 @@ pub struct Reply {
     allowed: bool,
     /// False if the change could not be stored, or if this screen may not change it.
     saved: bool,
-    only_tv: bool,
 }
 
 fn answer(setting: &TvClips, request: &Request, screen: &VerifiedBinding) -> Reply {
@@ -115,7 +114,6 @@ fn answer(setting: &TvClips, request: &Request, screen: &VerifiedBinding) -> Rep
     Reply {
         allowed: setting.allowed(),
         saved,
-        only_tv: screen.only_tv(),
     }
 }
 
@@ -208,24 +206,20 @@ mod tests {
         let setting = loaded(dir.path());
         let tv = VerifiedBinding::lone_tv();
         let mirrored = VerifiedBinding::stage();
-        let reply = |allowed, saved, only_tv| Reply {
-            allowed,
-            saved,
-            only_tv,
-        };
+        let reply = |allowed, saved| Reply { allowed, saved };
         let on = Request::Set { allowed: true };
-        assert_eq!(answer(&setting, &on, &mirrored), reply(false, false, false));
-        assert_eq!(answer(&setting, &on, &tv), reply(true, true, true));
+        assert_eq!(answer(&setting, &on, &mirrored), reply(false, false));
+        assert_eq!(answer(&setting, &on, &tv), reply(true, true));
         assert_eq!(
             answer(
                 &setting,
                 &Request::Read {},
                 &VerifiedBinding::desk_private()
             ),
-            reply(true, true, false)
+            reply(true, true)
         );
         let off = Request::Set { allowed: false };
-        assert_eq!(answer(&setting, &off, &mirrored), reply(false, true, false));
+        assert_eq!(answer(&setting, &off, &mirrored), reply(false, true));
     }
 
     #[test]

@@ -94,6 +94,7 @@ export interface CaptureFixtureHandle {
   setOnlyTv(on: boolean): void;
   setTvClips(allowed: boolean): void;
   failTvClips(): void;
+  setScreenCheckDelay(ms: number): void;
   setStartView(mode: StartViewMode): void;
   setSaveMode(mode: SaveOutcomeMode): void;
   setThumbDelay(ms: number): void;
@@ -428,6 +429,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setOnlyTv: world.setOnlyTv,
       setTvClips: allowed => { void world.tvClipsPort.set(allowed); },
       failTvClips: world.failTvClips,
+      setScreenCheckDelay: world.setScreenCheckDelay,
       setStartView,
       setSaveMode,
       setThumbDelay: world.setThumbDelay,

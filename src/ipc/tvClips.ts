@@ -1,7 +1,7 @@
 import { hasDelayHost } from "./delayLoop";
 
 /** `saved` is false if a change could not be stored, or if this screen may not change it. */
-export interface TvClipsReply { allowed: boolean; saved: boolean; only_tv: boolean }
+export interface TvClipsReply { allowed: boolean; saved: boolean }
 export interface TvClipsPort {
   read(): Promise<TvClipsReply>;
   set(allowed: boolean): Promise<TvClipsReply>;
@@ -9,8 +9,8 @@ export interface TvClipsPort {
 
 export function parseTvClipsReply(v: unknown): TvClipsReply {
   const r = v as TvClipsReply | null;
-  if (typeof r === "object" && r !== null && Object.keys(r).length === 3 &&
-    [r.allowed, r.saved, r.only_tv].every(flag => typeof flag === "boolean")) return r;
+  if (typeof r === "object" && r !== null && Object.keys(r).length === 2 &&
+    typeof r.allowed === "boolean" && typeof r.saved === "boolean") return r;
   throw new TypeError("Invalid tv_clips_step reply");
 }
 

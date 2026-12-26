@@ -154,7 +154,7 @@ async function fixture(enabled = false, annotations: PackAnnotationDto[] = []) {
       case "describe":
         checks++;
         if (busy) return { kind: "rejected", code: "busy", message: "Busy" };
-        return { kind: "ready", saved_count: 3, min_trim_ms: 1000, library_ready: true };
+        return { kind: "ready", saved_count: 3, min_trim_ms: 1000, library_ready: true, only_tv: false };
       case "list": return { kind: "takes", takes };
       case "open_media": return { kind: "media_grant", take_id: request.take_id, media_token: (++opens).toString(16).padStart(32, "0"), duration_ms: 6000, bytes: "100" };
       case "close_media": return { kind: "closed" };

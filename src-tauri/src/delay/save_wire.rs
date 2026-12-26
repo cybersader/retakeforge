@@ -157,7 +157,6 @@ pub enum Reply {
         max_concurrent: u32,
         active_saves: u32,
         library_ready: bool,
-        saved_count: u32,
     },
     Saved {
         #[serde(deserialize_with = "wire::digest")]

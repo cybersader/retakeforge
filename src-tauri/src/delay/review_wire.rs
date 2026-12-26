@@ -112,16 +112,17 @@ impl Code {
             message: self.message(),
         }
     }
-    pub fn refusal(self, describe: bool) -> Reply {
+    pub fn refuse_describe(self, only_tv: bool) -> Reply {
         let code = match self {
-            Self::MirroredDisplay if describe => BlockCode::MirroredDisplay,
-            Self::TvOnlyScreen if describe => BlockCode::TvOnlyScreen,
-            Self::PlaybackActive if describe => BlockCode::PlaybackActive,
+            Self::MirroredDisplay => BlockCode::MirroredDisplay,
+            Self::TvOnlyScreen => BlockCode::TvOnlyScreen,
+            Self::PlaybackActive => BlockCode::PlaybackActive,
             _ => return self.reject(),
         };
         Reply::Blocked {
             code,
             message: self.message(),
+            only_tv,
         }
     }
 }
@@ -163,12 +164,15 @@ pub enum Reply {
     Blocked {
         code: BlockCode,
         message: String,
+        /// A TV is the only screen, whatever else blocks the clips.
+        only_tv: bool,
     },
     Ready {
         saved_count: u32,
         #[serde(deserialize_with = "wire::ms")]
         min_trim_ms: u64,
         library_ready: bool,
+        only_tv: bool,
     },
     Takes {
         takes: Vec<ReviewTakeDto>,

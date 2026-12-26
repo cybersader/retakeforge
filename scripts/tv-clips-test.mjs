@@ -135,6 +135,88 @@ export async function tvClipsTest(page, base) {
     return { PASS: on === "false" && seen && clean(await leaks()), on };
   });
 
+  await run("aSlowComputerKeepsTheSettingsOpen", async () => {
+    await start();
+    await shown(NOTE);
+    await act("setScreenCheckDelay", 300);
+    await page.focus(OPEN);
+    await page.keyboard.press("Enter");
+    await shown("dialog[open]");
+    await page.evaluate(() => {
+      window.__closed = 0;
+      new MutationObserver(() => { if (!document.querySelector("dialog[open]")) window.__closed++; }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.focus('[data-rf-tv-clips-choice="on"]');
+    await page.keyboard.press("Enter");
+    await new Promise(done => setTimeout(done, 4_000));
+    const closed = await page.evaluate(() => window.__closed);
+    if (!closed) await page.keyboard.press("Escape");
+    await reviewShown();
+    // The button stays while the screen is asked again and again, so a remote does not lose its place.
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll("button")].find(b => /^Review saved clips/.test(b.textContent.trim()));
+      button.focus();
+      window.__button = button;
+    });
+    await new Promise(done => setTimeout(done, 2_500));
+    const kept = await page.evaluate(() => document.activeElement === window.__button);
+    return { PASS: closed === 0 && kept, closed, kept };
+  });
+
+  for (const [name, change] of [["aSecondScreen", ["setOnlyTv", false]], ["turningItOff", ["setTvClips", false]]]) {
+    await run(`${name}ClosesRemoteSharing`, async () => {
+      await start();
+      await shown(NOTE);
+      await act("setTvClips", true);
+      await reviewShown();
+      await page.click("[data-rf-more-trigger]");
+      await shown("[data-rf-remote-share-trigger]");
+      await page.click("[data-rf-remote-share-trigger]");
+      await shown("[data-rf-remote-share-sheet]");
+      await new Promise(done => setTimeout(done, 700));
+      const open = await page.evaluate(() => !!document.querySelector("[data-rf-remote-share-sheet]"));
+      await act(...change);
+      await gone("[data-rf-remote-share-sheet]", 2_000);
+      return { PASS: open, open };
+    });
+  }
+
+  await run("aSecondScreenWhileIdleLocksNothing", async () => {
+    await start();
+    await shown(NOTE);
+    await allow();
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent.includes("Back to camera")).click());
+    await reviewShown();
+    await page.evaluate(() => {
+      window.__gone = 0;
+      new MutationObserver(() => { if (!document.querySelector("[data-rf-more-trigger]")) window.__gone++; }).observe(document.body, { childList: true, subtree: true });
+    });
+    await act("setOnlyTv", false);
+    await new Promise(done => setTimeout(done, 2_500));
+    const gone = await page.evaluate(() => window.__gone);
+    return { PASS: gone === 0, gone };
+  });
+
+  await run("closingTheLidLeavesOnlyTheTv", async () => {
+    await start("&state=setup");
+    await page.evaluate(() => localStorage.setItem("rf.delay.adjustOnTv", "off"));
+    await start("&state=live");
+    const controls = async (what, wanted) => {
+      for (let i = 0; i < 20; i++) {
+        await page.mouse.move(400 + i * 7, 300);
+        if (await page.evaluate(w => [...document.querySelectorAll(".lb button")].some(b => b.textContent.trim() === "Frames") === w, wanted)) return;
+        await new Promise(done => setTimeout(done, 150));
+      }
+      throw new Error(`Did not happen: ${what}`);
+    };
+    await until("Live Delay", () => document.querySelector(".lb-badge")?.textContent.includes("Live Delay 12s"), 15_000);
+    await controls("the strip on a private screen", false);
+    await act("setOnlyTv", true);
+    await controls("Frames instead of the strip on the TV", true);
+    await page.evaluate(() => localStorage.removeItem("rf.delay.adjustOnTv"));
+    return { PASS: true };
+  });
+
   await run("theOtherToolsStayOnATv", async () => {
     await start();
     await shown(NOTE);

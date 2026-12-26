@@ -100,6 +100,9 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   let openSeq = 0, session = 0;
   let availabilityTask: Promise<boolean> | undefined;
   let galleryOpen = false;
+  /** A TV was the only screen when the clips were opened. A second one that joins it closes them. */
+  let openedOnTv = false;
+  let onlyTv = false;
   let mediaTask: Promise<void> | undefined;
 
   // Rust owns a single grant. Queue closes behind issued opens, and never let a
@@ -211,9 +214,11 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     const superseded = request.op === "open_media" && seq !== openSeq;
     const closing = request.op === "close_media";
     if (reply.kind === "disabled") {
-      unavailable("disabled", "", closing);
-      // That reset the session, so keep the display answer from this reply here.
-      if (request.op === "describe") recordDisplay(reply);
+      batch(() => {
+        unavailable("disabled", "", closing);
+        // That reset the session, so keep the display answer from this reply here.
+        if (request.op === "describe") recordDisplay(reply);
+      });
     } else if ((reply.kind === "blocked" || reply.kind === "rejected") &&
         (reply.code === "mirrored_display" || reply.code === "tv_only_screen" || reply.code === "playback_active" || (reply.code === "denied" && !superseded))) {
       revokePrivacy(reply.code, reply.message, closing);
@@ -238,22 +243,26 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     if (epoch !== session) return false;
     if (closedOnTv(reply)) return false; // `step` has recorded it.
     // Busy is neither a new admission nor a loss of existing display evidence.
-    if (reply.kind === "rejected" && reply.code === "busy") {
-      setDisplayPrivate(false); // An open gallery stays, but the desk controls wait for a clear answer.
+    if (reply.kind === "rejected" && reply.code === "busy") return false;
+    if (reply.kind === "ready") onlyTv = reply.only_tv;
+    if (galleryOpen && openedOnTv && !onlyTv) {
+      unavailable("blocked", "Another screen was connected.");
       return false;
     }
-    if (reply.kind !== "ready" || !reply.library_ready) {
-      unavailable(reply.kind === "ready" ? "initializing" : "disabled");
+    batch(() => {
+      if (reply.kind !== "ready" || !reply.library_ready) {
+        unavailable(reply.kind === "ready" ? "initializing" : "disabled");
+        recordDisplay(reply);
+        return;
+      }
       recordDisplay(reply);
-      return false;
-    }
-    recordDisplay(reply);
-    setTvClosed(false);
-    setMinTrimMs(reply.min_trim_ms);
-    setSavedCount(reply.saved_count);
-    setBlockMessage("");
-    setAvailability("ready");
-    return true;
+      setTvClosed(false);
+      setMinTrimMs(reply.min_trim_ms);
+      setSavedCount(reply.saved_count);
+      setBlockMessage("");
+      setAvailability("ready");
+    });
+    return reply.kind === "ready" && reply.library_ready;
   }
   async function releaseReview(closing: boolean) {
     await Promise.all([cancelling, closing ? undefined : closeMedia()]);
@@ -288,6 +297,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   }
   async function list(preferred?: Hex) {
     if (availability() !== "ready" || savingTrim()) return;
+    if (!galleryOpen) openedOnTv = onlyTv;
     galleryOpen = true;
     const id = ++openSeq;
     batch(() => { select(); setTakes([]); setLoading(true); });

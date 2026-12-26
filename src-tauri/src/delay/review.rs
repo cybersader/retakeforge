@@ -41,6 +41,7 @@ struct MediaGrant {
     take_id: String,
     expires_at: Instant,
     bytes: u64,
+    on_lone_tv: bool,
 }
 
 struct PendingRelease {
@@ -59,8 +60,6 @@ struct Access {
     release_serial: u64,
     release: Option<PendingRelease>,
     finalizing: usize,
-    /// The clips are open on a lone TV. Another screen that joins it closes them.
-    on_lone_tv: bool,
     thumb_epoch: u64,
     thumbs: super::take_thumb::Cache,
 }
@@ -283,6 +282,12 @@ impl From<ReviewStoreError> for Code {
 }
 
 impl Pilot {
+    /// The one rule for clips and everything about them: nothing mirrors this screen, and if it is a
+    /// TV without another screen, a person has allowed it.
+    pub(crate) fn clips_private(&self, screen: &VerifiedBinding) -> bool {
+        screen.private_review_allowed() && (!screen.only_tv() || self.tv_clips.allowed())
+    }
+
     // Lock order: registry then access, just as in Start and detach. Never use
     // lock_owned here: a private observer must not retire a shared playhead.
     // Only atomic publication runs inside. Probe, hash and sync outside.
@@ -304,25 +309,23 @@ impl Pilot {
         }
         let strict = super::require_mirror();
         let lone_tv = binding.as_ref().is_some_and(|b| b.only_tv());
-        // Live Delay can only play after the clips were closed.
-        access.on_lone_tv &= registry.active.is_none();
         let reason = if strict
             || binding
                 .as_ref()
                 .is_some_and(|b| b.trusted() && !b.private_review_allowed())
         {
             Code::MirroredDisplay
-        } else if registry.target.binding_epoch == 0
-            || !binding.is_some_and(|b| b.private_review_allowed())
-        {
+        } else if registry.target.binding_epoch == 0 || binding.is_none() {
             Code::Denied
-        } else if lone_tv && !self.tv_clips.allowed() {
+        } else if !binding.is_some_and(|b| self.clips_private(&b)) {
             Code::TvOnlyScreen
-        } else if access.on_lone_tv && !lone_tv {
-            Code::MirroredDisplay
         } else if registry.active.is_some() {
             Code::PlaybackActive
         } else {
+            // A second screen has joined the TV this clip was opened on.
+            if !lone_tv && access.grant.as_ref().is_some_and(|g| g.on_lone_tv) {
+                access.close_media();
+            }
             return f(&mut access);
         };
         access.revoke();
@@ -385,21 +388,32 @@ impl Pilot {
             }
             return Reply::ExportCancelled {};
         }
-        let describe = matches!(request, Request::Describe {});
+        if matches!(request, Request::Describe {}) {
+            return self.describe_screen(&ticket, caller());
+        }
         self.review_request(&ticket, request, caller)
-            .unwrap_or_else(|code| {
-                if describe {
-                    // The window hears about this change now, and closes the clips itself.
-                    let mut access = self.review.access.lock().unwrap_or_else(|e| e.into_inner());
-                    access.on_lone_tv = false;
-                    drop(access);
-                    // Without a working clip folder there is nothing to allow. Say that instead.
-                    if let (Code::TvOnlyScreen, Some(Err(reason))) = (code, self.saves.library()) {
-                        return Reply::Disabled { reason: *reason };
-                    }
+            .unwrap_or_else(Code::reject)
+    }
+
+    fn describe_screen(&self, ticket: &Dispatch, screen: Option<VerifiedBinding>) -> Reply {
+        let only_tv = screen.as_ref().is_some_and(|b| b.only_tv());
+        let allowed = self.review_access(screen, Some(ticket), |_| Ok(()));
+        match (allowed, self.saves.library()) {
+            // Without a working clip folder there is nothing to open or to allow.
+            (Ok(()) | Err(Code::TvOnlyScreen), Some(Err(reason))) => {
+                Reply::Disabled { reason: *reason }
+            }
+            (Err(code), _) => code.refuse_describe(only_tv),
+            (Ok(()), store) => {
+                let store = store.and_then(|s| s.as_ref().ok());
+                Reply::Ready {
+                    saved_count: store.map_or(0, |s| s.saved_count.load(Relaxed)),
+                    min_trim_ms: MIN_TRIM_MS,
+                    library_ready: store.is_some(),
+                    only_tv,
                 }
-                code.refusal(describe)
-            })
+            }
+        }
     }
 
     fn review_request(
@@ -410,13 +424,7 @@ impl Pilot {
     ) -> Result<Reply, Code> {
         let screen = caller();
         let lone_tv = screen.as_ref().is_some_and(|b| b.only_tv());
-        let opens = !matches!(request, Request::Describe {});
-        self.review_access(screen, Some(ticket), |access| {
-            if opens {
-                access.on_lone_tv = lone_tv;
-            }
-            Ok(())
-        })?;
+        self.review_access(screen, Some(ticket), |_| Ok(()))?;
         let store = match self.saves.library() {
             Some(Err(reason)) => return Ok(Reply::Disabled { reason: *reason }),
             Some(Ok(store)) => Some(store),
@@ -435,14 +443,10 @@ impl Pilot {
         };
         let mut grant = None;
         let reply = match request {
-            Request::Describe {} => {
-                return Ok(Reply::Ready {
-                    saved_count: store.map_or(0, |s| s.saved_count.load(Relaxed)),
-                    min_trim_ms: MIN_TRIM_MS,
-                    library_ready: store.is_some(),
-                })
+            // Answered before this point.
+            Request::Describe {} | Request::CloseMedia {} | Request::CancelExport {} => {
+                return Err(Code::Denied)
             }
-            Request::CloseMedia {} | Request::CancelExport {} => return Err(Code::Denied), // Completed inline at admission.
             Request::PrepareExport {
                 take_id,
                 expected_revision,
@@ -558,6 +562,7 @@ impl Pilot {
                     take_id: take_id.clone(),
                     expires_at: Instant::now() + Duration::from_secs(120),
                     bytes: take.bytes,
+                    on_lone_tv: lone_tv,
                 });
                 Reply::MediaGrant {
                     take_id,

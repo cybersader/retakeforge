@@ -161,8 +161,7 @@ export function createTakeThumbs(
     ) {
       const { code, message } = reply;
       session++;
-      clearMemory();
-      review.revokePrivacy(code, message);
+      batch(() => { clearMemory(); review.revokePrivacy(code, message); });
       return;
     }
     if (!ready() || reply.kind === "disabled") {

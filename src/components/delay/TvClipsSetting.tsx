@@ -1,33 +1,35 @@
-import { createSignal, For, Show } from "solid-js";
-import type { TvClipsPort, TvClipsReply } from "../../ipc/tvClips";
+import { batch, createSignal, For, Show } from "solid-js";
+import type { TvClipsPort } from "../../ipc/tvClips";
 
 export const tvClipsLabel = "Show saved clips when a TV is the only screen";
 export const tvClipsClosed = "Saved clips are closed because a TV is the only screen, and everyone in the room can see it.";
 const choices = [[false, "Off, the clips stay closed"], [true, "On, the whole room can see them"]] as const;
 
 export function createTvClips(port: TvClipsPort | undefined, changed: () => void) {
-  const [reply, setReply] = createSignal<TvClipsReply>();
+  const [allowed, setAllowed] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
-  /** Names the newest question. An answer to an older one is ignored. */
-  let asked = 0;
-  async function ask(question: (port: TvClipsPort) => Promise<TvClipsReply>, change: boolean) {
-    if (!port) return;
-    const id = ++asked;
-    const answer = await question(port).catch(() => undefined);
-    if (id !== asked) return;
-    if (answer) setReply(answer);
-    if (change) {
-      setFailed(!answer?.saved);
-      changed();
-    }
-  }
+  /** Names the newest choice. Neither an answer to an older one nor a plain reading may replace it. */
+  let choice = 0;
   return {
     available: () => !!port,
-    allowed: () => reply()?.allowed ?? false,
-    onlyTv: () => reply()?.only_tv ?? false,
-    failed,
-    read: () => ask(p => p.read(), false),
-    set: (allowed: boolean) => ask(p => p.set(allowed), true),
+    allowed, failed,
+    /** The settings are opening. */
+    async read() {
+      const before = choice;
+      setFailed(false);
+      const answer = await port?.read().catch(() => undefined);
+      if (answer && before === choice) setAllowed(answer.allowed);
+    },
+    async set(on: boolean) {
+      const id = ++choice;
+      const answer = await port?.set(on).catch(() => undefined);
+      if (id !== choice) return;
+      batch(() => {
+        if (answer) setAllowed(answer.allowed);
+        setFailed(!answer?.saved);
+      });
+      changed();
+    },
   };
 }
 
