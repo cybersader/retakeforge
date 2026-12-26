@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { AlertTriangle, Check, Plus, RotateCcw, Star, Tag, Trash2, X } from "./LibraryIcons";
 import { formatTimecode, keepStatusLabel, markerKindLabel } from "../../lib/librarySource";
 import type { DetailsDraft } from "../../lib/privateReview";
@@ -160,19 +160,20 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
   /** A typed tag or marker label counts too, although it is not part of the clip yet. */
   const unsaved = createMemo(() => !unreadable() && (dirty() || !!tagDraft().trim() || !!markerLabel().trim()));
 
-  onMount(() => {
-    const draft = props.resume;
+  createEffect(on(() => props.resume, draft => {
     if (!draft || draft.take_id !== props.takeId) return;
-    setKeepStatus(draft.body.keep_status);
-    setTitle(draft.body.title);
-    setNote(draft.body.note);
-    setTags([...draft.body.tags]);
-    setMarkers(draft.body.markers.map(m => ({ ...m })));
-    setBaseBody(draft.base_body);
-    setBaseRevision(draft.base_revision);
-    setTagDraft(draft.tag);
-    setMarkerLabel(draft.marker_label);
-  });
+    batch(() => {
+      setKeepStatus(draft.body.keep_status);
+      setTitle(draft.body.title);
+      setNote(draft.body.note);
+      setTags([...draft.body.tags]);
+      setMarkers(draft.body.markers.map(m => ({ ...m })));
+      setBaseBody(draft.base_body);
+      setBaseRevision(draft.base_revision);
+      setTagDraft(draft.tag);
+      setMarkerLabel(draft.marker_label);
+    });
+  }));
 
   createEffect(() => {
     props.onDraftChange(unsaved() ? {
@@ -290,8 +291,10 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
       setLocalError(draftValidationError() || "Check title, note, tags, and markers before saving.");
       return false;
     }
-    const ok = await props.meta.save(props.takeId, normalized, baseRevision());
-    if (ok) {
+    const takeId = props.takeId;
+    const ok = await props.meta.save(takeId, normalized, baseRevision());
+    // A slow answer can arrive after the person went on to another clip.
+    if (ok && takeId === props.takeId) {
       loadFromConfirmed(false, true);
     }
     return ok;
@@ -610,7 +613,7 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
           </div>
         </div>
 
-        <Show when={dirty() || tagDraft().trim()}>
+        <Show when={unsaved()}>
           <p class="border-t border-hairline pt-3 text-[11px] text-text-secondary">
             Mark and Auto-next wait until you save or discard these changes.
           </p>
@@ -619,7 +622,7 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
               type="button"
               disabled={props.disabled || props.meta.saving() || !normalizedDraft() || staleConflict()}
               title={staleConflict() ? "Reload the latest details first." : undefined}
-              onClick={() => void saveDraft()}
+              onClick={() => void (dirty() || tagDraft().trim() ? saveDraft() : saveBeforeLeaving())}
               class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-contrast hover:bg-accent-hover disabled:opacity-40"
             >
               <Check class="h-3.5 w-3.5" aria-hidden="true" />

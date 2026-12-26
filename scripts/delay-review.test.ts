@@ -819,7 +819,8 @@ describe("non-destructive trim", () => {
     clips[0] = { ...older, trim_revision: "1", trim_start_ms: 2000, trimmed: true };
     overrides.set_trim = { kind: "rejected", code: "stale_revision", message: "Stale" };
     await c.saveTrim();
-    expect(calls.slice(-3).map(r => r.op)).toEqual(["set_trim", "list", "open_media"]);
+    expect(calls.slice(-2).map(r => r.op)).toEqual(["set_trim", "list"]);
+    expect(c.trimOpen()).toBe(false);
     expect(c.selectedTake()).toEqual(clips[0]);
     expect(c.draftStartMs()).toBe(2000);
     expect(c.trimNotice()).toContain("not saved");
@@ -1039,6 +1040,30 @@ describe("DelayStage review entry", () => {
     expect(events.slice(-2)).toEqual(["describe", "list"]);
     s.stop();
   });
+  for (const end of ["stopped", "unsupported"] as const) {
+    test(`starting again after ${end} is not private until a new check has answered`, async () => {
+      const { s, overrides, report } = session();
+      await s.camera().refresh(); await s.refreshReview();
+      await s.start(12000); report("playing"); report(end);
+      expect(s.deskPrivate()).toBe(true);
+      const old = deferred(); overrides.describe = old.promise;
+      const before = s.refreshReview(); // On its way while the person already presses the button.
+      await settle();
+      await s.switchCamera();
+      expect(s.status()).toBe("identify");
+      expect(s.deskPrivate()).toBe(false);
+      const next = deferred(); overrides.describe = next.promise;
+      const after = s.refreshReview();
+      await settle();
+      old.resolve(ready); await before; await settle();
+      expect(s.deskPrivate()).toBe(false);
+      next.resolve(mirrored); await after;
+      expect(s.deskPrivate()).toBe(false);
+      overrides.describe = ready; await s.refreshReview();
+      expect(s.deskPrivate()).toBe(true);
+      s.stop();
+    });
+  }
   test("stopping during the entry check cannot resurrect the gallery", async () => {
     const { s, overrides } = session();
     await s.refreshReview();

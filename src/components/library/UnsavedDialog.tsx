@@ -1,4 +1,4 @@
-import { createEffect, For, onCleanup, Show } from "solid-js";
+import { createEffect, For, onCleanup, onMount, Show } from "solid-js";
 
 export interface UnsavedChoice {
   label: string;
@@ -20,8 +20,23 @@ export function UnsavedDialog(props: {
 }) {
   let dialog!: HTMLDialogElement;
   const focusSafe = () => dialog.querySelector<HTMLElement>("[data-safe]")?.focus();
-  // The button that failed was switched off meanwhile, so the keyboard needs a place again.
-  createEffect(() => { if (props.problem) focusSafe(); });
+  // A button that is switched off loses the focus, so the keyboard needs a place again.
+  createEffect(() => { if (props.problem || props.choices.some(choice => choice.disabled?.())) focusSafe(); });
+  // The question owns every key while it is open. The page behind has its own keys, for example Space to play.
+  onMount(() => {
+    const keydown = (event: KeyboardEvent) => {
+      event.stopImmediatePropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        props.onEscape();
+      } else if (!dialog.contains(document.activeElement)) {
+        event.preventDefault();
+        focusSafe();
+      }
+    };
+    window.addEventListener("keydown", keydown, true);
+    onCleanup(() => window.removeEventListener("keydown", keydown, true));
+  });
   const before = document.activeElement as HTMLElement | null;
   onCleanup(() => queueMicrotask(() => { if (before?.isConnected) before.focus(); }));
   return (
@@ -39,13 +54,8 @@ export function UnsavedDialog(props: {
       aria-labelledby="rf-unsaved-title"
       aria-describedby="rf-unsaved-text"
       onCancel={event => { event.preventDefault(); props.onEscape(); }}
-      // The page behind has its own keys, for example Escape to close a note.
-      on:keydown={event => {
-        event.stopPropagation();
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        props.onEscape();
-      }}
+      // A click beside the buttons keeps the focus where it is.
+      onMouseDown={event => { if (event.target === event.currentTarget) event.preventDefault(); }}
       class="m-auto w-[min(480px,92vw)] rounded-xl border border-hairline-strong bg-surface-raised p-5 text-left text-text-primary shadow-2xl backdrop:bg-media-scrim"
     >
       <h2 id="rf-unsaved-title" class="text-base font-semibold">{props.title}</h2>

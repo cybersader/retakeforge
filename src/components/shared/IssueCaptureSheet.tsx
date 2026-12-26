@@ -128,6 +128,7 @@ export function IssueCaptureSheet(props: IssueCaptureSheetProps) {
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector("[data-rf-unsaved]")) return; // A question on top has its own keys.
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

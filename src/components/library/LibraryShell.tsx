@@ -132,7 +132,8 @@ export function LibraryShell(props: LibraryShellProps) {
   });
 
   const allNumbers = createMemo(() => new Map(c.takes().map((take, i, all) => [take.take_id, all.length - i])));
-  const packDirty = () => packs.active().some(slot => slot.dirty());
+  /** Text that waits for its pack to load counts too. */
+  const packDirty = () => !!resumedNote() || packs.active().some(slot => slot.dirty());
   const exportOpen = () => c.preparingExport() || !!c.preparedExport();
   /** An unsaved trim alone does not count here. The buttons stay on and ask about it. */
   const navigationBusy = () => c.hasUnsavedTrim()
@@ -167,7 +168,7 @@ export function LibraryShell(props: LibraryShellProps) {
     if (!ask || settling()) return;
     setSettling(true);
     setLeaveProblem("");
-    const reason = await saveUnsaved(ask.parts);
+    const reason = await saveUnsaved(ask.parts, () => leaving() === ask);
     batch(() => {
       setSettling(false);
       if (reason === undefined || leaving() !== ask) return;
@@ -178,19 +179,22 @@ export function LibraryShell(props: LibraryShellProps) {
     if (reason === undefined) finishLeaving(ask);
   }
   /** Undefined when everything is saved, otherwise the reason. */
-  async function saveUnsaved(parts: readonly UnsavedPart[]): Promise<string | undefined> {
+  async function saveUnsaved(parts: readonly UnsavedPart[], current: () => boolean): Promise<string | undefined> {
     const waiting = unsaved(parts);
     if (waiting.includes("details") && !await detailsEditor?.save()) return detailsEditor?.problem() ?? "";
     if (waiting.includes("note")) {
+      if (resumedNote()) return "The note is still loading. Wait a moment, then try again.";
       for (const slot of packs.active()) {
-        if (slot.dirty() && !await slot.saveNote()) return slot.error();
+        if (!current()) return "";
+        if (slot.dirty() && !await slot.editor()?.save()) return slot.editor()?.problem() ?? slot.error();
       }
     }
+    if (!current()) return ""; // The person stayed or left meanwhile, so the rest is not ours to save.
     if (waiting.includes("trim") && !await c.saveTrim()) return c.error() || c.trimNotice();
   }
   function leaveWithoutSaving() {
     const ask = leaving();
-    if (!ask || settling()) return;
+    if (!ask) return;
     const waiting = unsaved(ask.parts);
     // In one step. Leaving halfway would let the rest of it reach the next clip.
     batch(() => {
@@ -198,7 +202,10 @@ export function LibraryShell(props: LibraryShellProps) {
         detailsEditor?.discard();
         c.setDetailsDraft(undefined);
       }
-      if (waiting.includes("note")) packs.active().forEach(slot => { if (slot.dirty()) slot.dismiss(false); });
+      if (waiting.includes("note")) {
+        setResumedNote(undefined);
+        packs.active().forEach(slot => { if (slot.dirty()) slot.dismiss(false); });
+      }
       if (waiting.includes("trim")) c.toggleTrim();
     });
     finishLeaving(ask);
@@ -210,10 +217,11 @@ export function LibraryShell(props: LibraryShellProps) {
   });
 
   createEffect(() => {
-    const slot = packs.active().find(s => s.dirty()), data = slot?.unsavedNote();
-    c.setNoteDraft(slot && data ? { pack_id: slot.pack.id, data } : undefined);
+    const slot = packs.active().find(s => s.dirty()), note = slot?.unsavedNote(), take_id = c.selectedId();
+    c.setNoteDraft(slot && note && take_id ? { pack_id: slot.pack.id, take_id, ...note } : resumedNote());
   });
   const keptWork = () => !resumeLater() && !c.loading() && c.takes().length > 0 ? c.keptWork() : undefined;
+  const keptClipExists = () => c.takes().some(t => t.take_id === c.keptWork()?.take_id);
   function continueKeptWork() {
     const work = c.resumeWork();
     if (!work) return;
@@ -226,13 +234,11 @@ export function LibraryShell(props: LibraryShellProps) {
   }
   // Used once. A later visit to the clip starts from what is saved.
   createEffect(() => { if (c.detailsDraft()) setResumedDetails(undefined); });
-  // Notes load after the clips do, and choosing a clip closes its note.
+  // Notes load after the clips do, and choosing a clip closes its note. The text belongs to its own clip only.
   createEffect(() => {
     const note = resumedNote();
-    const slot = note && c.mediaGrant() && packs.active().find(s => s.pack.id === note.pack_id);
-    if (!note || !slot) return;
-    setResumedNote(undefined);
-    slot.resumeNote(note.data);
+    const slot = note && c.mediaGrant()?.take_id === note.take_id && packs.active().find(s => s.pack.id === note.pack_id);
+    if (note && slot) slot.resumeNote(note, () => setResumedNote(undefined));
   });
 
   function leaveLibrary() {
@@ -791,17 +797,26 @@ export function LibraryShell(props: LibraryShellProps) {
       <Show when={c.availability() === "ready" && leaving()}>
         {ask => {
           const busy = () => settling() || meta.saving() || c.savingTrim();
+          // A save that never answers must not hold the person here.
+          const [slow, setSlow] = createSignal(false);
+          createEffect(() => {
+            if (!busy()) return;
+            const timer = setTimeout(() => setSlow(true), 5000);
+            onCleanup(() => { clearTimeout(timer); setSlow(false); });
+          });
           return (
             <UnsavedDialog
               title="Save your changes?"
               text={unsaved(ask().parts).length
                 ? `You have not saved ${listed(unsaved(ask().parts))} of this clip yet.`
                 : "This clip was changed somewhere else."}
-              problem={leaveProblem()}
+              problem={slow()
+                ? "Saving takes longer than usual. You can wait, stay, or leave now. If you leave, the changes may be lost."
+                : leaveProblem()}
               onEscape={stay}
               choices={[
                 { label: "Save and leave", main: true, disabled: busy, onChoose: () => void saveAndLeave() },
-                { label: "Leave without saving", disabled: busy, onChoose: leaveWithoutSaving },
+                { label: "Leave without saving", disabled: () => busy() && !slow(), onChoose: leaveWithoutSaving },
                 { label: "Stay", safe: true, onChoose: stay },
               ]}
             />
@@ -812,12 +827,14 @@ export function LibraryShell(props: LibraryShellProps) {
         {work => (
           <UnsavedDialog
             title="Your unsaved changes are still here"
-            text={`The saved clips closed before you saved ${listed(everything.filter(part => work()[part]))} of a clip. You can continue where you stopped.`}
+            text={`The saved clips closed before you saved ${listed(everything.filter(part => work()[part]))} of a clip. ${keptClipExists()
+              ? "You can continue where you stopped."
+              : "That clip is no longer in the Library, so these changes cannot be saved."}`}
             onEscape={() => setResumeLater(true)}
             choices={[
-              { label: "Continue", main: true, safe: true, onChoose: continueKeptWork },
+              ...(keptClipExists() ? [{ label: "Continue", main: true, safe: true, onChoose: continueKeptWork }] : []),
               { label: "Discard changes", onChoose: c.forgetKeptWork },
-              { label: "Not now", onChoose: () => setResumeLater(true) },
+              { label: "Not now", safe: !keptClipExists(), onChoose: () => setResumeLater(true) },
             ]}
           />
         )}

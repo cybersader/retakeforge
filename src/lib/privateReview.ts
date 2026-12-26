@@ -21,6 +21,9 @@ export interface DetailsDraft {
 /** Text of an open pack note. Only the pack can read it. */
 export interface NoteDraft {
   pack_id: string;
+  take_id: Hex;
+  /** The saved note this text started from. */
+  base_revision: string;
   data: Record<string, unknown>;
 }
 /** Unsaved work of a clip that closed before anyone could answer. Held in memory only. */
@@ -28,7 +31,7 @@ export interface KeptWork {
   take_id: Hex;
   details?: DetailsDraft;
   note?: NoteDraft;
-  trim?: { start_ms: number; end_ms: number };
+  trim?: { start_ms: number; end_ms: number; base_revision: string };
 }
 
 type Grant = Extract<ReviewReply, { kind: "media_grant" }>;
@@ -135,7 +138,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     const take = selectedTake(), details = detailsDraft(), note = noteDraft();
     if (!take || !(details || note || hasUnsavedTrim())) return;
     setKeptWork({ take_id: take.take_id, details, note,
-      trim: hasUnsavedTrim() ? { start_ms: draftStartMs(), end_ms: draftEndMs() } : undefined });
+      trim: hasUnsavedTrim() ? { start_ms: draftStartMs(), end_ms: draftEndMs(), base_revision: take.trim_revision } : undefined });
   }
   /** Open that clip again with the work as it was. Nothing is saved by this. */
   function resumeWork(): KeptWork | undefined {
@@ -145,7 +148,11 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     if (!take) return;
     void selectTake(work.take_id);
     batch(() => {
-      if (work.trim) {
+      if (work.trim && work.trim.base_revision !== take.trim_revision) {
+        const seconds = (ms: number) => (ms / 1000).toFixed(1);
+        setTrimNotice(`The trim of this clip was changed somewhere else, so the latest trim is shown. Your trim was from ${
+          seconds(work.trim.start_ms)} to ${seconds(work.trim.end_ms)} seconds.`);
+      } else if (work.trim) {
         setTrimOpen(true);
         setStart(work.trim.start_ms);
         setEnd(Math.min(take.duration_ms, work.trim.end_ms));
@@ -492,14 +499,25 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     const reply = await step(reset ? { op: "reset_trim", ...key } :
       { op: "set_trim", ...key, trim_start_ms: draftStartMs(), trim_end_ms: draftEndMs() });
     if (id !== openSeq) return false;
-    setSavingTrim(false);
     if (reply.kind === "rejected" && reply.code === "stale_revision") {
-      await list(take.take_id);
+      // Opening the clip again would drop typed details, so refresh only the trim if the clip is the same.
+      const refreshed = await step({ op: "list" });
+      if (id !== openSeq) return false;
+      setSavingTrim(false);
+      const latest = refreshed.kind === "takes" ? refreshed.takes.find(t => t.take_id === take.take_id) : undefined;
+      if (refreshed.kind === "takes" && latest?.bytes === take.bytes && latest.duration_ms === take.duration_ms) {
+        batch(() => {
+          updateTakes(refreshed.takes);
+          resetDraft(latest);
+          setTrimOpen(false);
+        });
+      } else await list(take.take_id);
       if (availability() === "ready" && selectedId() === take.take_id && !error()) {
         setTrimNotice("This clip changed. The latest trim is loaded. Your changes were not saved.");
       }
       return false;
     }
+    setSavingTrim(false);
     if (reply.kind !== "trimmed" || reply.take.take_id !== take.take_id || reply.take.duration_ms !== take.duration_ms ||
         (reset && (reply.take.trim_start_ms !== 0 || reply.take.trim_end_ms !== take.duration_ms))) {
       setError(reply.kind === "rejected" ? reply.message : "Could not update the trim.");
