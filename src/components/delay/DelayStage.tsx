@@ -1212,7 +1212,7 @@ export function DelayStage(props: {
   });
   /** What the next press does, for someone with keys or a remote. */
   const keyHint = () => {
-    if (!stageKeys.keys() || moreMenuOpen()) return "";
+    if (!stageKeys.keys() || moreMenuOpen() || settingsOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || issueSheetOpen()) return "";
     const s = status(), on = stageKeys.selected();
     if (s === "identify") {
       if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${canReview() ? " Down goes to the saved clips." : ""}`;

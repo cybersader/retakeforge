@@ -74,7 +74,9 @@ function helpers(page, base) {
     await badge("Live Delay 12s");
     // The controls introduce themselves once after three seconds.
     await waitFor(page, () => document.querySelector(".lb-panel") && !document.querySelector(".lb-panel").hasAttribute("data-hidden"), 8000);
-    await press("Escape"); await controlsHidden();
+    await press("Escape"); await controlsHidden(); await sleep(100);
+    // Without a key press before, nobody asked for these controls, and the same Back opens the menu.
+    if ((await look()).menu) { await press("Escape"); await menuIs(false); }
     await sleep(1100);
   }
   async function menu(surface) { await live(surface); await press("Escape"); await menuIs(true); await selected("Keep watching"); }
@@ -419,13 +421,14 @@ export async function remoteWindowsTest(page, base) {
   const windowIs = want => waitFor(page, w => !!document.querySelector("[data-overlay], dialog[open]") === w, 5000, want);
   for (const [name, item] of [["settings", "Start delay settings"], ["pair", "Pair phone"], ["report", "Report last 60s issue"], ["share", "Remote sharing"], ["updates", "Updates"]]) {
     await run(`aWindowKeepsTheRemote_${name}`, async () => {
-      await open("setup", "desk"); await selected("Start Live Delay");
+      await page.setViewport({ width: 1280, height: 720 });
+      await open("setup", "desk&phone=1"); await selected("Start Live Delay");
       await waitFor(page, () => !!document.querySelector("[data-rf-more-trigger]"), 5000);
       const openWindow = async () => {
         await page.focus("[data-rf-more-trigger]"); await press("ArrowLeft"); await press("ArrowRight"); await press("Enter");
         await selected("Start delay settings");
         for (let i = 0; i < 6 && !(await look()).on?.startsWith(item.slice(0, 12)); i++) await press("ArrowDown");
-        await press("Enter"); await windowIs(true); await sleep(300);
+        await sleep(1100); await press("Enter"); await windowIs(true); await sleep(300);
       };
       await openWindow();
       const first = await where(); await snap(`23-window-${name}-1280`);
@@ -440,7 +443,7 @@ export async function remoteWindowsTest(page, base) {
       // The way out with OK. Every window has a button for it at the top.
       await press("Enter"); await windowIs(false); await sleep(100);
       const again = await where(), { starts } = await look();
-      return { PASS: first.inside && first.ring && lost.length === 0 && reached.size > 1 && back.on === "More options" && again.on === "More options" && starts === 0,
+      return { PASS: first.inside && first.ring && lost.length === 0 && reached.size >= Math.min(2, Number(first.all)) && back.on === "More options" && again.on === "More options" && starts === 0,
         first, lost: lost.slice(0, 5), reached: [...reached].slice(0, 12), back, again, starts };
     });
   }

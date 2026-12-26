@@ -7,6 +7,7 @@ import {
   type FixtureLogEntry,
   type SaveOutcomeMode,
 } from "../ipc/delayStageSim";
+import { createRemoteSim } from "../ipc/remoteSim";
 import { createFixtureRemoteShare } from "../lib/fixtureRemoteShare";
 import type { Request, Target } from "../types/delayLoop";
 
@@ -146,6 +147,8 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
     save: world.saveStep,
     sleep: world.sleepPort,
     remoteShare: remoteShare.port,
+    // Only for the Pair phone window. Without it the window closes at once, as in a browser.
+    remote: props.params.get("phone") === "1" ? createRemoteSim().hostPort : undefined,
     stage: host => world.canvasStage(host),
     fullscreen: action => world.fullscreen(action),
     library: world.librarySource,
