@@ -59,6 +59,7 @@ interface StoredPlan {
   reader: string;
   revision: string;
   originMs: number;
+  expiresNodeMs: number;
   rows: Map<string, StageRow>;
 }
 
@@ -346,6 +347,11 @@ export interface CaptureWorld {
   setThumbDelay(ms: number): void;
   /** Stop delivering the first frame after a seek, as a hung reload would. */
   setSeekStall(stalled: boolean): void;
+  /** Keep the next reply to one kind of request back, as a busy computer would, until it is let go. */
+  holdReply(op: Request["op"]): void;
+  releaseReply(): void;
+  /** Refuse the next switches into Look-Back. Live Delay keeps running. */
+  refuseLookBack(times: number): void;
   setSignalLost(lost: boolean): void;
   /** Break the current video player, as a decoder error would. */
   failPlayer(): void;
@@ -383,6 +389,7 @@ export interface CaptureWorld {
     thumbRequests: number;
     captureStarts: number;
     keptAwake: boolean;
+    replyHeld: boolean;
     previewActive: boolean;
     anchorSeq: string | null;
     firstSeq: string | null;
@@ -452,6 +459,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
   const plansById = new Map<string, StoredPlan>();
   let thumbRequests = 0, thumbDelayMs = 0, seekStall = false;
+  let heldOp: Request["op"] | undefined, letGo: (() => void) | undefined, refusals = 0;
   const thumbCache = new Map<string, Uint8Array>();
   let liveStillRequests = 0;
   let lastLiveStillAt: number | undefined;
@@ -612,12 +620,13 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     reviewPort,
   };
 
-  function rememberPlan(planId: string, originMs: number, rows: StageRow[]) {
+  function rememberPlan(planId: string, originMs: number, rows: StageRow[], expiresNodeMs: number) {
     if (!target.reader) return;
     plansById.set(planId, {
       reader: target.reader,
       revision: target.revision,
       originMs,
+      expiresNodeMs,
       rows: new Map(rows.map(r => [r.seq, r])),
     });
     while (plansById.size > 32) {
@@ -721,7 +730,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           stage,
         };
         lastLivePlannedMs = targetMs;
-        rememberPlan(planId, liveOriginMs, stageRows);
+        rememberPlan(planId, liveOriginMs, stageRows, plan.expires_node_ms);
         state = { kind: "ready", plan };
       }
     }
@@ -742,7 +751,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     };
   }
 
-  function buildReplayWindow(now: number, rawCursorMs: number): Reply {
+  function buildReplayWindow(now: number, rawCursorMs: number, seek: boolean): Reply {
     const bounds = buildBounds();
     if (!bounds || signalLost) {
       return { kind: "replay_lost", target: { ...target }, reason: "signal_lost" };
@@ -755,6 +764,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       }
     }
     if (maxRowIdx < 1) {
+      plansById.clear();
       return {
         kind: "replay_window",
         target: { ...target },
@@ -809,7 +819,11 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       pair_sha256: PAIR_SHA,
       stage,
     };
-    rememberPlan(planId, 0, stageRows);
+    // The node keeps at most four overlapping grants, and none from before a seek.
+    if (seek) plansById.clear();
+    for (const [id, old] of plansById) if (old.expiresNodeMs <= now) plansById.delete(id);
+    while (plansById.size >= 4) plansById.delete(plansById.keys().next().value!);
+    rememberPlan(planId, 0, stageRows, plan.expires_node_ms);
     return {
       kind: "replay_window",
       target: { ...target },
@@ -895,6 +909,11 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       case "look_back": {
         if (readerMode !== "live") return { kind: "rejected", reason: "invalid_mode" };
         if (request.cursor_ms < (held?.row?.v_start_ms ?? 0) || !sameAxis(request.axis, currentAxis())) return { kind: "rejected", reason: "stale_plan" };
+        if (refusals > 0) {
+          refusals--;
+          log("delay.look_back_refused", `cursor=${formatIngestClock(request.cursor_ms)}`);
+          return { kind: "rejected", reason: "busy" };
+        }
         target = {
           ...target,
           reader: `${READER_HEX}-${++readerSerial}`,
@@ -902,15 +921,22 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         };
         readerMode = "replay";
         log("delay.look_back", `cursor=${formatIngestClock(request.cursor_ms)} reader=${target.reader}`);
-        return buildReplayWindow(now, request.cursor_ms);
+        return buildReplayWindow(now, request.cursor_ms, true);
       }
       case "replay_window": {
         if (readerMode !== "replay") return { kind: "rejected", reason: "invalid_mode" };
         if (request.cursor_ms < (held?.row?.v_start_ms ?? 0)) return { kind: "rejected", reason: "stale_plan" };
-        if (ring.length > 0 && !request.seek && request.cursor_ms < ring[0].v_start_ms) {
+        const bounds = buildBounds(), visible = request.visible_ms;
+        if (bounds && (request.cursor_ms > bounds.wall_ms || (visible !== null && visible > bounds.wall_ms))) {
+          return { kind: "rejected", reason: "stale_plan" };
+        }
+        // Neither the picture on screen nor the asked position may lie before the oldest video, seek or not.
+        if (bounds && (request.cursor_ms < bounds.oldest_ms || (visible !== null && visible < bounds.oldest_ms))) {
+          plansById.clear();
+          log("delay.replay_lost", `evicted visible=${visible} cursor=${request.cursor_ms} oldest=${bounds.oldest_ms}`);
           return { kind: "replay_lost", target: { ...target }, reason: "evicted" };
         }
-        return buildReplayWindow(now, request.cursor_ms);
+        return buildReplayWindow(now, request.cursor_ms, request.seek);
       }
       case "return_live": {
         if (readerMode !== "replay") return { kind: "rejected", reason: "invalid_mode" };
@@ -950,6 +976,10 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   const delayPort: DelayPort = {
     async step(rawRequest: Request): Promise<Reply> {
       const request = parseRequest(rawRequest);
+      if (heldOp === request.op) {
+        heldOp = undefined;
+        await new Promise<void>(resolve => { letGo = resolve; });
+      }
       return parseReply(structuredClone(applyDelay(request)));
     },
   };
@@ -1586,6 +1616,9 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     getSaveMode: () => saveMode,
     setThumbDelay(ms) { thumbDelayMs = Math.max(0, ms); },
     setSeekStall(stalled) { seekStall = stalled; },
+    holdReply(op) { heldOp = op; },
+    releaseReply() { heldOp = undefined; letGo?.(); letGo = undefined; },
+    refuseLookBack(times) { refusals = Math.max(0, times); },
     failPlayer() {
       currentPlayer?.dispatchEvent(new Event("error"));
     },
@@ -1681,6 +1714,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         thumbRequests,
         captureStarts,
         keptAwake,
+        replyHeld: letGo !== undefined,
         previewActive: readerMode === "idle" && cap.activeRun?.sourceKind === "direct" && surface === "desk" && !reviewOpen,
         anchorSeq: held?.row?.seq ?? null,
         firstSeq: liveOriginSeq?.toString() ?? null,
