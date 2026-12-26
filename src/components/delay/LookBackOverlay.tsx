@@ -306,11 +306,11 @@ export function LookBackOverlay(props: {
   }
   const accept = createRemoteActionDeduper();
   function dispatch(action: DelayRemoteAction, source: RemoteInputSource, repeat: boolean) {
-    if (action.kind === "back") { if (!repeat) goBack(); return; }
     if (props.menuOpen() && action.kind !== "save") return;
     if (!props.canControl() || (repeat && action.kind !== "scrub") || !accept(action, source)) return;
+    if (action.kind !== "save") usedKeys();
     if (strip()) {
-      if (action.kind !== "save") { show(); usedKeys(); }
+      if (action.kind !== "save") show();
       if (panelAction(action)) {
         if (!hidden() && action.kind !== "save") show();
         return;
@@ -339,6 +339,7 @@ export function LookBackOverlay(props: {
     });
     if (!action) return;
     e.preventDefault();
+    if (action.kind === "back") { if (!e.repeat) goBack(e.key); return; }
     dispatch(action, "dom", e.repeat);
   }
   onMount(() => {
