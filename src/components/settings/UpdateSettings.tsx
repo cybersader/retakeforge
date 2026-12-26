@@ -25,7 +25,7 @@ const channelName = (id: UpdateChannel) => CHANNELS.find((ch) => ch.id === id)?.
 const PRIVATE_SCREEN =
   "Updates can only be managed on a private screen. This screen is shared or mirrored, or RetakeForge could not confirm that it is private.";
 
-const PRIMARY = "rounded bg-accent px-3 py-1.5 text-sm font-medium text-accent-contrast disabled:opacity-50";
+const PRIMARY = "rf-update-primary rounded bg-accent px-3 py-1.5 text-sm font-medium disabled:opacity-50";
 const SECONDARY =
   "rounded border border-border bg-surface-inset px-3 py-1.5 text-sm font-medium text-text-primary hover:bg-surface-hover disabled:opacity-50";
 
@@ -36,6 +36,9 @@ type CheckResult = Extract<
   UpdaterActionReply,
   { kind: "update_available" | "up_to_date" | "nothing_on_channel" | "refused_downgrade" }
 >;
+
+/** Tone colors are too pale for text in the light theme, so they only mark the border. */
+const NOTICE_BORDER = { ok: "border-success", warn: "border-warn", error: "border-danger" };
 
 const FAILED_TITLE: Record<Task, string> = {
   check: "RetakeForge could not check for updates",
@@ -76,6 +79,8 @@ export function UpdateSettings(props: UpdateSettingsProps) {
   const [result, setResult] = createSignal<CheckResult | null>(null);
   const [handoff, setHandoff] = createSignal<Extract<UpdaterActionReply, { kind: "applied" }> | null>(null);
   const [notice, setNotice] = createSignal<Notice | null>(null);
+  /** Read aloud when the view changes. The view itself is no live region, because it contains buttons. */
+  const [heading, setHeading] = createSignal("");
   let panel: HTMLDivElement | undefined;
   let top: HTMLDivElement | undefined;
 
@@ -266,15 +271,18 @@ export function UpdateSettings(props: UpdateSettingsProps) {
       Remove download
     </button>
   );
-  const View = (p: { state: string; title: string; children: JSX.Element; actions?: JSX.Element }) => (
-    <div class="flex flex-col gap-2" data-rf-update-state={p.state}>
-      <h4 class="text-base font-semibold text-text-primary">{p.title}</h4>
-      {p.children}
-      <Show when={p.actions}>
-        <div class="flex flex-wrap items-center gap-2 pt-1">{p.actions}</div>
-      </Show>
-    </div>
-  );
+  const View = (p: { state: string; title: string; children: JSX.Element; actions?: JSX.Element }) => {
+    createEffect(() => setHeading(p.title));
+    return (
+      <div class="flex flex-col gap-2" data-rf-update-state={p.state}>
+        <h3 class="text-base font-semibold text-text-primary">{p.title}</h3>
+        {p.children}
+        <Show when={p.actions}>
+          <div class="flex flex-wrap items-center gap-2 pt-1">{p.actions}</div>
+        </Show>
+      </div>
+    );
+  };
   const Text = (p: { children: JSX.Element }) => <p class="text-sm text-text-secondary">{p.children}</p>;
   const ReleasesPage = () => <span class="select-text font-medium text-text-primary">{RELEASES_PAGE}</span>;
 
@@ -289,13 +297,12 @@ export function UpdateSettings(props: UpdateSettingsProps) {
     >
       <div ref={panel} class="flex flex-col gap-4" data-rf-updates-panel="true">
         <div ref={top} tabindex="-1" class="flex flex-col gap-3 outline-none">
+          <p role="status" class="sr-only">{heading()}</p>
           <Show when={notice()}>
             {(n) => (
-              <div role="status" class="flex flex-col gap-1 rounded border border-border bg-surface-inset px-3 py-2">
-                <Show when={n().title} fallback={<p class="text-sm text-success">{n().text}</p>}>
-                  <p class={n().tone === "error" ? "text-sm font-medium text-danger" : "text-sm font-medium text-warning"}>
-                    {n().title}
-                  </p>
+              <div role="status" class={`flex flex-col gap-1 rounded border bg-surface-inset px-3 py-2 ${NOTICE_BORDER[n().tone]}`}>
+                <Show when={n().title} fallback={<p class="text-sm text-text-primary">{n().text}</p>}>
+                  <p class="text-sm font-medium text-text-primary">{n().title}</p>
                   <Message text={n().text} />
                 </Show>
               </div>
@@ -304,7 +311,7 @@ export function UpdateSettings(props: UpdateSettingsProps) {
           <Show when={!loading() || status()} fallback={<p role="status" class="text-sm text-text-secondary">Loading update information...</p>}>
             <Show when={status()}>
               {(st) => (
-                <div role="status" class="flex flex-col gap-3">
+                <div class="flex flex-col gap-3">
                   <p class="text-sm text-text-secondary">
                     You are using version <strong class="text-text-primary">{current()}</strong>
                   </p>
@@ -366,7 +373,7 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                         }
                       >
                         <Text>RetakeForge does not check for, download or install updates right now, because:</Text>
-                        <ul class="list-disc pl-5 text-sm text-warning">
+                        <ul class="list-disc pl-5 text-sm text-text-primary">
                           <For each={reasons()}>{(reason) => <li>{reason}</li>}</For>
                         </ul>
                         <Text>
@@ -581,7 +588,7 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                     <p class="text-sm font-medium text-text-primary">Use an update from a folder or USB drive</p>
                     <button
                       type="button"
-                      disabled={busy() || !st().interlock.safe || !st().pubkey.configured}
+                      disabled={busy() || Boolean(installed()) || !st().interlock.safe || !st().pubkey.configured}
                       onClick={() => void chooseFolder()}
                       class={SECONDARY}
                     >

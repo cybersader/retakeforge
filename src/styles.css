@@ -3810,3 +3810,12 @@ label[for] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* The main button of the Updates window. White on the orange and blue accents is too faint, so those get
+   dark text. Every other style already pairs its accent with a readable text color. */
+.rf-update-primary {
+  color: var(--token-media-action-text);
+}
+:is([data-style="carbon"], [data-style="paper"], [data-style="contrast"], [data-style="custom"]) .rf-update-primary {
+  color: var(--token-accent-contrast);
+}

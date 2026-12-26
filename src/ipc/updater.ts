@@ -136,7 +136,7 @@ export function versionChannel(version: string): Exclude<UpdateChannel, "off"> {
 export function compareVersions(a: string, b: string): number {
   const rank = { alpha: 0, beta: 1, stable: 2 };
   const parts = (version: string) => {
-    const [core = "", pre = ""] = version.split("-");
+    const [core = "", pre = ""] = version.replace(/^v/, "").split("-");
     return [...core.split(".").map(Number), rank[versionChannel(version)], Number(pre.split(".")[1] ?? 0)];
   };
   const left = parts(a);

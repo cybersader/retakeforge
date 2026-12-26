@@ -17,6 +17,7 @@ describe("updater IPC helpers and pubkey parity", () => {
       expect(compareVersions(ordered[i]!, ordered[i - 1]!)).toBe(1);
     }
     expect(compareVersions("0.1.0-alpha.12", "0.1.0-alpha.12")).toBe(0);
+    expect(compareVersions("v0.1.0-alpha.12", "0.1.0-alpha.12")).toBe(0);
     expect(ordered.map(versionChannel)).toEqual(["alpha", "alpha", "beta", "stable", "alpha", "stable"]);
   });
 
