@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createSignal, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createSignal, onCleanup, type JSX } from "solid-js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   RELEASES_PAGE,
@@ -30,7 +30,7 @@ const SECONDARY =
   "rounded border border-border bg-surface-inset px-3 py-1.5 text-sm font-medium text-text-primary hover:bg-surface-hover disabled:opacity-50";
 
 type Notice = { tone: "ok" | "warn" | "error"; title?: string; text: string };
-type Task = "check" | "download" | "install" | "folder" | "save";
+type Task = "check" | "download" | "install" | "folder" | "channel" | "save";
 /** What the last check said. Replies that need no lasting view become a notice instead. */
 type CheckResult = Extract<
   UpdaterActionReply,
@@ -45,8 +45,18 @@ const FAILED_TITLE: Record<Task, string> = {
   download: "RetakeForge could not get this update ready to install",
   install: "The update was not installed",
   folder: "The update in this folder could not be used",
+  channel: "RetakeForge could not save this change",
   save: "RetakeForge could not save this change",
 };
+
+/** These outlive the window. An update keeps running when it is closed, and a reopened window must show it. */
+const [status, setStatus] = createSignal<UpdaterStatusDto | null>(null);
+const [task, setTask] = createSignal<Task | null>(null);
+const [result, setResult] = createSignal<CheckResult | null>(null);
+const [handoff, setHandoff] = createSignal<Extract<UpdaterActionReply, { kind: "applied" }> | null>(null);
+const [notice, setNotice] = createSignal<Notice | null>(null);
+/** The kind of version the person picked last, until it is saved. */
+const [wanted, setWanted] = createSignal<UpdateChannel | null>(null);
 
 /** Set after an install. The app keeps running the old version until it restarts, so this must outlive the window. */
 const [installed, setInstalled] = createSignal<Extract<UpdaterActionReply, { kind: "applied" }> | null>(null);
@@ -72,13 +82,8 @@ export function UpdateSettings(props: UpdateSettingsProps) {
   const port = props.port ?? updaterPortLive;
   const isDesktop = () => Boolean(props.port) || hasTauriUpdaterHost();
 
-  const [status, setStatus] = createSignal<UpdaterStatusDto | null>(null);
   const [loading, setLoading] = createSignal(false);
-  const [task, setTask] = createSignal<Task | null>(null);
   const [mirrorInput, setMirrorInput] = createSignal("");
-  const [result, setResult] = createSignal<CheckResult | null>(null);
-  const [handoff, setHandoff] = createSignal<Extract<UpdaterActionReply, { kind: "applied" }> | null>(null);
-  const [notice, setNotice] = createSignal<Notice | null>(null);
   /** Read aloud when the view changes. The view itself is no live region, because it contains buttons. */
   const [heading, setHeading] = createSignal("");
   let panel: HTMLDivElement | undefined;
@@ -105,9 +110,17 @@ export function UpdateSettings(props: UpdateSettingsProps) {
   createEffect(() => {
     void refresh();
   });
+  onCleanup(() => {
+    // The person has seen these. While something runs, keep them and whatever it still reports.
+    if (task()) return;
+    setNotice(null);
+    setResult(null);
+    setHandoff(null);
+  });
 
   /** Runs one action. Buttons disappear when the view changes, so move keyboard focus to the result. */
   async function run(which: Task, action: () => Promise<void>) {
+    if (task()) return;
     const hadFocus = Boolean(panel?.contains(document.activeElement));
     setTask(which);
     setNotice(null);
@@ -119,29 +132,54 @@ export function UpdateSettings(props: UpdateSettingsProps) {
       setTask(null);
       queueMicrotask(() => {
         if (hadFocus && !panel?.contains(document.activeElement)) top?.focus({ preventScroll: true });
-        top?.scrollIntoView({ block: "nearest" });
+        // Choosing with the arrow keys must not move the list away.
+        if (which !== "channel" || notice()) top?.scrollIntoView({ block: "nearest" });
       });
     }
   }
 
-  function saveConfig(channel: UpdateChannel, mirrorRaw: string) {
-    const autoCheck = status()?.settings.autoCheckOnIdle ?? false;
-    return run("save", async () => {
-      const cleaned = mirrorRaw.trim();
-      const updated = await port.setConfig({
-        channel,
-        customMirrorUrl: cleaned.length > 0 ? cleaned : null,
-        autoCheckOnIdle: channel !== "off" && autoCheck,
-      });
-      setStatus(updated);
-      setMirrorInput(updated.settings.customMirrorUrl ?? "");
-      setResult(null);
-      setNotice({ tone: "ok", text: "Your choice is saved." });
+  async function saveConfig(channel: UpdateChannel, mirrorRaw: string) {
+    const cleaned = mirrorRaw.trim();
+    const updated = await port.setConfig({
+      channel,
+      customMirrorUrl: cleaned.length > 0 ? cleaned : null,
+      autoCheckOnIdle: channel !== "off" && (status()?.settings.autoCheckOnIdle ?? false),
+    });
+    setStatus(updated);
+    setMirrorInput(updated.settings.customMirrorUrl ?? "");
+    setResult(null);
+  }
+  const saveAddress = () =>
+    run("save", async () => {
+      await saveConfig(channel(), mirrorInput());
+      setNotice({ tone: "ok", text: "The address is saved." });
+    });
+  /**
+   * Arrow keys can pick faster than a save finishes, so one run saves until the last pick is stored.
+   * It keeps the saved address, so a half-typed one in the closed section cannot block the choice.
+   */
+  function chooseChannel(next: UpdateChannel) {
+    setWanted(next);
+    return run("channel", async () => {
+      try {
+        for (let pick = wanted(); pick && pick !== channel(); pick = wanted()) {
+          await saveConfig(pick, status()?.settings.customMirrorUrl ?? "");
+        }
+      } finally {
+        setWanted(null);
+      }
     });
   }
-  /** Keeps the saved address, so a half-typed one in the closed section cannot block a channel choice. */
-  const chooseChannel = (channel: UpdateChannel) =>
-    saveConfig(channel, status()?.settings.customMirrorUrl ?? "");
+
+  /** A download that waits stays on screen, so an answer about anything else has to be a notice. */
+  function showAnswer(which: Task, reply: CheckResult, text: string) {
+    const file = staged();
+    if (which !== "check" && which !== "download") setNotice({ tone: "ok", text });
+    else if (file) {
+      setResult(null);
+      setNotice({ tone: "ok", text: `${text} Version ${file.version} is still downloaded.` });
+    } else setResult(reply);
+  }
 
   async function handleReply(which: Task, reply: UpdaterActionReply) {
     switch (reply.kind) {
@@ -160,10 +198,12 @@ export function UpdateSettings(props: UpdateSettingsProps) {
         setStatus((st) =>
           st && { ...st, interlock: { safe: false, blockers: reply.blockers, blockerLabels: reply.blocker_labels } },
         );
+        if (!waiting()) {
+          setNotice({ tone: "warn", title: "Updates have to wait", text: `${reasons().join(" ")} ${tryAgainText()}` });
+        }
         return;
       case "up_to_date":
-        if (which === "check" || which === "download") setResult(reply);
-        else setNotice({ tone: "ok", text: `You already have version ${reply.manifest_version}, so there is nothing to install.` });
+        showAnswer(which, reply, `The newest version offered is ${reply.manifest_version}, which you are already using.`);
         break;
       case "update_available":
         if (status()?.staged?.version === reply.candidate_version) {
@@ -172,10 +212,10 @@ export function UpdateSettings(props: UpdateSettingsProps) {
         } else setResult(reply);
         break;
       case "nothing_on_channel":
-        setResult(reply);
+        showAnswer(which, reply, `${source()} does not offer ${channelName(reply.channel)} versions at the moment.`);
         break;
       case "refused_downgrade":
-        if (which === "check" || which === "download") setResult(reply);
+        if (which === "check" || which === "download") showAnswer(which, reply, olderText(reply));
         else setNotice({ tone: "warn", title: "This update was refused", text: olderText(reply) });
         break;
       case "staged":
@@ -214,6 +254,7 @@ export function UpdateSettings(props: UpdateSettingsProps) {
     run("save", async () => {
       setStatus(await port.discardStaged());
       setHandoff(null);
+      setResult(null);
       setNotice({ tone: "ok", text: "The download was removed. Your installed version did not change." });
     });
 
@@ -226,6 +267,14 @@ export function UpdateSettings(props: UpdateSettingsProps) {
   const staged = () => {
     const file = status()?.staged;
     return file && compareVersions(file.version, current()) > 0 ? file : null;
+  };
+  /** The chosen kind when it would not offer the waiting download, for example Stable for an Alpha version. */
+  const otherKind = () => {
+    const file = staged();
+    const chosen = channel();
+    if (!file || chosen === "off" || chosen === "alpha") return null;
+    const has = versionChannel(file.version);
+    return has === "alpha" || (has === "beta" && chosen === "stable") ? { has, chosen } : null;
   };
   const found = <K extends CheckResult["kind"]>(which: K) => {
     const reply = result();
@@ -241,6 +290,15 @@ export function UpdateSettings(props: UpdateSettingsProps) {
     const st = status();
     return Boolean(st && !st.interlock.safe && (st.settings.channel !== "off" || staged()));
   };
+  const tryAgainText = () =>
+    status()?.interlock.blockers.includes("mirrored_room_tv")
+      ? "Use a private screen that is not mirrored, then select Try again."
+      : "When you have finished and stopped this, select Try again.";
+  const TryAgainButton = (p: { class: string }) => (
+    <button type="button" disabled={busy() || loading()} onClick={() => void run("save", refresh)} class={p.class}>
+      Try again
+    </button>
+  );
   const lastChecked = () => {
     const last = status()?.lastCheck;
     const date = last && last.channel === channel() ? new Date(last.checkedAtUtc) : null;
@@ -366,20 +424,14 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                       <View
                         state="waiting"
                         title="Updates have to wait"
-                        actions={
-                          <button type="button" disabled={busy() || loading()} onClick={() => void run("save", refresh)} class={PRIMARY}>
-                            Try again
-                          </button>
-                        }
+                        actions={<TryAgainButton class={PRIMARY} />}
                       >
                         <Text>RetakeForge does not check for, download or install updates right now, because:</Text>
                         <ul class="list-disc pl-5 text-sm text-text-primary">
                           <For each={reasons()}>{(reason) => <li>{reason}</li>}</For>
                         </ul>
                         <Text>
-                          {st().interlock.blockers.includes("mirrored_room_tv")
-                            ? "Use a private screen that is not mirrored, then select Try again."
-                            : "When you have finished and stopped this, select Try again."}
+                          {tryAgainText()}
                           <Show when={staged()}>{(file) => <> Version {file().version} stays downloaded until then.</>}</Show>
                         </Text>
                       </View>
@@ -466,6 +518,14 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                                 ? "The file is an AppImage, which does not replace a version installed from a .rpm or .deb package. The next steps explain both ways to update."
                                 : "RetakeForge cannot install it for you on this computer. The next steps show where the file is and what to do with it."}
                           </Text>
+                          <Show when={otherKind()}>
+                            {(other) => (
+                              <p class="text-sm text-text-primary">
+                                This download is {channelName(other().has)}, but you have chosen {channelName(other().chosen)}{" "}
+                                versions. You can still use it, or remove it.
+                              </p>
+                            )}
+                          </Show>
                         </View>
                       )}
                     </Match>
@@ -526,7 +586,7 @@ export function UpdateSettings(props: UpdateSettingsProps) {
         <Show when={status()}>
           {(st) => (
             <>
-              <fieldset class="flex flex-col gap-2" disabled={busy()}>
+              <fieldset class="flex flex-col gap-2" disabled={busy() && task() !== "channel"}>
                 <legend class="mb-2 text-sm font-medium text-text-primary">Which versions do you want?</legend>
                 <div class="divide-y divide-border rounded border border-border bg-surface-inset">
                   <For each={CHANNELS}>
@@ -536,11 +596,8 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                           type="radio"
                           name="update-channel"
                           class="mt-0.5 self-start accent-accent"
-                          checked={channel() === ch.id}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            void chooseChannel(ch.id);
-                          }}
+                          checked={(wanted() ?? channel()) === ch.id}
+                          onChange={() => void chooseChannel(ch.id)}
                         />
                         <span>
                           <span class="block text-sm text-text-primary">{ch.label}</span>
@@ -574,7 +631,7 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                         disabled={busy()}
                         class="min-w-0 flex-1 rounded border border-border bg-surface-inset px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-secondary"
                       />
-                      <button type="button" disabled={busy()} onClick={() => void saveConfig(channel(), mirrorInput())} class={SECONDARY}>
+                      <button type="button" disabled={busy()} onClick={() => void saveAddress()} class={SECONDARY}>
                         Save address
                       </button>
                     </div>
@@ -594,6 +651,12 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                     >
                       Choose folder
                     </button>
+                    <Show when={!st().interlock.safe && !waiting()}>
+                      <p class="text-xs text-text-primary">
+                        This has to wait. {reasons().join(" ")} {tryAgainText()}
+                      </p>
+                      <TryAgainButton class={SECONDARY} />
+                    </Show>
                     <p class="text-xs text-text-secondary">
                       RetakeForge checks the update and copies it to this computer. It does not install anything until you
                       choose to. This works without internet and while updates are off.
