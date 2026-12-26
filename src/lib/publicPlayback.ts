@@ -25,7 +25,11 @@ function successor(before: Target, after: Target) {
     { ...before, reader: after.reader, revision: String(BigInt(before.revision) + 1n) });
 }
 
-/** A single reader changes hands by CAS. Metadata polls and describe never confer
+/** Outside a `batch`, a signal write runs its effects before it returns, and those can call back into this
+ * player: the clip chooser seeks, plays a part or leaves. Write related signals in one `batch`, and check
+ * afterwards what those effects changed.
+ *
+ * A single reader changes hands by CAS. Metadata polls and describe never confer
  * ownership. During a switch the predecessor and nonce are the cleanup handle. */
 export function createPublicPlayback(port: DelayPort, expected: Target, delay: StageDelay, io: StageIO,
   show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number) {
@@ -51,7 +55,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let windowBusy = false, requestedSeek = false, retryRenew = false, ticking = false, epoch = 0;
   let peek: Promise<void> | undefined;
   let repeat: Span | undefined, holding = false, rebuilds: number[] = [], shownSince = true;
-  let queuedEntry: (() => void) | undefined;
+  let queuedEntry: (() => void) | undefined, seeks = 0;
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
@@ -180,11 +184,14 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (!target || !handoff || !sameTarget(target, r.target) || !sameAxis(handoff.axis, r.bounds.axis) ||
       r.configured_delay_ms !== configuredDelay() || until <= io.now()) return expired();
     armLease(until - io.now());
-    setBounds(r.bounds);
-    if (presented === null) setCursor(r.cursor_ms);
+    const before = seeks;
+    batch(() => {
+      setBounds(r.bounds);
+      if (presented === null) setCursor(r.cursor_ms);
+    });
     // New bounds can end the chosen part, and that returns to Live right here. A player made after
-    // that would never be removed.
-    if (mode() !== "replay" || stopped) return;
+    // that would never be removed. They can also shorten it and seek. Then this plan is for the old place.
+    if (mode() !== "replay" || stopped || seeks !== before) return;
     if (!r.plan) { basis = undefined; tiles.clear(); return; }
     basis = { target, planId: r.plan.plan_id, wall: r.bounds.wall_ms };
     if (!decoder) {
@@ -313,7 +320,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     });
     setCursor(Math.max(b.oldest_ms, Math.min(Math.round(ms), b.wall_ms)));
     if (mode() !== "replay" && mode() !== "entering") return;
-    requestedSeek = true; void renew();
+    seeks++; requestedSeek = true; void renew();
   }
   function repeatStart() {
     const b = bounds();
