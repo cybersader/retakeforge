@@ -148,6 +148,24 @@ describe("TV Satellite controller (independent Look-Back, 30s auto-return, Save,
     expect(seen[1].startMs).toBe(69_000);
     expect(seen[1].endMs).toBe(75_000);
 
+    // Without a person: busy, then free. A second press meanwhile keeps the first clip and makes no other.
+    const auto: string[] = [];
+    let turns = 0;
+    const commit = (intent: TvPendingSaveIntent) => {
+      auto.push(intent.operationId);
+      return turns++ < 2 ? { kind: "busy" as const } : { kind: "saved" as const, durationMs: 6_000 };
+    };
+    await ctrl.triggerSave(commit);
+    expect(ctrl.getState().saveReceipt).toMatchObject({ kind: "rejected", message: "Still saving the clip. You do not need to do anything." });
+    const settled = ctrl.settlePendingSave(commit, { pause: () => 5 });
+    await ctrl.triggerSave(commit);
+    await settled;
+    expect(ctrl.getState().saveReceipt.kind).toBe("saved");
+    expect(new Set(auto).size).toBe(1);
+    await ctrl.triggerSave(() => ({ kind: "unconfirmed" }));
+    await ctrl.settlePendingSave(() => ({ kind: "unconfirmed" }), { limitMs: 20, pause: () => 5 });
+    expect(ctrl.getState().pendingSave).toBeNull();
+
     // Expired outcome never substitutes HDMI range.
     const rExp = await ctrl.triggerSave(() => ({ kind: "expired" }));
     expect(rExp.kind).toBe("expired");

@@ -271,15 +271,9 @@ export async function tvSatelliteTest(page, base) {
       () => window.__RF_TV_SATELLITE_FIXTURE__?.getState().committedOps.length ?? 0,
     );
 
-    // 5. Unconfirmed reply -> Check / Retry verifies exact operationId without duplicate commit
+    // 5. Unconfirmed reply -> checked again by itself, with the same operationId and no second clip
     await page.evaluate(() => window.__RF_TV_SATELLITE_FIXTURE__?.setSaveMode("unconfirmed_once"));
     await page.keyboard.press("KeyS");
-    await waitFor(
-      page,
-      () => Boolean(document.querySelector('[data-rf-tvsat-retry="true"]')),
-      4_000,
-    );
-    await page.click('[data-rf-tvsat-retry="true"]');
     await waitFor(
       page,
       () => document.querySelector('[data-rf-tvsat-receipt="true"]')?.textContent?.includes("verified"),
@@ -294,7 +288,7 @@ export async function tvSatelliteTest(page, base) {
     await page.keyboard.press("KeyS");
     await waitFor(
       page,
-      () => document.querySelector('[data-rf-tvsat-receipt="true"]')?.textContent?.includes("Expired:"),
+      () => document.querySelector('[data-rf-tvsat-receipt="true"]')?.textContent?.includes("Nothing was saved. That video is gone."),
       4_000,
     );
     const afterExpiredOps = await page.evaluate(
