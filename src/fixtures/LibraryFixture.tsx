@@ -1,14 +1,28 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { LibraryShell, type LibraryViewMode } from "../components/library/LibraryShell";
 import type { RemoteShareTransportMode } from "../ipc/remoteShare";
-import { createReviewSim } from "../ipc/reviewSim";
+import { createReviewSim, type ReviewSim } from "../ipc/reviewSim";
 import { createFixtureRemoteShare, type FixtureRemoteShareHandle } from "../lib/fixtureRemoteShare";
 import type { LibrarySourceKind } from "../lib/librarySource";
 import { createPrivateReview } from "../lib/privateReview";
+import type { PackRequest } from "../types/packs";
+import type { ReviewRequest } from "../types/review";
+import type { MetaRequest } from "../types/takeMeta";
+
+type FixtureRequest = MetaRequest | PackRequest | ReviewRequest;
+interface LibraryFixtureHandle {
+  /** Answers instead of the library. Undefined lets the request through. */
+  intercept?: (request: FixtureRequest) => unknown;
+  /** The library itself, for changes from another window. */
+  library: Pick<ReviewSim, "metaPort" | "packPort" | "reviewPort">;
+  /** Look at the screen again, as the app does by itself. */
+  recheck(): void;
+}
 
 declare global {
   interface Window {
     __RF_REMOTE_SHARE_FIXTURE__?: FixtureRemoteShareHandle;
+    __RF_LIBRARY_FIXTURE__?: LibraryFixtureHandle;
   }
 }
 
@@ -27,7 +41,11 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
     props.params.get("damaged") === "1" ? ["66666666666666666666666666666666"] : undefined;
   const shortTwoGopTake = props.params.get("short") === "1";
 
-  const source = createReviewSim(kind, { damagedTakeIds, shortTwoGopTake });
+  const sim = createReviewSim(kind, { damagedTakeIds, shortTwoGopTake });
+  function watched<Q extends FixtureRequest, R>(port: { step(request: Q): Promise<R> }) {
+    return { step: async (request: Q) => await window.__RF_LIBRARY_FIXTURE__?.intercept?.(request) as R | undefined ?? port.step(request) };
+  }
+  const source: ReviewSim = { ...sim, metaPort: watched(sim.metaPort), packPort: watched(sim.packPort), reviewPort: watched(sim.reviewPort) };
   const remoteShare = createFixtureRemoteShare({
     initialTransportMode: parseTransportMode(props.params.get("remoteTransport")),
     initialIrohListenerActive: props.params.get("irohListener") === "active",
@@ -51,8 +69,10 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
     if (remoteShare) {
       window.__RF_REMOTE_SHARE_FIXTURE__ = remoteShare;
     }
+    window.__RF_LIBRARY_FIXTURE__ = { library: sim, recheck: () => void controller.checkAvailability() };
     void open();
     onCleanup(() => {
+      delete window.__RF_LIBRARY_FIXTURE__;
       if (remoteShare && window.__RF_REMOTE_SHARE_FIXTURE__ === remoteShare) {
         delete window.__RF_REMOTE_SHARE_FIXTURE__;
       }

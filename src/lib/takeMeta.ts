@@ -55,6 +55,25 @@ export function createTakeMeta(
     });
   }
 
+  /** Give up on a save that never answered. Its late answer changes nothing here. */
+  function abandonSave() {
+    if (!saving()) return;
+    session++;
+    queue = Promise.resolve();
+    batch(() => {
+      setLoading(false);
+      setSaving(false);
+      clearOutcome();
+    });
+  }
+
+  function startSave(work: () => Promise<boolean>): Promise<boolean> {
+    if (!ready() || saving()) return Promise.resolve(false);
+    setSaving(true);
+    const epoch = session;
+    return enqueue(() => epoch === session ? work() : Promise.resolve(false));
+  }
+
   function clearOutcome(takeId?: string) {
     if (takeId && outcomeTakeId() !== takeId) return;
     batch(() => {
@@ -159,6 +178,7 @@ export function createTakeMeta(
       setSaving(false);
       return false;
     }
+    const epoch = session;
     setError("");
     setOutcome(undefined);
     setOutcomeTakeId(takeId);
@@ -185,7 +205,7 @@ export function createTakeMeta(
     }
     if (reply.kind === "rejected" && reply.code === "stale_revision") {
       const latest = await reloadTakeLocked(takeId);
-      if (closed) return false;
+      if (closed || epoch !== session) return false;
       setSaving(false);
       setOutcomeTakeId(takeId);
       if (latest && metaBodiesEqual(latest.body, body)) {
@@ -198,7 +218,7 @@ export function createTakeMeta(
     }
     if (reply.kind === "rejected" && reply.code === "storage_error") {
       await reloadTakeLocked(takeId);
-      if (closed) return false;
+      if (closed || epoch !== session) return false;
       setSaving(false);
       setOutcomeTakeId(takeId);
       setOutcome("error");
@@ -213,9 +233,7 @@ export function createTakeMeta(
   }
 
   function save(takeId: Hex, body: MetaBody, expectedRevision: string): Promise<boolean> {
-    if (!ready() || saving()) return Promise.resolve(false);
-    setSaving(true);
-    return enqueue(() => saveLocked(takeId, body, expectedRevision));
+    return startSave(() => saveLocked(takeId, body, expectedRevision));
   }
 
   const metaFor = (takeId: string) => records().get(takeId);
@@ -224,9 +242,7 @@ export function createTakeMeta(
   const isUnreadable = (takeId: string) => unreadableIds().has(takeId);
 
   function setKeepStatus(takeId: Hex, keepStatus: KeepStatus): Promise<boolean> {
-    if (!ready() || saving()) return Promise.resolve(false);
-    setSaving(true);
-    return enqueue(() =>
+    return startSave(() =>
       saveLocked(takeId, { ...bodyFor(takeId), keep_status: keepStatus }, revisionFor(takeId)),
     );
   }
@@ -236,6 +252,7 @@ export function createTakeMeta(
       setSaving(false);
       return false;
     }
+    const epoch = session;
     setError("");
     setOutcome(undefined);
     setOutcomeTakeId(takeId);
@@ -261,7 +278,7 @@ export function createTakeMeta(
     }
     if (reply.kind === "rejected" && reply.code === "stale_revision") {
       await reloadTakeLocked(takeId);
-      if (closed) return false;
+      if (closed || epoch !== session) return false;
       setSaving(false);
       setOutcomeTakeId(takeId);
       setOutcome("stale");
@@ -270,7 +287,7 @@ export function createTakeMeta(
     }
     if (reply.kind === "rejected" && reply.code === "storage_error") {
       await reloadTakeLocked(takeId);
-      if (closed) return false;
+      if (closed || epoch !== session) return false;
       setSaving(false);
       setOutcomeTakeId(takeId);
       setOutcome("error");
@@ -285,9 +302,7 @@ export function createTakeMeta(
   }
 
   function replaceDamaged(takeId: Hex, body: MetaBody = emptyMetaBody()): Promise<boolean> {
-    if (!ready() || saving()) return Promise.resolve(false);
-    setSaving(true);
-    return enqueue(() => replaceDamagedLocked(takeId, body));
+    return startSave(() => replaceDamagedLocked(takeId, body));
   }
 
   const outcomeFor = (takeId: string) => (outcomeTakeId() === takeId ? outcome() : undefined);
@@ -310,6 +325,7 @@ export function createTakeMeta(
     refresh,
     reloadTake,
     save,
+    abandonSave,
     setKeepStatus,
     replaceDamaged,
     close,

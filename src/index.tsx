@@ -1,5 +1,6 @@
 import { render } from "solid-js/web";
 import { delayPortLive, hasDelayHost } from "./ipc/delayLoop";
+import { installNavigationGuard } from "./lib/backNav";
 import { desktopDelayBoot } from "./lib/delayLoopController";
 import "./styles.css";
 
@@ -23,6 +24,7 @@ const validUi = (value: string | null | undefined): value is UiMode =>
   value === "forge" || value === "legacy";
 
 async function boot() {
+  installNavigationGuard();
   const root = document.getElementById("root")!;
   // Resolve host authority before reading/writing preferences or loading any creator shell.
   if (hasDelayHost()) {

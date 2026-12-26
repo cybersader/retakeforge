@@ -2,7 +2,7 @@ import { For, onCleanup, onMount, Show } from "solid-js";
 import type { PackSlot } from "../../lib/packs";
 import type { PackData } from "../registry";
 import { createDivingEditor } from "./editor";
-import { boards, normalizeDraft, parseFinaDiveCodePreview, scalarCount, type DivingBoard, type DivingNoteData } from "./types";
+import { boards, parseFinaDiveCodePreview, scalarCount, type DivingBoard, type DivingNoteData } from "./types";
 
 const svgProps = {
   viewBox: "0 0 24 24",
@@ -119,7 +119,7 @@ export function DivingSummaryExport(props: { slot: PackSlot }) {
   }
   onMount(() => {
     function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.isComposing || !summary.open()) return;
+      if (event.key !== "Escape" || event.isComposing || !summary.open() || document.querySelector("[data-rf-unsaved]")) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       cancel();
@@ -240,31 +240,27 @@ export function DivingSummaryExport(props: { slot: PackSlot }) {
 
 export function DivingPackEditor(props: { slot: PackSlot; takeId: string }) {
   const slot = props.slot;
-  const { saved, code, setCode, board, setBoard, note, setNote, edited, setEdited, baseRevision, stale } =
-    createDivingEditor(slot, () => props.takeId);
+  const editor = createDivingEditor(slot, () => props.takeId);
+  const { saved, code, setCode, board, setBoard, note, setNote, edited, setEdited, baseRevision, stale } = editor;
   const count = () => scalarCount(note());
   const preview = () => parseFinaDiveCodePreview(code().trim()) ?? "Custom drill label";
-  const draft = () => normalizeDraft({ dive_code: code(), board: board(), note: note() });
-  const changed = () => {
-    const data = draft();
-    const original = saved();
-    return data && (data.dive_code !== original?.dive_code || data.board !== original?.board || data.note !== original?.note);
-  };
+  onCleanup(slot.bindEditor(editor));
   let input!: HTMLInputElement;
   onMount(() => {
+    slot.takeResumedNote(editor.resume);
     input.focus();
     function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.isComposing || slot.locked()) return;
+      if (event.key !== "Escape" || event.isComposing || slot.noteLocked()) return;
       event.preventDefault();
       event.stopPropagation();
-      slot.dismiss();
+      slot.leaveNote();
     }
     window.addEventListener("keydown", escape);
     onCleanup(() => window.removeEventListener("keydown", escape));
   });
 
   return (
-    <fieldset class="min-w-0 space-y-2.5 text-xs" disabled={slot.locked()}>
+    <fieldset class="min-w-0 space-y-2.5 text-xs" disabled={slot.noteLocked()}>
       <legend class="sr-only">Dive note</legend>
       <label class="grid gap-1">
         <span class="font-medium text-text-secondary">Dive code</span>
@@ -330,11 +326,8 @@ export function DivingPackEditor(props: { slot: PackSlot; takeId: string }) {
         <button
           type="button"
           class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-contrast hover:bg-accent-hover disabled:opacity-40"
-          disabled={slot.saving() || stale() || !changed()}
-          onClick={() => {
-            const data = draft();
-            if (data && changed()) void slot.write(props.takeId, data, baseRevision());
-          }}
+          disabled={slot.saving() || stale() || !edited() || !editor.draft()}
+          onClick={() => void editor.save()}
         >
           <CheckIcon class="h-3.5 w-3.5" />
           <span>{slot.saving() ? "Saving…" : "Save note"}</span>
@@ -357,7 +350,7 @@ export function DivingPackEditor(props: { slot: PackSlot; takeId: string }) {
       </div>
       <p role="status" class="text-[11px] text-text-secondary">
         <Show when={stale()}>
-          This note changed. Cancel and reopen it to review the latest version before saving.
+          {editor.problem()}
         </Show>
         <Show when={!edited() && slot.outcome()}>
           {result =>
@@ -368,13 +361,7 @@ export function DivingPackEditor(props: { slot: PackSlot; takeId: string }) {
                 : "Note cleared."
           }
         </Show>
-        <Show when={!draft() && (code().trim() || note().trim() || board())}>
-          {scalarCount(code()) > 24
-            ? "Use at most 24 characters for the dive code."
-            : count() > 500
-              ? "Use at most 500 characters for the note."
-              : "Check the text for unsupported characters."}
-        </Show>
+        {editor.textProblem()}
       </p>
     </fieldset>
   );
