@@ -870,6 +870,9 @@ export async function libraryUnsavedTest(page, base) {
       if (!event.defaultPrevented) history.back();
       delete history.back;
     });
+    // Two forms of Back at the same moment are one press of a remote, so leave a person's time between them.
+    const anotherWay = () => new Promise(done => setTimeout(done, 400));
+    await anotherWay();
     await sideButton();
     await asked();
     seen.sideButton = await typed();
@@ -878,6 +881,7 @@ export async function libraryUnsavedTest(page, base) {
     // The same on Windows. One press asks once, a second one means Stay.
     const altLeft = async () => { await page.keyboard.down("Alt"); await page.keyboard.press("ArrowLeft"); await page.keyboard.up("Alt"); };
     for (const press of [() => page.mouse.click(400, 300, { button: "back" }), altLeft]) {
+      await anotherWay();
       await press();
       await asked();
       await new Promise(done => setTimeout(done, 300));
