@@ -656,11 +656,19 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await waitFor(page, () => document.body.innerText.includes("Video disconnected. Reconnecting"), 10_000);
     await asked(6);
     await page.evaluate(async () => {
-      const press = async find => { let b; while (!(b = find()) || b.disabled) await new Promise(r => setTimeout(r, 10)); b.click(); };
+      const press = async find => {
+        const until = performance.now() + 5000;
+        let b;
+        while (!(b = find()) || b.disabled) {
+          if (performance.now() > until) throw new Error(`No button for ${find}`);
+          await new Promise(r => setTimeout(r, 10));
+        }
+        b.click();
+      };
       const named = text => () => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
       await press(named("Stop"));
       window.__RF_CAPTURE_FIXTURE__.setSignalLost(false);
-      await press(named("Switch camera"));
+      await press(named("Start again"));
       await press(() => document.querySelector("[data-rf-start-delay]"));
     });
     await waitFor(page, () => document.body.innerText.includes("Starts in"), 5_000);
