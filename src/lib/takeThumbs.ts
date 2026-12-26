@@ -290,6 +290,13 @@ export function createTakeThumbs(
     });
   }
 
+  /** The clip is no longer near the screen. What waits for it would only delay the clips that are. */
+  function dropPoster(takeId: string) {
+    posterWaiters.delete(takeId);
+    if (!stripWaiters.has(takeId)) pending.delete(`idx:${takeId}`);
+    for (const [key, job] of pending) if (job.takeId === takeId && job.size === "poster") pending.delete(key);
+  }
+
   function ensureStrip(takeId: Hex, priority = 1) {
     if (!ready() || failedTakes().has(takeId)) return;
     const idx = indexes().get(takeId);
@@ -375,6 +382,7 @@ export function createTakeThumbs(
     stripTilesFor,
     frameAtMs,
     ensurePoster,
+    dropPoster,
     ensureStrip,
     clearMemory,
     close,

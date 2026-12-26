@@ -28,7 +28,18 @@ export interface SeekTarget {
   seq: number;
 }
 
+/** What the full screen needs from the player. */
+export interface PlayerHandle {
+  toggle: () => void;
+}
+
 export interface LibraryPlayerProps {
+  /** The picture covers the whole screen. The same video element is used, so nothing loads again. */
+  full: boolean;
+  bindPlayer: (handle: PlayerHandle | undefined) => void;
+  onProblem: (text: string) => void;
+  /** The first picture of this clip is there. */
+  onPicture: () => void;
   packs: ReviewPacks;
   meta: TakeMetaController;
   thumbs: TakeThumbsController;
@@ -87,6 +98,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
     if (!current()) return;
     c.setPlaying(false);
     setPlaybackError("Could not play this clip. Choose a clip to try again.");
+    props.onProblem("This clip cannot be played.");
     void c.checkAvailability();
   }
 
@@ -188,6 +200,12 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
     else void playMedia();
   }
 
+  const handle: PlayerHandle = { toggle: togglePlay };
+  onMount(() => {
+    props.bindPlayer(handle);
+    onCleanup(() => props.bindPlayer(undefined));
+  });
+
   const markDisabled = () =>
     props.meta.loading() ||
     props.meta.saving() ||
@@ -242,6 +260,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
   onMount(() => {
     if (isSynthetic()) {
       setMetadataReady(true);
+      props.onPicture();
       const pending = props.seekTarget();
       if (pending && pending.takeId === grant.take_id) {
         seek(pending.atMs);
@@ -280,7 +299,10 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
       }
       void playMedia();
     }, once);
-    el.addEventListener("loadeddata", () => capturePoster(el), once);
+    el.addEventListener("loadeddata", () => {
+      props.onPicture();
+      capturePoster(el);
+    }, once);
 
     void props.source.loadMediaBlob(c.mediaUrl()!, grant.bytes, loadAbort.signal).then(blob => {
       if (!current()) return;
@@ -353,6 +375,8 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
       if (event.code === "Space") {
         event.preventDefault();
         togglePlay();
+      } else if (props.full) {
+        return; // Watching in full screen never changes a clip.
       } else if ((event.key === "m" || event.key === "M") && !markDisabled()) {
         event.preventDefault();
         void markHighlight();
@@ -376,7 +400,11 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
 
   return (
     <div class="flex flex-col gap-3 lg:min-h-0 lg:flex-1">
-      <div class="relative flex aspect-video min-h-48 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-surface-raised lg:aspect-auto lg:min-h-52 lg:flex-1">
+      <div
+        class={props.full
+          ? "rf-full-picture"
+          : "relative flex aspect-video min-h-48 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-surface-raised lg:aspect-auto lg:min-h-52 lg:flex-1"}
+      >
         <Show
           when={!isSynthetic()}
           fallback={
@@ -401,7 +429,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
             fallback={
               <video
                 ref={el => (video = el)}
-                class="h-full w-full bg-surface object-contain"
+                class={`h-full w-full object-contain ${props.full ? "" : "bg-surface"}`}
                 playsinline
                 disablepictureinpicture
                 disableremoteplayback
@@ -482,7 +510,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
           </Show>
         </Show>
 
-        <Show when={c.speed() !== 1}>
+        <Show when={c.speed() !== 1 && !props.full}>
           <span class="rf-num rf-media-edge pointer-events-none absolute right-3 top-3 rounded-md bg-media-chip px-2 py-0.5 text-xs font-medium text-media-text backdrop-blur-sm">
             {c.speed()}x
           </span>
@@ -510,7 +538,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
         )}
       </Show>
 
-      <div class="divide-y divide-hairline rounded-xl border border-hairline bg-surface-raised">
+      <div inert={props.full} class="divide-y divide-hairline rounded-xl border border-hairline bg-surface-raised">
         <div class="px-3.5 py-3">
           <LibraryTrimBar
             controller={c}

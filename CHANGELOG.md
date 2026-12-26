@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
+- **Saved clips with only a TV remote:** In RetakeForge Replay, the arrows now choose a saved clip, OK plays it and Back goes back one step. The newest clip is chosen first, or the one you just watched, and clips are shown larger while you use a remote. The search, the filters and the editing buttons return when you move the mouse.
+- **A saved clip can fill the whole screen:** A clip that you open with the remote takes the whole TV. OK pauses and plays, and Left and Right change the clip. Down leads to a few large buttons, for example for half and quarter speed. They go away by themselves. Nothing there can change, share or delete a clip. A click with the mouse still opens the page with the editing tools, which now has a "Full screen" button.
 - **Start and stop with only a TV remote:** The start screen, the waiting screens and the screen after a stop now always have one selected button with a thick ring, and the arrows and OK work there. On the start screen, OK starts, Left and Right pick 12 or 45 seconds, Down goes to the saved clips when they may be shown, and Up goes to the camera and the menu with three dots. A second OK right after a screen changes does nothing, so a double press never stops what you just started. The windows over the start screen, such as Updates and Pair phone, work in the same way. With a mouse, no ring appears.
 - **A small menu on Back:** While Live Delay plays, Back opens a menu with "Keep watching", "Saved clips" and "Stop Live Delay". The delayed video, recording and saving go on behind it. Back closes the menu, and it closes by itself after 20 seconds. Stopping goes straight to the start screen, also with video from OBS. In Look-Back, Back still returns to Live first, and if a key brought up the controls, Back hides them first. Where saved clips may not be shown, the menu says so. If a remote sends one press as a key and as a mouse button, the menu still opens and closes only once. This works with Back on a remote, Escape, Backspace, the side button of a mouse and Alt+Left. Automated tests cover it, but nobody has tried it with a real remote and TV yet.
 - **Setting for a TV that is the only screen:** "Show saved clips when a TV is the only screen" is in the start delay settings. It is off at first and is stored on this computer. It never shows anything on a TV that mirrors another screen.
@@ -17,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **"Let people adjust clips on the TV" also counts on such a computer:** Until now, turning it off had no effect when the TV was the only screen.
 
 ### Fixed
+- **Back works at once after "Edit details in Forge":** If you had opened Clip Info before, the first press of Back seemed to do nothing, because it closed a panel that was not on the screen.
+- **You can always leave the closed saved clips:** If the screen stopped being private twice while an unsaved pack note was still coming back, "Back to camera" did nothing. It now works, and Replay offers the note again next time.
+- **Escape stops an export that is still being prepared:** Before, it did nothing until the question about the copy appeared.
+- **Long lists of clips no longer keep loading pictures:** After you had scrolled past about 96 saved clips, Replay loaded the same small pictures again and again and slowed the computer down. It now loads only those near the part you see.
 - **Every press of Save ends with a message:** If Live Delay stopped right after a press, the press could be lost without a word. Replay now says that the clip was saved, or that nothing was saved and why. The message also stays readable over the menu.
 
 ## [0.1.0-alpha.13] - 2026-12-26

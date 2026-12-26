@@ -23,6 +23,38 @@ const TAKE_1 = "44444444444444444444444444444444";
 const TAKE_2 = "55555555555555555555555555555555";
 
 describe("review_thumb_step v1 contract and scheduler", () => {
+  test("a clip that left the screen does not delay the visible ones", async () => {
+    await new Promise<void>((resolve, reject) => createRoot(async dispose => {
+      try {
+        const sim = createReviewSim("dvr");
+        const review = createPrivateReview(sim.reviewPort);
+        await review.checkAvailability();
+        const asked: string[] = [];
+        const port = { step: (req: ThumbRequest) => {
+          if (req.op !== "close") asked.push(req.take_id);
+          return sim.thumbPort.step(req);
+        } };
+        const thumbs = createTakeThumbs(review, port);
+        const gone = Array.from({ length: 1000 }, (_, i) => i.toString(16).padStart(32, "a"));
+        for (const id of gone) thumbs.ensurePoster(id as typeof TAKE_1, 0, 8400);
+        thumbs.ensureStrip(TAKE_2, 1);
+        for (const id of [...gone, TAKE_2]) thumbs.dropPoster(id);
+        thumbs.ensurePoster(TAKE_1, 0, 8400);
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline && (!thumbs.posterFor(TAKE_1, 0, 8400) || !thumbs.stripTilesFor(TAKE_2).length)) await new Promise(r => setTimeout(r, 5));
+        expect(thumbs.posterFor(TAKE_1, 0, 8400)).toBeDefined();
+        expect(thumbs.stripTilesFor(TAKE_2).length).toBeGreaterThan(0);
+        expect(asked.filter(id => gone.includes(id)).length).toBeLessThanOrEqual(1); // The one already on its way.
+        thumbs.close();
+        dispose();
+        resolve();
+      } catch (error) {
+        dispose();
+        reject(error);
+      }
+    }));
+  });
+
   test("golden fixture parses strictly and rejects malformed frames or non-monotonic strips", () => {
     expect(thumbGolden.requests.length).toBe(4);
     expect(thumbGolden.replies.length).toBe(22);
