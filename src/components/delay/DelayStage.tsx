@@ -600,8 +600,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
-  return { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
-    review, reviewing, onlyTv: reviewPort.onlyTv, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
+  return { onlyTv: reviewPort.onlyTv, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
+    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera };
 }
 
@@ -676,8 +676,8 @@ export function DelayStage(props: {
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
     () => status() === "stopped" || status() === "unsupported" || status() === "identify");
-  const { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
-    review, reviewing, onlyTv, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
+  const { onlyTv, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
+    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera } = createDelaySession(
     props.port, props.expected, capturePort,
     (target, delay, show, freshStart, playNowAt) => {
