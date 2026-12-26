@@ -6,7 +6,8 @@ const html = await Bun.file(new URL("../src-tauri/src/delay/remote_ui.html", imp
 const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)![1];
 
 type Body = { op: string; operation_id: string };
-type Answer = { save_status?: unknown; accepted?: boolean } | "offline";
+type Reply = { save_status?: unknown; accepted?: boolean } | "offline";
+type Answer = Reply | Promise<Reply>;
 const state = { station_label: "Display 1", mode: "live_delay", configured_delay_ms: 12000, lookback_offset_ms: null, paused: false,
   speed: 1, can_control: true, can_save: true, signal_lost: false,
   save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16),
@@ -41,7 +42,7 @@ function phone(answer: (body: Body, ms: number) => Answer) {
       if (path.endsWith("/session")) return { ok: true, status: 200, json: async () => ({ csrf_token: "c", state, saves }) };
       const body = JSON.parse(init!.body!) as Body;
       posts.push(body);
-      const reply = answer(body, now - began);
+      const reply = await answer(body, now - began);
       if (reply === "offline") throw new Error("offline");
       return { ok: true, status: 200, json: async () => reply };
     };
@@ -139,6 +140,24 @@ describe("the phone page", () => {
     expect(p.receipt()).toBe("Queued on phone");
     await p.wait(95_000);
     expect(p.receipt()).toBe("Nothing was saved. That video is gone.");
+    expect(p.posts).toHaveLength(0); expect(p.saveOff()).toBe(false);
+  });
+  test("the last answer may take longer than one pause, and a lost one still ends the Save", async () => {
+    for (const lost of [false, true]) {
+      let late: ((reply: Reply) => void) | undefined;
+      const p = phone(body => p.posts.length > 1 ? new Promise<Reply>(resolve => { late = resolve; }) : saving(body));
+      await p.open(); await p.press(); p.sleep(600_000); await p.wait(7000);
+      expect(p.receipt()).toBe("Saving on station"); expect(p.posts).toHaveLength(2);
+      if (lost) await p.wait(13_000);
+      else { late!({ accepted: true, save_status: { kind: "saved", operation_id: p.posts[0].operation_id } }); await p.wait(1000); }
+      expect(p.receipt()).toBe(lost ? unsure : "Saved clip"); expect(p.saveOff()).toBe(false);
+    }
+  });
+  test("a Save that was too old before the phone could send it is never sent", async () => {
+    const p = phone(saving);
+    await p.open(); await p.network(false); await p.press(); p.sleep(100_000); await p.network(true); await p.wait(2000);
+    expect(p.receipt()).toBe("Nothing was saved. That video is gone.");
+    await p.send("state", state);
     expect(p.posts).toHaveLength(0); expect(p.saveOff()).toBe(false);
   });
   test("the spoken line changes only when its text changes", async () => {

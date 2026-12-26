@@ -138,6 +138,8 @@ export function LookBackOverlay(props: {
   function hideControls(byItself = false) {
     const back = byItself && place() === "save" && range.locked();
     if (panel.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    // Losing focus calls show(), which starts these again for a panel that is going away.
+    clearTimeout(hide); clearTimeout(away);
     setHidden(true);
     backToSave = back;
   }

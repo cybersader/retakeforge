@@ -631,6 +631,36 @@ export async function captureStageTest(page, base) {
     return { PASS: before === after && old === "", before, after, old };
   });
 
+  await run("aBusySaveEndsWhenLiveDelayIsStoppedAndStartedAgain", async () => {
+    const fixture = (name, value) => page.evaluate((n, v) => window.__RF_CAPTURE_FIXTURE__[n](v), name, value);
+    const receipt = () => page.evaluate(() => document.querySelector(".rf-save-receipt")?.textContent ?? "");
+    await page.setViewport({ width: 1440, height: 900 });
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+    await waitFor(page, () => document.querySelector(".lb-badge")?.textContent?.includes("Live Delay 12s"), 10_000);
+    await fixture("setSaveMode", "busy");
+    await moveThenClick(page, "Save 6s");
+    // The first questions come quickly. After the sixth, Replay waits three seconds each time.
+    const asked = n => waitFor(page, n => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.rejected").length >= n, 15_000, n);
+    await asked(5);
+    await fixture("setSignalLost", true);
+    await waitFor(page, () => document.body.innerText.includes("Video disconnected. Reconnecting"), 10_000);
+    await asked(6);
+    await page.evaluate(async () => {
+      const press = async find => { let b; while (!(b = find()) || b.disabled) await new Promise(r => setTimeout(r, 10)); b.click(); };
+      const named = text => () => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+      await press(named("Stop"));
+      window.__RF_CAPTURE_FIXTURE__.setSignalLost(false);
+      await press(named("Switch camera"));
+      await press(() => document.querySelector("[data-rf-start-delay]"));
+    });
+    await waitFor(page, () => document.body.innerText.includes("Starts in"), 5_000);
+    const atOnce = await receipt();
+    await page.evaluate(() => new Promise(done => setTimeout(done, 4000)));
+    const later = await receipt();
+    const ended = t => t.includes("Nothing was saved") || t.includes("not saved");
+    return { PASS: ended(atOnce) && !later.includes("Still"), atOnce, later };
+  });
+
   await run("signalLostAndDeskLibraryRevocation", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
@@ -1623,6 +1653,7 @@ export async function captureStageTest(page, base) {
     "lookBackDockStability",
     "filmstripMotionContinuity",
     "saveDurableAndOpenReceipt",
+    "aBusySaveEndsWhenLiveDelayIsStoppedAndStartedAgain",
     "signalLostAndDeskLibraryRevocation",
     "liveDelayReturnsAfterRepeatedPlayerFailures",
     "warmDeskReviewReturn",

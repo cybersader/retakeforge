@@ -4,8 +4,8 @@ use super::remote_auth::{
     CODE_MAX_FAILURES_PER_IP, SAVE_LEDGER_CAPACITY,
 };
 use super::remote_http::{
-    is_allowed_peer_ip, validate_host_header, EMBEDDED_UI_HTML, EMBEDDED_UI_MAX_BYTES,
-    MAX_SSE_STREAMS,
+    is_allowed_peer_ip, validate_host_header, BroadcastEvent, EMBEDDED_UI_HTML,
+    EMBEDDED_UI_MAX_BYTES, MAX_SSE_STREAMS,
 };
 use super::remote_wire::{
     canonical_save_operation_id, PublicRemoteState, RemoteAck, RemoteAction, RemotePlaybackMode,
@@ -186,6 +186,28 @@ fn a_final_refusal_stays_final_and_busy_can_still_end_as_saved() {
         ledger.upsert(saved.clone());
         ledger.upsert(refused);
         assert_eq!(ledger.get(&operation_id), Some(&saved));
+    }
+}
+
+#[test]
+fn a_late_unconfirmed_answer_repeats_the_final_one() {
+    let core = Service::new().core();
+    let mut events = core.events_tx.subscribe();
+    let operation_id = "a".repeat(64);
+    let saved = RemoteSaveStatus::Saved {
+        operation_id: operation_id.clone(),
+        duration_ms: 6_000,
+        reused: false,
+    };
+    for status in [
+        saved.clone(),
+        RemoteSaveStatus::Unconfirmed { operation_id },
+    ] {
+        assert_eq!(core.report_save_outcome(status), Ok(saved.clone()));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(BroadcastEvent::SaveStatus(st)) if st == saved
+        ));
     }
 }
 

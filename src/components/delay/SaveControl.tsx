@@ -5,6 +5,7 @@ import {
   createSaveClient,
   observeSaveSource,
   keepAskingFrozenIntent,
+  saveFrozenIntent,
   saveRange,
   saveText,
   type SaveBasis,
@@ -39,7 +40,11 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   onCleanup(() => clearTimeout(forget));
   let active: SaveBasis | undefined;
   const currentBasis = () => (playing() ? active : undefined);
-  const client = createSaveClient(step, setState, currentBasis, undefined, undefined, undefined, { over });
+  let stops = 0;
+  const session = () => over() ? undefined : stops;
+  const client = createSaveClient(step, setState, currentBasis, undefined, undefined, undefined, { session });
+  // Whatever is still open then belongs to a session that is over, also if the next one starts at once.
+  createEffect(() => { if (over()) { stops++; client.retry(); } });
   onMount(() => void client.describe());
   onCleanup(client.close);
   // Here and not in the receipt, which is gone while the saved clips are open and would show old news after that.
@@ -57,13 +62,19 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   });
   let gone = false;
   onCleanup(() => { gone = true; });
-  // A phone may send the same Save again. It joins the one that is still running, or gets the same answer,
-  // so asking late never starts a Save that has already ended.
-  const running = new Map<string, Promise<RemoteSaveStatus>>();
+  // A phone may send the same Save again. It joins the one that is still running, or gets its final answer.
+  const asked = new Map<string, Promise<RemoteSaveStatus> | RemoteSaveStatus>();
   function runFrozenIntent(intent: RemoteSaveAction): Promise<RemoteSaveStatus> {
     const id = intent.operation_id;
-    const run = running.get(id) ?? keepAskingFrozenIntent(step, intent, currentBasis, { stopped: () => gone, over });
-    running.set(id, run);
+    const known = asked.get(id);
+    if (known && (known instanceof Promise || known.kind !== "unconfirmed")) return Promise.resolve(known);
+    // After a run without a clear answer, only look for the clip. By now its times could mean other footage.
+    const run = (known ? saveFrozenIntent(step, intent, () => undefined).then(now => now.kind === "saved" ? now : known)
+      : keepAskingFrozenIntent(step, intent, currentBasis, { stopped: () => gone, session }))
+      .then(status => { asked.set(id, status); return status; });
+    asked.set(id, run);
+    // As many as the station itself remembers. A phone stops asking long before that.
+    if (asked.size > 64) asked.delete(asked.keys().next().value!);
     return run;
   }
   return {

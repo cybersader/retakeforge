@@ -272,10 +272,10 @@ export async function saveFrozenIntent(
 }
 
 /** Ask about one Save from a phone until it is saved, refused or no longer in the buffer. The operation ID
- * and the range never change, so this cannot make a second clip. `over` means that Live Delay has ended. */
+ * and the range never change, so this cannot make a second clip. `session` names the run of Live Delay, and is undefined while there is none. */
 export async function keepAskingFrozenIntent(step: SaveStep, frozen: RemoteSaveAction, current: () => SaveBasis | undefined,
-  { limitMs = KEEP_ASKING_MS, pause = askAgainAfter, timeoutMs = 15000, stopped = (): boolean => false, over = (): boolean => false } = {}): Promise<RemoteSaveStatus> {
-  const time = askingTime(limitMs, timeoutMs), { operation_id } = frozen;
+  { limitMs = KEEP_ASKING_MS, pause = askAgainAfter, timeoutMs = 15000, stopped = (): boolean => false, session = (): number | undefined => 0 } = {}): Promise<RemoteSaveStatus> {
+  const time = askingTime(limitMs, timeoutMs), { operation_id } = frozen, began = session();
   let stream: string | undefined, unsure = false, sent: SaveBasis | undefined;
   // The same camera can come back as a new stream, where these times mean other footage.
   const replaced = () => {
@@ -297,7 +297,7 @@ export async function keepAskingFrozenIntent(step: SaveStep, frozen: RemoteSaveA
     if (!waiting || stopped()) return status;
     if (status.kind !== "rejected") unsure = true;
     // The station looks for a finished clip before it answers "stale", so then nothing is on the disk.
-    else if ((replaced() || over()) && (!unsure || status.reason === "stale_session")) {
+    else if ((replaced() || began === undefined || session() !== began) && (!unsure || status.reason === "stale_session")) {
       return { kind: "rejected", operation_id, reason: "stale_session" };
     }
     if (time.last()) return { kind: unsure ? "unconfirmed" : "expired", operation_id };
@@ -333,13 +333,13 @@ export const saveText = {
 } as const;
 type SaveText = typeof saveText[keyof typeof saveText];
 export type SaveStep = (request: SaveRequest) => Promise<unknown>;
-type SaveRecord = { wire: SaveIntent; continuity: string };
+type SaveRecord = { wire: SaveIntent; continuity: string; began: number | undefined };
 /** Done, or a reason to ask again. "unsure" means a clip may already be on the disk. */
 type SaveAnswer = { saved: number } | { problem: LibraryProblem | undefined } | { failed: SaveText } | "busy" | "unsure";
 
 export function createSaveClient(step: SaveStep, show: (state: SaveState) => void, current: () => SaveBasis | undefined,
   nonce = () => hex(crypto.getRandomValues(new Uint8Array(16))), timeoutMs = 15000, pollMs = 1000,
-  { limitMs = KEEP_ASKING_MS, quietMs = 1500, pause = askAgainAfter, over = (): boolean => false } = {}) {
+  { limitMs = KEEP_ASKING_MS, quietMs = 1500, pause = askAgainAfter, session = (): number | undefined => 0 } = {}) {
   let state: SaveState = { kind: "hidden" };
   let poll: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -373,14 +373,14 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
     } catch { /* An older or unreachable host adds nothing to the room screen. */ }
   }
   /** Why this Save can no longer be made, if its stream was replaced or Live Delay has ended. */
-  function ended(continuity: string): SaveText | undefined {
+  function ended({ continuity, began }: SaveRecord): SaveText | undefined {
     const active = current();
     if (active && (active.continuity ?? fallbackContinuity(active)) !== continuity) return saveText.otherCamera;
-    return over() ? saveText.stopped : undefined;
+    return began === undefined || session() !== began ? saveText.stopped : undefined;
   }
   /** Ask once. After the first time, look for the finished clip before sending the same Save again. */
-  async function ask({ wire: frozen, continuity }: SaveRecord, again: boolean, timeLeft: () => number): Promise<SaveAnswer> {
-    const { operation_id } = frozen;
+  async function ask(record: SaveRecord, again: boolean, timeLeft: () => number): Promise<SaveAnswer> {
+    const { wire: frozen, continuity } = record, { operation_id } = frozen;
     try {
       let reply = await send(again ? { op: "status", operation_id } : frozen, timeLeft());
       if (again) {
@@ -404,7 +404,7 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
           case "busy": case "not_ready": return "busy";
           // Playback renews its plan all the time. Only a new stream means that the footage is gone.
           case "stale_session": {
-            const failed = ended(continuity);
+            const failed = ended(record);
             return failed ? { failed } : "busy";
           }
           case "expired": return { failed: saveText.gone };
@@ -432,7 +432,7 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
         return set({ kind: "hidden", problem: answer.problem });
       }
       unsure ||= answer === "unsure";
-      const end = unsure ? undefined : ended(continuity);
+      const end = unsure ? undefined : ended(record);
       if (end || time.last()) return set({ kind: "failed", source_id, continuity, ...(end ?? (unsure ? saveText.unconfirmed : saveText.gone)) });
       const text = unsure ? saveText.checking : saveText.busy;
       if ((unsure || performance.now() - started >= quietMs) && !(state.kind === "retry" && state.message === text.message)) {
@@ -447,13 +447,13 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
   async function save(range: TrackedSaveRange) {
     if (closed || state.kind === "hidden" || state.kind === "saving" || state.kind === "retry") return;
     const { continuity: supplied, ...wireRange } = range;
-    const continuity = supplied ?? fallbackContinuity(wireRange), { source_id } = wireRange;
+    const continuity = supplied ?? fallbackContinuity(wireRange), { source_id } = wireRange, began = session();
     set({ kind: "saving", source_id, continuity });
     try {
       const fields = { ...wireRange, nonce: nonce() };
       const operation_id = await operationId(fields);
       if (closed) return;
-      return await settle({ wire: Object.freeze({ op: "save", operation_id, ...fields }), continuity });
+      return await settle({ wire: Object.freeze({ op: "save", operation_id, ...fields }), continuity, began });
     } catch { set({ kind: "failed", source_id, continuity, ...saveText.refused }); }
   }
   return { describe, save,

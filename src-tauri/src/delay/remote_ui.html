@@ -144,7 +144,7 @@ function randHex16(){
 }
 const $=id=>document.getElementById(id);
 const SAVE_KEY="rf_remote_pending_save";
-let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0,askTimer=0,askUntil=0,sent=false,lastAsked=false;
+let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0,askTimer=0,askUntil=0,sent=false,lastEnd=0;
 try{const p=JSON.parse(sessionStorage.getItem(SAVE_KEY));if(p.until){pendingSave=p.save;askUntil=p.until;sent=p.sent;receipt=waiting();}}catch{}
 
 function persistSave(v){
@@ -210,7 +210,9 @@ function setReceipt(next,autoClear){
 }
 function askAgain(){
   if(!pendingSave||revoked)return;
-  if(Date.now()<askUntil||(conn==="connected"&&!lastAsked)){sendSaveIntent(pendingSave);return;}
+  const now=Date.now();
+  if(now<lastEnd){clearTimeout(askTimer);askTimer=setTimeout(askAgain,1000);return;}
+  if(now<askUntil||(sent&&conn==="connected"&&!lastEnd)){sendSaveIntent(pendingSave);return;}
   persistSave(null);
   setReceipt({kind:"failed",text:sent?"The station did not confirm this clip. Look for it in the saved clips.":"Nothing was saved. That video is gone."},true);
 }
@@ -247,26 +249,22 @@ async function sendAction(action){
 async function sendSaveIntent(intent){
   if(!intent||revoked)return;
   if(conn!=="connected"){setReceipt(waiting());return;}
-  lastAsked=Date.now()>=askUntil;
+  const now=Date.now(),end=lastEnd=now<askUntil?0:now+15000;
   if(!sent){sent=true;persistSave(intent);}
   setReceipt({kind:receipt&&receipt.kind==="unconfirmed"?"unconfirmed":"saving"});
   const res=await sendAction(intent);
+  if(end&&end===lastEnd)lastEnd=1;
   if(!pendingSave||pendingSave.operation_id!==intent.operation_id)return;
   if(!res||res.status>=500||res.status===429){setReceipt({kind:"unconfirmed"},false);return;}
   if(res.data&&res.data.save_status){applySaveOutcome(res.data.save_status);return;}
   if(res.data&&!res.data.accepted){setReceipt({kind:"unconfirmed"},false);}
-}
-function flushPendingSave(){
-  if(pendingSave&&conn==="connected"&&csrf&&!revoked&&(!receipt||receipt.kind==="queued")){
-    sendSaveIntent(pendingSave);
-  }
 }
 function openEvents(){
   if(es){es.close();es=null;}
   if(revoked||!csrf)return;
   es=new EventSource("/api/remote/v1/events");
   es.addEventListener("state",e=>{
-    try{state=JSON.parse(e.data);conn="connected";render();flushPendingSave();}catch{}
+    try{state=JSON.parse(e.data);conn="connected";render();if(!sent)askAgain();}catch{}
   });
   es.addEventListener("saves",e=>{
     try{const list=JSON.parse(e.data);if(Array.isArray(list))list.forEach(applySaveOutcome);}catch{}
@@ -331,7 +329,7 @@ $("btnSave").onclick=()=>{
   const nonce=randHex16();
   const pre="retakeforge.save.v1\n"+nonce+"\n"+sw.station_id+"\n"+sw.session_id+"\n"+sw.source_id+"\n"+sw.start_ms+"\n"+sw.end_ms+"\n";
   const intent={op:"save_6s",operation_id:sha256(pre),nonce,station_id:sw.station_id,session_id:sw.session_id,source_id:sw.source_id,start_ms:sw.start_ms,end_ms:sw.end_ms,source_mode:sw.source_mode};
-  askUntil=Date.now()+90000;sent=false;
+  askUntil=Date.now()+90000;sent=false;lastEnd=0;
   persistSave(intent);
   sendSaveIntent(intent);
 };

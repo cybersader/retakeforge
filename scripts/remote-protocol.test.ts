@@ -17,7 +17,7 @@ import {
   type SaveWindow,
 } from "../src/types/remote";
 import { createRemoteSim } from "../src/ipc/remoteSim";
-import { createRemoteClient, type RemoteClientSnapshot } from "../src/lib/remoteClient";
+import { createRemoteClient, type RemoteClientSnapshot, type RemoteClientTransport, type RemoteEventHandlers } from "../src/lib/remoteClient";
 import { createRemoteBridge } from "../src/lib/remoteBridge";
 import { saveFrozenIntent } from "../src/lib/delaySave";
 import type { SaveIntent, SaveRequest } from "../src/types/save";
@@ -387,6 +387,55 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
       await wait(360);
       expect(latest.receipt).toMatchObject({ kind: "failed", message: "Nothing was saved. That video is gone." });
       client.close(); bridge.close();
+    } finally { Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: before }); }
+  });
+
+  test("a phone waits for its last answer, never sends an old Save, and an offline reload still ends", async () => {
+    const stored = new Map<string, string>();
+    const before = (globalThis as { sessionStorage?: unknown }).sessionStorage;
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+      getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v), removeItem: (k: string) => stored.delete(k) } });
+    try {
+      const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+      const state: PublicRemoteState = { ...initialPublicRemoteState("Display 1", "1"), mode: "live_delay", can_control: true, can_save: true,
+        save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16),
+          source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 } };
+      let online = true, answerAfter = 0, posts = 0, latest!: RemoteClientSnapshot;
+      let kind: "unconfirmed" | "saved" = "unconfirmed", events: RemoteEventHandlers | undefined;
+      const payload = { csrf_token: "ab".repeat(16), revocation_epoch: "1", capabilities: [], state, saves: [] };
+      const transport: RemoteClientTransport = {
+        pair: async () => ({ ok: true, payload }),
+        session: async () => online ? { ok: true, payload } : { ok: false, status: 0 },
+        async action(_, action) {
+          posts++;
+          const { operation_id } = action as RemoteSaveAction, reply = kind;
+          await wait(answerAfter);
+          return { ok: true, ack: { command_id: "1", accepted: true, reason: null, save_status: reply === "saved"
+            ? { kind: "saved", operation_id, duration_ms: 6000, reused: false } : { kind: "unconfirmed", operation_id } } };
+        },
+        subscribe(handlers) { events = handlers; return () => {}; },
+      };
+      const load = () => createRemoteClient({ transport, onUpdate: s => { latest = s; }, storageKey: "k", askEveryMs: 20, askLimitMs: 30 });
+
+      // The limit passes, and the answer to the last question takes longer than one pause.
+      let client = load(); await client.refreshSession(); await client.save6s();
+      kind = "saved"; answerAfter = 70; await wait(160);
+      expect(latest.receipt.kind).toBe("saved");
+
+      // Too old before it was ever sent.
+      events!.onDisconnect(); posts = 0; client.close();
+      client = load(); await client.refreshSession(); events!.onDisconnect(); await client.save6s();
+      const { until, ...rest } = JSON.parse(stored.get("k")!); client.close();
+      stored.set("k", JSON.stringify({ ...rest, until: until - 1000 }));
+      client = load(); await client.refreshSession(); await wait(30);
+      expect(posts).toBe(0);
+      expect(latest.receipt).toMatchObject({ kind: "failed", message: "Nothing was saved. That video is gone." });
+
+      // Loaded again while the station cannot be reached.
+      events!.onDisconnect(); await client.save6s(); client.close(); online = false;
+      client = load(); await client.refreshSession(); await wait(90);
+      expect(client.getSnapshot().pendingSave).toBeNull();
+      client.close();
     } finally { Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: before }); }
   });
 

@@ -135,11 +135,11 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
   }
   const playsWell = r => r.turns >= 1 && r.inside && r.running && r.covered === 0;
   /** Make long waits this many times shorter, on pages opened inside `fn`. */
-  async function hurry(times, fn) {
-    const { identifier } = await page.evaluateOnNewDocument(n => {
+  async function hurry(times, fn, from = 55_000) {
+    const { identifier } = await page.evaluateOnNewDocument((n, from) => {
       const real = window.setTimeout;
-      window.setTimeout = (fire, ms, ...rest) => real(fire, ms >= 55_000 ? ms / n : ms, ...rest);
-    }, times);
+      window.setTimeout = (fire, ms, ...rest) => real(fire, ms >= from ? ms / n : ms, ...rest);
+    }, times, from);
     try { return await fn(); } finally { await page.removeScriptToEvaluateOnNewDocument(identifier); }
   }
 
@@ -531,6 +531,19 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
       asking, remote, changed, reading, mouse,
     };
   });
+
+  await run("aRemoteKeepsItsPlaceHoweverLongSaveIsBusy", () => hurry(8, async () => {
+    await open(1280, 720, TV);
+    await fixture("setSaveMode", "busy");
+    await page.keyboard.press("ArrowDown"); await saveReady(); await page.keyboard.press("Enter");
+    await tipSays("still trying"); await hiddenIs(true);
+    await sleep(4000); // More than twice the time after which the panel hides here.
+    const asking = await state();
+    await fixture("setSaveMode", "rolled_off");
+    await hiddenIs(false); await sleep(100);
+    const failed = await state();
+    return { PASS: asking.hidden && asking.focus === null && !!failed.focus?.startsWith("Save") && failed.badge.includes("Live Delay"), asking, failed };
+  }, 10_000));
 
   await run("rollOffShortensThenReturnsToLive", async () => {
     await open();

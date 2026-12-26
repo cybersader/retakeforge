@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { createRoot } from "solid-js";
 import { createHash } from "node:crypto";
 import golden from "./fixtures/delay-save.json";
 import playback from "./fixtures/delay-lookback.json";
@@ -7,7 +8,7 @@ import { libraryReasons, parseSaveReply, parseSaveRequest, type SaveIntent, type
 import { parseReply, type Reply, type Request } from "../src/types/delayLoop";
 import type { RemoteSaveAction } from "../src/types/remote";
 import { askingTime, createSaveClient, keepAskingFrozenIntent, observeSaveSource, operationId, saveRange, saveText, type SaveBasis, type SaveSource, type SaveState } from "../src/lib/delaySave";
-import { pressSave, receiptMessage, saveLabel } from "../src/components/delay/SaveControl";
+import { createRoomSave, pressSave, receiptMessage, saveLabel } from "../src/components/delay/SaveControl";
 
 const [describeRequest, intent, status] = golden.requests as SaveRequest[];
 const { op, nonce, operation_id, ...range } = intent as SaveIntent;
@@ -215,7 +216,7 @@ describe("the room uses existing delay_step ownership, never a new reader", () =
   });
 });
 
-function harness(responses: unknown[], timeout = 1000, timing: { limitMs?: number; quietMs?: number; pause?: (turn: number) => number; over?: () => boolean } = {}) {
+function harness(responses: unknown[], timeout = 1000, timing: { limitMs?: number; quietMs?: number; pause?: (turn: number) => number; session?: () => number | undefined } = {}) {
   const calls: SaveRequest[] = [], states: SaveState[] = [];
   let active: SaveBasis | undefined = range;
   const client = createSaveClient(async r => {
@@ -431,7 +432,7 @@ describe("explicit Save and durable receipt", () => {
   });
   test("Live Delay stopped: a busy Save ends soon, and one that may be on the disk is still looked up", async () => {
     const stopped = async (replies: unknown[]) => {
-      const h = harness(replies, 1000, { over: () => h.calls.length > 1 });
+      const h = harness(replies, 1000, { session: () => h.calls.length > 1 ? 2 : 1 });
       await h.client.describe(); h.play(); await h.client.save(range);
       return h;
     };
@@ -537,13 +538,31 @@ describe("a Save from a phone is followed to its end by the station", () => {
     const ask = (replies: unknown[]) => {
       live = true;
       return keepAskingFrozenIntent(async () => { const reply = replies.shift(); if (reply !== missing) live = false; return reply; },
-        action, () => live ? range : undefined, { limitMs: 1000, pause: () => 5, over: () => !live });
+        action, () => live ? range : undefined, { limitMs: 1000, pause: () => 5, session: () => live ? 1 : undefined });
     };
     const busyThenStopped = [missing, busy, missing, saved];
     expect(await ask(busyThenStopped)).toMatchObject({ kind: "rejected", reason: "stale_session" });
     expect(busyThenStopped).toHaveLength(2);
     expect((await ask([missing, storageError, missing, { ...saved, reused: true }])).kind).toBe("saved");
     expect(await ask([missing, storageError, missing, staleSession])).toMatchObject({ kind: "rejected", reason: "stale_session" });
+  });
+  test("a phone that asks after the station gave up gets a fresh look, and never a new recording", async () => {
+    let now = 1000;
+    const clock = spyOn(performance, "now").mockImplementation(() => now), calls: SaveRequest[] = [];
+    let reply: () => unknown = () => { now += 80_000; return progress; };
+    const { room, dispose } = createRoot(dispose => ({ dispose, room: createRoomSave({ step: async () => { throw failure; } }, () => true,
+      async r => { calls.push(r); return reply(); }) }));
+    try {
+      const ask = () => room.saveFrozenIntent(action);
+      const [one, two] = await Promise.all([ask(), ask()]);
+      expect(one.kind).toBe("unconfirmed"); expect(two).toEqual(one); expect(calls).toHaveLength(2);
+      reply = () => missing;
+      expect((await ask()).kind).toBe("unconfirmed");
+      reply = () => ({ ...saved, reused: true });
+      expect((await ask()).kind).toBe("saved"); expect(calls).toHaveLength(4);
+      expect((await ask()).kind).toBe("saved"); expect(calls).toHaveLength(4);
+      expect(saves(calls)).toHaveLength(0);
+    } finally { clock.mockRestore(); dispose(); }
   });
   test("it stops when the video is gone, when nothing is certain, and when the camera started again", async () => {
     expect((await run([missing, busy, missing, expired])).outcome.kind).toBe("expired");
