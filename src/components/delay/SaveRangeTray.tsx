@@ -202,7 +202,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
   /** The last input was a key or a remote, so hints name keys. */
   byKeys: boolean; focus: SpanPart | "save" | "other" | undefined }) {
   const { chooser: c, player: p, room } = props;
-  const kind = () => room.state().kind;
+  const saving = () => room.state().kind === "saving" || room.state().kind === "retry";
   const length = () => c.shown() ? ` ${seconds(spanMs(c.shown()!))}s` : "";
   const cutStep = () => {
     const keys = c.bounds()?.keys, last = keys?.[keys.length - 1];
@@ -219,10 +219,10 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     }
   };
   const tip = () => {
-    if (kind() === "retry") return "Check the last save before you choose another part.";
-    if (kind() === "saving") return "Saving...";
+    const state = room.state();
+    if (state.kind === "retry" || state.kind === "failed") return state.hint;
+    if (state.kind === "saving") return "Saving...";
     if (room.missed()) return "Nothing was saved yet. Press Save again.";
-    if (kind() === "failed") return "That part was not saved. Try again, or choose another part.";
     if (c.saved() && props.byKeys) return "Saved. OK goes back to Live. Up changes the clip.";
     if (c.saved()) return "Saved. Go back to Live, or move an edge to save another part.";
     if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";
@@ -233,12 +233,14 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     if (c.span()) return "This part repeats until you save it or go back to Live.";
     return "Drag an edge to change the clip.";
   };
+  // While a Save runs, the button only looks disabled. A disabled button would drop the outline of a
+  // remote, and then the arrows and OK reach nothing.
   return <>
     <p class="lb-range-tip" role="status">{tip()}</p>
     <div class="lb-save-slot" data-fr="lb-save">
-      <button class="lb-save rf-num" data-range-save="" disabled={kind() === "saving" || kind() === "retry" || c.saved()}
-        aria-disabled={!currentSaveRange(room, p)} onClick={() => void room.press(p)}>
-        {kind() === "saving" ? "Saving..." : c.saved() ? "Saved" : `Save${length()}`}
+      <button class="lb-save rf-num" data-range-save="" disabled={c.saved()}
+        aria-disabled={saving() || !currentSaveRange(room, p)} onClick={() => void room.press(p)}>
+        {saving() ? "Saving..." : c.saved() ? "Saved" : `Save${length()}`}
       </button>
     </div>
   </>;

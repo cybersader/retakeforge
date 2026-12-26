@@ -553,7 +553,7 @@ export async function captureStageTest(page, base) {
     }
   });
 
-  await run("saveDurableAndRetryReceipt", async () => {
+  await run("saveDurableAndOpenReceipt", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
     await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Save 6s"), 10_000);
@@ -572,27 +572,29 @@ export async function captureStageTest(page, base) {
       const btn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Save 6s");
       return !!btn && !btn.disabled && !btn.closest("[inert]");
     }, 6_000);
-    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.setSaveMode("unconfirmed_once"));
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.setSaveMode("unconfirmed"));
     await clickButtonByText(page, "Save 6s");
-    await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Check / Retry"), 10_000);
+    await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Checking if the clip was saved"), 10_000);
 
     const retryVisible = await page.evaluate(() => {
       const receipt = document.querySelector(".rf-save-receipt");
-      const saveBtn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Save 6s");
+      const saveBtn = document.querySelector(".lb-save");
       return {
         text: receipt?.textContent?.trim(),
-        saveDisabledDuringRetry: !!saveBtn?.disabled,
+        needsAPerson: !!receipt?.querySelector("button"),
+        saveOffWhileChecking: !!saveBtn && (saveBtn.disabled || saveBtn.getAttribute("aria-disabled") === "true"),
       };
     });
 
-    await clickButtonByText(page, "Check / Retry");
+    // Nobody presses anything. The same Save ends by itself.
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.setSaveMode("ok"));
     await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Saved clip"), 10_000);
     const afterRetryCount = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.getState().savedCount ?? 0);
 
     return {
       PASS:
         afterSaveCount === beforeCount + 1 &&
-        retryVisible.saveDisabledDuringRetry &&
+        retryVisible.saveOffWhileChecking && !retryVisible.needsAPerson &&
         afterRetryCount === beforeCount + 2,
       beforeCount,
       afterSaveCount,
@@ -716,8 +718,8 @@ export async function captureStageTest(page, base) {
     const during = await look();
     // The Save from before the sleep is settled without a person.
     await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getLog().some(e => e.category === "save.status") ||
-      !document.body.innerText.includes("Check / Retry"), 6_000);
-    await waitFor(page, () => !document.body.innerText.includes("Check / Retry"), 6_000);
+      !document.body.innerText.includes("Checking if the clip was saved"), 6_000);
+    await waitFor(page, () => !document.body.innerText.includes("Checking if the clip was saved"), 6_000);
 
     // The TV is back. Nobody touches the page.
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setDisplay("same"));
@@ -918,9 +920,9 @@ export async function captureStageTest(page, base) {
         !!document.querySelector(".lb .lb-save"),
       10_000,
     );
-    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.setSaveMode("unconfirmed_once"));
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.setSaveMode("unconfirmed"));
     await page.click(".lb .lb-save");
-    await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Check / Retry"), 10_000);
+    await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Checking if the clip was saved"), 10_000);
     await snap(page, "05-lookback-phone-390.png");
 
     const lookbackMatrix = await assertViewportMatrix(page, {
@@ -1592,7 +1594,7 @@ export async function captureStageTest(page, base) {
     "liveDelayLookBackAndFrames",
     "lookBackDockStability",
     "filmstripMotionContinuity",
-    "saveDurableAndRetryReceipt",
+    "saveDurableAndOpenReceipt",
     "signalLostAndDeskLibraryRevocation",
     "liveDelayReturnsAfterRepeatedPlayerFailures",
     "warmDeskReviewReturn",

@@ -515,7 +515,7 @@ describe("on-demand blind Save while HUD is tucked", () => {
       await settle();
       await settle();
       expect(room.state().kind).toBe("retry");
-      expect(receiptMessage(room.state(), room.continuity())).toBe("Couldn't confirm save");
+      expect(receiptMessage(room.state(), room.continuity())).toBe("Checking if the clip was saved");
 
       let hudWoken = false;
       const retryBlocked = executeDelayRemoteAction({ kind: "save" }, {

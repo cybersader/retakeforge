@@ -439,29 +439,66 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     };
   });
 
-  await run("retryAndExpiryKeepTheRange", async () => {
+  const tipSays = text => waitFor(page, t => document.querySelector(".lb-range-tip")?.textContent?.includes(t), 6000, text);
+  await run("anOpenSaveEndsByItselfAndKeepsTheRange", async () => {
     await open(1280, 720, TV);
     await drag(".lb-range-start", -2); await saveReady();
     const chosen = await state();
-    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSaveMode("unconfirmed_once"));
+    await fixture("setSaveMode", "unconfirmed");
     await page.click("[data-range-save]");
-    await waitFor(page, () => !!document.querySelector(".rf-save-receipt-retry"), 6000);
-    await snap("13-unconfirmed-1280x720");
+    await tipSays("Replay is checking if this clip was saved.");
+    await snap("13-checking-1280x720");
     await drag(".lb-range-end", -3);
     const frozen = await state();
-    await page.click(".rf-save-receipt-retry"); await savedShown();
+    await fixture("setSaveMode", "ok"); await savedShown();
     const saved = await state();
-    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSaveMode("rolled_off"));
+    await fixture("setSaveMode", "rolled_off");
     await drag(".lb-range-start", 1); await saveReady();
     const next = await state();
     await page.click("[data-range-save]");
-    await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Already rolled off"), 6000);
+    await tipSays("Nothing was saved, because that video has rolled off.");
     await snap("14-failed-1280x720");
     const failed = await state();
     return {
-      PASS: frozen.start === chosen.start && frozen.end === chosen.end && saved.commits.length === 1 && keeps(chosen, saved.commits[0]) &&
-        failed.commits.length === 1 && failed.start === next.start && failed.end === next.end,
+      PASS: frozen.start === chosen.start && frozen.end === chosen.end && !frozen.commits.length &&
+        frozen.receipt === "Checking if the clip was saved" && saved.commits.length === 1 && keeps(chosen, saved.commits[0]) &&
+        failed.commits.length === 1 && failed.start === next.start && failed.end === next.end &&
+        failed.receipt === "Nothing was saved. That video is gone." && !failed.saveDisabled,
       chosen, frozen, saved, next, failed,
+    };
+  });
+
+  await run("aBusySaveNeedsOnlyArrowsAndOk", async () => {
+    await open(1440, 900, TV);
+    await fixture("setSaveMode", "busy");
+    await page.keyboard.press("ArrowDown"); await saveReady();
+    // OK twice, 1.2 seconds apart, while Replay is busy.
+    await page.keyboard.press("Enter"); await sleep(1200); await page.keyboard.press("Enter");
+    await tipSays("Replay is busy and is still trying to save this clip.");
+    await snap("13-busy-1440x900");
+    const busy = await state();
+    await page.keyboard.press("ArrowLeft"); const left = await state();
+    await page.keyboard.press("ArrowRight"); const right = await state();
+    await fixture("setSaveMode", "ok");
+    await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Saved clip"), 6000);
+    await sleep(100); const saved = await state();
+    await page.keyboard.press("Enter"); await sleep(700); const after = await state();
+    // Refused: it is said in the panel, the outline is still on Save, and one more OK saves.
+    await fixture("setSaveMode", "rolled_off");
+    await page.keyboard.press("ArrowRight"); await saveReady(); await page.keyboard.press("Enter");
+    await tipSays("Nothing was saved, because that video has rolled off.");
+    await snap("14-failed-1440x900");
+    const failed = await state();
+    await fixture("setSaveMode", "ok"); await page.keyboard.press("Enter");
+    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").length === 2, 6000);
+    const asked = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog()
+      .filter(e => e.category === "save.rejected" && e.detail.startsWith("busy")).map(e => e.detail));
+    return {
+      PASS: !busy.commits.length && busy.focus === "Saving..." && busy.badge.includes("Live Delay") &&
+        busy.receipt === "Still saving the clip" && left.focus === "Live" && right.focus === "Saving..." &&
+        saved.commits.length === 1 && saved.focus === "Live" && after.commits.length === 1 && after.badge.includes("Live Delay") &&
+        failed.commits.length === 1 && failed.focus.startsWith("Save") && new Set(asked).size === 1 && asked.length < 12,
+      busy, left, right, saved, after, failed, asked,
     };
   });
 

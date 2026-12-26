@@ -156,6 +156,13 @@ export async function operationId(fields:
   return canonicalSaveOperationId(fields);
 }
 
+/** The buffer holds 60 seconds, so after this no clip can still be waiting in it. */
+export const KEEP_ASKING_MS = 75_000;
+/** Most busy answers last a few milliseconds. Later questions come slower, to spare a slow disk. */
+export const askAgainAfter = (turn: number) => [250, 500, 1000, 2000][turn] ?? 3000;
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** One question about a Save from a phone. `keepAskingFrozenIntent` repeats it. */
 export async function saveFrozenIntent(
   step: SaveStep,
   frozen: RemoteSaveAction,
@@ -195,13 +202,13 @@ export async function saveFrozenIntent(
     }
     if (reply.kind === "not_found" && reply.operation_id === operation_id) {
       const active = current();
+      if (!active) return { kind: "rejected", operation_id, reason: "not_ready" };
       if (
-        !active ||
         active.station_id !== frozen.station_id ||
         active.session_id !== frozen.session_id ||
         active.source_id !== frozen.source_id
       ) {
-        return { kind: "rejected", operation_id, reason: "not_ready" };
+        return { kind: "rejected", operation_id, reason: "stale_session" };
       }
       const wireIntent: SaveIntent = Object.freeze({
         op: "save",
@@ -247,6 +254,31 @@ export async function saveFrozenIntent(
   }
 }
 
+/** Ask about one Save from a phone until it is saved, refused or no longer in the buffer. The operation ID
+ * and the range never change, so this cannot make a second clip. */
+export async function keepAskingFrozenIntent(step: SaveStep, frozen: RemoteSaveAction, current: () => SaveBasis | undefined,
+  { limitMs = KEEP_ASKING_MS, pause = askAgainAfter, timeoutMs = 15000, stopped = (): boolean => false } = {}): Promise<RemoteSaveStatus> {
+  const started = Date.now(), { operation_id } = frozen;
+  let stream: string | undefined, unsure = false;
+  for (let turn = 0; ; turn++) {
+    const active = current();
+    stream ??= active?.continuity;
+    // The same camera can come back as a new stream, where these times mean other footage.
+    const replaced = !!active && active.continuity !== stream;
+    const status = await saveFrozenIntent(step, frozen, replaced ? () => undefined : current, timeoutMs);
+    const waiting = status.kind === "saving" || status.kind === "unconfirmed" || (status.kind === "rejected" &&
+      (status.reason === "busy" || status.reason === "not_ready" || status.reason === "stale_session"));
+    if (!waiting || stopped()) return status;
+    if (status.kind !== "rejected") unsure = true;
+    else if (replaced || (status.reason === "stale_session" && active &&
+      (active.session_id !== frozen.session_id || active.source_id !== frozen.source_id))) {
+      return { kind: "rejected", operation_id, reason: "stale_session" };
+    }
+    if (Date.now() - started >= limitMs) return { kind: unsure ? "unconfirmed" : "expired", operation_id };
+    await sleep(pause(turn));
+  }
+}
+
 function fallbackContinuity(ref: Pick<SaveRange, "station_id" | "session_id" | "source_id">) {
   return `${ref.station_id}:${ref.session_id}:${ref.source_id}`;
 }
@@ -256,18 +288,37 @@ export type SaveState =
   | { kind: "hidden"; problem?: LibraryProblem }
   | { kind: "saving"; source_id: string; continuity: string }
   | { kind: "saved"; source_id: string; continuity: string; duration_ms: number }
-  | { kind: "retry" | "failed"; source_id: string; continuity: string; message: string };
+  /** `retry` means Replay is still asking by itself. `message` is the short line in the corner, `hint` is for the panel. */
+  | { kind: "retry" | "failed"; source_id: string; continuity: string; message: string; hint: string };
+
+export const saveText = {
+  busy: { message: "Still saving the clip", hint: "Replay is busy and is still trying to save this clip. You do not need to do anything." },
+  checking: { message: "Checking if the clip was saved", hint: "Replay is checking if this clip was saved. You do not need to do anything." },
+  gone: { message: "Nothing was saved. That video is gone.",
+    hint: "Nothing was saved, because that video has rolled off. Press Save to keep the part marked now." },
+  refused: { message: "Nothing was saved. Press Save again.", hint: "Nothing was saved. Press Save again, or choose another part." },
+  tooLarge: { message: "Nothing was saved. Choose a shorter part.",
+    hint: "Nothing was saved, because this part is too large. Choose a shorter part." },
+  otherCamera: { message: "Previous clip not saved", hint: "The previous clip was not saved, because the video started again. Press Save to keep the part marked now." },
+  unconfirmed: { message: "Could not confirm the clip. Check your saved clips.",
+    hint: "Replay could not confirm this clip. Look for it in your saved clips. You can press Save again." },
+} as const;
+type SaveText = typeof saveText[keyof typeof saveText];
 export type SaveStep = (request: SaveRequest) => Promise<unknown>;
+type SaveRecord = { wire: SaveIntent; continuity: string };
+/** Done, or a reason to ask again. "unsure" means a clip may already be on the disk. */
+type SaveAnswer = { saved: number } | { problem: LibraryProblem | undefined } | { failed: SaveText } | "busy" | "unsure";
+
 export function createSaveClient(step: SaveStep, show: (state: SaveState) => void, current: () => SaveBasis | undefined,
-  nonce = () => hex(crypto.getRandomValues(new Uint8Array(16))), timeoutMs = 15000, pollMs = 1000) {
+  nonce = () => hex(crypto.getRandomValues(new Uint8Array(16))), timeoutMs = 15000, pollMs = 1000,
+  { limitMs = KEEP_ASKING_MS, quietMs = 1500, pause = askAgainAfter } = {}) {
   let state: SaveState = { kind: "hidden" };
-  let intent: { wire: SaveIntent; continuity: string } | undefined;
   let poll: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let cancel: (() => void) | undefined;
+  let askNow: (() => void) | undefined;
   function set(next: SaveState) {
     if (closed) return;
-    if (next.kind !== "retry" && next.kind !== "saving") intent = undefined;
     state = next;
     show(next);
   }
@@ -288,68 +339,93 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
       const reply = await send({ op: "describe" });
       const problem = reply.kind === "disabled" && libraryProblem(reply.reason);
       if (problem) set({ kind: "hidden", problem });
-      if (closed || reply.kind !== "ready") return;
-      if (reply.library_ready) set({ kind: "idle" });
+      if (closed || (reply.kind !== "ready" && reply.kind !== "rejected")) return;
+      if (reply.kind === "ready" && reply.library_ready) set({ kind: "idle" });
       else poll = setTimeout(describe, pollMs);
     } catch { /* An older or unreachable host adds nothing to the room screen. */ }
   }
-  async function submit(record: { wire: SaveIntent; continuity: string }, check: boolean) {
-    const { wire: frozen, continuity } = record;
-    const { operation_id, source_id } = frozen;
-    const unknown = () => set({ kind: "retry", source_id, continuity, message: "Couldn't confirm save" });
+  /** Ask once. After the first time, look for the finished clip before sending the same Save again. */
+  async function ask({ wire: frozen, continuity }: SaveRecord, again: boolean): Promise<SaveAnswer> {
+    const { operation_id } = frozen;
+    let replaced = false;
     try {
-      let reply = await send(check ? { op: "status", operation_id } : frozen);
-      let switchedCamera = false;
-      if (!closed && check && reply.kind === "not_found" && reply.operation_id === operation_id) {
-        // Read after status: playback can change readers or publishers while reconciling.
-        const active = current();
-        const activeContinuity = active ? (active.continuity ?? fallbackContinuity(active)) : undefined;
-        if (active && activeContinuity === continuity) {
-          const { revision, plan_id, source_mode } = active;
-          reply = await send(Object.freeze({ ...frozen, revision, plan_id, source_mode }));
-        } else {
-          // Even when playback stopped or switched cameras, resending the exact
-          // original frozen request lets Rust repair a manifest-only Save without
-          // ever capturing fresh footage from a replacement publisher.
-          switchedCamera = active !== undefined && activeContinuity !== continuity;
-          reply = await send(frozen);
+      let reply = await send(again ? { op: "status", operation_id } : frozen);
+      if (again) {
+        // A question that was itself turned away says nothing about the clip.
+        if (reply.kind === "rejected") return reply.code === "storage_error" ? "unsure" : "busy";
+        if (!closed && reply.kind === "not_found" && reply.operation_id === operation_id) {
+          // Read after status: playback can change readers or publishers while reconciling.
+          const active = current();
+          replaced = !!active && (active.continuity ?? fallbackContinuity(active)) !== continuity;
+          // Without the same stream, the exact original request still lets Rust repair a Save whose
+          // manifest was written, without ever capturing footage from a replacement publisher.
+          reply = await send(active && !replaced ? Object.freeze({ ...frozen,
+            revision: active.revision, plan_id: active.plan_id, source_mode: active.source_mode }) : frozen);
         }
       }
-      if (reply.kind === "disabled") return set({ kind: "hidden", problem: libraryProblem(reply.reason) });
+      if (reply.kind === "disabled") return { problem: libraryProblem(reply.reason) };
       if (reply.kind === "rejected") {
-        // A manifest may already exist even if the directory sync failed.
-        if (reply.code === "storage_error") return unknown();
-        if (reply.code === "busy") return set({ kind: "retry", source_id, continuity, message: "Busy saving, try again" });
-        const msg = reply.code === "expired"
-          ? "Already rolled off"
-          : (switchedCamera && reply.code === "stale_session" ? "Previous clip not saved" : "Couldn't save clip");
-        return set({ kind: "failed", source_id, continuity, message: msg });
+        switch (reply.code) {
+          // A manifest may already exist even if the directory sync failed.
+          case "storage_error": return "unsure";
+          case "busy": case "not_ready": return "busy";
+          // Playback renews its plan all the time. Only a new stream means that the footage is gone.
+          case "stale_session": return replaced ? { failed: saveText.otherCamera } : "busy";
+          case "expired": return { failed: saveText.gone };
+          case "invalid_range": return { failed: saveText.tooLarge };
+          default: return { failed: saveText.refused };
+        }
       }
       if (reply.kind !== "saved" || reply.operation_id !== operation_id || reply.requested_start_ms !== frozen.start_ms ||
-        reply.requested_end_ms !== frozen.end_ms) return unknown();
-      set({ kind: "saved", source_id, continuity, duration_ms: reply.duration_ms });
-    } catch { unknown(); }
+        reply.requested_end_ms !== frozen.end_ms) return "unsure";
+      return { saved: reply.duration_ms };
+    } catch { return "unsure"; }
   }
+  /** One press ends here by itself: saved, refused, or no longer in the buffer. */
+  async function settle(record: SaveRecord) {
+    const { continuity, wire: { source_id } } = record;
+    const started = Date.now();
+    let unsure = false;
+    for (let turn = 0; ; turn++) {
+      const answer = await ask(record, turn > 0);
+      if (closed) return;
+      if (typeof answer === "object") {
+        if ("saved" in answer) return set({ kind: "saved", source_id, continuity, duration_ms: answer.saved });
+        if ("failed" in answer) return set({ kind: "failed", source_id, continuity, ...answer.failed });
+        return set({ kind: "hidden", problem: answer.problem });
+      }
+      unsure ||= answer === "unsure";
+      const spent = Date.now() - started;
+      if (spent >= limitMs) return set({ kind: "failed", source_id, continuity, ...(unsure ? saveText.unconfirmed : saveText.gone) });
+      const text = unsure ? saveText.checking : saveText.busy;
+      if ((unsure || spent >= quietMs) && !(state.kind === "retry" && state.message === text.message)) {
+        set({ kind: "retry", source_id, continuity, ...text });
+      }
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, pause(turn));
+        askNow = () => { clearTimeout(timer); resolve(); };
+      });
+      askNow = undefined;
+      if (closed) return;
+    }
+  }
+  /** One press makes one clip. A press while a Save is still running belongs to that Save. */
   async function save(range: TrackedSaveRange) {
     if (closed || state.kind === "hidden" || state.kind === "saving" || state.kind === "retry") return;
     const { continuity: supplied, ...wireRange } = range;
-    const continuity = supplied ?? fallbackContinuity(wireRange);
-    set({ kind: "saving", source_id: wireRange.source_id, continuity });
+    const continuity = supplied ?? fallbackContinuity(wireRange), { source_id } = wireRange;
+    set({ kind: "saving", source_id, continuity });
     try {
       const fields = { ...wireRange, nonce: nonce() };
       const operation_id = await operationId(fields);
       if (closed) return;
-      intent = { wire: Object.freeze({ op: "save", operation_id, ...fields }), continuity };
-      return submit(intent, false);
-    } catch { set({ kind: "failed", source_id: wireRange.source_id, continuity, message: "Couldn't save clip" }); }
+      return await settle({ wire: Object.freeze({ op: "save", operation_id, ...fields }), continuity });
+    } catch { set({ kind: "failed", source_id, continuity, ...saveText.refused }); }
   }
-  function retry() {
-    if (closed || state.kind !== "retry" || !intent) return;
-    set({ kind: "saving", source_id: intent.wire.source_id, continuity: intent.continuity });
-    return submit(intent, true);
-  }
-  return { describe, save, retry,
+  return { describe, save,
+    /** Ask about a running Save now instead of after the pause, for example when the computer wakes up. */
+    retry() { askNow?.(); },
     dismiss() { if (state.kind === "saved" || state.kind === "failed") set({ kind: "idle" }); },
-    close() { closed = true; clearTimeout(poll); cancel?.(); intent = undefined; },
+    close() { closed = true; clearTimeout(poll); cancel?.(); askNow?.(); },
   };
 }

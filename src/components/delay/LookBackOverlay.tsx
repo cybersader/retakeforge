@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { createStripWall, paintStrip, resolveStripPalette, stepStripCursor, stripScale } from "../../lib/delayFilmstrip";
 import {
   createRemoteActionDeduper, executeDelayRemoteAction, readDelayRemoteKeyContext, resolveDelayRemoteKey,
@@ -121,7 +121,7 @@ export function LookBackOverlay(props: {
       const idle = () => live() && !range.span();
       // Someone reading a hint on a remote needs longer than someone moving a mouse.
       hide = setTimeout(() => { if (idle() && !panel.matches(":hover")) hideControls(); },
-        place() ? 10_000 : 2600);
+        place() || room.state().kind === "failed" ? 10_000 : 2600);
       // A pointer left lying on the panel must not cover the picture for good.
       away = setTimeout(() => { if (idle()) hideControls(); }, 60_000);
       return;
@@ -224,6 +224,12 @@ export function LookBackOverlay(props: {
   }
   // The clip is safe, so the next OK on a remote goes back to Live.
   createEffect(() => { if (range.saved() && untrack(byKeys)) focusSave(); });
+  createEffect(on(() => room.state().kind, kind => {
+    // This also stops a second OK on Save from keeping nearly the same clip twice.
+    if (kind === "saved" && place() === "save") dock.querySelector<HTMLElement>(".lb-live")?.focus();
+    // A lost clip is said in the panel, and Save has to be within reach for another try.
+    if (kind === "failed" && steady()) show();
+  }));
   /** Where a remote is. A button that was only clicked with a mouse does not count. */
   const place = () => byKeys() ? focus() : undefined;
   const onEdge = () => { const f = place(); return f === "start" || f === "end" || f === "whole"; };

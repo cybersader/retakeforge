@@ -4,8 +4,9 @@ import {
   chosenSaveRange,
   createSaveClient,
   observeSaveSource,
-  saveFrozenIntent,
+  keepAskingFrozenIntent,
   saveRange,
+  saveText,
   type SaveBasis,
   type SaveSource,
   type SaveState,
@@ -46,8 +47,16 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     active = next;
     if (next) setContinuity(next.continuity ?? `${next.station_id}:${next.session_id}:${next.source_id}`);
   });
-  async function runFrozenIntent(intent: RemoteSaveAction): Promise<RemoteSaveStatus> {
-    return saveFrozenIntent(step, intent, currentBasis);
+  let gone = false;
+  onCleanup(() => { gone = true; });
+  // A phone may send the same Save again. It joins the one that is still running.
+  const running = new Map<string, Promise<RemoteSaveStatus>>();
+  function runFrozenIntent(intent: RemoteSaveAction): Promise<RemoteSaveStatus> {
+    const id = intent.operation_id;
+    const run = running.get(id) ?? keepAskingFrozenIntent(step, intent, currentBasis, { stopped: () => gone })
+      .finally(() => running.delete(id));
+    running.set(id, run);
+    return run;
   }
   return {
     client,
@@ -165,8 +174,8 @@ export async function pressSave(room: Parameters<typeof triggerRoomSave>[0], pla
     for (let step = 0; step < EARLY_STEPS && picture() === meant && meant !== "returning"; step++) {
       if (await triggerRoomSave(room, player)) return true;
       const { kind } = room.state();
-      if (kind === "saving") return true;
-      if (kind === "hidden" || kind === "retry") return false;
+      if (kind === "saving" || kind === "retry") return true;
+      if (kind === "hidden") return false;
       await wait(EARLY_STEP_MS);
     }
     return false;
@@ -204,8 +213,8 @@ export function receiptMessage(state: SaveState, activeKey?: string) {
   const previous = activeKey !== undefined && activeKey !== state.continuity && activeKey !== state.source_id;
   if (state.kind === "saving") return previous ? "Saving previous clip..." : "Saving clip...";
   if (state.kind === "saved") return previous ? "Saved previous clip" : `Saved clip, ${seconds(state.duration_ms)}s`;
-  if (state.kind === "retry") return previous ? "Previous save unconfirmed" : state.message;
-  if (state.kind === "failed") return previous ? "Previous clip not saved" : state.message;
+  if (state.kind === "retry") return previous ? "Still checking the previous clip" : state.message;
+  if (state.kind === "failed") return previous && state.message !== saveText.unconfirmed.message ? "Previous clip not saved" : state.message;
 }
 
 // Keep receipts visible even after the playback dock tucks away.
@@ -214,13 +223,14 @@ export function SaveReceipt(props: { room: RoomSave }) {
   createEffect(() => {
     const kind = room.state().kind;
     if (kind !== "saved" && kind !== "failed") return;
-    const timeout = setTimeout(room.client.dismiss, 3000);
+    // Bad news stays long enough to be read from across a room. Save works meanwhile.
+    const timeout = setTimeout(room.client.dismiss, kind === "failed" ? 10_000 : 3000);
     onCleanup(() => clearTimeout(timeout));
   });
   const message = () => receiptMessage(room.state(), room.continuity());
   return <Show when={message()}>
     <div class="rf-save-receipt rf-num" data-fr="rf-save-receipt">
-      <Show when={room.state().kind === "saving"}>
+      <Show when={room.state().kind === "saving" || room.state().kind === "retry"}>
         <svg class="rf-save-receipt-spin" viewBox="0 0 20 20" aria-hidden="true">
           <circle cx="10" cy="10" r="7" fill="none" stroke="var(--token-media-ring-track)" stroke-width="2.2" />
           <circle cx="10" cy="10" r="7" fill="none" stroke="var(--token-media-ring-fill)" stroke-width="2.2"
@@ -233,16 +243,10 @@ export function SaveReceipt(props: { room: RoomSave }) {
           <path d="M4.5 10.5l3.5 3.5 7.5-8" />
         </svg>
       </Show>
-      <Show when={room.state().kind === "retry"}>
-        <span class="rf-save-receipt-dot rf-save-receipt-dot--retry" aria-hidden="true" />
-      </Show>
       <Show when={room.state().kind === "failed"}>
         <span class="rf-save-receipt-dot rf-save-receipt-dot--failed" aria-hidden="true" />
       </Show>
       <span role="status">{message()}</span>
-      <Show when={room.state().kind === "retry"}>
-        <button class="rf-save-receipt-retry" onClick={room.client.retry}>Check / Retry</button>
-      </Show>
     </div>
   </Show>;
 }
