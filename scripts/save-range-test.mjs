@@ -17,10 +17,19 @@ if (import.meta.main) await withBase(async base => {
 
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
-export async function saveRangeTest(page, base) {
-  const { results, run: section } = createSectionRunner(page, "save-range-test");
+/** Sections about playback changing hands. They run as a scenario of their own, so that both stay within the
+ * time limit for one scenario. A section that is not named here runs with the others. */
+const handover = new Set(["aHungReloadIsCoveredSoon", "repeatingAChosenClipDoesNotReloadOrCover", "aPressWhileLookBackOpensCounts",
+  "rollOffShortensThenReturnsToLive", "aPartThatRollsOffPlaysUntilItIsGone", "lettingGoWhileTheSwitchWaitsPlaysThePart",
+  "aFailedSwitchLeavesNoReturnMessage", "aBusySwitchKeepsTheDraggedPart", "aBusySwitchAfterLettingGoPlaysThePart",
+  "walkingAwayGoesBackToLive"]);
+export const saveRangeControlsTest = (page, base) => saveRangeTest(page, base, "save-range-controls", name => !handover.has(name));
+export const saveRangeHandoverTest = (page, base) => saveRangeTest(page, base, "save-range-handover", name => handover.has(name));
+
+export async function saveRangeTest(page, base, title = "save-range-test", wanted = () => true) {
+  const { results, run: section } = createSectionRunner(page, title);
   const only = process.env.SAVE_RANGE_ONLY?.split(",");
-  const run = async (name, fn) => { if (!only || only.includes(name)) await section(name, fn); };
+  const run = async (name, fn) => { if (wanted(name) && (!only || only.includes(name))) await section(name, fn); };
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   const live = () => waitFor(page, () => document.querySelector(".lb-badge")?.textContent?.includes("Live Delay"), 15_000);
   const state = () => page.evaluate(() => {
