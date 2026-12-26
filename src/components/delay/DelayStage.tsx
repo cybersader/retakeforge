@@ -766,8 +766,9 @@ export function DelayStage(props: {
   const clipsNote = () => offersClips() && !menuRefused() ? undefined
     : deskPrivate() ? (review.libraryProblem() && libraryProblemMessage[review.libraryProblem()!]) || "Saved clips cannot open right now."
       : "Saved clips are private, so they do not open on this screen.";
-  let lookBackBack: (() => boolean) | undefined;
+  let lookBackBack: ((byMouse: boolean) => boolean) | undefined;
   const stageKeys = createStageKeys({
+    whole: !props.contained,
     screen: createMemo(() => {
       if (reviewing() && idle()) return "clips";
       if (moreMenuOpen()) return "more";
@@ -1304,7 +1305,7 @@ export function DelayStage(props: {
           if (status() === "playing" && player()) {
             // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
             // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
-            if (!lookBackBack?.() && stageKeys.settled()) {
+            if (!lookBackBack?.(!stageKeys.keys()) && stageKeys.settled()) {
               setMenuRefused(false);
               setMenuWanted(true);
             }

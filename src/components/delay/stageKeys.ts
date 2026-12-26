@@ -38,6 +38,8 @@ export function nearestBox(from: Box, boxes: readonly Box[], arrow: Arrow): numb
  * menu, the keys belong to `LookBackOverlay`, and only the guard against a second OK works here.
  */
 export function createStageKeys(options: {
+  /** False where the screen is only a part of a page, so it never takes the keys of the rest. */
+  whole: boolean;
   /** Names what is on the screen. `playing` is the picture alone, `clips` is not ours. */
   screen: () => string;
   /** Left or right on the start button. Returns false when there is nothing to pick. */
@@ -50,6 +52,8 @@ export function createStageKeys(options: {
   const [selected, setSelected] = createSignal<Selected>("other");
   let root: HTMLElement | undefined;
   let since = performance.now();
+  /** Someone used another key since the screen changed, so they have seen it and mean the next OK. */
+  let seen = false;
   let stopgap: Element | undefined, wait: ReturnType<typeof setTimeout> | undefined;
   /** A list that was reached with the arrows. For anyone else it keeps its usual keys. */
   let walkedTo: Element | undefined;
@@ -113,15 +117,16 @@ export function createStageKeys(options: {
     }
   }
   function onKey(e: KeyboardEvent) {
-    const target = e.target as Element;
+    const target = e.target instanceof Element ? e.target : document.body;
     if (!root || screen() === "clips") return;
     if (target !== document.body && target !== document.documentElement && !root.contains(target)) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
-    const arrow = arrows[e.key], ok = e.key === "Enter" || e.key === " ", text = !!target.closest?.(TEXT);
+    const arrow = arrows[e.key], ok = e.key === "Enter" || e.key === " ", text = !!target.closest(TEXT);
     const back = e.key === "Escape" || e.key === "Backspace";
     if (arrow || ok || back || e.key === "Tab") { setKeys(true); setPressed(true); }
     const take = () => { e.preventDefault(); e.stopImmediatePropagation(); };
-    if (ok && !text && (e.repeat || !settled())) return take();
+    if (ok && !text && (e.repeat || !(seen || settled()))) return take();
+    if (!ok && !back && !e.repeat) seen = true;
     if (!ours() || text) return;
     if (windowOpen()) {
       // Every window closes itself with Escape.
@@ -163,11 +168,12 @@ export function createStageKeys(options: {
   }
 
   createEffect(on(screen, (now, before) => {
-    if (before !== undefined) since = performance.now();
+    if (before !== undefined) { since = performance.now(); seen = false; }
     if (now === "more") queueMicrotask(() => root?.querySelector<HTMLElement>(".rf-cap-more-popover button:not(:disabled)")?.focus({ preventScroll: true }));
     else queueMicrotask(keep);
   }));
   onMount(() => {
+    if (!options.whole) return;
     const life = new AbortController(), signal = life.signal;
     window.addEventListener("keydown", onKey, { capture: true, signal });
     window.addEventListener("pointermove", onPointer, { capture: true, passive: true, signal });
@@ -178,6 +184,7 @@ export function createStageKeys(options: {
   return {
     /** Use as the `ref` of the screen. It comes and goes with the saved clips. */
     attach(el: HTMLElement) {
+      if (!options.whole) return;
       root = el;
       const watch = new MutationObserver(keep);
       watch.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "inert"] });

@@ -27,8 +27,9 @@ export function LookBackOverlay(props: {
   canControl: () => boolean;
   suppressedCodes: ReadonlySet<string>;
   bindPhysicalInput: (handler: ((event: PhysicalRemoteEvent) => void) | undefined) => void;
-  /** What Back does here: Look-Back returns to Live, then the controls hide. False when neither was there. */
-  bindBack: (handler: (() => boolean) | undefined) => void;
+  /** What Back does here: Look-Back returns to Live, then the controls hide. False when neither was there.
+   * For a mouse the controls come up with every movement, so they never use up a press. */
+  bindBack: (handler: ((byMouse: boolean) => boolean) | undefined) => void;
   /** The menu lies on top. Only Save still works, so nobody loses a clip to an open menu. */
   menuOpen: () => boolean;
   /** Someone used a key or a remote to get here, so the first hints name keys. */
@@ -184,17 +185,18 @@ export function LookBackOverlay(props: {
     if (done) finish(); else commit = setTimeout(finish, 80);
   }
   function backToLive() { clearGesture(); p.returnLive(); }
-  function back(): boolean {
+  function back(byMouse: boolean): boolean {
     if (p.mode() === "returning") return true;
     if (!live() || range.span() || p.frames()) { show(); backToLive(); return true; }
     // A press that still waits for Look-Back to open is taken back, or it would open after Back.
     if (goal !== undefined || p.entryWaits()) backToLive();
     else if (hidden()) return false;
     hideControls();
-    return true;
+    return !byMouse;
   }
   function rewind() { range.clear(); p.rewind10s(); }
   function pointerDown(e: PointerEvent) {
+    if (e.button === 3 || e.button === 4) return; // Back and Forward, see `backNav`.
     if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("button")) {
       show();
       return;

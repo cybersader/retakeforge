@@ -22,7 +22,14 @@ function sections(page, title) {
 }
 
 function helpers(page, base) {
-  const press = (key, times = 1) => (async () => { for (let i = 0; i < times; i++) await page.keyboard.press(key); })();
+  const press = async (key, times = 1) => {
+    for (let i = 0; i < times; i++) {
+      // The browser driver does not know this key, which many remotes send for Back.
+      if (key === "BrowserBack") await page.evaluate(() => (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "BrowserBack", code: "BrowserBack", bubbles: true, cancelable: true })));
+      else await page.keyboard.press(key);
+    }
+  };
   const fixture = (name, ...args) => page.evaluate((n, a) => window.__RF_CAPTURE_FIXTURE__[n](...a), name, args);
   const look = () => page.evaluate(() => {
     const active = document.activeElement, log = window.__RF_CAPTURE_FIXTURE__.getLog(), box = active?.getBoundingClientRect();
@@ -49,12 +56,16 @@ function helpers(page, base) {
       throw new Error(`"${text}" was not selected within ${ms} ms. Selected: ${now.on}. On screen: ${now.text.slice(0, 300)}`);
     }
   }
-  const badge = (text, ms = 12_000) => waitFor(page, t => !!document.querySelector(".lb-badge")?.textContent?.includes(t), ms, text);
+  const badge = async (text, ms = 12_000) => {
+    try { await waitFor(page, t => !!document.querySelector(".lb-badge")?.textContent?.includes(t), ms, text); } catch {
+      throw new Error(`"${text}" did not come within ${ms} ms. On screen: ${await page.evaluate(() => document.querySelector("main")?.innerText.slice(0, 300))}`);
+    }
+  };
   const menuIs = want => waitFor(page, w => !!document.querySelector("[data-rf-live-menu]") === w, 4000, want);
   const controlsHidden = () => waitFor(page, () => document.querySelector(".lb-panel")?.hasAttribute("data-hidden"), 8000);
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
-  async function open(state, surface = "tv", query = "") {
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}&startView=ring&history=55&${query}`);
+  async function open(state, surface = "tv", history = 55) {
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}&startView=ring&history=${history}`);
     await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__, 8000);
   }
   /** Live Delay with its controls out of the way, a moment after it started. */
@@ -67,7 +78,15 @@ function helpers(page, base) {
     await sleep(1100);
   }
   async function menu(surface) { await live(surface); await press("Escape"); await menuIs(true); await selected("Keep watching"); }
-  return { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu };
+  /** From any moment of Live Delay. The controls may have come up by themselves, and Back hides them first. */
+  async function openMenu() {
+    for (let i = 0; i < 6; i++) {
+      if ((await look()).menu) break;
+      await press("Escape"); await sleep(500);
+    }
+    await menuIs(true); await selected("Keep watching");
+  }
+  return { openMenu, press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu };
 }
 
 function finish(results) { return { PASS: Object.values(results).every(r => r?.PASS), results }; }
@@ -75,7 +94,7 @@ function finish(results) { return { PASS: Object.values(results).every(r => r?.P
 /** A whole practice, and every place a remote can reach around Live Delay. */
 export async function remoteAroundLiveDelayTest(page, base) {
   const { results, run } = sections(page, "remote-only-practice");
-  const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, menu } = helpers(page, base);
+  const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, openMenu, menu } = helpers(page, base);
 
   for (const [width, height] of [[1920, 1080], [1280, 720]]) {
     await run(`aWholePractice_${width}`, async () => {
@@ -87,8 +106,7 @@ export async function remoteAroundLiveDelayTest(page, base) {
       await press("ArrowRight"); const right = await look();
       await press("ArrowLeft"); const left = await look();
       await press("Enter");
-      await selected("Stop"); await sleep(200); await shot("11-waiting");
-      const waiting = await look();
+      await selected("Stop"); const waiting = await look(); await shot("11-waiting");
       await badge("Live Delay 12s"); await sleep(1100);
 
       // Look back, choose, save.
@@ -101,14 +119,12 @@ export async function remoteAroundLiveDelayTest(page, base) {
       await press("Escape"); await badge("Live Delay"); await sleep(1300);
       const returned = await look();
 
-      await press("Escape");
-      if (!(await look()).menu) await press("Escape");
-      await menuIs(true); await selected("Keep watching"); await shot("14-menu");
+      await openMenu(); await shot("14-menu");
       const opened = await look();
       await sleep(1100); await press("Enter"); await menuIs(false); await sleep(1100);
       const watching = await look();
 
-      await press("Escape"); await menuIs(true);
+      await openMenu();
       await press("ArrowDown"); await selected("Stop Live Delay"); await sleep(1000); await press("Enter");
       await selected("Start Live Delay"); await sleep(1100); await shot("15-after-stop");
       const stopped = await look();
@@ -116,12 +132,16 @@ export async function remoteAroundLiveDelayTest(page, base) {
       await press("ArrowRight"); await press("Enter");
       await selected("Stop"); await fixture("advance", 60_000); await badge("Live Delay 45s");
       const again = await look();
+      const checks = {
+        startSelected: start.ring && start.inside, picks: start.delay === "12000" && right.delay === "45000" && left.delay === "12000",
+        stopSelected: waiting.ring && !waiting.badge, backToLiveFirst: returned.badge.includes("Live Delay") && !returned.menu,
+        savedOnce: returned.saves === 1 && again.saves === 1,
+        menuOverVideo: opened.ring && opened.badge.includes("Live Delay"), noNumberOfClips: !/\(\d+\)/.test(opened.text),
+        keepsWatching: !watching.menu && watching.mode === "live" && watching.stops === opened.stops,
+        startScreenAfterStop: stopped.ring && stopped.text.includes("Live Delay is stopped"),
+      };
       return {
-        PASS: start.ring && start.inside && start.delay === "12000" && right.delay === "45000" && left.delay === "12000" &&
-          waiting.ring && !waiting.badge && returned.badge.includes("Live Delay") && !returned.menu && returned.saves === 1 &&
-          opened.ring && opened.badge.includes("Live Delay") && !/\(\d+\)/.test(opened.text) &&
-          !watching.menu && watching.mode === "live" && watching.stops === returned.stops &&
-          stopped.text.includes("Live Delay is stopped") && stopped.ring && again.saves === 1,
+        PASS: Object.values(checks).every(Boolean), checks,
         start, right, left, waiting, returned, opened, watching, stopped, again,
       };
     });
@@ -166,9 +186,7 @@ export async function remoteAroundLiveDelayTest(page, base) {
     await fixture("setLegacyDisabled", true);
     await selected("Start Live Delay"); await sleep(1100);
     await press("Enter"); await selected("Stop"); await fixture("advance", 30_000); await badge("Live Delay 12s");
-    await sleep(1100); await press("Escape");
-    if (!(await look()).menu) await press("Escape");
-    await menuIs(true); await press("ArrowDown"); await selected("Stop Live Delay"); await sleep(1100);
+    await sleep(1100); await openMenu(); await press("ArrowDown"); await selected("Stop Live Delay"); await sleep(1100);
     const asked = await page.evaluate(() => { window.__RF_CAPTURE_FIXTURE__.clearLog(); return true; });
     await press("Enter"); await selected("Start Live Delay");
     const after = await look(); await snap("18-obs-stopped-1280");
@@ -198,7 +216,7 @@ export async function remoteAroundLiveDelayTest(page, base) {
 /** Impatient fingers, and everything that can happen while the menu is open. */
 export async function remoteEdgesTest(page, base) {
   const { results, run } = sections(page, "remote-only-edges");
-  const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu } = helpers(page, base);
+  const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, openMenu, menu } = helpers(page, base);
   await page.setViewport({ width: 1280, height: 720 });
   const hold = async (key, ms) => {
     const until = performance.now() + ms;
@@ -263,9 +281,10 @@ export async function remoteEdgesTest(page, base) {
   await run("theVideoDropsOutBehindTheMenu", async () => {
     await menu(); await press("ArrowDown"); await selected("Stop Live Delay"); await sleep(1000);
     await fixture("setSignalLost", true);
-    await selected("Stop"); await press("Enter"); await press("Escape");
+    // Not the menu line "Stop Live Delay", which has the same first word.
+    await waitFor(page, () => document.activeElement?.matches("[data-rf-stop]"), 6000); await press("Enter"); await press("Escape");
     const lost = await look(); await snap("20-lost-behind-menu-1280");
-    await fixture("setSignalLost", false); await badge("Live Delay 12s");
+    await fixture("setSignalLost", false); await sleep(1500); await fixture("advance", 30_000); await badge("Live Delay 12s");
     const back = await look();
     return { PASS: !lost.menu && lost.ring && lost.text.includes("disconnected") && !back.menu && back.starts === 1, lost, back };
   });
@@ -301,8 +320,12 @@ export async function remoteEdgesTest(page, base) {
     const phone = () => [...document.querySelectorAll("button")].find(b => !b.closest(".rf-capture") && /10/.test(b.textContent) && !b.disabled);
     await waitFor(page, `(${phone})()`, 10_000);
     await sleep(3500); await page.evaluate(() => document.activeElement?.blur());
-    for (let i = 0; i < 3 && !(await page.evaluate(() => !!document.querySelector("[data-rf-live-menu]"))); i++) { await press("Escape"); await sleep(400); }
-    await menuIs(true);
+    for (let i = 0; i < 9 && !(await page.evaluate(() => !!document.querySelector("[data-rf-live-menu]"))); i++) { await press("Escape"); await sleep(400); }
+    if (!(await page.evaluate(() => !!document.querySelector("[data-rf-live-menu]")))) {
+      throw new Error(`The menu did not open: ${await page.evaluate(() => JSON.stringify({ badge: document.querySelector(".lb-badge")?.textContent,
+        hidden: document.querySelector(".lb-panel")?.hasAttribute("data-hidden"), on: document.activeElement?.outerHTML.slice(0, 120),
+        windows: [...document.querySelectorAll("[data-overlay], dialog[open]")].map(el => el.className) }))}`);
+    }
     await page.evaluate(`(${phone})().click()`);
     await badge("Look-Back"); await menuIs(false);
     return { PASS: true };
@@ -310,7 +333,7 @@ export async function remoteEdgesTest(page, base) {
 
   await run("aMouseSeesNoRingAndNoJump", async () => {
     await page.setViewport({ width: 1280, height: 720 });
-    await open("setup"); await selected("Start Live Delay");
+    await open("setup", "tv", 3); await selected("Start Live Delay");
     await page.mouse.move(200, 600); await page.mouse.move(260, 620);
     const ring = await look();
     await page.click("[data-rf-delay-ms='45000']"); await page.click("[data-rf-start-delay]");

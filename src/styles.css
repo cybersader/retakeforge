@@ -1166,7 +1166,7 @@ label[for] {
   padding: 0.65em 1em;
   border: 0;
   border-radius: 0.6em;
-  background: var(--token-media-dock-bg);
+  background: rgb(40 41 52 / 0.96);
   color: var(--token-media-text);
   font-size: clamp(18px, 2.1vw, 40px);
   font-weight: 620;
