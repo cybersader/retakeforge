@@ -314,7 +314,7 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
     { name: "Buffer length", hint: "How much recent video is kept in memory", tab: "buffer", keys: "buffer length memory seconds rewind ring rolling" },
     { name: "Media backend", hint: "Choose FFmpeg or ArtCraft", tab: "media", keys: "advanced ffmpeg artcraft codec export thumbnails" },
     { name: "General", hint: "App-wide preferences", tab: "general", keys: "general preferences app misc" },
-    { name: "Updates and release channel", hint: "Check for signed updates and choose stable, beta, or alpha", tab: "updates", keys: "updates update channel stable beta alpha version" },
+    { name: "Updates", hint: "See if there is a newer version, and choose Stable, Beta or Alpha", tab: "updates", keys: "updates update channel stable beta alpha version" },
   ];
   const searchHits = (): Hit[] => {
     const q = query().trim().toLowerCase();
@@ -1223,7 +1223,8 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
               <RemoteShareSettings defaultAllowDownload={true} />
             </Show>
             <Show when={tab() === "updates"}>
-              <h3 class="mb-3 text-sm font-semibold text-text-primary">Updates</h3>
+              <h3 class="text-sm font-semibold text-text-primary">Updates</h3>
+              <p class="mb-3 text-xs text-text-secondary">RetakeForge never updates by itself. You choose when to check, download and install.</p>
               <UpdateSettings />
             </Show>
             </Show>
