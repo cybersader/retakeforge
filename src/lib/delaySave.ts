@@ -23,7 +23,12 @@ function basis({ mode, target, plan }: Omit<SaveSource, "bounds">): SaveBasis | 
     continuity: continuityKey(axis) };
 }
 
-export type SaveObservedPort = DelayPort & { peek(): Promise<SaveSource | undefined> };
+/** What was playing, without the borders of the buffer. */
+export type SaveEvidence = Omit<SaveSource, "bounds">;
+export type SaveObservedPort = DelayPort & { peek(): Promise<SaveSource | undefined>;
+  /** The newest picture that was playing. Known also while nobody asks for the borders of the buffer. */
+  evidence(): SaveEvidence | undefined;
+  boundsOf(axis: StreamAxis, wanted: () => boolean): Promise<Bounds | undefined> };
 
 /** Track playback plans even with the dock tucked. Only a visible Save button needs
  * extra bounds metadata; that peek must never hold up a reader tick. */
@@ -32,6 +37,7 @@ export function observeSaveSource(port: DelayPort, watching: () => boolean,
   let sequence = 0, peekId = 0, pending: number | undefined;
   let latestLive: Omit<SaveSource, "bounds"> | undefined;
   let latestReplay: SaveSource | undefined;
+  let last: SaveEvidence | undefined;
   let onDemandPeek: Promise<SaveSource | undefined> | undefined;
   function clearLive() {
     latestLive = undefined;
@@ -43,7 +49,7 @@ export function observeSaveSource(port: DelayPort, watching: () => boolean,
     if (reply.kind === "replay_window" && reply.plan) {
       clearLive();
       const source: SaveSource = { mode: "look_back", target: reply.target, plan: reply.plan, bounds: reply.bounds };
-      latestReplay = source;
+      last = latestReplay = source;
       track(basis(source));
       return publish(watching() ? source : undefined);
     }
@@ -57,7 +63,7 @@ export function observeSaveSource(port: DelayPort, watching: () => boolean,
       && sameTarget(latestLive.target, live.target)
       && sameAxis(latestLive.plan.range.axis, live.plan.range.axis);
     latestReplay = undefined;
-    latestLive = live;
+    last = latestLive = live;
     track(basis(live));
     if (!watching()) {
       pending = undefined;
@@ -112,8 +118,26 @@ export function observeSaveSource(port: DelayPort, watching: () => boolean,
     onDemandPeek = run;
     return run;
   }
+  /** The borders of the buffer of one stream, for a press that already knows its moment. It does not matter
+   * whether Live Delay or Look-Back brings them, or whether the picture has changed meanwhile. */
+  async function boundsOf(axis: StreamAxis, wanted: () => boolean): Promise<Bounds | undefined> {
+    const until = performance.now() + timeoutMs;
+    let found: Bounds | undefined, asking: Promise<void> | undefined;
+    while (performance.now() < until && wanted()) {
+      if (latestReplay && sameAxis(latestReplay.bounds.axis, axis)) return latestReplay.bounds;
+      if (!asking && latestLive && sameAxis(latestLive.plan.range.axis, axis)) {
+        asking = port.step({ op: "replay_bounds", target: latestLive.target }).then(reply => {
+          if (reply.kind === "replay_bounds" && sameAxis(reply.bounds.axis, axis)) found = reply.bounds;
+        }).catch(() => {}).finally(() => { asking = undefined; });
+      }
+      const pause = new Promise<void>(resolve => setTimeout(resolve, 50));
+      await Promise.race([pause, asking ?? pause]);
+      if (found) return wanted() ? found : undefined;
+      await pause;
+    }
+  }
   return {
-    peek,
+    peek, boundsOf, evidence: () => last,
     step(request) {
       const result = port.step(request);
       if (!["start", "play", "query", "look_back", "replay_window", "return_live", "cancel_switch", "stop"].includes(request.op)) return result;
@@ -338,8 +362,6 @@ export const saveText = {
     hint: "The last press was not saved, because two clips are still being saved. Press Save again in a moment." },
   unsureStopped: { message: "Live Delay stopped. Check your saved clips.",
     hint: "One clip could not be confirmed. Look for it in your saved clips. The next one was not saved, because Live Delay stopped." },
-  nextStopped: { message: "One clip is saved, but the next one was not saved. Live Delay stopped.",
-    hint: "One clip is saved, but the next one was not saved, because Live Delay stopped before it was ready." },
   off: { message: "Nothing was saved. Save is off.", hint: "Nothing was saved, because Save does not work here right now." },
   unconfirmed: { message: "Could not confirm the clip. Check your saved clips.",
     hint: "Replay could not confirm this clip. Look for it in your saved clips. You can press Save again." },

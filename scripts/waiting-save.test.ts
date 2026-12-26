@@ -73,11 +73,11 @@ test("a refused clip is still told after the next one is saved, and the other wa
   expect(said(s)).toBe("Saved clip, 6s. One clip was not saved.");
   void s.room.client.save(at(2000)); await s.settle(); void s.room.client.save(at(3000));
   await s.finish(); await s.finish(false);
-  expect(said(s)).toBe("One clip is saved, but the next one was not saved.");
+  expect(said(s)).toBe("One clip is saved, but the other one was not.");
 }));
 test("Live Delay stops: what is saved and what is not are both said", () => run(async s => {
   void s.room.client.save(at(0)); await s.settle(); void s.room.client.save(at(1000));
   s.stop(); await s.finish();
   expect(s.asked).toEqual([0]);
-  expect(said(s)).toBe("One clip is saved, but the next one was not saved. Live Delay stopped.");
+  expect(said(s)).toBe("One clip is saved, but the other one was not. Live Delay stopped.");
 }));

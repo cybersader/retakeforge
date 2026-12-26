@@ -53,7 +53,8 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   onCleanup(saver.close);
   function miss(text: { message: string; hint: string }) {
     clearTimeout(forget); setMissed(text);
-    forget = setTimeout(() => setMissed(undefined), 10_000);
+    // The message has told about a clip that was saved as well.
+    forget = setTimeout(() => { setMissed(undefined); if (state().kind === "saved") saver.dismiss(); }, 10_000);
   }
   // One clip is written at a time. One Save of another moment may wait for it, with the part as it was when pressed.
   let running: TrackedSaveRange | undefined, refused = false;
@@ -83,7 +84,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
         refused = false;
         setWaiting(undefined);
         if (!after) return;
-        if (session() !== after.began) miss(ended === "saved" ? saveText.nextStopped : ended === "unsure" ? saveText.unsureStopped : saveText.stopped);
+        if (session() !== after.began) miss(ended === "unsure" ? saveText.unsureStopped : saveText.stopped);
         else if (now.kind === "hidden") miss(saveText.off);
         else next = after.range;
       });
@@ -126,7 +127,8 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     source,
     continuity,
     playbackPort,
-    peekSource: playbackPort.peek,
+    evidence: playbackPort.evidence,
+    boundsOf: playbackPort.boundsOf,
     film: createFilmPictures(),
     /** The controls come up by themselves once, the first time Live Delay is steady. */
     intro: { done: false },
@@ -145,12 +147,12 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
       // After a refusal the next press always tries again.
       if (missed() || state().kind === "failed") guard.clear();
       if (guard.press()) return true;
-      clearTimeout(forget); setMissed(undefined); client.dismiss();
+      clearTimeout(forget); setMissed(undefined);
+      if (state().kind === "failed") client.dismiss();
       const began = session();
       // After Live Delay has stopped, the press must not move on to what plays next.
-      const asked = { shield: player.shield, cursor: player.cursor,
-        mode: () => !gone && began !== undefined && session() === began ? player.mode() : "returning" as const };
-      if (await pressSave(this, asked)) return true;
+      const wanted = () => !gone && began !== undefined && session() === began;
+      if (wanted() && await triggerRoomSave(this, player, wanted)) return true;
       if (gone) return false;
       const now = state(), off = now.kind === "hidden";
       miss(session() !== began ? saveText.stopped : off
@@ -216,50 +218,28 @@ export function currentSaveRange(
   return rangeFor(room.source(), room, player);
 }
 
-const blindSavePending = new WeakSet<object>();
-
+/** A press of Save. It belongs to the picture and the part that are on the screen now. If the borders of the buffer
+ * are not known yet, the clip waits for them, also when the person moves on meanwhile. False means nothing was saved. */
 export function triggerRoomSave(
-  room: Pick<RoomSave, "state" | "source" | "client" | "peekSource"> & ChosenRange,
-  player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
+  room: Pick<RoomSave, "state" | "source" | "client" | "evidence" | "boundsOf"> & ChosenRange,
+  player: Pick<PublicPlayback, "shield" | "mode" | "cursor">, wanted = () => true,
 ): boolean | Promise<boolean> {
-  const kind = room.state().kind;
-  if (kind === "hidden") return false;
-  if (player.shield() && !room.chosen?.()) return false;
-  const mode = player.mode();
-  if (mode !== "live" && mode !== "replay") return false;
+  const mode = player.mode(), cursor = player.cursor(), part = room.chosen?.();
+  if (room.state().kind === "hidden" || mode === "returning" || (mode === "live" && player.shield() && !part)) return false;
   const cached = currentSaveRange(room, player);
   if (cached) {
     void room.client.save(cached);
     return true;
   }
-  if (blindSavePending.has(room)) return false;
-  blindSavePending.add(room);
-  return room.peekSource().then(peeked => {
-    if (room.state().kind === "hidden") return false;
-    const span = rangeFor(peeked, room, player);
-    if (!span) return false;
-    void room.client.save(span);
-    return true;
-  }).catch(() => false).finally(() => {
-    blindSavePending.delete(room);
+  const seen = room.evidence(), kind = part || mode !== "live" ? "look_back" as const : "live_delay" as const;
+  if (!seen || (kind === "live_delay" && seen.mode !== kind)) return false;
+  return room.boundsOf(seen.plan.range.axis, wanted).then(bounds => {
+    if (!bounds || room.state().kind === "hidden") return false;
+    const source = { ...seen, mode: kind, bounds };
+    const range = part ? chosenSaveRange(source, part) : saveRange(source, cursor);
+    if (range) void room.client.save(range);
+    return !!range;
   });
-}
-
-const EARLY_STEP_MS = 50, EARLY_STEPS = 30;
-
-/** A press of the Save button. The button can be on screen a moment before Replay knows the range, for
- * example while Look-Back is still opening. Keep the press until the range is known instead of losing it.
- * It never moves on to another picture than the one the person was looking at. False means nothing was saved. */
-export async function pressSave(room: Parameters<typeof triggerRoomSave>[0], player: Pick<PublicPlayback, "shield" | "mode" | "cursor">,
-  wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))): Promise<boolean> {
-  const picture = () => { const mode = player.mode(); return mode === "entering" ? "replay" : mode; };
-  const meant = picture();
-  for (let step = 0; step < EARLY_STEPS && picture() === meant && meant !== "returning"; step++) {
-    if (await triggerRoomSave(room, player)) return true;
-    if (room.state().kind === "hidden") return false;
-    await wait(EARLY_STEP_MS);
-  }
-  return false;
 }
 
 export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
@@ -298,7 +278,14 @@ export function receiptMessage(state: SaveState, activeKey?: string) {
 /** What the corner says about everything that was pressed lately. */
 export function saveNews(room: Pick<RoomSave, "state" | "missed" | "before" | "waiting" | "continuity">) {
   const missed = room.missed(), state = room.state(), before = room.before();
-  if (missed) return { kind: "failed" as const, text: missed.message };
+  if (missed) {
+    // "Nothing was saved" is only about that press.
+    const [, why] = missed.message.match(/^Nothing was saved\. (.+)$/) ?? [];
+    const other = state.kind === "saved" ? "One clip is saved, but the other one was not."
+      : state.kind === "saving" || state.kind === "retry" ? "One press was not saved. Another clip is still being saved." : undefined;
+    const text = why && other ? state.kind === "saved" ? `${other} ${why}` : other : missed.message;
+    return { kind: "failed" as const, text, hint: text === missed.message ? missed.hint : text };
+  }
   const text = receiptMessage(state, room.continuity());
   if (!text || !("source_id" in state)) return;
   const { kind } = state;
@@ -307,7 +294,7 @@ export function saveNews(room: Pick<RoomSave, "state" | "missed" | "before" | "w
       : room.waiting() && kind === "saving" ? "Saving 2 clips..." : text };
   }
   if (kind === "failed") {
-    return { kind, text: before === "saved" && state.message !== saveText.unconfirmed.message ? "One clip is saved, but the next one was not saved." : text };
+    return { kind, text: before === "saved" && state.message !== saveText.unconfirmed.message ? "One clip is saved, but the other one was not." : text };
   }
   return { kind, text: before && before !== "saved" ? `${text}. ${endedText[before]}.` : text };
 }

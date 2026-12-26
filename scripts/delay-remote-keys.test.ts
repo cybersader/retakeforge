@@ -395,9 +395,6 @@ describe("on-demand blind Save while HUD is tucked", () => {
           showHud: () => { hudWoken = true; },
         });
         expect(started).toBe(true);
-        // Immediate double-press while on-demand peek is in flight is ignored.
-        expect(triggerRoomSave(room, player)).toBe(false);
-
         await settle();
         await settle();
         expect(boundsPeeks).toBe(1);
@@ -431,7 +428,7 @@ describe("on-demand blind Save while HUD is tucked", () => {
         const secondSave = triggerRoomSave(room, player);
         expect(secondSave).toBeInstanceOf(Promise);
         expect(await secondSave).toBe(true);
-        expect(boundsPeeks).toBe(3);
+        expect(boundsPeeks).toBe(3); // One for each press.
         await settle();
         const secondCall = saveRequests.filter(r => r.op === "save")[1];
         resolveSave({
@@ -446,9 +443,8 @@ describe("on-demand blind Save while HUD is tucked", () => {
         await settle();
         expect(room.state().kind).toBe("saved");
 
-        // During entering/returning or shielded playback, blind Save returns false and wakes the HUD.
+        // While Live Delay returns or is covered, blind Save returns false and wakes the HUD.
         for (const blocked of [
-          () => { mode = "entering"; shielded = false; },
           () => { mode = "returning"; shielded = false; },
           () => { mode = "live"; shielded = true; },
         ]) {

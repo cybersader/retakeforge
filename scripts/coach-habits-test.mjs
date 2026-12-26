@@ -114,6 +114,24 @@ export async function coachSaveTest(page, base) {
       news.at(-1).text?.startsWith("Saved clip"), from, news };
   });
 
+  await run("aSaveFromAHiddenPanelSurvivesLookBack", async () => {
+    const seen = [];
+    await s.open(1280, 720);
+    await s.fixture("setSaveDelay", 100);
+    for (const last of [0, 60, 120, 200]) {
+      await page.mouse.move(640, 300); await s.hiddenIs(true, 14_000); await sleep(1000);
+      const before = (await s.clips()).length;
+      // With the panel hidden, Replay has to ask about the buffer first. This answer comes when Look-Back is open.
+      await s.fixture("holdReply", "replay_bounds");
+      await page.keyboard.press("s"); await sleep(50); await page.keyboard.press("ArrowUp"); await sleep(250);
+      await page.keyboard.press("ArrowLeft"); await sleep(last); await page.keyboard.press("s");
+      await sleep(700); await s.fixture("releaseReply"); await sleep(1800);
+      seen.push({ last, clips: (await s.clips()).slice(before), news: await page.evaluate(() => document.querySelector(".rf-save-receipt")?.textContent) });
+      await page.keyboard.press("Escape"); await s.live(); await sleep(300); await page.keyboard.press("Escape");
+    }
+    return { PASS: seen.every(x => x.clips.length === 2 && !x.news?.includes("not saved")), seen };
+  });
+
   await run("aRefusedSaveCanBePressedAgainAtOnce", async () => {
     await s.open();
     await s.fixture("setSaveMode", "rolled_off");
