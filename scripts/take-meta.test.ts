@@ -176,7 +176,7 @@ describe("meta_step v1 contract and controller", () => {
         const guardedReview = {
           availability: review.availability,
           checkAvailability: review.checkAvailability,
-          revokePrivacy(code: "mirrored_display" | "playback_active" | "denied", message: string) {
+          revokePrivacy(code: "mirrored_display" | "tv_only_screen" | "playback_active" | "denied", message: string) {
             revokedCode = code;
             review.revokePrivacy(code, message);
           },

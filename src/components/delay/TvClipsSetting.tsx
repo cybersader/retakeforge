@@ -3,7 +3,7 @@ import type { TvClipsPort, TvClipsReply } from "../../ipc/tvClips";
 
 export const tvClipsLabel = "Show saved clips when a TV is the only screen";
 export const tvClipsClosed = "Saved clips are closed because a TV is the only screen, and everyone in the room can see it.";
-const choices = [[false, "Off, the clips stay closed"], [true, "On, everyone who sees the TV can see them"]] as const;
+const choices = [[false, "Off, the clips stay closed"], [true, "On, the whole room can see them"]] as const;
 
 export function createTvClips(port: TvClipsPort | undefined, changed: () => void) {
   const [reply, setReply] = createSignal<TvClipsReply>();
@@ -41,7 +41,7 @@ export function TvClipsRows(props: { setting: ReturnType<typeof createTvClips> }
       </button>}
     </For>
     <Show when={props.setting.failed()}>
-      <p role="alert" class="text-sm text-media-text-secondary">This choice could not be saved on this computer. Please try again.</p>
+      <p role="alert" ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))} class="text-sm text-media-text-secondary">This choice could not be saved on this computer. Please try again.</p>
     </Show>
   </section>;
 }

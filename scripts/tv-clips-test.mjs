@@ -13,11 +13,12 @@ export async function tvClipsTest(page, base) {
   const act = (name, ...args) => page.evaluate((n, a) => window.__RF_CAPTURE_FIXTURE__[n](...a), name, args);
   const snap = async name => {
     if (!shotsDir) return;
-    for (const [width, height] of [[1920, 1080], [1280, 720]]) {
+    for (const [width, height] of [[1280, 720], [1920, 1080]]) {
       await page.setViewport({ width, height });
       await new Promise(done => setTimeout(done, 250));
       await page.screenshot({ path: join(shotsDir, `${name}-${height}.png`) });
     }
+    await page.setViewport({ width: 1280, height: 720 });
   };
   /** A limit that says what is missing. */
   const until = (what, check, ms = 5_000, ...args) => waitFor(page, check, ms, ...args)
@@ -128,9 +129,10 @@ export async function tvClipsTest(page, base) {
     await act("failTvClips");
     await page.click('[data-rf-tv-clips-choice="on"]');
     await shown('[data-rf-tv-clips] [role="alert"]');
+    const seen = await page.evaluate(() => { const r = document.querySelector('[data-rf-tv-clips] [role="alert"]').getBoundingClientRect(); return r.bottom <= innerHeight; });
     await snap("07-not-stored");
     const on = await page.evaluate(() => document.querySelector('[data-rf-tv-clips-choice="on"]').getAttribute("aria-pressed"));
-    return { PASS: on === "false" && clean(await leaks()), on };
+    return { PASS: on === "false" && seen && clean(await leaks()), on };
   });
 
   await run("theOtherToolsStayOnATv", async () => {
@@ -146,11 +148,11 @@ export async function tvClipsTest(page, base) {
 
   await run("savingWorksWhileTheClipsAreClosed", async () => {
     await start("&onlyScreen=tv&state=save");
-    await until("Saved clip after the write", () => document.body.innerText.includes("Saved clip"), 20_000);
-    const saved = (await act("getState")).savedCount;
+    await until("Saved clip after the write", () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Saved clip"), 20_000);
+    const saved = (await act("getLog")).filter(e => e.category === "save.committed").length;
     const button = await page.evaluate(() => !!document.querySelector("[data-rf-saved-clips]"));
     await snap("09-saved");
-    return { PASS: saved > 0 && !button, saved, button };
+    return { PASS: saved === 1 && !button, saved, button };
   });
 
   await run("anOrdinaryComputerSeesNothingNew", async () => {

@@ -19,7 +19,7 @@ describe("saved clips on a computer whose only screen is a TV", () => {
   });
 
   test("open clips and their number go away at once, and come back only with a new answer", async () => {
-    let answer = ready, revoked = 0;
+    let answer: ReviewReply = ready, revoked = 0;
     const review = createPrivateReview({ async step(request) {
       if (request.op === "describe") return answer;
       if (request.op === "close_media") return { kind: "closed" };
