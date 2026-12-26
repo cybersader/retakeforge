@@ -364,7 +364,8 @@ export async function libraryRemoteWatchTest(page, base) {
 /** These sections run as a scenario of their own, so that both stay within the time limit. */
 const layers = new Set(["aVeryShortClipPlaysAgainAtOnce", "tabAndEnterKeepThePageOfToday", "anOpenQuestionStaysAndTakesBackFirst",
   "anOpenMenuTakesBackFirstAndNeverStaysBehind", "escapeStopsAnExportThatIsBeingPrepared", "aClosedScreenCanAlwaysBeLeft_mouse",
-  "aClosedScreenCanAlwaysBeLeft_remote", "aRightClickWithoutAMenuDoesNotEatEscape", "selectIsOkToo"]);
+  "aClosedScreenCanAlwaysBeLeft_remote", "aRightClickWithoutAMenuDoesNotEatEscape", "selectIsOkToo",
+  "aBackKeyAfterTheMouseChoosesTheClip", "trimHandlesKeepThePage", "aRestingMouseLeavesTheBarHidden", "theEndIsOnlyShownAtTheEnd", "tabAndTwoEntersKeepThePage"]);
 export const libraryRemoteSafetyTest = (page, base) => safety(page, base, "library-remote-safety", name => !layers.has(name));
 export const libraryRemoteLayersTest = (page, base) => safety(page, base, "library-remote-layers", name => layers.has(name));
 
@@ -623,6 +624,91 @@ async function safety(page, base, name, wanted) {
     await press("Escape");
     await returned();
     return { PASS: true };
+  });
+
+  await run("aBackKeyAfterTheMouseChoosesTheClip", async () => {
+    const back = () => page.evaluate(() => { for (const type of ["keydown", "keyup"]) document.activeElement.dispatchEvent(new KeyboardEvent(type, { key: "GoBack", bubbles: true, cancelable: true })); });
+    await edit();
+    await click("Next");
+    await until("the second clip", () => document.body.innerText.includes("2 of 4"));
+    await back();
+    await until("the page for the remote", () => document.querySelector("[data-couch]"));
+    await focusOn("Clip 3");
+    await press("Enter"); // Too early.
+    const early = (await state()).full;
+    return { PASS: !early, early };
+  });
+
+  await run("trimHandlesKeepThePage", async () => {
+    await edit();
+    await click("Forge");
+    await page.focus('[aria-label="Trim In handle"]');
+    await press("ArrowRight");
+    await until("the trim", () => [...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Save trim"));
+    const couch = await page.evaluate(() => !!document.querySelector("[data-couch]"));
+    await click("Back to camera");
+    await until("the question", () => document.querySelector("dialog")?.open);
+    await click("Leave without saving");
+    await returned();
+    return { PASS: !couch, couch };
+  });
+
+  await run("aRestingMouseLeavesTheBarHidden", async () => {
+    await openClip("&media=real");
+    await page.evaluate(() => window.addEventListener("pointermove", event => { window.__mouse = { screenX: event.screenX, screenY: event.screenY }; }));
+    await page.mouse.move(400, 300);
+    await page.mouse.move(440, 340);
+    await until("the bar hides", () => document.querySelector("[data-rf-full-screen]").dataset.controls === "hidden", undefined, 7000);
+    // Browsers report a move without any movement when something below the mouse changes.
+    const bar = await page.evaluate(() => {
+      window.dispatchEvent(new PointerEvent("pointermove", { ...window.__mouse, pointerType: "mouse", bubbles: true }));
+      return new Promise(done => setTimeout(() => done(document.querySelector("[data-rf-full-screen]").dataset.controls), 100));
+    });
+    await page.mouse.move(520, 400);
+    await until("the bar returns", () => document.querySelector("[data-rf-full-screen]").dataset.controls === "shown");
+    return { PASS: bar === "hidden", bar };
+  });
+
+  await run("theEndIsOnlyShownAtTheEnd", async () => {
+    await open("&media=real&clips=1");
+    await focusOn("Clip 1");
+    await pause(HOLD);
+    await press("Enter");
+    await fullScreen();
+    const ended = () => until("the end", () => document.querySelector(".rf-full-message")?.textContent === "That was the last clip.");
+    await plays();
+    await page.evaluate(() => { document.querySelector("video").currentTime = 8.2; });
+    await ended();
+    await click("Show the page");
+    await fullScreen(false);
+    await page.evaluate(() => { document.querySelector("video").currentTime = 3; });
+    await pause(300);
+    await click("Full screen");
+    await fullScreen();
+    const middle = (await state()).message;
+    await press("Escape");
+    await fullScreen(false);
+    await press("Escape");
+    await focusOn("Clip 1");
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = r => r.op === "open_media" ? new Promise(() => {}) : undefined; });
+    await pause(HOLD);
+    await press("Enter");
+    await fullScreen();
+    const reopened = (await state()).message;
+    return { PASS: !middle && !reopened, middle, reopened };
+  });
+
+  await run("tabAndTwoEntersKeepThePage", async () => {
+    await open();
+    await toMouse();
+    await click("Back to camera");
+    await returned();
+    await press("Tab");
+    await press("Enter");
+    await until("the clips", () => document.querySelector("button[data-take-id]"));
+    await press("Enter");
+    const couch = await page.evaluate(() => !!document.querySelector("[data-couch]"));
+    return { PASS: !couch, couch };
   });
 
   await run("selectIsOkToo", async () => {

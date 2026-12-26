@@ -88,7 +88,9 @@ export function LibraryShell(props: LibraryShellProps) {
   const couch = () => forTv && remoteInUse() && !panelOpen();
   /** The clip fills the screen. It was opened from all clips, or from the page of the clip. */
   const [full, setFull] = createSignal<"clips" | "page">();
-  const [clipEnded, setClipEnded] = createSignal(false);
+  const [playedOut, setPlayedOut] = createSignal(false);
+  /** Only while the clip stands at its end, not after someone moved in it or opened it again. */
+  const clipEnded = createMemo(() => playedOut() && c.currentTimeMs() >= c.activeEndMs() - 250);
   const [playProblem, setPlayProblem] = createSignal("");
   const [pictureReady, setPictureReady] = createSignal(false);
   let pageMode: LibraryViewMode = "watch";
@@ -349,12 +351,12 @@ export function LibraryShell(props: LibraryShellProps) {
         packs.editorOpen() || metaDirty() || meta.saving(),
         () => queueController.nextTake(),
       );
-      if (!next) setClipEnded(true);
+      if (!next) setPlayedOut(true);
       return next;
     },
   };
-  createEffect(on(c.selectedId, () => setClipEnded(false)));
-  createEffect(() => { if (c.playing()) setClipEnded(false); });
+  createEffect(on(c.selectedId, () => setPlayedOut(false)));
+  createEffect(() => { if (c.playing()) setPlayedOut(false); });
 
   const selectedIndexInQueue = createMemo(() => {
     const id = c.selectedId();
@@ -393,71 +395,75 @@ export function LibraryShell(props: LibraryShellProps) {
     }
   });
 
+  /** Back also holds OK, but Escape and Backspace do not bring the large layout. People at a keyboard use them too. */
+  let goingBack = false;
   onMount(() => {
     const unregister = registerBackHandler(() => {
-      if (c.availability() !== "ready") {
-        if (forTv) leaveLibrary();
-        return forTv;
-      }
-      if (leaving()) {
-        stay();
-        return true;
-      }
-      if (keptWork()) {
-        setResumeLater(true);
-        return true;
-      }
-      if (remoteShareTarget()) {
-        setRemoteShareTarget(null);
-        return true;
-      }
-      if (issueSheetOpen()) {
-        setIssueSheetOpen(false);
-        return true;
-      }
-      if (moreMenuOpen()) {
-        setMoreMenuOpen(false);
-        return true;
-      }
-      if (forTv && packs.menuOpen()) {
-        packs.setMenuOpen(false);
-        return true;
-      }
-      if (packs.summaryOpen()) {
-        packs.active().forEach(slot => void slot.summary.cancel());
-        return true;
-      }
-      if (exportOpen()) {
-        if (!c.exporting()) {
-          void c.cancelExport();
-          exportTrigger?.focus();
-        }
-        return true;
-      }
-      if (full()) {
-        if (full() === "page") showPage();
-        else returnToLibrary();
-        return true;
-      }
-      // In Forge the panel belongs to the page, and this button is not there.
-      if (mode() === "watch" && watchInfoOpen()) {
-        setWatchInfoOpen(false);
-        return true;
-      }
-      if (mode() !== "library") {
-        returnToLibrary();
-        return true;
-      }
-      if (forTv && !backToCameraDisabled(packs)) leaveLibrary();
-      return forTv;
+      goingBack = true;
+      try { return back(); } finally { goingBack = false; }
     });
     onCleanup(unregister);
   });
+  function back(): boolean {
+    if (c.availability() !== "ready") {
+      if (forTv) leaveLibrary();
+      return forTv;
+    }
+    if (leaving()) {
+      stay();
+      return true;
+    }
+    if (keptWork()) {
+      setResumeLater(true);
+      return true;
+    }
+    if (remoteShareTarget()) {
+      setRemoteShareTarget(null);
+      return true;
+    }
+    if (issueSheetOpen()) {
+      setIssueSheetOpen(false);
+      return true;
+    }
+    if (moreMenuOpen()) {
+      setMoreMenuOpen(false);
+      return true;
+    }
+    if (forTv && packs.menuOpen()) {
+      packs.setMenuOpen(false);
+      return true;
+    }
+    if (packs.summaryOpen()) {
+      packs.active().forEach(slot => void slot.summary.cancel());
+      return true;
+    }
+    if (exportOpen()) {
+      if (!c.exporting()) {
+        void c.cancelExport();
+        exportTrigger?.focus();
+      }
+      return true;
+    }
+    if (full()) {
+      if (full() === "page") showPage();
+      else returnToLibrary();
+      return true;
+    }
+    // In Forge the panel belongs to the page, and this button is not there.
+    if (mode() === "watch" && watchInfoOpen()) {
+      setWatchInfoOpen(false);
+      return true;
+    }
+    if (mode() !== "library") {
+      returnToLibrary();
+      return true;
+    }
+    if (forTv && !backToCameraDisabled(packs)) leaveLibrary();
+    return forTv;
+  }
 
   const question = createMemo(() => !!leaving() || !!keptWork());
   let holdOkUntil = 0;
-  /** Back with Escape or Backspace. People at a keyboard use these keys too, so they do not bring the large layout. */
-  let goingBack = false;
   /** Whatever lies in front of the person now. */
   const place: (() => unknown)[] = [mode, full, question, c.availability, createMemo(panelOpen), issueSheetOpen, () => !!remoteShareTarget()];
   createEffect(on(place, () => {
@@ -515,8 +521,7 @@ export function LibraryShell(props: LibraryShellProps) {
       if (event.key === "Escape" && packs.editorOpen()) return;
       event.preventDefault();
       if (event.repeat) return;
-      goingBack = true;
-      try { goBack(); } finally { goingBack = false; }
+      goBack();
     }, { signal: life.signal });
     onCleanup(() => life.abort());
   });

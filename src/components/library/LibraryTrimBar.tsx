@@ -262,6 +262,7 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
             type="button"
             disabled={props.disabled}
             aria-label="Trim In handle"
+            data-own-arrows="true"
             onPointerDown={e => beginDrag("in", e)}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
@@ -297,6 +298,7 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
             type="button"
             disabled={props.disabled}
             aria-label="Trim Out handle"
+            data-own-arrows="true"
             onPointerDown={e => beginDrag("out", e)}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
