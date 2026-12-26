@@ -531,8 +531,8 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                           }
                         >
                           <Text>
-                            The file ({formatUpdateBytes(file().bytes)}) passed its safety check. Your current version has not
-                            changed.
+                            The file ({formatUpdateBytes(file().bytes)}) passed its safety check. You are still running your
+                            current version.
                           </Text>
                           <Text>
                             {kind() === "replaces-itself"
