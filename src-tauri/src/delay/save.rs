@@ -43,8 +43,12 @@ impl Drop for Job<'_> {
 }
 impl Job<'_> {
     pub fn reserve(&self, bytes: usize) -> Result<(), Reply> {
+        // Waiting never makes a part fit that is too large on its own, so it is not "busy".
+        if bytes > 16 << 20 {
+            return Err(InvalidRange.reject());
+        }
         let mut jobs = self.service.jobs.try_lock().map_err(|_| Busy.reject())?;
-        if bytes > 16 << 20 || jobs.values().sum::<usize>() + bytes > 24 << 20 {
+        if jobs.values().sum::<usize>() + bytes > 24 << 20 {
             return Err(Busy.reject());
         }
         *jobs.get_mut(&self.id).ok_or_else(|| Busy.reject())? = bytes;
@@ -52,8 +56,11 @@ impl Job<'_> {
     }
 
     pub fn reserve_satellite(&self, bytes: usize) -> Result<(), Reply> {
+        if bytes > 8 << 20 {
+            return Err(InvalidRange.reject());
+        }
         let mut jobs = self.service.jobs.try_lock().map_err(|_| Busy.reject())?;
-        if bytes > 8 << 20 || jobs.values().sum::<usize>() + bytes > 16 << 20 {
+        if jobs.values().sum::<usize>() + bytes > 16 << 20 {
             return Err(Busy.reject());
         }
         *jobs.get_mut(&self.id).ok_or_else(|| Busy.reject())? = bytes;

@@ -192,7 +192,12 @@ fn save_admission_and_memory_are_bounded() {
             operation_id: i.operation_id
         }
     );
-    assert_eq!(a.reserve((16 << 20) + 1), Err(Busy.reject()));
+    // Too large on its own can never succeed, so a client must not wait for it.
+    assert_eq!(a.reserve((16 << 20) + 1), Err(InvalidRange.reject()));
+    assert_eq!(
+        a.reserve_satellite((8 << 20) + 1),
+        Err(InvalidRange.reject())
+    );
     a.reserve(16 << 20).unwrap();
     let b = service.admit("two").unwrap();
     assert!(matches!(
