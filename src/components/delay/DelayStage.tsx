@@ -113,6 +113,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const [deskPrivate, setDeskPrivate] = createSignal(false);
   let deskChecked = false;
   let deskCheckInFlight = false;
+  /** Names the newest question about the screen. An answer to an older one is ignored. */
+  let deskCheck = 0;
   const review = createPrivateReview(reviewPort, released => {
     if (!reviewing()) return;
     setReviewRefused(true);
@@ -369,10 +371,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     setCheckingReview(true);
     try {
       // The stopped report precedes reader release. Wait for that same stop before describing.
-      const previous = stage;
+      const previous = stage, check = deskCheck;
       if (previous) await Promise.resolve().then(() => previous.stop());
       if (idle() && !reviewing()) {
         const ready = await review.checkAvailability();
+        if (check !== deskCheck) return;
         const avail = review.availability();
         setDeskReviewEligible(ready);
         setDeskPrivate(review.displayPrivate());
@@ -384,7 +387,9 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   function ensureDeskPrivate() {
     if (deskChecked || deskCheckInFlight || reviewing()) return;
     deskCheckInFlight = true;
+    const check = deskCheck;
     void reviewPort.step({ op: "describe" }).then(reply => {
+      if (check !== deskCheck) return;
       if (confirmsPrivateDisplay(reply) ||
           ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
         setDeskPrivate(true);
@@ -394,7 +399,15 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         setDeskReviewEligible(false);
         deskChecked = true;
       }
-    }).catch(() => {}).finally(() => { deskCheckInFlight = false; });
+    }).catch(() => {}).finally(() => { if (check === deskCheck) deskCheckInFlight = false; });
+  }
+  /** The screen can be another one now, so nothing is private until a new check has answered. */
+  function forgetDesk() {
+    deskCheck++;
+    deskChecked = false;
+    deskCheckInFlight = false;
+    setDeskPrivate(false);
+    setDeskReviewEligible(false);
   }
   function revokeDeskPrivate() {
     setDeskPrivate(false);
@@ -577,10 +590,14 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       }
       target = display.target;
       const next = createCameraSetup(capture);
-      setCamera(next);
-      setDetail(undefined);
-      setStatus("identify");
-      setReviewing(false);
+      if (ended()) void review.close(); // Also drops a check that is still on its way.
+      batch(() => {
+        if (!revoked) forgetDesk();
+        setCamera(next);
+        setDetail(undefined);
+        setStatus("identify");
+        setReviewing(false);
+      });
       await next.refresh();
     } finally {
       if (destination === "camera") setReviewing(false);
@@ -887,12 +904,13 @@ export function DelayStage(props: {
   });
   createEffect(() => {
     const watchSheet = issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen();
-    const watchIdleDesk = idle() && !reviewing() && deskPrivate();
+    const idleDesk = () => (idle() || ended()) && !reviewing() && deskPrivate();
+    const watchIdleDesk = idleDesk();
     if (!watchSheet && !watchIdleDesk) return;
     let inFlight = false;
     let epoch = 0;
     const recheckPrivate = () => {
-      if (inFlight || (!(issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen()) && !(idle() && !reviewing() && deskPrivate()))) return;
+      if (inFlight || (!(issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen()) && !idleDesk())) return;
       inFlight = true;
       const token = ++epoch;
       let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -1215,7 +1233,7 @@ export function DelayStage(props: {
             p.returnLive();
             return true;
           }
-          // A stray press must never end practice. Stop has its own button.
+          // A stray press must never end practice.
           return false;
         });
     window.addEventListener("keydown", event => {

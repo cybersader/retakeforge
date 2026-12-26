@@ -1700,6 +1700,22 @@ export async function backAndStartAgainTest(page, base) {
     });
   }
 
+  await run("aFailedPlayerStillWatchesTheScreen", async () => {
+    await page.setViewport({ width: 1280, height: 720 });
+    await open("setup", "desk");
+    await waitFor(page, () => document.querySelector('[data-rf-start-delay="true"]')?.disabled === false);
+    // A clock that never settles ends in "unsupported", like a computer that cannot play the video.
+    await page.evaluate(() => { const now = performance.now.bind(performance); let n = 0; window.__now = now; performance.now = () => now() + 400 * (n++ % 7); });
+    await page.click('[data-rf-start-delay="true"]');
+    await page.waitForSelector('[data-rf-start-again="true"]');
+    await page.evaluate(() => { performance.now = window.__now; });
+    const more = () => !!document.querySelector('button[aria-label="More options"]');
+    await waitFor(page, more);
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSurface("room_tv", { remount: false }));
+    await waitFor(page, () => !document.querySelector('button[aria-label="More options"]'), 3_000);
+    return { PASS: true };
+  });
+
   await run("unsavedTitleSurvivesARevokedScreen", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await open("live", "desk");

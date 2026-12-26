@@ -20,20 +20,44 @@ function coverHistory() {
   }
 }
 
-function onPopState() {
+function onPopState(event: PopStateEvent) {
+  // Only Forward can arrive on the extra entry.
+  if ((event.state as { rfBack?: unknown } | null)?.rfBack === true) return;
   coverHistory();
+  goBack();
+}
+
+function goBack() {
   for (let i = handlers.length - 1; i >= 0; i--) {
     if (handlers[i]()) return;
   }
 }
 
+/**
+ * The desktop hosts on Linux and macOS send the side buttons as a mouse event made by a script, and
+ * go through the history only if the page leaves that event alone. WebKit can drop the first such
+ * step after a start, so take the event here. A real mouse event still arrives as `popstate`.
+ */
+function onSideButton(event: MouseEvent) {
+  if (event.isTrusted || (event.button !== 3 && event.button !== 4)) return;
+  event.preventDefault();
+  if (event.button === 3) goBack();
+}
+
 const TEXT_FIELD = 'textarea, input:not([type]), input:is([type="text"], [type="search"], [type="url"], [type="email"], [type="password"], [type="tel"], [type="number"])';
 
-/** Text fields keep their menu with cut, copy and paste. Everywhere else it would offer Back and Reload. */
+/** The delayed picture fills the capture screen. Only a window on top of it has text to copy. */
+function onPicture(target: Element) {
+  return !!target.closest(".rf-capture") && !target.closest('dialog, [role="dialog"]');
+}
+
+/** Text fields and selected text keep their menu with copy. Everywhere else it would offer Back and Reload. */
 function onContextMenu(event: MouseEvent) {
   const target = event.target instanceof Element ? event.target : undefined;
   const field = target?.closest<HTMLInputElement | HTMLTextAreaElement>(TEXT_FIELD);
-  if (field ? !field.disabled && !field.readOnly : (target as HTMLElement | undefined)?.isContentEditable) return;
+  if (field ? !field.disabled : (target as HTMLElement | undefined)?.isContentEditable) return;
+  const selection = window.getSelection();
+  if (target && !onPicture(target) && selection?.toString() && selection.containsNode(target, true)) return;
   event.preventDefault();
 }
 
@@ -43,6 +67,7 @@ export function installNavigationGuard() {
   installed = true;
   coverHistory();
   window.addEventListener("popstate", onPopState);
+  window.addEventListener("mouseup", onSideButton, true);
   window.addEventListener("contextmenu", onContextMenu, true);
 }
 
