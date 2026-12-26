@@ -17,12 +17,12 @@
     { "op": "cancel_export" }
   ],
   "replies": [
-    { "kind": "disabled", "reason": "not_pilot" },
-    { "kind": "disabled", "reason": "library_unconfigured" },
-    { "kind": "disabled", "reason": "library_invalid" },
-    { "kind": "blocked", "code": "mirrored_display", "message": "Private review is unavailable on the mirrored display." },
-    { "kind": "blocked", "code": "playback_active", "message": "Stop playback before opening private review." },
-    { "kind": "ready", "saved_count": 1, "min_trim_ms": 500, "library_ready": true },
+    { "kind": "disabled", "reason": "not_pilot", "only_tv": false },
+    { "kind": "disabled", "reason": "library_unconfigured", "only_tv": false },
+    { "kind": "disabled", "reason": "library_invalid", "only_tv": false },
+    { "kind": "blocked", "code": "mirrored_display", "message": "Private review is unavailable on the mirrored display.", "only_tv": false },
+    { "kind": "blocked", "code": "playback_active", "message": "Stop playback before opening private review.", "only_tv": false },
+    { "kind": "ready", "saved_count": 1, "min_trim_ms": 500, "library_ready": true, "only_tv": false },
     {
       "kind": "takes",
       "takes": [
@@ -115,10 +115,12 @@
     { "kind": "rejected", "code": "consent_required", "message": "Confirm that you want to export a copy before releasing this Take." },
     { "kind": "rejected", "code": "stale_release", "message": "This export confirmation expired or changed. Start export again." },
     { "kind": "rejected", "code": "export_unavailable", "message": "The local export folder is unavailable on this computer." },
-    { "kind": "disabled", "reason": "library_temporary" },
-    { "kind": "disabled", "reason": "library_linked" },
-    { "kind": "disabled", "reason": "library_synced" },
-    { "kind": "disabled", "reason": "library_in_use" },
-    { "kind": "disabled", "reason": "platform_unsupported" }
+    { "kind": "disabled", "reason": "library_temporary", "only_tv": false },
+    { "kind": "disabled", "reason": "library_linked", "only_tv": false },
+    { "kind": "disabled", "reason": "library_synced", "only_tv": false },
+    { "kind": "disabled", "reason": "library_in_use", "only_tv": false },
+    { "kind": "disabled", "reason": "platform_unsupported", "only_tv": false },
+    { "kind": "blocked", "code": "tv_only_screen", "message": "Saved clips are closed because a TV is the only screen of this computer.", "only_tv": true },
+    { "kind": "rejected", "code": "tv_only_screen", "message": "Saved clips are closed because a TV is the only screen of this computer." }
   ]
 }

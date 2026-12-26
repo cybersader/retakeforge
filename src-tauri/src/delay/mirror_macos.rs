@@ -1,3 +1,4 @@
+use super::tv_screen::{Link, Privacy, Screen};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -44,6 +45,9 @@ pub(crate) struct MacDisplay {
     pub is_builtin: bool,
     pub bounds: LogicalRect,
     pub pixels: (u32, u32),
+    /// (0, 0) if macOS gave no usable size.
+    pub mm: (u32, u32),
+    pub vendor: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -260,6 +264,48 @@ pub(crate) fn evaluate_private_output(
         == 1
 }
 
+/// Apple makes monitors but no TVs, so its own large monitors stay private.
+const APPLE_VENDOR: u32 = 0x610;
+
+/// Without data from the display, macOS makes up a size of 72 dots per inch.
+fn real_mm(mm: (u32, u32), points: (u32, u32)) -> (u32, u32) {
+    let guess = |dots: u32| (f64::from(dots) * 25.4 / 72.0).round() as u32;
+    if mm.0.abs_diff(guess(points.0)) <= 1 && mm.1.abs_diff(guess(points.1)) <= 1 {
+        return (0, 0);
+    }
+    mm
+}
+
+/// macOS does not say how a screen is connected, so every external screen of another maker is
+/// judged like one on HDMI.
+fn screen(display: &MacDisplay) -> Screen {
+    let points = (display.bounds.width, display.bounds.height);
+    let mut mm = real_mm(display.mm, points);
+    if mm != (0, 0) {
+        mm = real_mm(mm, display.pixels);
+    }
+    Screen {
+        link: if display.is_builtin || display.vendor == APPLE_VENDOR {
+            Link::NotTv
+        } else {
+            Link::Tv
+        },
+        mm,
+    }
+}
+
+fn privacy(
+    displays: Option<&[MacDisplay]>,
+    window: Option<WindowState>,
+    require_mirror: bool,
+) -> Privacy {
+    let screens: Vec<Screen> = displays.unwrap_or_default().iter().map(screen).collect();
+    Privacy::new(
+        evaluate_private_output(displays, window, require_mirror),
+        &screens,
+    )
+}
+
 pub(crate) fn evaluate_should_start_fullscreen(
     displays: Option<&[MacDisplay]>,
     require_mirror: bool,
@@ -312,6 +358,8 @@ mod native {
         fn CGDisplayPixelsWide(display: u32) -> usize;
         fn CGDisplayPixelsHigh(display: u32) -> usize;
         fn CGDisplayBounds(display: u32) -> CgRect;
+        fn CGDisplayScreenSize(display: u32) -> CgSize;
+        fn CGDisplayVendorNumber(display: u32) -> u32;
     }
 
     fn fetch_display_ids(
@@ -344,7 +392,16 @@ mod native {
         let mut displays = Vec::with_capacity(display_ids.len());
         for display_id in display_ids {
             // SAFETY: each `display_id` was returned by CoreGraphics above.
-            let (is_in_mirror_set, mirrors_display, is_builtin, bounds_raw, wide, high) = unsafe {
+            let (
+                is_in_mirror_set,
+                mirrors_display,
+                is_builtin,
+                bounds_raw,
+                wide,
+                high,
+                size,
+                vendor,
+            ) = unsafe {
                 (
                     CGDisplayIsInMirrorSet(display_id) != 0,
                     CGDisplayMirrorsDisplay(display_id),
@@ -352,6 +409,8 @@ mod native {
                     CGDisplayBounds(display_id),
                     CGDisplayPixelsWide(display_id),
                     CGDisplayPixelsHigh(display_id),
+                    CGDisplayScreenSize(display_id),
+                    CGDisplayVendorNumber(display_id),
                 )
             };
             let bounds = cg_rect_to_logical(bounds_raw)?;
@@ -364,6 +423,9 @@ mod native {
                 is_builtin,
                 bounds,
                 pixels: (wide, high),
+                // A cast from a float is 0 for NaN and negative numbers.
+                mm: (size.width.round() as u32, size.height.round() as u32),
+                vendor,
             });
         }
         Some(displays)
@@ -426,10 +488,10 @@ pub(super) fn resolve_output(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn private_output(window: &tauri::WebviewWindow) -> bool {
+pub(super) fn private_output(window: &tauri::WebviewWindow) -> Privacy {
     let displays = native::query_displays();
     let window_state = native::read_window_state(window);
-    evaluate_private_output(displays.as_deref(), window_state, super::require_mirror())
+    privacy(displays.as_deref(), window_state, super::require_mirror())
 }
 
 #[cfg(target_os = "macos")]
@@ -470,6 +532,8 @@ mod tests {
             is_builtin,
             bounds,
             pixels,
+            mm: (0, 0),
+            vendor: 0,
         }
     }
 
@@ -733,5 +797,43 @@ mod tests {
             },
         })
         .is_none());
+    }
+
+    #[test]
+    fn a_lone_tv_is_told_apart_from_a_monitor() {
+        use crate::delay::tv_screen::tests::{MONITOR_27, TV_32, TV_55};
+        let window = Some(visible_window(EXT_RECT));
+        let external = |mm, vendor| MacDisplay {
+            mm,
+            vendor,
+            ..display(2, false, 0, false, EXT_RECT, (1920, 1080))
+        };
+        for (mm, vendor, expected) in [
+            (TV_55, 0x4c2d, Privacy::OnlyTv),
+            (TV_32, 0x4c2d, Privacy::OnlyTv),
+            ((0, 0), 0x4c2d, Privacy::OnlyTv),
+            ((160, 90), 0x4c2d, Privacy::OnlyTv),
+            // 1920 by 1080 at 72 dots per inch: macOS did not know the size.
+            ((677, 381), 0x4c2d, Privacy::OnlyTv),
+            (MONITOR_27, 0x4c2d, Privacy::Private),
+            ((698, 393), APPLE_VENDOR, Privacy::Private),
+        ] {
+            assert_eq!(
+                privacy(Some(&[external(mm, vendor)]), window, false),
+                expected,
+                "{mm:?}"
+            );
+        }
+        let builtin = display(1, false, 0, true, BUILTIN_RECT, (2880, 1800));
+        let desk = Some(visible_window(BUILTIN_RECT));
+        assert_eq!(privacy(Some(&[builtin]), desk, false), Privacy::Private);
+        let extended = [builtin, external(TV_55, 0x4c2d)];
+        assert_eq!(privacy(Some(&extended), window, false), Privacy::Private);
+        let mirrored = [
+            display(1, true, 0, true, BUILTIN_RECT, (1920, 1080)),
+            display(2, true, 1, false, BUILTIN_RECT, (1920, 1080)),
+        ];
+        assert_eq!(privacy(Some(&mirrored), desk, false), Privacy::Shared);
+        assert_eq!(privacy(None, window, false), Privacy::Shared);
     }
 }

@@ -312,6 +312,12 @@ export async function remoteEdgesTest(page, base) {
       shared, raced, cards };
   });
 
+  await run("aTvAsTheOnlyScreenSaysWhy", async () => {
+    await menu("desk&onlyScreen=tv");
+    const closed = await look(); await snap("26-menu-only-tv-1280");
+    return { PASS: closed.text.includes("a TV is the only screen") && !closed.text.includes("The camera keeps running") && !/\(\d+\)/.test(closed.text), closed };
+  });
+
   await run("saveStillWorksWithTheMenuOpen", async () => {
     await menu(); await press("s");
     await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Saved clip"), 8000);

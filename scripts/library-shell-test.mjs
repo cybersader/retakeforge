@@ -1025,7 +1025,7 @@ export async function libraryUnsavedTest(page, base) {
   const loseTheScreen = async () => {
     await page.evaluate(() => {
       const fixture = window.__RF_LIBRARY_FIXTURE__;
-      fixture.intercept = r => r.op === "describe" ? { kind: "blocked", code: "mirrored_display", message: "Shared screen." } : undefined;
+      fixture.intercept = r => r.op === "describe" ? { kind: "blocked", code: "mirrored_display", message: "Shared screen.", only_tv: false } : undefined;
       fixture.recheck();
     });
     await waitFor(page, () => document.body.innerText.includes("Shared screen."));

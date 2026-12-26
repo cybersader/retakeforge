@@ -146,7 +146,7 @@ describe("Save with and without a chosen range", () => {
     const client = createSaveClient(async request => {
       calls.push(request);
       if (request.op === "describe") return { kind: "ready", default_duration_ms: 6000, max_duration_ms: 12000,
-        max_concurrent: 2, active_saves: 0, library_ready: true, saved_count: 0 };
+        max_concurrent: 2, active_saves: 0, library_ready: true };
       if (request.op === "status") return { kind: "not_found", operation_id: request.operation_id };
       throw new Error("lost");
     }, () => {}, () => undefined);

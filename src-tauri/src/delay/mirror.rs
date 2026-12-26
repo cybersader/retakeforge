@@ -1,5 +1,6 @@
 //! Linux Stage evidence. A desktop model is not a port, and sysfs `modes`
 //! advertises capabilities, not the resolution currently scanned out.
+use super::tv_screen::{Link, Privacy, Screen};
 use sha2::{Digest, Sha256};
 use std::{fs, os::fd::AsRawFd, path::Path, sync::mpsc, time::Duration};
 use tauri::WebviewWindow;
@@ -155,8 +156,24 @@ fn private_topology(current: (i32, i32), positions: &[(i32, i32)], crtcs: &[(u32
             .all(|(i, id)| id.1 != 0 && !crtcs[..i].contains(id))
 }
 
-fn active_crtcs(root: &Path) -> Option<Vec<(u32, u32)>> {
-    let mut ids = Vec::new();
+struct ActiveOutput {
+    crtc: (u32, u32),
+    screen: Screen,
+}
+
+/// `port` is the kernel's name of a connector, such as `HDMI-A-1`.
+fn link(port: &str) -> Link {
+    match port.rsplit_once('-').map_or(port, |(kind, _)| kind) {
+        "HDMI-A" | "HDMI-B" | "Composite" | "SVIDEO" | "Component" | "DIN" | "TV" => Link::Tv,
+        "DP" => Link::DisplayPort,
+        "VGA" | "DVI-I" | "DVI-D" | "DVI-A" | "USB" => Link::OtherWired,
+        // eDP, LVDS, DSI, DPI, Virtual, Writeback and Unknown.
+        _ => Link::NotTv,
+    }
+}
+
+fn active_outputs(root: &Path) -> Option<Vec<ActiveOutput>> {
+    let mut outputs = Vec::new();
     for entry in fs::read_dir(root).ok()? {
         let entry = entry.ok()?;
         let name = entry.file_name().into_string().ok()?;
@@ -174,14 +191,21 @@ fn active_crtcs(root: &Path) -> Option<Vec<(u32, u32)>> {
         }
         // DRM object IDs are unique only within one graphics device.
         let device = card.strip_prefix("card")?.parse().ok()?;
-        ids.push((device, scanout(&path, card, port)?.2));
+        let (mm, _, crtc) = scanout(&path, card, port)?;
+        outputs.push(ActiveOutput {
+            crtc: (device, crtc),
+            screen: Screen {
+                link: link(port),
+                mm,
+            },
+        });
     }
-    Some(ids)
+    Some(outputs)
 }
 
-pub(super) fn private_output(window: &WebviewWindow) -> bool {
+pub(super) fn private_output(window: &WebviewWindow) -> Privacy {
     if require_mirror() {
-        return false;
+        return Privacy::Shared;
     }
     let (tx, rx) = mpsc::sync_channel(1);
     let main = window.clone();
@@ -216,13 +240,17 @@ pub(super) fn private_output(window: &WebviewWindow) -> bool {
         })
         .is_err()
     {
-        return false;
+        return Privacy::Shared;
     }
     let Ok(Some((current, positions))) = rx.recv_timeout(Duration::from_millis(250)) else {
-        return false;
+        return Privacy::Shared;
     };
-    active_crtcs(Path::new("/sys/class/drm"))
-        .is_some_and(|ids| private_topology(current, &positions, &ids))
+    let Some(outputs) = active_outputs(Path::new("/sys/class/drm")) else {
+        return Privacy::Shared;
+    };
+    let crtcs = outputs.iter().map(|o| o.crtc).collect::<Vec<_>>();
+    let screens = outputs.iter().map(|o| o.screen).collect::<Vec<_>>();
+    Privacy::new(private_topology(current, &positions, &crtcs), &screens)
 }
 
 pub(super) fn mirror(window: &WebviewWindow) -> Option<String> {
@@ -346,6 +374,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_connector_that_carries_a_tv_can_close_the_clips() {
+        use crate::delay::tv_screen::tests::{MONITOR_27, TV_32, TV_55};
+        for (port, mm, tv) in [
+            ("HDMI-A-1", TV_55, true),
+            ("HDMI-A-2", TV_32, true),
+            ("HDMI-B-1", (0, 0), true),
+            ("HDMI-A-1", MONITOR_27, false),
+            ("HDMI-A-1", (160, 90), true),
+            ("Composite-1", (0, 0), true),
+            ("DP-3", TV_32, false),
+            ("DP-3", TV_55, true),
+            ("VGA-1", (0, 0), false),
+            ("eDP-1", TV_55, false),
+            ("Virtual-1", (0, 0), false),
+            ("Unknown-1", TV_55, false),
+            ("", TV_55, false),
+        ] {
+            let screen = Screen {
+                link: link(port),
+                mm,
+            };
+            assert_eq!(
+                Privacy::new(true, &[screen]) == Privacy::OnlyTv,
+                tv,
+                "{port} {mm:?}"
+            );
+        }
+        // A virtual machine without any connector stays private.
+        assert_eq!(Privacy::new(true, &[]), Privacy::Private);
+    }
+
+    #[test]
     fn private_review_rejects_logical_and_hardware_clones_even_windowed() {
         let a = (0, 0);
         let b = (1920, 0);
@@ -359,12 +419,12 @@ mod tests {
         assert!(!private_topology(a, &[a], &[(0, 0)]));
         let root = tempfile::tempdir().unwrap();
         let port = root.path().join("card0-HDMI-A-1");
-        assert!(active_crtcs(&port).is_none());
+        assert!(active_outputs(&port).is_none());
         fs::create_dir(&port).unwrap();
         fs::write(port.join("enabled"), "enabled").unwrap();
-        assert!(active_crtcs(root.path()).is_none());
+        assert!(active_outputs(root.path()).is_none());
         fs::write(port.join("status"), "connected").unwrap();
-        assert!(active_crtcs(root.path()).is_none());
+        assert!(active_outputs(root.path()).is_none());
     }
 
     #[test]

@@ -26,8 +26,7 @@
       "max_duration_ms": 12000,
       "max_concurrent": 2,
       "active_saves": 0,
-      "library_ready": true,
-      "saved_count": 1
+      "library_ready": true
     },
     {
       "kind": "saved",

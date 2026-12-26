@@ -553,6 +553,7 @@ export function createCreatorLibrarySource(
             saved_count: entries.length,
             min_trim_ms: MIN_TRIM_MS,
             library_ready: true,
+            only_tv: false,
           };
           break;
         }

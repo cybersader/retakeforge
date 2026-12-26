@@ -92,6 +92,10 @@ export interface CaptureFixtureHandle {
   getLog(): readonly FixtureLogEntry[];
   clearLog(): void;
   setSurface(surface: CaptureSurface, options?: { remount?: boolean }): void;
+  setOnlyTv(on: boolean): void;
+  setTvClips(allowed: boolean): void;
+  failTvClips(): void;
+  setScreenCheckDelay(ms: number): void;
   setStartView(mode: StartViewMode): void;
   setSaveMode(mode: SaveOutcomeMode): void;
   setThumbDelay(ms: number): void;
@@ -130,6 +134,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
 
   const world = createCaptureWorld({
     surface: initialSurface,
+    onlyTv: props.params.get("onlyScreen") === "tv",
     noDevices: initialPreset === "obs",
     prewarmMs: initialPreset === "buffering" ? 2_000 : history,
     saveMode: initialPreset === "retry" ? "unconfirmed_once" : "ok",
@@ -146,6 +151,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
     review: world.reviewPort,
     save: world.saveStep,
     sleep: world.sleepPort,
+    tvClips: world.tvClipsPort,
     remoteShare: remoteShare.port,
     // Only for the Pair phone window. Without it the window closes at once, as in a browser.
     remote: props.params.get("phone") === "1" ? createRemoteSim().hostPort : undefined,
@@ -423,6 +429,10 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       getLog: () => world.getLog(),
       clearLog: () => world.clearLog(),
       setSurface,
+      setOnlyTv: world.setOnlyTv,
+      setTvClips: allowed => { void world.tvClipsPort.set(allowed); },
+      failTvClips: world.failTvClips,
+      setScreenCheckDelay: world.setScreenCheckDelay,
       setStartView,
       setSaveMode,
       setThumbDelay: world.setThumbDelay,

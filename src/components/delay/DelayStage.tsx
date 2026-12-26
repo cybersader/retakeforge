@@ -1,6 +1,7 @@
 import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, untrack, Show, Switch } from "solid-js";
 import { reviewPortLive, type ReviewPort } from "../../ipc/review";
 import { createPrivateReview } from "../../lib/privateReview";
+import { createScreenCheck } from "../../lib/screenCheck";
 import type { LibrarySource } from "../../lib/librarySource";
 import { LibraryShell } from "../library/LibraryShell";
 import { capturePortLive, type CapturePort } from "../../ipc/capture";
@@ -21,6 +22,8 @@ import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { UpdateSheet } from "../shared/UpdateSheet";
 import { sleepPortLive, type SleepPort } from "../../ipc/sleep";
+import { tvClipsPortLive, type TvClipsPort } from "../../ipc/tvClips";
+import { createTvClips, TvClipsNote, TvClipsRows } from "./TvClipsSetting";
 import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
 import { AudioMutedGlyph, CameraSetup, createCameraSetup } from "./CameraSetup";
@@ -35,7 +38,7 @@ import { saveRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
 import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
 import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
-import { confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewReply } from "../../types/review";
+import { closedOnTv, confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewReply } from "../../types/review";
 import { libraryProblemMessage } from "../../lib/clipLibrary";
 
 const RING_CIRCUMFERENCE = 339.29;
@@ -86,6 +89,7 @@ export interface DelayHost {
   remoteShare?: RemoteSharePort;
   updater?: UpdaterPort;
   sleep?: SleepPort;
+  tvClips?: TvClipsPort;
   stage(host: HTMLElement): StageIO;
   stillTransport?(): StageTransport;
   fullscreen(action: "read" | "toggle"): Promise<boolean | undefined>;
@@ -107,7 +111,7 @@ export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, 
 
 export function createDelaySession(port: DelayPort, initial: Target, capture: CapturePort,
   openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean, playNowAt?: number) => Playback,
-  hidden = () => document.hidden, reviewPort: ReviewPort = reviewPortLive,
+  hidden = () => document.hidden, reviewHost: ReviewPort = reviewPortLive,
   sleep: { port?: SleepPort; io?: WakeIO } = {}) {
   const [reviewing, setReviewing] = createSignal(false);
   const [reviewRefused, setReviewRefused] = createSignal(false);
@@ -117,11 +121,14 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   let deskCheckInFlight = false;
   /** Names the newest question about the screen. An answer to an older one is ignored. */
   let deskCheck = 0;
+  const reviewPort = createScreenCheck(reviewHost);
   const review = createPrivateReview(reviewPort, released => {
     if (!reviewing()) return;
-    setReviewRefused(true);
-    setDeskReviewEligible(false);
-    setDeskPrivate(false);
+    batch(() => {
+      setReviewRefused(true);
+      setDeskReviewEligible(false);
+      setDeskPrivate(review.displayPrivate()); // A lone TV keeps the settings. Everything else keeps nothing.
+    });
     deskChecked = true;
     void transition("camera", released, true);
   });
@@ -230,6 +237,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       return problem;
     }
     target = ready;
+    forgetDesk(); // The screen was dark for a moment, so what was seen then does not count.
     if (!lens.legacy()) cameraPoll = setInterval(checkCamera, 1000);
     launchStage(lens, kept.delay, false, kept.playNowAt);
   }
@@ -366,13 +374,17 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     void stage?.stop();
     setStatus("stopped");
   }
-  async function refreshReview() {
+  /** `quietly` is the regular check. What is on screen stays usable until the answer says otherwise. */
+  async function refreshReview(quietly = false) {
     if (!idle()) return;
     if (reviewing()) {
-      if (!switching()) await review.checkAvailability();
+      if (switching()) return;
+      // The clips closed while the window was hidden, so the way back is still open.
+      if (reviewRefused()) return transition("camera", undefined, true);
+      await review.checkAvailability();
       return;
     }
-    setCheckingReview(true);
+    if (!quietly) setCheckingReview(true);
     try {
       // The stopped report precedes reader release. Wait for that same stop before describing.
       const previous = stage, check = deskCheck;
@@ -381,12 +393,14 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         const ready = await review.checkAvailability();
         if (check !== deskCheck) return;
         const avail = review.availability();
-        setDeskReviewEligible(ready);
-        setDeskPrivate(review.displayPrivate());
-        deskChecked = review.displayPrivate() || avail !== "initializing";
-        if (ready) setReviewRefused(false);
+        batch(() => {
+          setDeskReviewEligible(ready);
+          setDeskPrivate(review.displayPrivate());
+          deskChecked = review.displayPrivate() || avail !== "initializing";
+          if (ready) setReviewRefused(false);
+        });
       }
-    } finally { setCheckingReview(false); }
+    } finally { if (!quietly) setCheckingReview(false); }
   }
   function ensureDeskPrivate() {
     if (deskChecked || deskCheckInFlight || reviewing()) return;
@@ -397,6 +411,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (confirmsPrivateDisplay(reply) ||
           ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
         setDeskPrivate(true);
+        setDeskReviewEligible(!closedOnTv(reply) && review.availability() === "ready");
         deskChecked = true;
       } else if (deniesPrivateDisplay(reply)) {
         setDeskPrivate(false);
@@ -407,6 +422,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   }
   /** The screen can be another one now, so nothing is private until a new check has answered. */
   function forgetDesk() {
+    reviewPort.forget();
     deskCheck++;
     deskChecked = false;
     deskCheckInFlight = false;
@@ -418,46 +434,25 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     setDeskReviewEligible(false);
     deskChecked = true;
   }
-  function watchReview(host: Window = window) {
-    if ((status() === "playing" || status() === "warming") && !reviewing() && (deskReviewEligible() || deskPrivate())) {
-      let inFlight = false;
-      const recheckDesk = () => {
-        if (inFlight || switching() || reviewing() || (status() !== "playing" && status() !== "warming") ||
-            (!deskReviewEligible() && !deskPrivate())) return;
-        inFlight = true;
-        void reviewPort.step({ op: "describe" }).then(reply => {
-          if ((status() !== "playing" && status() !== "warming") || reviewing()) return;
-          if (deniesPrivateDisplay(reply)) revokeDeskPrivate();
-        }).catch(() => {}).finally(() => { inFlight = false; });
-      };
-      const timer = setInterval(recheckDesk, 500);
-      host.addEventListener("focus", recheckDesk);
-      host.addEventListener("resize", recheckDesk);
-      host.document.addEventListener("visibilitychange", recheckDesk);
-      return () => {
-        clearInterval(timer);
-        host.removeEventListener("focus", recheckDesk);
-        host.removeEventListener("resize", recheckDesk);
-        host.document.removeEventListener("visibilitychange", recheckDesk);
-      };
-    }
-    if (!idle()) return;
-    const open = reviewing();
-    const pending = review.availability() === "initializing";
-    if (!open && !pending && !reviewRefused()) return;
+  /** The only regular check of the screen. `often` is for windows that show something private. */
+  function watchReview(host: Window = window, often = false) {
+    const away = () => !idle() && !reviewing();
+    // During Live Delay the screen is only watched while something depends on it.
+    if (away() && !deskPrivate() && !deskReviewEligible()) return;
     const check = () => {
-      if (!switching() && open === reviewing() && (open || reviewRefused() || review.availability() === "initializing")) {
-        void refreshReview();
-      }
+      if (switching() || checkingReview()) return;
+      if (!away()) return void refreshReview(true);
+      const asked = deskCheck;
+      void reviewPort.step({ op: "describe" }).then(reply => {
+        if (!away() || asked !== deskCheck) return;
+        if (deniesPrivateDisplay(reply)) revokeDeskPrivate();
+        else if (closedOnTv(reply)) setDeskReviewEligible(false);
+      });
     };
-    if (open || !pending) {
-      host.addEventListener("focus", check);
-      host.addEventListener("resize", check);
-      host.document.addEventListener("visibilitychange", check);
-    }
-    const timer = open || pending ? host.setInterval(() => {
-      if (!checkingReview()) check();
-    }, open ? 500 : 1000) : undefined;
+    host.addEventListener("focus", check);
+    host.addEventListener("resize", check);
+    host.document.addEventListener("visibilitychange", check);
+    const timer = host.setInterval(check, often || away() || reviewing() ? 500 : 1000);
     return () => {
       host.clearInterval(timer);
       host.removeEventListener("focus", check);
@@ -620,7 +615,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
-  return { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
+  return { onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips };
 }
@@ -652,7 +647,7 @@ export function DelayStage(props: {
   const [startMode, setStartMode] = createSignal<StartMode>(props.startMode ?? setting("rf.delay.startMode", ["auto", "manual", "early_play"]));
   const [adjustOnTv, setAdjustOnTv] = createSignal<AdjustSetting>(setting("rf.delay.adjustOnTv", ["on", "off"]));
   // Nobody else watches a private Desk screen, so the TV setting does not limit it.
-  const mayAdjust = () => props.adjustClips ?? (deskPrivate() || adjustOnTv() === "on");
+  const mayAdjust = () => props.adjustClips ?? ((deskPrivate() && !onlyTv()) || adjustOnTv() === "on");
   const [duration, setDuration] = createSignal<StageDelay>(12000);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [visible, setVisible] = createSignal(!document.hidden);
@@ -696,7 +691,7 @@ export function DelayStage(props: {
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
     () => status() === "stopped" || status() === "unsupported" || status() === "identify");
-  const { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
+  const { onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips } = createDelaySession(
     props.port, props.expected, capturePort,
@@ -732,9 +727,22 @@ export function DelayStage(props: {
       void start(timing() === "manual" ? 45000 : duration());
     });
   }
+  const tvClips = createTvClips(props.host ? props.host.tvClips : tvClipsPortLive, () => { screenChanged(); void refreshReview(); });
+  createEffect(() => { if (settingsOpen()) void tvClips.read(); });
+  // Names on the sharing sheet were allowed for the screens of that moment only.
+  createEffect(on(() => `${review.closedOnTv()} ${onlyTv()}`, () => setShareSheetOpen(false), { defer: true }));
+  let settingsFromNote = false;
+  function openTvClipsSetting() {
+    settingsFromNote = true;
+    setSettingsOpen(true);
+  }
   function closeSettings() {
     setSettingsOpen(false);
-    moreTrigger?.focus();
+    // The note goes away once the clips are allowed. Then the next useful button is Start.
+    const back = settingsFromNote ? document.querySelector<HTMLElement>("[data-rf-tv-clips-open]") ??
+      document.querySelector<HTMLElement>("[data-rf-start-delay]") : undefined;
+    settingsFromNote = false;
+    (back ?? moreTrigger)?.focus();
   }
   const [fullscreen, setFullscreen] = createSignal<boolean>();
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
@@ -764,6 +772,7 @@ export function DelayStage(props: {
   createEffect(() => { if (menuWanted() && !menuFits()) setMenuWanted(false); });
   createEffect(() => { if (status() !== "stopped" && status() !== "identify") setJustStopped(false); });
   const clipsNote = () => offersClips() && !menuRefused() ? undefined
+    : deskPrivate() && onlyTv() ? "Saved clips stay closed while a TV is the only screen. You can allow them in the settings on the start screen."
     : deskPrivate() ? (review.libraryProblem() && libraryProblemMessage[review.libraryProblem()!]) || "Saved clips cannot open right now."
       : "Saved clips are private, so they do not open on this screen.";
   let lookBackBack: (() => boolean) | undefined;
@@ -954,60 +963,6 @@ export function DelayStage(props: {
     if (!idle() && updateSheetOpen()) {
       setUpdateSheetOpen(false);
     }
-  });
-  createEffect(() => {
-    const watchSheet = issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen();
-    const idleDesk = () => (idle() || ended()) && !reviewing() && deskPrivate();
-    const watchIdleDesk = idleDesk();
-    if (!watchSheet && !watchIdleDesk) return;
-    let inFlight = false;
-    let epoch = 0;
-    const recheckPrivate = () => {
-      if (inFlight || (!(issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen()) && !idleDesk())) return;
-      inFlight = true;
-      const token = ++epoch;
-      let timerId: ReturnType<typeof setTimeout> | undefined;
-      const guarded = Promise.race([
-        reviewPort.step({ op: "describe" }),
-        new Promise<never>((_, reject) => {
-          timerId = setTimeout(() => reject(new Error("privacy_probe_timeout")), 1500);
-        }),
-      ]);
-      void guarded
-        .then(reply => {
-          if (token !== epoch) return;
-          const allowed =
-            confirmsPrivateDisplay(reply) ||
-            (!watchSheet &&
-              (reply.kind === "blocked" || reply.kind === "rejected") &&
-              reply.code === "playback_active");
-          if (!allowed) {
-            revokeDeskPrivate();
-          }
-        })
-        .catch(() => {
-          // Fail closed on uncertainty, timeout, or IPC rejection while Desk privacy is assumed.
-          if (token === epoch) {
-            revokeDeskPrivate();
-          }
-        })
-        .finally(() => {
-          if (timerId !== undefined) clearTimeout(timerId);
-          if (token === epoch) inFlight = false;
-        });
-    };
-    if (watchSheet) recheckPrivate();
-    window.addEventListener("focus", recheckPrivate);
-    window.addEventListener("resize", recheckPrivate);
-    document.addEventListener("visibilitychange", recheckPrivate);
-    const timer = setInterval(recheckPrivate, watchSheet || previewEligible() ? 500 : 1000);
-    onCleanup(() => {
-      epoch++;
-      clearInterval(timer);
-      window.removeEventListener("focus", recheckPrivate);
-      window.removeEventListener("resize", recheckPrivate);
-      document.removeEventListener("visibilitychange", recheckPrivate);
-    });
   });
   function triggerIssueCapture() {
     if (deskPrivate()) {
@@ -1232,7 +1187,7 @@ export function DelayStage(props: {
     if (!open && !(previous?.[1] && reviewRefused()) && !(next === "parked" && reviewRefused())) void refreshReview();
   }));
   createEffect(() => {
-    const dispose = watchReview();
+    const dispose = watchReview(window, issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || previewEligible());
     if (dispose) onCleanup(dispose);
   });
   createEffect(on(room.state, state => saveStateChanged(state.kind)));
@@ -1680,7 +1635,7 @@ export function DelayStage(props: {
               <p class="text-2xl font-medium text-media-text">Live Delay stopped.</p>
             </Match>
           </Switch>
-          <Show when={idle() && reviewRefused()}>
+          <Show when={idle() && reviewRefused() && !review.closedOnTv()}>
             <p class="rf-cap-alert" role="alert">
               <span class="rf-cap-alert-dot" aria-hidden="true" />
               <span>Review closed. A private, idle display is required.</span>
@@ -1691,6 +1646,7 @@ export function DelayStage(props: {
               Review saved clips ({review.savedCount()})
             </button>
           </Show>
+          <Show when={deskPrivate() && idle() && review.closedOnTv()}><TvClipsNote open={openTvClipsSetting} /></Show>
           <Show when={deskPrivate() && idle() && review.libraryProblem()}>{problem =>
             <p class="max-w-prose text-sm text-media-text-secondary" data-rf-library-problem={problem()}>
               {libraryProblemMessage[problem()]}
@@ -1766,7 +1722,12 @@ export function DelayStage(props: {
       <Show when={deskPrivate() && settingsOpen()}>
         <dialog class="rf-start-settings" data-rf-start-settings="true" data-overlay="true"
           aria-label="Start delay settings" onCancel={e => { e.preventDefault(); closeSettings(); }}
-          ref={dialog => queueMicrotask(() => { if (dialog.isConnected) dialog.showModal(); })}>
+          ref={dialog => queueMicrotask(() => {
+            if (!dialog.isConnected) return;
+            dialog.showModal();
+            // On the choice that is already set, so an OK too many changes nothing.
+            if (settingsFromNote) dialog.querySelector<HTMLElement>('[data-rf-tv-clips] [aria-pressed="true"]')?.focus();
+          })}>
           <header><h2>Start delay settings</h2><button type="button" onClick={closeSettings}>Done</button></header>
           <SettingRows<StartViewMode> label="Start view" value={activeStartView()} change={updateStartView}
             choices={[["ring", "Ring"], ["held_frame", "Held frame"]]} />
@@ -1781,6 +1742,7 @@ export function DelayStage(props: {
           <SettingRows<AdjustSetting> label="Let people adjust clips on the TV" value={adjustOnTv()}
             change={value => { setAdjustOnTv(value); saveSetting("rf.delay.adjustOnTv", value); }}
             choices={[["on", "On"], ["off", "Off, Save keeps the last 6 seconds"]]} />
+          <Show when={tvClips.available()}><TvClipsRows setting={tvClips} /></Show>
           <Show when={physicalHost}>
             <section aria-label="Physical remote">
               <h3>Physical remote</h3>
