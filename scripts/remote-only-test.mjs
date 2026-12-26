@@ -339,7 +339,7 @@ export async function remoteEdgesTest(page, base) {
     await page.click("[data-rf-delay-ms='45000']"); await page.click("[data-rf-start-delay]");
     await waitFor(page, () => !!document.querySelector("[data-rf-stop]"), 6000); await sleep(200);
     const waiting = await look();
-    await page.click("[data-rf-stop]"); await waitFor(page, () => !!document.querySelector("[data-rf-start-again]"), 4000); await sleep(200);
+    await page.click("[data-rf-stop]"); await waitFor(page, () => !!document.querySelector("[data-rf-start-again]"), 4000).catch(async () => { throw new Error(`Stop did not stop. On screen: ${(await look()).text}`); }); await sleep(200);
     const stopped = await look(); await page.keyboard.press("ArrowDown"); await sleep(100);
     const keys = await look(); await snap("22-stopped-1280");
     // The side button of a mouse opens the same menu, and a click beside the list closes it.

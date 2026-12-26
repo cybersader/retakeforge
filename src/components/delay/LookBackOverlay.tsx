@@ -187,7 +187,8 @@ export function LookBackOverlay(props: {
   function backToLive() { clearGesture(); p.returnLive(); }
   function back(byMouse: boolean): boolean {
     if (p.mode() === "returning") return true;
-    if (!live() || range.span() || p.frames()) { show(); backToLive(); return true; }
+    // The strip needs the filmstrip data all the time. Only the old Frames drawer is something to close.
+    if (!live() || range.span() || (!strip() && p.frames())) { show(); backToLive(); return true; }
     // A press that still waits for Look-Back to open is taken back, or it would open after Back.
     if (goal !== undefined || p.entryWaits()) backToLive();
     else if (hidden()) return false;
