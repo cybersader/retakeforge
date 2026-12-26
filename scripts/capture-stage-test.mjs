@@ -65,8 +65,18 @@ async function readSaveAudit(page) {
   });
 }
 
-export async function captureStageTest(page, base) {
-  const { results, run } = createSectionRunner(page, "capture-stage-test");
+/** Sections about saving, stopping and coming back. They run as a scenario of their own, so that both stay within
+ * the time limit for one scenario. A section that is not named here runs with the others. */
+const comingBack = new Set(["saveDurableAndOpenReceipt", "aSaveConfirmedWhileTheClipsAreOpenIsInTheList",
+  "aBusySaveEndsWhenLiveDelayIsStoppedAndStartedAgain", "signalLostAndDeskLibraryRevocation",
+  "liveDelayReturnsAfterRepeatedPlayerFailures", "startsAgainAfterSleep", "keepsTheScreenOnOnlyWhileItRuns",
+  "warmDeskReviewReturn"]);
+export const captureScreensTest = (page, base) => captureStageTest(page, base, "capture-stage-test", name => !comingBack.has(name));
+export const captureComingBackTest = (page, base) => captureStageTest(page, base, "capture-coming-back", name => comingBack.has(name));
+
+export async function captureStageTest(page, base, title = "capture-stage-test", wanted = () => true) {
+  const { results, run: section } = createSectionRunner(page, title);
+  const run = async (name, fn) => { if (wanted(name)) await section(name, fn); };
 
   await run("deskSetupAndStrictRoomTv", async () => {
     await page.setViewport({ width: 1440, height: 900 });
@@ -1663,7 +1673,7 @@ export async function captureStageTest(page, base) {
     "startViewHeldFrameRoomTvAndRingOnly",
   ];
   // The list only proves that nothing was left out. Every section has to pass.
-  const PASS = expected.every(k => results[k]) && Object.values(results).every(r => r?.PASS);
+  const PASS = expected.filter(wanted).every(k => results[k]) && Object.values(results).every(r => r?.PASS);
   return { PASS, results };
 }
 
