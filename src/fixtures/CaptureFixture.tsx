@@ -8,7 +8,7 @@ import {
   type SaveOutcomeMode,
 } from "../ipc/delayStageSim";
 import { createFixtureRemoteShare } from "../lib/fixtureRemoteShare";
-import type { Target } from "../types/delayLoop";
+import type { Request, Target } from "../types/delayLoop";
 
 export type CapturePreset =
   | "setup"
@@ -95,6 +95,9 @@ export interface CaptureFixtureHandle {
   setSaveMode(mode: SaveOutcomeMode): void;
   setThumbDelay(ms: number): void;
   setSeekStall(stalled: boolean): void;
+  holdReply(op: Request["op"]): void;
+  releaseReply(): void;
+  refuseLookBack(times: number): void;
   setSignalLost(lost: boolean): void;
   failPlayer(): void;
   sleep(ms: number): void;
@@ -421,6 +424,9 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setSaveMode,
       setThumbDelay: world.setThumbDelay,
       setSeekStall: world.setSeekStall,
+      holdReply: world.holdReply,
+      releaseReply: world.releaseReply,
+      refuseLookBack: world.refuseLookBack,
       setSignalLost,
       failPlayer: () => world.failPlayer(),
       sleep: world.sleep,

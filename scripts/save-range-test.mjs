@@ -17,10 +17,19 @@ if (import.meta.main) await withBase(async base => {
 
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
-export async function saveRangeTest(page, base) {
-  const { results, run: section } = createSectionRunner(page, "save-range-test");
+/** Sections about playback changing hands. They run as a scenario of their own, so that both stay within the
+ * time limit for one scenario. A section that is not named here runs with the others. */
+const handover = new Set(["aHungReloadIsCoveredSoon", "repeatingAChosenClipDoesNotReloadOrCover", "aPressWhileLookBackOpensCounts",
+  "rollOffShortensThenReturnsToLive", "aPartThatRollsOffPlaysUntilItIsGone", "lettingGoWhileTheSwitchWaitsPlaysThePart",
+  "aFailedSwitchLeavesNoReturnMessage", "aRefusedSwitchNeverTouchesTheLivePicture",
+  "walkingAwayGoesBackToLive"]);
+export const saveRangeControlsTest = (page, base) => saveRangeTest(page, base, "save-range-controls", name => !handover.has(name));
+export const saveRangeHandoverTest = (page, base) => saveRangeTest(page, base, "save-range-handover", name => handover.has(name));
+
+export async function saveRangeTest(page, base, title = "save-range-test", wanted = () => true) {
+  const { results, run: section } = createSectionRunner(page, title);
   const only = process.env.SAVE_RANGE_ONLY?.split(",");
-  const run = async (name, fn) => { if (!only || only.includes(name)) await section(name, fn); };
+  const run = async (name, fn) => { if (wanted(name) && (!only || only.includes(name))) await section(name, fn); };
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   const live = () => waitFor(page, () => document.querySelector(".lb-badge")?.textContent?.includes("Live Delay"), 15_000);
   const state = () => page.evaluate(() => {
@@ -76,6 +85,63 @@ export async function saveRangeTest(page, base) {
     if (release) await page.mouse.up();
   }
   const keeps = (s, commit) => commit?.includes(`${s.end - s.start}ms from=${s.start}`);
+  const fixture = (name, ...args) => page.evaluate((n, a) => window.__RF_CAPTURE_FIXTURE__[n](...a), name, args);
+  const replyHeld = () => waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getState().replyHeld, 4000);
+  /** Take an edge and move it at once, without the pauses of a careful drag. */
+  async function grab(selector, secs) {
+    const from = await center(selector), px = await secondPx();
+    await page.mouse.move(from.x, from.y); await page.mouse.down();
+    await page.mouse.move(from.x + secs * px / 2, from.y); await page.mouse.move(from.x + secs * px, from.y);
+    return { x: from.x, y: from.y, px };
+  }
+  /** What a person sees, many times a second: the badge, the picture and where the replay is. */
+  const watch = (ms, { untilLive = false, saveWhenShorter = false } = {}) => page.evaluate(async (ms, untilLive, saveWhenShorter) => {
+    const seen = [], from = performance.now(), first = Number(document.querySelector(".lb-range")?.dataset.startMs);
+    let pressed;
+    while (performance.now() - from < ms) {
+      const strip = document.querySelector(".lb-range"), held = document.querySelector(".lb-held");
+      const canvases = [...document.querySelectorAll("canvas[data-rf-stage-canvas]")].map(el => el.getBoundingClientRect());
+      const left = part => parseFloat(strip?.querySelector(part)?.style.left ?? "NaN");
+      const now = {
+        at: Math.round(performance.now() - from), badge: document.querySelector(".lb-badge")?.textContent ?? "",
+        state: strip?.dataset.state, start: Number(strip?.dataset.startMs), end: Number(strip?.dataset.endMs),
+        head: left(".lb-range-head"), from: left(".lb-range-start"), to: left(".lb-range-end"),
+        paused: document.querySelector(".lb-play")?.getAttribute("aria-label") === "Play",
+        notice: document.querySelector(".lb-notice")?.textContent,
+        covered: !!document.querySelector(".lb .bg-media-hold") && (!held || held.hidden),
+        players: canvases.length,
+        onScreen: canvases.some(r => r.top === 0 && r.left === 0 && r.height > 0),
+      };
+      seen.push(now);
+      if (untilLive && now.badge.includes("Live Delay")) break;
+      if (saveWhenShorter && !pressed && now.start > first) {
+        const save = document.querySelector("[data-range-save]");
+        if (/\d/.test(save.textContent) && !save.disabled && save.getAttribute("aria-disabled") !== "true") {
+          pressed = { start: now.start, end: now.end }; save.click();
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return { seen, pressed };
+  }, ms, untilLive, saveWhenShorter);
+  /** The chosen part really plays: running, inside its edges, and back to its start at least once. */
+  function repeats(seen) {
+    const heads = seen.filter(s => Number.isFinite(s.head));
+    return {
+      turns: heads.filter((s, i) => i && s.head < heads[i - 1].head - 3).length,
+      inside: heads.length > 10 && heads.every(s => s.head >= s.from - 0.5 && s.head <= s.to + 0.5),
+      running: seen.every(s => !s.paused && s.badge.includes("Look-Back")), covered: seen.filter(s => s.covered).length,
+    };
+  }
+  const playsWell = r => r.turns >= 1 && r.inside && r.running && r.covered === 0;
+  /** Make long waits this many times shorter, on pages opened inside `fn`. */
+  async function hurry(times, fn) {
+    const { identifier } = await page.evaluateOnNewDocument(n => {
+      const real = window.setTimeout;
+      window.setTimeout = (fire, ms, ...rest) => real(fire, ms >= 55_000 ? ms / n : ms, ...rest);
+    }, times);
+    try { return await fn(); } finally { await page.removeScriptToEvaluateOnNewDocument(identifier); }
+  }
 
   await run("comesUpWithTheControls", async () => {
     await open(1920, 1080, TV);
@@ -427,6 +493,93 @@ export async function saveRangeTest(page, base) {
     return { PASS: !!near && !!shorter && shorter.end === chosen.end && !after.commits.length && visible,
       players, chosen, near, shorter, after };
   });
+
+  await run("aPartThatRollsOffPlaysUntilItIsGone", async () => {
+    await open(1920, 1080, TV);
+    await drag(".lb-range-whole", -4); await drag(".lb-range-start", -4); await stateIs("chosen");
+    const chosen = await state();
+    // Slow motion falls behind the video that rolls off, so the picture meets the end of the buffer.
+    await page.evaluate(() => [...document.querySelectorAll(".lb-rates button")].at(-1).click());
+    for (let i = 0; i < 60 && !(await state()).tip?.includes("about to roll off"); i++) { await fixture("advance", 1000); await sleep(280); }
+    for (let i = 0; i < 3; i++) { await fixture("advance", 1000); await sleep(280); }
+    const near = await state();
+    const { seen, pressed } = await watch(25_000, { untilLive: true, saveWhenShorter: true });
+    const replay = seen.filter(s => s.badge.includes("Look-Back")), last = replay.at(-1), after = await state();
+    await sleep(500);
+    const live = (await watch(500)).seen;
+    return {
+      PASS: near.start === chosen.start && last.end === chosen.end && new Set(replay.map(s => s.start)).size >= 6 &&
+        // Nothing but the last second or two may be left when it gives up.
+        last.end - last.start <= 2000 && seen.at(-1).badge.includes("Live Delay") &&
+        replay.every(s => !s.covered && (!Number.isFinite(s.head) || s.head >= s.from - 0.5)) &&
+        after.commits.length === 1 && keeps(pressed, after.commits[0]) && live.every(s => s.onScreen && !s.covered),
+      chosen, near, pressed, last, commits: after.commits, covered: replay.filter(s => s.covered).length,
+      early: replay.filter(s => s.head < s.from - 0.5).length, leftAt: seen.at(-1), live: live.at(-1),
+    };
+  });
+
+  await run("lettingGoWhileTheSwitchWaitsPlaysThePart", async () => {
+    await open(1920, 1080, TV);
+    const before = await state();
+    await fixture("holdReply", "query"); await replyHeld();
+    await grab(".lb-range-start", 4); await page.mouse.up();
+    const waiting = await state();
+    await fixture("releaseReply");
+    await waitFor(page, () => document.querySelector(".lb-badge")?.textContent?.includes("Look-Back"), 4000);
+    await sleep(600);
+    const { seen } = await watch(4500), plays = repeats(seen), chosen = await state();
+    await page.click("[data-range-save]"); await savedShown();
+    const saved = await state();
+    return { PASS: waiting.badge.includes("Live Delay") && chosen.start === before.start + 4000 && chosen.end === before.end &&
+      playsWell(plays) && saved.commits.length === 1 && keeps(chosen, saved.commits[0]), before, waiting, chosen, plays, last: seen.at(-1), saved };
+  });
+
+  await run("aFailedSwitchLeavesNoReturnMessage", () => hurry(5, async () => {
+    // One minute passes in twelve seconds. The switch gets no answer, so Live Delay starts again.
+    await open(1920, 1080, TV);
+    await fixture("holdReply", "look_back");
+    await grab(".lb-range-start", -2); await replyHeld(); await page.mouse.up();
+    await page.mouse.move(900, 300);
+    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getLog().some(e => e.category === "delay.cancel_switch"), 4000);
+    await fixture("releaseReply");
+    const from = Date.now(); await live();
+    const backMs = Date.now() - from;
+    const { seen } = await watch(14_000 - backMs), after = await state();
+    return { PASS: seen.every(s => !s.notice && s.badge.includes("Live Delay") && !s.covered) && seen.at(-1).onScreen && !after.commits.length,
+      backMs, notice: seen.find(s => s.notice), last: seen.at(-1), after };
+  }));
+
+  await run("aRefusedSwitchNeverTouchesTheLivePicture", () => hurry(10, async () => {
+    const cases = [];
+    for (const [hand, times] of [["moving", 1], ["moving", 1_000_000], ["let go", 1_000_000]]) {
+      await open(1920, 1080, TV);
+      await page.evaluate(() => { window.__player = document.querySelector("canvas[data-rf-stage-canvas]"); });
+      await fixture("holdReply", "look_back"); await fixture("refuseLookBack", times);
+      const at = await grab(".lb-range-start", 2); await replyHeld();
+      if (hand === "let go") await page.mouse.up();
+      else await page.mouse.move(at.x + 4 * at.px, at.y);
+      // Longer than the read lease of Live Delay, which lasts one second.
+      const watching = watch(3000);
+      await fixture("releaseReply");
+      if (hand === "moving") {
+        for (let i = 0; i < 8; i++) { await page.mouse.move(at.x + (2 + i % 3) * at.px, at.y); await sleep(120); }
+        await page.mouse.up();
+      }
+      const { seen } = await watching, after = await state();
+      const same = await page.evaluate(() => window.__player === document.querySelector("canvas[data-rf-stage-canvas]"));
+      const bad = seen.filter(s => s.players !== 1 || !s.onScreen || s.covered || !s.badge || s.notice);
+      cases.push({ hand, times, same, bad: [bad.length, bad[0]], commits: after.commits.length,
+        ok: !bad.length && same && !after.commits.length && seen.every(s => s.at < 500 || (s.badge.includes("Live Delay") && s.state === "live")),
+        changes: seen.filter((s, i) => !i || s.badge.slice(0, 9) !== seen[i - 1].badge.slice(0, 9) || s.state !== seen[i - 1].state || s.players !== seen[i - 1].players)
+          .map(s => [s.at, s.badge, s.state, s.players]) });
+    }
+    // The next try works, and with nobody touching it Live Delay still comes back.
+    await fixture("refuseLookBack", 0);
+    await wake(); await drag(".lb-range-start", 2); await stateIs("chosen"); await sleep(400);
+    const plays = repeats((await watch(4500)).seen);
+    await live();
+    return { PASS: cases.every(c => c.ok) && playsWell(plays), cases, plays };
+  }));
 
   await run("walkingAwayGoesBackToLive", async () => {
     // One minute passes in three seconds.

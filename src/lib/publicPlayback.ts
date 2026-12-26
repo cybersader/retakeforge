@@ -25,7 +25,11 @@ function successor(before: Target, after: Target) {
     { ...before, reader: after.reader, revision: String(BigInt(before.revision) + 1n) });
 }
 
-/** A single reader changes hands by CAS. Metadata polls and describe never confer
+/** Outside a `batch`, a signal write runs its effects before it returns, and those can call back into this
+ * player: the clip chooser seeks, plays a part or leaves. Write related signals in one `batch`, and check
+ * afterwards what those effects changed.
+ *
+ * A single reader changes hands by CAS. Metadata polls and describe never confer
  * ownership. During a switch the predecessor and nonce are the cleanup handle. */
 export function createPublicPlayback(port: DelayPort, expected: Target, delay: StageDelay, io: StageIO,
   show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number) {
@@ -51,7 +55,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let windowBusy = false, requestedSeek = false, retryRenew = false, ticking = false, epoch = 0;
   let peek: Promise<void> | undefined;
   let repeat: Span | undefined, holding = false, rebuilds: number[] = [], shownSince = true;
-  let queuedEntry: (() => void) | undefined;
+  let queuedEntry: (() => void) | undefined, seeks = 0;
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
@@ -145,6 +149,19 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     setShield(false);
     if (lost) stage.setSignalLost(true);
   }
+  /** The node refused the switch, so Live Delay never stopped. Asking again could cost its read lease and
+   * with it the picture. Let go of everything about the switch in one step, or the clip chooser would
+   * start the next one halfway through. */
+  function refused() {
+    batch(() => {
+      stopIdle(); shortcut = repeat = undefined; join = requestedSeek = holding = false;
+      target = handoff = undefined;
+      setMode("live"); setChoosing(false); tuck(); setPaused(false); setRate(1);
+      if (!liveReady) show("warming");
+      setShield(false);
+      if (lost) stage.setSignalLost(true);
+    });
+  }
   function stop(reason: StageStatus = "stopped"): Promise<boolean> {
     if (stopping) return stopping;
     stopped = true; hideNotice?.(); retire();
@@ -180,11 +197,14 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (!target || !handoff || !sameTarget(target, r.target) || !sameAxis(handoff.axis, r.bounds.axis) ||
       r.configured_delay_ms !== configuredDelay() || until <= io.now()) return expired();
     armLease(until - io.now());
-    setBounds(r.bounds);
-    if (presented === null) setCursor(r.cursor_ms);
+    const before = seeks;
+    batch(() => {
+      setBounds(r.bounds);
+      if (presented === null) setCursor(r.cursor_ms);
+    });
     // New bounds can end the chosen part, and that returns to Live right here. A player made after
-    // that would never be removed.
-    if (mode() !== "replay" || stopped) return;
+    // that would never be removed. They can also shorten it and seek. Then this plan is for the old place.
+    if (mode() !== "replay" || stopped || seeks !== before) return;
     if (!r.plan) { basis = undefined; tiles.clear(); return; }
     basis = { target, planId: r.plan.plan_id, wall: r.bounds.wall_ms };
     if (!decoder) {
@@ -244,13 +264,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         if (lostDisplay(r)) { op.cancel(); pending = undefined; return void stop(); }
         if (!enter || r.reason === "unavailable") return recover(op);
         op.cancel(); pending = undefined;
-        stopIdle(); shortcut = undefined; join = requestedSeek = false;
-        target = handoff = undefined;
-        setMode("live"); tuck(); setPaused(false); setRate(1);
-        if (!liveReady) show("warming");
-        setShield(false);
-        if (lost) stage.setSignalLost(true);
-        return;
+        return refused();
       }
       if (!("target" in r) || !successor(from, r.target)) return void stop();
       if (io.now() - sent >= 1000) return recover(op);
@@ -295,14 +309,17 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     queuedEntry = undefined; epoch++; join = false;
     const scrub = action === "scrub" || action === "relative";
     handoff = won; target = won.target; tiles.clear(); basis = undefined;
-    setMode("entering"); setShield(true); activity();
-    setPaused(action === "pause" || scrub);
-    setRate(action === "speed" ? value as ReplayRate : 1);
     shortcut = action === "shortcut" ? won.wallMs : undefined;
     const at = action === "shortcut" ? won.wallMs - 10000 : action === "relative" ? b.wall_ms + value :
       action === "scrub" ? value : won.presentedMs;
-    setCursor(Math.max(b.oldest_ms, Math.min(Math.round(at), b.wall_ms)));
-    if (action === "shortcut" || scrub) setFrames(true);
+    // Someone may have let go of the chosen part while this waited. Then playing it has the last word.
+    batch(() => {
+      setMode("entering"); setShield(true); activity();
+      setPaused(action === "pause" || scrub);
+      setRate(action === "speed" ? value as ReplayRate : 1);
+      setCursor(Math.max(b.oldest_ms, Math.min(Math.round(at), b.wall_ms)));
+      if (action === "shortcut" || scrub) setFrames(true);
+    });
     void switchReader(true);
   }
   function seek(ms: number) {
@@ -313,7 +330,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     });
     setCursor(Math.max(b.oldest_ms, Math.min(Math.round(ms), b.wall_ms)));
     if (mode() !== "replay" && mode() !== "entering") return;
-    requestedSeek = true; void renew();
+    seeks++; requestedSeek = true; void renew();
   }
   function repeatStart() {
     const b = bounds();
