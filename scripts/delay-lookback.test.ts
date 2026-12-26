@@ -317,12 +317,102 @@ test("a chosen part repeats from its start without putting off the return to Liv
     b.advance(100); if (b.player.mode() !== "replay") break;
     video.present(Math.round((video.t + 0.1) * 10) / 10);
     expect(b.player.cursor()).toBeLessThan(7001);
-    if (b.player.shield()) { expect(b.player.cursor()).toBe(5000); repeats++; }
-    if (at % 200 === 0 || b.player.shield()) await b.player.tick();
-    await settle(); if (b.player.shield()) video.present();
+    expect(b.player.shield()).toBe(false);
+    if (b.player.jumping()) {
+      expect(b.player.cursor()).toBe(5000);
+      repeats++;
+      video.present();
+      expect(b.player.jumping()).toBe(false);
+    }
+    if (at % 200 === 0) await b.player.tick();
+    await settle();
   }
   expect(repeats).toBeGreaterThan(20);
   expect(b.count("return_live")).toBe(1); expect(b.player.choosing()).toBe(false); await b.player.stop();
+});
+test("a buffered chosen part up to 12 seconds repeats in place without emptying buffers, seeking windows, changing speed or shielding", async () => {
+  for (const part of [{ start_ms: 5000, end_ms: 11_000 }, { start_ms: 5000, end_ms: 17_000 }]) {
+    const b = bench(); await b.start(); b.opts.skew = 20; b.player.toggleFrames(); await settle();
+    b.player.scrubTo(part.start_ms); await settle();
+    const video = b.videos[1]; video.present();
+    b.player.choose(false); b.player.playPart(part); await settle(); video.present();
+    video.present(part.start_ms / 1000 + 0.1);
+    expect(video.muted).toBe(false);
+    let repeats = 0, opsAtFirstRepeat = 0, seekWindowsBefore = 0;
+    for (let step = 0; step < 400 && repeats < 3; step++) {
+      b.advance(100);
+      const next = Math.round((video.t + 0.1) * 10) / 10;
+      video.present(next);
+      if (b.player.jumping()) {
+        expect(b.player.shield()).toBe(false);
+        expect(b.player.cursor()).toBe(part.start_ms);
+        expect(video.paused).toBe(false);
+        expect(video.muted).toBe(false);
+        if (repeats === 0) {
+          opsAtFirstRepeat = b.ops.length;
+          seekWindowsBefore = b.requests.filter(r => r.op === "replay_window" && r.seek).length;
+        }
+        // A stray pre-loop frame racing the seek is ignored; the frame at the part start clears the jump.
+        video.present(part.end_ms / 1000);
+        expect(b.player.jumping()).toBe(true);
+        video.present(part.start_ms / 1000);
+        expect(b.player.jumping()).toBe(false);
+        expect(b.player.cursor()).toBe(part.start_ms);
+        repeats++;
+      }
+      if (step % 2 === 0) await b.player.tick();
+      await settle();
+    }
+    expect(repeats).toBe(3);
+    const afterFirst = b.ops.slice(opsAtFirstRepeat);
+    expect(afterFirst.filter(op => op.startsWith("remove"))).toEqual([]);
+    expect(afterFirst.filter(op => op.startsWith("append"))).toEqual([]);
+    expect(afterFirst.filter(op => op.startsWith("rate"))).toEqual([]);
+    expect(afterFirst.filter(op => op.startsWith("seek"))).toEqual(["seek 5 true", "seek 5 true"]);
+    expect(b.requests.filter(r => r.op === "replay_window" && r.seek)).toHaveLength(seekWindowsBefore);
+    b.player.returnLive(); await settle();
+    expect(b.player.mode()).toBe("live");
+    await b.player.stop();
+  }
+});
+test("a repeat falls back to a full seek when the start was evicted or an in-buffer jump stalls", async () => {
+  // Evicted start: 400 ms GOPs over 8 seconds exceed the 16-pair resident budget.
+  const evicted = bench(); await evicted.start(); evicted.opts.duration = 400; evicted.opts.safeEnd = 21_000;
+  evicted.player.toggleFrames(); await settle(); evicted.player.scrubTo(4000); await settle();
+  const v1 = evicted.videos[1]; v1.present();
+  evicted.player.choose(false); evicted.player.playPart({ start_ms: 4000, end_ms: 12_000 }); await settle(); v1.present();
+  let fellBack = false;
+  for (let step = 0; step < 90 && !fellBack; step++) {
+    evicted.advance(100);
+    v1.present(Math.round((v1.t + 0.1) * 10) / 10);
+    if (evicted.player.shield()) { fellBack = true; expect(evicted.player.cursor()).toBe(4000); }
+    if (step % 2 === 0) await evicted.player.tick();
+    await settle();
+  }
+  expect(fellBack).toBe(true);
+  await evicted.player.stop();
+
+  // Stalled in-buffer jump: falls back to a full seek after 550 ms instead of dropping to Live.
+  const stalled = bench(); await stalled.start(); stalled.player.toggleFrames(); await settle();
+  stalled.player.scrubTo(5000); await settle();
+  const v2 = stalled.videos[1]; v2.present();
+  stalled.player.choose(false); stalled.player.playPart({ start_ms: 5000, end_ms: 7000 }); await settle(); v2.present();
+  for (let i = 1; i <= 20; i++) {
+    stalled.advance(100);
+    v2.present(Math.round((v2.t + 0.1) * 10) / 10);
+    if (stalled.player.jumping()) break;
+    if (i % 2 === 0) await stalled.player.tick();
+    await settle();
+  }
+  expect(stalled.player.jumping()).toBe(true);
+  expect(stalled.player.shield()).toBe(false);
+  stalled.advance(550); await settle();
+  expect(stalled.player.mode()).toBe("replay");
+  expect(stalled.player.jumping()).toBe(false);
+  expect(stalled.player.shield()).toBe(true);
+  expect(stalled.count("return_live")).toBe(0);
+  v2.present(); expect(stalled.player.shield()).toBe(false); expect(stalled.player.cursor()).toBe(5000);
+  await stalled.player.stop();
 });
 test("a player error in Look-Back gets a new player at the same place, and only one that shows nothing returns to Live", async () => {
   for (const part of [undefined, { start_ms: 5000, end_ms: 8000 }]) {
