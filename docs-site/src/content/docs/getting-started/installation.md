@@ -7,7 +7,7 @@ Setting up RetakeForge Replay? Start at [RetakeForge Replay](../replay/index.mdx
 
 ## Download Prebuilt Installers (Alpha)
 
-Download the latest alpha build (`v0.1.0-alpha.12` or newer) from [GitHub Releases](https://github.com/cybersader/retakeforge/releases). See [Alpha & Pilot Testing](../early-access.md) for current platform caveats and what still needs physical hardware qualification.
+Download the latest alpha build (`v0.1.0-alpha.13` or newer) from [GitHub Releases](https://github.com/cybersader/retakeforge/releases). See [Alpha & Pilot Testing](../early-access.md) for current platform caveats and what still needs physical hardware qualification.
 
 | OS | Artifact | Notes |
 |----|----------|-------|
