@@ -1,12 +1,12 @@
-import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { hasTauriDiagHost } from "../../ipc/diag";
 import { hasTauriRemoteShareHost, type RemoteSharePort } from "../../ipc/remoteShare";
-import { registerBackHandler } from "../../lib/backNav";
+import { goBack, registerBackHandler } from "../../lib/backNav";
 import { closeWindow, holdWindowOpen } from "../../lib/closeGuard";
 import { flightRecorder } from "../../lib/flightRecorder";
 import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
-import { ArrowLeft, ChevronLeft, Eye, Info, Package, RefreshCw, Wrench } from "./LibraryIcons";
+import { ArrowLeft, ChevronLeft, Eye, Info, Maximize, Package, RefreshCw, Wrench } from "./LibraryIcons";
 import {
   clipTitle,
   createLiveLibrarySource,
@@ -19,10 +19,12 @@ import type { DetailsDraft, NoteDraft, PrivateReviewController } from "../../lib
 import { backToCameraDisabled } from "../../lib/reviewPlayback";
 import { createTakeMeta } from "../../lib/takeMeta";
 import { createTakeThumbs } from "../../lib/takeThumbs";
-import { LibraryGallery } from "./LibraryGallery";
+import { LibraryFullScreen, type FullScreenKeys } from "./LibraryFullScreen";
+import { LibraryGallery, type GalleryKeys } from "./LibraryGallery";
 import { LibraryInspector, type InspectorTab } from "./LibraryInspector";
 import { KeepStatusPill, type DetailsEditor } from "./LibraryMetaEditor";
-import { LibraryPlayer, type SeekTarget } from "./LibraryPlayer";
+import { LibraryPlayer, type PlayerHandle, type SeekTarget } from "./LibraryPlayer";
+import { closesContextMenu, isTextField, keepsItsKeys, remoteInUse, remoteKey, SCREEN_CHANGE_HOLD_MS, setRemoteInUse, windowOnTop } from "./libraryRemote";
 import { UnsavedDialog } from "./UnsavedDialog";
 
 export type LibraryViewMode = "library" | "watch" | "forge";
@@ -79,6 +81,23 @@ export function LibraryShell(props: LibraryShellProps) {
   const canRemoteShare = () =>
     source.capabilities?.exportRelease !== false &&
     (Boolean(props.remoteSharePort) || hasTauriRemoteShareHost());
+  /** Creator Mode keeps its own page and keys. */
+  const forTv = source.kind === "dvr";
+  const couch = () => forTv && remoteInUse();
+  /** The clip fills the screen. It was opened from all clips, or from the page of the clip. */
+  const [full, setFull] = createSignal<"clips" | "page">();
+  const [clipEnded, setClipEnded] = createSignal(false);
+  const [playProblem, setPlayProblem] = createSignal("");
+  const [pictureReady, setPictureReady] = createSignal(false);
+  let pageMode: LibraryViewMode = "watch";
+  /** A button is pressed for the remote right now, so its clip opens in full screen. */
+  let remotePress = false;
+  let galleryKeys: GalleryKeys | undefined;
+  let fullKeys: FullScreenKeys | undefined;
+  let player: PlayerHandle | undefined;
+  let screen!: HTMLElement;
+  let fullButton: HTMLButtonElement | undefined;
+  let closedBack: HTMLButtonElement | undefined;
   let seekSeq = 0;
   let lastMetaTakesKey = "";
   let exportTrigger: HTMLButtonElement | undefined;
@@ -88,6 +107,7 @@ export function LibraryShell(props: LibraryShellProps) {
     if (c.availability() !== "ready") {
       setMoreMenuOpen(false);
       setLeaving(undefined);
+      setFull(undefined);
       if (issueSheetOpen()) {
         flightRecorder.recordAction("sheet_revoked");
         setIssueSheetOpen(false);
@@ -320,17 +340,40 @@ export function LibraryShell(props: LibraryShellProps) {
       if (idx < 0 || idx >= items.length - 1) return false;
       return c.selectTake(items[idx + 1].take_id);
     },
-    playbackEnded: () =>
-      props.controller.playbackEnded(
+    playbackEnded: () => {
+      const next = props.controller.playbackEnded(
         packs.editorOpen() || metaDirty() || meta.saving(),
         () => queueController.nextTake(),
-      ),
+      );
+      if (!next) setClipEnded(true);
+      return next;
+    },
   };
+  createEffect(on(c.selectedId, () => setClipEnded(false)));
+  createEffect(() => { if (c.playing()) setClipEnded(false); });
 
   const selectedIndexInQueue = createMemo(() => {
     const id = c.selectedId();
     if (!id) return -1;
     return queueClips().findIndex(t => t.take_id === id);
+  });
+
+  /** Every clip has a player of its own, so what the last one reported is over with it. */
+  function bindPlayer(handle: PlayerHandle | undefined) {
+    player = handle;
+    if (!handle) batch(() => { setPlayProblem(""); setPictureReady(false); });
+  }
+  const shownTitle = () => {
+    const take = c.selectedTake();
+    return take ? clipTitle(take, allNumbers().get(take.take_id) ?? 0, source, meta.bodyFor(take.take_id)) : "Library";
+  };
+  const shownPoster = () => {
+    const take = c.selectedTake();
+    return take && (thumbs.posterFor(take.take_id, take.trim_start_ms, take.trim_end_ms) ?? posters().get(take.take_id));
+  };
+  createEffect(() => {
+    const take = c.selectedTake();
+    if (full() && take) thumbs.ensurePoster(take.take_id, take.trim_start_ms, take.trim_end_ms);
   });
 
   createEffect(() => {
@@ -368,7 +411,21 @@ export function LibraryShell(props: LibraryShellProps) {
         setMoreMenuOpen(false);
         return true;
       }
-      if (watchInfoOpen()) {
+      if (forTv && packs.menuOpen()) {
+        packs.setMenuOpen(false);
+        return true;
+      }
+      if (c.availability() !== "ready") {
+        if (forTv) leaveLibrary();
+        return forTv;
+      }
+      if (full()) {
+        if (full() === "page") showPage();
+        else returnToLibrary();
+        return true;
+      }
+      // In Forge the panel belongs to the page, and this button is not there.
+      if (mode() === "watch" && watchInfoOpen()) {
         setWatchInfoOpen(false);
         return true;
       }
@@ -376,9 +433,68 @@ export function LibraryShell(props: LibraryShellProps) {
         returnToLibrary();
         return true;
       }
-      return false;
+      if (forTv && !backToCameraDisabled(packs)) leaveLibrary();
+      return forTv;
     });
     onCleanup(unregister);
+  });
+
+  const question = createMemo(() => !!leaving() || !!keptWork());
+  let holdOkUntil = 0;
+  /** Back with Escape or Backspace. People at a keyboard use these keys too, so they do not bring the large layout. */
+  let goingBack = false;
+  createEffect(on([mode, full, question, c.availability], () => {
+    if (remoteInUse() || goingBack) holdOkUntil = performance.now() + SCREEN_CHANGE_HOLD_MS;
+  }));
+  // Something is always chosen while a remote is in use, and never behind an open window.
+  createEffect(on([couch, mode, full, question, c.availability], () => {
+    if (!couch()) {
+      const now = document.activeElement;
+      if (forTv && !full() && now instanceof HTMLElement && now.closest(".rf-clip-scroll") && screen.contains(now)) now.blur();
+      return;
+    }
+    queueMicrotask(() => {
+      if (!screen.isConnected || !couch() || windowOnTop()) return;
+      if (c.availability() !== "ready") closedBack?.focus();
+      else if (full()) fullKeys?.focus();
+      else if (mode() === "library") galleryKeys?.focus();
+      else if (!screen.contains(document.activeElement)) fullButton?.focus();
+    });
+  }));
+  onMount(() => {
+    if (!forTv) return;
+    const life = new AbortController();
+    // Before anything on the page, so that a second OK can be held back.
+    window.addEventListener("keydown", event => {
+      const key = remoteKey(event);
+      if (!key || key === "back" || event.defaultPrevented || keepsItsKeys(event.target)) return;
+      const used = () => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      if (key === "ok" && (event.repeat || performance.now() < holdOkUntil)) return used();
+      if (windowOnTop() || c.availability() !== "ready") return;
+      if (full()) {
+        if (fullKeys?.key(key, event.repeat)) used();
+      } else if (mode() === "library") {
+        if (galleryKeys?.key(key, event.repeat)) used();
+      } else if (key !== "ok" && !screen.contains(document.activeElement)) {
+        fullButton?.focus();
+        used();
+      }
+    }, { capture: true, signal: life.signal });
+    // After everything on the page, because an open menu or note closes first.
+    window.addEventListener("keydown", event => {
+      if (remoteKey(event) !== "back" || closesContextMenu(event)) return;
+      if (event.defaultPrevented || isTextField(event.target) || windowOnTop()) return;
+      // An open note or export has its own Escape.
+      if (event.key === "Escape" && (packs.editorOpen() || exportOpen())) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      goingBack = true;
+      try { goBack(); } finally { goingBack = false; }
+    }, { signal: life.signal });
+    onCleanup(() => life.abort());
   });
 
   function capturePoster(takeId: string, dataUrl: string) {
@@ -399,11 +515,38 @@ export function LibraryShell(props: LibraryShellProps) {
     if (surfaceLocked()) return;
     if (!preserveSeek) setSeekTarget(null);
     const fromLibrary = mode() === "library";
-    setActiveQueueIds(queueIds);
-    setMode(targetMode);
-    if (fromLibrary || c.selectedId() !== takeId || !c.mediaGrant()) {
-      void c.selectTake(takeId);
-    }
+    // In one step, or the page would show for a moment before the full screen.
+    batch(() => {
+      if (remotePress && forTv) setFull("clips");
+      setActiveQueueIds(queueIds);
+      setMode(targetMode);
+      if (fromLibrary || c.selectedId() !== takeId || !c.mediaGrant()) {
+        void c.selectTake(takeId);
+      }
+    });
+  }
+  function pressForRemote(button: HTMLButtonElement) {
+    remotePress = true;
+    try { button.click(); } finally { remotePress = false; }
+    if (full()) setRemoteInUse(true);
+  }
+
+  function showFullScreen() {
+    if (surfaceLocked()) return;
+    // The question about unsaved work comes first, so nothing is waiting to be saved in full screen.
+    leave(() => batch(() => {
+      if (c.trimOpen()) c.toggleTrim();
+      packs.active().forEach(slot => { if (slot.drawerOpen()) slot.dismiss(false); });
+      pageMode = mode();
+      setMode("watch");
+      setFull("page");
+    }));
+  }
+  function showPage() {
+    batch(() => {
+      setMode(full() === "page" ? pageMode : "watch");
+      setFull(undefined);
+    });
   }
 
   function requestSeek(takeId: string, atMs: number) {
@@ -425,8 +568,11 @@ export function LibraryShell(props: LibraryShellProps) {
     leave(() => {
       if (c.trimOpen()) c.toggleTrim(); // An open trim would bring the clip back at once.
       setSeekTarget(null);
-      setActiveQueueIds(null);
-      setMode("library");
+      batch(() => {
+        setActiveQueueIds(null);
+        setMode("library");
+        setFull(undefined);
+      });
     });
   }
 
@@ -571,17 +717,18 @@ export function LibraryShell(props: LibraryShellProps) {
   );
 
   return (
-    <main class="fixed inset-0 flex flex-col overflow-hidden bg-surface text-text-primary rf-shell-surface">
+    <main ref={screen} data-rf-library="true" data-couch={couch() ? "true" : undefined} class="fixed inset-0 flex flex-col overflow-hidden bg-surface text-text-primary rf-shell-surface">
       <Show
         when={c.availability() === "ready"}
         fallback={
-          <div class="flex h-full flex-col">
+          <div class="rf-closed flex h-full flex-col">
             <header class="flex items-center justify-between border-b border-hairline px-5 py-3">
               <div>
                 <h1 class="text-base font-semibold text-text-primary">Library</h1>
                 <p class="text-xs text-text-secondary">{source.subtitle}</p>
               </div>
               <button
+                ref={el => (closedBack = el)}
                 type="button"
                 disabled={backToCameraDisabled(packs)}
                 onClick={leaveLibrary}
@@ -625,11 +772,14 @@ export function LibraryShell(props: LibraryShellProps) {
               backDisabled={backToCameraDisabled(packs)}
               interactionLocked={surfaceLocked()}
               packsMenu={renderPacksMenu}
+              couch={couch()}
+              bindKeys={keys => { galleryKeys = keys; }}
+              onRemotePress={pressForRemote}
             />
           }
         >
           <div class="flex h-full min-h-0 flex-col">
-            <header data-fr="library-header" class="relative z-30 flex flex-wrap items-center gap-2 border-b border-hairline bg-surface-raised/90 px-4 py-2 backdrop-blur-md">
+            <header data-fr="library-header" inert={!!full()} class="relative z-30 flex flex-wrap items-center gap-2 border-b border-hairline bg-surface-raised/90 px-4 py-2 backdrop-blur-md">
               <button
                 type="button"
                 disabled={surfaceLocked()}
@@ -643,14 +793,7 @@ export function LibraryShell(props: LibraryShellProps) {
               <div class="min-w-[140px] flex-1 overflow-hidden px-1">
                 <div class="flex items-center gap-2">
                   <strong class="truncate text-sm font-semibold text-text-primary">
-                    {c.selectedTake()
-                      ? clipTitle(
-                          c.selectedTake()!,
-                          allNumbers().get(c.selectedTake()!.take_id) ?? 0,
-                          source,
-                          meta.bodyFor(c.selectedTake()!.take_id),
-                        )
-                      : "Library"}
+                    {shownTitle()}
                   </strong>
                   <Show when={c.selectedTake()}>
                     {take => <KeepStatusPill status={meta.bodyFor(take().take_id).keep_status} />}
@@ -702,6 +845,19 @@ export function LibraryShell(props: LibraryShellProps) {
                 </button>
               </Show>
 
+              <Show when={forTv}>
+                <button
+                  ref={el => (fullButton = el)}
+                  type="button"
+                  disabled={surfaceLocked() || !c.selectedTake()}
+                  onClick={showFullScreen}
+                  class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface-subtle px-2.5 text-xs font-medium text-text-primary hover:border-hairline-strong hover:bg-surface-hover disabled:opacity-40"
+                >
+                  <Maximize class="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Full screen</span>
+                </button>
+              </Show>
+
               {renderPacksMenu()}
 
               <button
@@ -746,6 +902,10 @@ export function LibraryShell(props: LibraryShellProps) {
                 >
                   {_grant => (
                     <LibraryPlayer
+                      full={!!full()}
+                      bindPlayer={bindPlayer}
+                      onProblem={setPlayProblem}
+                      onPicture={() => setPictureReady(true)}
                       packs={packs}
                       meta={meta}
                       thumbs={thumbs}
@@ -764,7 +924,7 @@ export function LibraryShell(props: LibraryShellProps) {
                 </Show>
               </section>
 
-              <Show when={mode() === "forge" || watchInfoOpen()}>
+              <Show when={!full() && (mode() === "forge" || watchInfoOpen())}>
                 <LibraryInspector
                   packs={packs}
                   meta={meta}
@@ -795,6 +955,23 @@ export function LibraryShell(props: LibraryShellProps) {
                 />
               </Show>
             </div>
+            <Show when={full()}>
+              <LibraryFullScreen
+                controller={queueController}
+                title={shownTitle()}
+                position={selectedIndexInQueue() + 1}
+                count={queueClips().length}
+                poster={pictureReady() ? undefined : shownPoster()}
+                problem={c.loading() ? "" : playProblem() || c.error()}
+                ended={clipEnded()}
+                fromPage={full() === "page"}
+                byAge={!activeQueueIds() && !packs.groups()}
+                onToggle={() => player?.toggle()}
+                onRetry={() => { const id = c.selectedId(); if (id) void c.selectTake(id); }}
+                onShowPage={showPage}
+                bind={keys => { fullKeys = keys; }}
+              />
+            </Show>
           </div>
         </Show>
       </Show>

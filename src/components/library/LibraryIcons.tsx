@@ -98,6 +98,9 @@ export const ListVideo = icon(() => (
     <path d="m16 12 5 3-5 3v-6Z" />
   </>
 ));
+export const Maximize = icon(() => (
+  <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" />
+));
 export const Package = icon(() => (
   <>
     <path d="m7.5 4.27 9 5.15" />

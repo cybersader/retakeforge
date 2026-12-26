@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -27,6 +27,14 @@ import type { TakeThumbsController } from "../../lib/takeThumbs";
 import type { Hex } from "../../types/delayLoop";
 import type { ReviewTakeDto } from "../../types/review";
 import { markerDotClass } from "./LibraryMetaEditor";
+import { nextInGrid, windowOnTop, type RemoteKey } from "./libraryRemote";
+
+export interface GalleryKeys {
+  /** Returns true when it used the key. */
+  key(key: RemoteKey, repeat: boolean): boolean;
+  /** Puts the focus on the chosen clip, unless something here already has it. */
+  focus(): void;
+}
 
 export interface LibraryGalleryProps {
   packs: ReviewPacks;
@@ -47,6 +55,11 @@ export interface LibraryGalleryProps {
   backDisabled: boolean;
   interactionLocked: boolean;
   packsMenu: () => unknown;
+  /** Large clips and few buttons, while a remote is in use. The mouse brings the rest back. */
+  couch: boolean;
+  bindKeys: (keys: GalleryKeys | undefined) => void;
+  /** Press this button for the remote, so that the clip opens in full screen. */
+  onRemotePress: (button: HTMLButtonElement) => void;
 }
 
 const FILTER_OPTIONS: readonly { value: LibraryFilterState; label: string }[] = [
@@ -86,10 +99,9 @@ function GalleryCard(props: {
     }
     const observer = new IntersectionObserver(
       entries => {
-        if (entries.some(e => e.isIntersecting)) {
-          setInView(true);
-          observer.disconnect();
-        }
+        // Only clips near the visible part ask for a picture. The memory holds 96, so if every clip that was
+        // ever visible kept asking, a longer list would load the same pictures again without end.
+        setInView(entries[entries.length - 1].isIntersecting);
       },
       { rootMargin: "200px" },
     );
@@ -188,7 +200,7 @@ function GalleryCard(props: {
       disabled={props.locked}
       onClick={props.onOpen}
       onBlur={clearScrub}
-      class="group flex flex-col overflow-hidden rounded-xl border border-hairline bg-surface-raised text-left transition-[border-color] hover:border-hairline-strong aria-[current=true]:border-accent-border disabled:opacity-45"
+      class="rf-clip-card group flex flex-col overflow-hidden rounded-xl border border-hairline bg-surface-raised text-left transition-[border-color] hover:border-hairline-strong aria-[current=true]:border-accent-border disabled:opacity-45"
     >
       <div
         class="rf-media-edge relative aspect-video w-full overflow-hidden bg-media-hold"
@@ -281,7 +293,7 @@ function GalleryCard(props: {
         </Show>
       </div>
 
-      <div class="flex flex-1 flex-col gap-1 p-3">
+      <div class="rf-clip-words flex flex-1 flex-col gap-1 p-3">
         <div class="flex items-baseline justify-between gap-2">
           <strong class="min-w-0 truncate text-xs font-semibold text-text-primary">
             {title()}
@@ -384,10 +396,110 @@ export function LibraryGallery(props: LibraryGalleryProps) {
   );
   const takeById = createMemo(() => new Map(props.takes.map(t => [t.take_id, t])));
   const hasSearchOrFilter = () => props.query.trim().length > 0 || props.filterState !== "all";
+  const narrowed = () => hasSearchOrFilter() || packs.active().some(slot => !!slot.filter());
+  function showAll() {
+    props.onQueryChange("");
+    props.onFilterStateChange("all");
+    packs.clearFilters();
+  }
+  function goBack() {
+    packs.close();
+    props.onBack();
+  }
+
+  let scroller!: HTMLDivElement;
+  let couchTop: HTMLElement | undefined;
+  /** The clip a person is on. It starts with the newest one, or with the one they just watched. */
+  let chosen: string | undefined = c.selectedId();
+  /** Where up and down aim, so that a short row does not change the column. */
+  let column: number | undefined;
+  const cards = () => [...scroller.querySelectorAll<HTMLButtonElement>("button[data-take-id]:not(:disabled)")];
+  const topButtons = () => [...couchTop?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []];
+  const middle = (el: Element) => { const box = el.getBoundingClientRect(); return (box.left + box.right) / 2; };
+  function choose(card: HTMLButtonElement, all = cards()) {
+    card.focus({ preventScroll: true });
+    // The first row also shows its heading.
+    if (all[0].getBoundingClientRect().top === card.getBoundingClientRect().top) scroller.scrollTop = 0;
+    else card.scrollIntoView({ block: "nearest" });
+  }
+  function focusChosen() {
+    const all = cards();
+    const id = chosen ?? c.selectedId();
+    const card = all.find(el => el.dataset.takeId === id) ?? all[0];
+    if (card) choose(card, all);
+    else topButtons()[0]?.focus();
+  }
+  function focus() {
+    const now = document.activeElement;
+    if (windowOnTop() || (now && (scroller.contains(now) || couchTop?.contains(now)) && now !== scroller)) return;
+    if (!c.loading()) focusChosen();
+  }
+  function key(pressed: RemoteKey, repeat: boolean): boolean {
+    const now = document.activeElement as HTMLButtonElement;
+    if (pressed === "ok") {
+      if (now instanceof HTMLButtonElement && (scroller.contains(now) || couchTop?.contains(now))) {
+        props.onRemotePress(now);
+        return true;
+      }
+      if (!props.couch) return false; // A button of the mouse layout, reached with Tab.
+      focus();
+      return true;
+    }
+    if (pressed === "back") return false;
+    const all = cards(), at = all.indexOf(now);
+    if (at >= 0) {
+      if (pressed === "left" || pressed === "right") column = undefined;
+      else column ??= middle(now);
+      const next = nextInGrid(all.map(el => el.getBoundingClientRect()), at, pressed, column ?? 0);
+      if (next !== undefined) choose(all[next], all);
+      // A held key stops at the first row.
+      else if (pressed === "up" && !repeat) topButtons()[0]?.focus();
+      return true;
+    }
+    const top = topButtons(), topAt = top.indexOf(now);
+    if (topAt >= 0) {
+      if (pressed === "down") { if (all.length) focusChosen(); }
+      else if (pressed !== "up") top[topAt + (pressed === "left" ? -1 : 1)]?.focus();
+      return true;
+    }
+    // Nothing was chosen, for example after the mouse. The first press only shows where you are.
+    focusChosen();
+    return true;
+  }
+  onMount(() => {
+    props.bindKeys({ key, focus });
+    onCleanup(() => props.bindKeys(undefined));
+  });
+  // New details or a new clip draw the cards again, and then the chosen one has lost the focus.
+  createEffect(on([sections, () => props.interactionLocked, c.loading, () => props.couch], () => {
+    if (props.couch) queueMicrotask(() => { if (scroller.isConnected && props.couch) focus(); });
+  }));
 
   return (
     <div class="flex h-full min-h-0 flex-col bg-surface text-text-primary rf-shell-surface">
-      <header class="sticky top-0 z-20 flex flex-wrap items-center gap-2 border-b border-hairline bg-surface/95 px-4 py-2.5 backdrop-blur-md sm:px-6">
+      <Show when={props.couch}>
+        <header ref={el => (couchTop = el)} class="rf-couch-top">
+          <h1>Saved clips</h1>
+          <p>
+            {narrowed() ? "A search or filter hides some clips."
+              : `${groupedByPack() || props.takes.length < 2 ? "" : "The newest is first. "}${props.source.subtitle}.`}
+          </p>
+          <Show when={narrowed()}>
+            <button type="button" disabled={packs.active().some(slot => slot.locked())} onClick={showAll}>Show all clips</button>
+          </Show>
+          <Show when={props.takes.length > 0}>
+            <button
+              type="button"
+              disabled={props.interactionLocked}
+              onClick={() => props.onPlayQueue(props.takes[0].take_id, props.takes.map(t => t.take_id))}
+            >
+              Play all
+            </button>
+          </Show>
+          <button type="button" disabled={props.backDisabled} onClick={goBack}>{props.source.backLabel}</button>
+        </header>
+      </Show>
+      <header class="rf-desk-only sticky top-0 z-20 flex flex-wrap items-center gap-2 border-b border-hairline bg-surface/95 px-4 py-2.5 backdrop-blur-md sm:px-6">
         <div class="mr-2 flex items-center gap-2.5">
           <div class="flex h-7 w-7 items-center justify-center rounded-lg border border-hairline-strong bg-surface-raised text-accent">
             <Film class="h-4 w-4" aria-hidden="true" />
@@ -456,10 +568,7 @@ export function LibraryGallery(props: LibraryGalleryProps) {
           <button
             type="button"
             disabled={props.backDisabled}
-            onClick={() => {
-              packs.close();
-              props.onBack();
-            }}
+            onClick={goBack}
             class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-subtle px-3 text-xs font-medium text-text-primary transition-colors hover:bg-surface-hover disabled:opacity-40"
           >
             <ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
@@ -469,7 +578,7 @@ export function LibraryGallery(props: LibraryGalleryProps) {
       </header>
 
       <Show when={packs.active().length > 0 && c.takes().length > 0}>
-        <div class="border-b border-hairline bg-surface-raised/70 px-4 py-2 sm:px-6">
+        <div class="rf-desk-only border-b border-hairline bg-surface-raised/70 px-4 py-2 sm:px-6">
           <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
             <For each={packs.active()}>
               {slot => (
@@ -491,7 +600,11 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         </div>
       </Show>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+      <div
+        ref={scroller}
+        class="rf-clip-scroll min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+        onFocusIn={event => { chosen = (event.target as HTMLElement).dataset.takeId ?? chosen; }}
+      >
         <Show
           when={props.takes.length > 0}
           fallback={
@@ -509,12 +622,8 @@ export function LibraryGallery(props: LibraryGalleryProps) {
                 <button
                   type="button"
                   disabled={packs.active().some(slot => slot.locked())}
-                  onClick={() => {
-                    props.onQueryChange("");
-                    props.onFilterStateChange("all");
-                    packs.clearFilters();
-                  }}
-                  class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-subtle px-3 text-xs font-medium text-text-primary hover:bg-surface-hover disabled:opacity-40"
+                  onClick={showAll}
+                  class="rf-desk-only inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-subtle px-3 text-xs font-medium text-text-primary hover:bg-surface-hover disabled:opacity-40"
                 >
                   <X class="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Clear filters</span>
@@ -525,7 +634,7 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         >
           <div class="space-y-7">
             <Show when={moments().length > 0}>
-              <section aria-label="Marked moments" class="space-y-2.5">
+              <section aria-label="Marked moments" class="rf-desk-only space-y-2.5">
                 <div class="flex items-baseline justify-between gap-2 border-b border-hairline pb-2">
                   <div class="flex items-baseline gap-2">
                     <h2 class="inline-flex items-center gap-1.5 text-sm font-semibold text-text-primary">
@@ -617,14 +726,14 @@ export function LibraryGallery(props: LibraryGalleryProps) {
                       type="button"
                       disabled={props.interactionLocked}
                       onClick={() => props.onPlayQueue(group.takes[0].take_id, group.takes.map(t => t.take_id))}
-                      class="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-surface-subtle px-2.5 text-xs font-medium text-text-secondary transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
+                      class="rf-desk-only inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-surface-subtle px-2.5 text-xs font-medium text-text-secondary transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
                     >
                       <Play class="h-3 w-3 fill-current" aria-hidden="true" />
                       <span>Play group</span>
                     </button>
                   </div>
 
-                  <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  <div class="rf-clip-grid grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                     <For each={group.takes}>
                       {take => (
                         <GalleryCard
@@ -653,6 +762,15 @@ export function LibraryGallery(props: LibraryGalleryProps) {
           </div>
         </Show>
       </div>
+      <Show when={props.couch}>
+        <footer class="rf-couch-foot">
+          <p>{props.takes.length ? "The arrows choose a clip, and OK plays it. Back goes to the camera."
+            : narrowed() ? "OK shows all clips. Back goes to the camera." : "OK or Back goes to the camera."}</p>
+          <Show when={props.takes.length}>
+            <p>To name, trim, tag or search clips, use the mouse and keyboard.</p>
+          </Show>
+        </footer>
+      </Show>
     </div>
   );
 }

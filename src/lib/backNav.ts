@@ -27,7 +27,8 @@ function onPopState(event: PopStateEvent) {
   goBack();
 }
 
-function goBack() {
+/** For a screen whose remote also sends Back as Escape or Backspace. */
+export function goBack() {
   for (let i = handlers.length - 1; i >= 0; i--) {
     if (handlers[i]()) return;
   }

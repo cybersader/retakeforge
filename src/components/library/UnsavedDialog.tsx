@@ -26,9 +26,16 @@ export function UnsavedDialog(props: {
   onMount(() => {
     const keydown = (event: KeyboardEvent) => {
       event.stopImmediatePropagation();
-      if (event.key === "Escape") {
+      if (event.key === "Escape" || event.key === "Backspace") {
         event.preventDefault();
         props.onEscape();
+      } else if (/^Arrow/.test(event.key)) {
+        // A remote has no Tab key.
+        event.preventDefault();
+        const buttons = [...dialog.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+        const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        if (at < 0) focusSafe();
+        else buttons[at + (event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1)]?.focus();
       } else if (!dialog.contains(document.activeElement)) {
         event.preventDefault();
         focusSafe();
