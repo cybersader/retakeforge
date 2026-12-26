@@ -43,7 +43,7 @@ const NOTICE_BORDER = { ok: "border-success", warn: "border-warn", error: "borde
 const FAILED_TITLE: Record<Task, string> = {
   check: "RetakeForge could not check for updates",
   download: "RetakeForge could not get this update ready to install",
-  install: "The update was not installed",
+  install: "RetakeForge could not finish this step",
   folder: "The update in this folder could not be used",
   channel: "RetakeForge could not save this change",
   save: "RetakeForge could not save this change",
@@ -55,6 +55,8 @@ const [task, setTask] = createSignal<Task | null>(null);
 const [result, setResult] = createSignal<CheckResult | null>(null);
 const [handoff, setHandoff] = createSignal<Extract<UpdaterActionReply, { kind: "applied" }> | null>(null);
 const [notice, setNotice] = createSignal<Notice | null>(null);
+/** The SHA-256 of a download that turned out to be missing or damaged. */
+const [badFile, setBadFile] = createSignal<string | null>(null);
 /** The kind of version the person picked last, until it is saved. */
 const [wanted, setWanted] = createSignal<UpdateChannel | null>(null);
 
@@ -221,10 +223,16 @@ export function UpdateSettings(props: UpdateSettingsProps) {
       case "staged":
         setResult(null);
         setHandoff(null);
+        setBadFile(null);
         break;
       case "applied":
         if (reply.mode === "appimage_atomic_swap") setInstalled(reply);
         else setHandoff(reply);
+        break;
+      case "download_unusable":
+        setBadFile(status()?.staged?.sha256 ?? null);
+        setHandoff(null);
+        fail(which, reply.message);
         break;
       case "error":
         fail(which, reply.message);
@@ -463,8 +471,8 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                           <Show when={kind() === "linux-other"}>
                             <Text>
                               If you installed RetakeForge from a .rpm or .deb package, get the newer package from{" "}
-                              <ReleasesPage /> and install it the same way as before. The button below downloads the AppImage, a
-                              single file that runs without installation. It does not replace your installed version.
+                              <ReleasesPage /> and install it the same way as before. The button below downloads the AppImage
+                              instead. That file is for technicians and does not replace your installed version.
                             </Text>
                           </Show>
                           <Text>
@@ -480,6 +488,21 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                           <Show when={kind() === "mac"}>
                             <Text>After the download, you close RetakeForge and replace the app yourself.</Text>
                           </Show>
+                        </View>
+                      )}
+                    </Match>
+                    <Match when={badFile() && staged()?.sha256 === badFile() && staged()}>
+                      {(file) => (
+                        <View
+                          state="download-unusable"
+                          title={`The download of version ${file().version} cannot be used`}
+                          actions={
+                            <button type="button" disabled={busy()} onClick={() => void removeDownload()} class={PRIMARY}>
+                              Remove download
+                            </button>
+                          }
+                        >
+                          <Text>You are still using your current version. Remove this download, and then get the update again.</Text>
                         </View>
                       )}
                     </Match>
@@ -515,7 +538,7 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                             {kind() === "replaces-itself"
                               ? "Installing replaces the RetakeForge file on this computer and keeps your current version next to it as a backup. You then close and reopen RetakeForge."
                               : kind() === "linux-other"
-                                ? "The file is an AppImage, which does not replace a version installed from a .rpm or .deb package. The next steps explain both ways to update."
+                                ? "The file is an AppImage, which does not replace a version installed from a .rpm or .deb package. The next steps explain how to update."
                                 : "RetakeForge cannot install it for you on this computer. The next steps show where the file is and what to do with it."}
                           </Text>
                           <Show when={otherKind()}>

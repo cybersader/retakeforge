@@ -90,6 +90,7 @@ export type UpdaterActionReply =
   | { kind: "refused_downgrade"; candidate_version: string; floor_version: string }
   | { kind: "staged"; staged: StagedUpdateDto }
   | { kind: "applied"; mode: string; staged_path: string; message: string; requires_restart: boolean }
+  | { kind: "download_unusable"; message: string }
   | { kind: "error"; message: string };
 
 export interface UpdaterPort {

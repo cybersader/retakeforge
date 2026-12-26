@@ -76,6 +76,10 @@ pub enum UpdaterActionReply {
         message: String,
         requires_restart: bool,
     },
+    /// The waiting download is missing or no longer what was verified. It has to be removed.
+    DownloadUnusable {
+        message: String,
+    },
     Error {
         message: String,
     },
@@ -97,7 +101,8 @@ fn handoff_message(version: &str, staged_path: &Path) -> String {
     } else if cfg!(target_os = "macos") {
         "Close RetakeForge, and then open the file below to unpack it. Move the new RetakeForge app to your Applications folder and replace the old one. macOS may show a warning the first time you open it."
     } else {
-        "If you installed RetakeForge from a .rpm or .deb package, get the newer package from github.com/cybersader/retakeforge/releases and install it the same way as before. The file below is an AppImage, which runs without installation. To use it, close RetakeForge, allow the file to run as a program, and then open it."
+        // Opened without arguments, the AppImage starts the recorder even for someone who uses Replay.
+        "Get the newer .rpm or .deb package from github.com/cybersader/retakeforge/releases and install it the same way as before. You can remove this download.\nFor technicians: The downloaded file is an AppImage. Once it is allowed to run as a program, it runs without installation. Opening it starts the RetakeForge recorder. To start RetakeForge Replay, run it with --launcher replay."
     };
     format!(
         "Version {version} passed its safety check, but it is not installed yet. {steps}\nFile: {}",
@@ -521,6 +526,16 @@ pub async fn updater_apply_staged(window: tauri::WebviewWindow) -> UpdaterAction
             .verify_staged_integrity(env!("CARGO_PKG_VERSION"), current_target_platform())
         {
             Ok(s) => s.clone(),
+            Err(
+                err @ (UpdaterError::ArtifactMissing(_)
+                | UpdaterError::ChecksumMismatch { .. }
+                | UpdaterError::ReleaseMismatch(_)
+                | UpdaterError::UnsafePath(_)),
+            ) => {
+                return UpdaterActionReply::DownloadUnusable {
+                    message: err.to_string(),
+                }
+            }
             Err(err) => return map_updater_err(err),
         };
         let staged_path = PathBuf::from(&staged.staged_path);
