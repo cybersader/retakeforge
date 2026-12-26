@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **A chosen clip plays until it is really gone:** While you repeat a part of the recent video in Look-Back, its oldest seconds slowly leave the buffer. In slow motion, Replay could then hide the picture and go back to Live with "That moment has passed", although part of the clip was still there. It now plays the part that is left, and Save keeps exactly that part.
+- **Letting go of an edge early plays the clip:** If you let go of the strip before Look-Back had opened, the picture could stand still instead of repeating the part you chose. It now plays.
+- **A busy moment no longer loses your clip:** If Replay was too busy to open Look-Back while you were dragging, it could drop the part you had chosen. It now keeps the part and tries again for up to two seconds. If that fails, Live Delay simply goes on.
+
 ## [0.1.0-alpha.12] - 2026-12-25
 
 ### Fixed
