@@ -491,7 +491,7 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                         </View>
                       )}
                     </Match>
-                    <Match when={badFile() && staged()?.sha256 === badFile() && staged()}>
+                    <Match when={staged()?.sha256 === badFile() ? staged() : null}>
                       {(file) => (
                         <View
                           state="download-unusable"
