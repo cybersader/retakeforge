@@ -86,6 +86,7 @@ function makeFakeHandlers(initial?: {
       player,
       move(deltaMs: number, immediate: boolean) { log.push(`move:${deltaMs}:${immediate}`); },
       backToLive() { log.push("return_live"); },
+      back() { log.push("back"); },
       triggerSave() {
         log.push("save");
         return initial?.saveResult ?? true;
@@ -115,10 +116,10 @@ describe("delayRemoteKeys pure key resolver", () => {
       [{ key: "MediaFastForward", code: "MediaFastForward" }, { kind: "cycle_speed" }],
       [{ key: "v", code: "KeyV" }, { kind: "cycle_speed" }],
       [{ key: "End", code: "End" }, { kind: "return_live" }],
-      [{ key: "Escape", code: "Escape" }, { kind: "return_live" }],
-      [{ key: "BrowserBack", code: "BrowserBack" }, { kind: "return_live" }],
-      [{ key: "GoBack", code: "" }, { kind: "return_live" }],
-      [{ key: "Backspace", code: "Backspace" }, { kind: "return_live" }],
+      [{ key: "Escape", code: "Escape" }, { kind: "back" }],
+      [{ key: "BrowserBack", code: "BrowserBack" }, { kind: "back" }],
+      [{ key: "GoBack", code: "" }, { kind: "back" }],
+      [{ key: "Backspace", code: "Backspace" }, { kind: "back" }],
       [{ key: "Home", code: "Home" }, { kind: "jump_oldest" }],
       [{ key: "MediaRecord", code: "MediaRecord" }, { kind: "save" }],
       [{ key: "s", code: "KeyS" }, { kind: "save" }],
@@ -389,6 +390,7 @@ describe("on-demand blind Save while HUD is tucked", () => {
           player,
           move: () => {},
           backToLive: () => {},
+          back: () => {},
           triggerSave: () => triggerRoomSave(room, player),
           showHud: () => { hudWoken = true; },
         });
@@ -454,6 +456,7 @@ describe("on-demand blind Save while HUD is tucked", () => {
             player,
             move: () => {},
             backToLive: () => {},
+            back: () => {},
             triggerSave: () => triggerRoomSave(room, player),
             showHud: () => { hudWoken = true; },
           });
@@ -522,6 +525,7 @@ describe("on-demand blind Save while HUD is tucked", () => {
         player,
         move: () => {},
         backToLive: () => {},
+        back: () => {},
         triggerSave: () => triggerRoomSave(room, player),
         showHud: () => { hudWoken = true; },
       });

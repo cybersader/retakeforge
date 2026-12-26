@@ -407,7 +407,10 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     else if (lost) { returnLive(); show("warming"); }
   }
   return { tick, stop, setSignalLost, resume: () => stage.resume(), mode, paused, speed, frames, bounds, cursor,
-    shield, jumping, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames, tile: tiles.tile,
+    shield, jumping, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames,
+    /** Someone asked for Look-Back, and it opens as soon as it can. */
+    entryWaits: () => mode() === "live" && !!queuedEntry,
+    tile: tiles.tile,
     setVisibleTiles(ids: string[]) { if (frames()) tiles.setVisibleTiles(basis, ids); } };
 }
 export type PublicPlayback = ReturnType<typeof createPublicPlayback>;

@@ -7,7 +7,9 @@ import {
   type FixtureLogEntry,
   type SaveOutcomeMode,
 } from "../ipc/delayStageSim";
+import { createRemoteSim } from "../ipc/remoteSim";
 import { createFixtureRemoteShare } from "../lib/fixtureRemoteShare";
+import type { UpdaterPort, UpdaterStatusDto } from "../ipc/updater";
 import type { Request, Target } from "../types/delayLoop";
 
 export type CapturePreset =
@@ -121,6 +123,25 @@ declare global {
   }
 }
 
+/** Enough of an updater to turn updates on and find a new version. It never downloads anything. */
+function createFixtureUpdater(): UpdaterPort {
+  let status: UpdaterStatusDto = {
+    currentVersion: "0.1.0-alpha.13", targetPlatform: "linux-x86_64", installsInPlace: true, remoteUpdatesCompiled: true,
+    settings: { channel: "off", customMirrorUrl: null, autoCheckOnIdle: false }, defaultGithubUrl: "https://example.invalid/latest.json",
+    pubkey: { configured: true, source: "embedded", keyId: "fixture" }, interlock: { safe: true, blockers: [], blockerLabels: [] },
+    staged: null, previousVersion: null, highestSeenVersion: null, lastCheck: null, blockedByDisplay: false,
+  };
+  const soon = <T,>(value: T) => new Promise<T>(done => setTimeout(() => done(value), 300));
+  return {
+    status: async () => status,
+    setConfig: settings => soon(status = { ...status, settings }),
+    check: () => soon({ kind: "update_available", current_version: status.currentVersion, candidate_version: "0.1.0-alpha.14",
+      channel: status.settings.channel, manifest_url: "", artifact_filename: "fixture.AppImage", notes: "", pub_date: "2026-12-26T00:00:00Z" }),
+    stage: () => soon({ kind: "disabled" }), verifyLocalBundle: () => soon({ kind: "disabled" }), applyStaged: () => soon({ kind: "disabled" }),
+    setDeferApply: async () => status, discardStaged: async () => status,
+  };
+}
+
 export function CaptureFixture(props: { params: URLSearchParams }) {
   const initialSurface = parseSurface(props.params.get("surface"));
   const initialStartView = parseStartView(props.params.get("startView"));
@@ -152,6 +173,9 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
     sleep: world.sleepPort,
     tvClips: world.tvClipsPort,
     remoteShare: remoteShare.port,
+    // Only for the Pair phone window. Without it the window closes at once, as in a browser.
+    updater: props.params.get("updates") === "1" ? createFixtureUpdater() : undefined,
+    remote: props.params.get("phone") === "1" ? createRemoteSim().hostPort : undefined,
     stage: host => world.canvasStage(host),
     fullscreen: action => world.fullscreen(action),
     library: world.librarySource,

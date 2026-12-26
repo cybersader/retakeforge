@@ -35,7 +35,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   const [chosen, setChosen] = createSignal<Span>();
   const [remoteWatching, setRemoteWatching] = createSignal(false);
   const watching = () => visible() || remoteWatching();
-  const [missed, setMissed] = createSignal(false);
+  const [missed, setMissed] = createSignal<{ message: string; hint: string }>();
   let forget: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(forget));
   let active: SaveBasis | undefined;
@@ -87,13 +87,22 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     film: createFilmPictures(),
     /** The controls come up by themselves once, the first time Live Delay is steady. */
     intro: { done: false },
-    /** A press of Save that saved nothing. It belongs to the room, because the panel can be rebuilt meanwhile. */
+    /** Why the last press of Save saved nothing, if it never became a Save. It belongs to the room, because the panel can be rebuilt meanwhile. */
     missed,
-    async press(player: Pick<PublicPlayback, "shield" | "mode" | "cursor">): Promise<void> {
-      clearTimeout(forget); setMissed(false);
-      if (await pressSave(this, player)) return;
-      setMissed(true);
-      forget = setTimeout(() => setMissed(false), 4000);
+    /** Every press ends with a message: from the Save it became, or from here. True when it became a Save. */
+    async press(player: Pick<PublicPlayback, "shield" | "mode" | "cursor">): Promise<boolean> {
+      clearTimeout(forget); setMissed(undefined);
+      const began = session();
+      // After Live Delay has stopped, the press must not move on to what plays next.
+      const asked = { shield: player.shield, cursor: player.cursor,
+        mode: () => !gone && began !== undefined && session() === began ? player.mode() : "returning" as const };
+      if (await pressSave(this, asked)) return true;
+      if (gone) return false;
+      const now = state(), off = now.kind === "hidden";
+      setMissed(session() !== began ? saveText.stopped : off
+        ? { message: now.problem ? saveOffLabel[now.problem] : saveText.off.message, hint: saveText.off.hint } : saveText.refused);
+      forget = setTimeout(() => setMissed(undefined), 10_000);
+      return false;
     },
     chosen,
     choose: (span?: Span) => { setChosen(span); },
@@ -245,7 +254,7 @@ export function SaveReceipt(props: { room: RoomSave }) {
     const timeout = setTimeout(room.client.dismiss, 10_000);
     onCleanup(() => clearTimeout(timeout));
   });
-  const message = () => receiptMessage(room.state(), room.continuity());
+  const message = () => receiptMessage(room.state(), room.continuity()) ?? room.missed()?.message;
   return <Show when={message()}>
     <div class="rf-save-receipt rf-num" data-fr="rf-save-receipt">
       <Show when={room.state().kind === "saving" || room.state().kind === "retry"}>
@@ -261,7 +270,7 @@ export function SaveReceipt(props: { room: RoomSave }) {
           <path d="M4.5 10.5l3.5 3.5 7.5-8" />
         </svg>
       </Show>
-      <Show when={room.state().kind === "failed"}>
+      <Show when={room.state().kind === "failed" || room.missed()}>
         <span class="rf-save-receipt-dot rf-save-receipt-dot--failed" aria-hidden="true" />
       </Show>
       <span role="status">{message()}</span>

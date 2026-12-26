@@ -28,6 +28,8 @@ import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
 import { AudioMutedGlyph, CameraSetup, createCameraSetup } from "./CameraSetup";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
+import { createMenuPress, LiveMenu } from "./LiveMenu";
+import { createStageKeys } from "./stageKeys";
 import { LookBackOverlay } from "./LookBackOverlay";
 import { RemotePairingSheet } from "./RemotePairingSheet";
 import { createRoomSave, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
@@ -186,6 +188,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const idle = () => status() === "identify" || status() === "stopped" || status() === "parked";
   const canReview = () => deskPrivate() && idle() && !reviewing() && !switching() && !checkingReview() && review.availability() === "ready";
   const canReviewPlaying = () => status() === "playing" && !reviewing() && !switching() && !checkingReview() && deskReviewEligible() && !camera().busy();
+  /** Stays true while the clips are opening, unlike `canReviewPlaying`. */
+  const offersClips = () => deskReviewEligible() && !camera().busy();
   /** Whatever ended Live Delay, a person can go back to the start screen and begin again. */
   const ended = () => status() === "stopped" || status() === "unsupported";
   const canSwitch = () => !reviewing() && (ended() ||
@@ -387,7 +391,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (previous) await Promise.resolve().then(() => previous.stop());
       if (idle() && !reviewing()) {
         const ready = await review.checkAvailability();
-        if (check !== deskCheck) return;
+        // Live Delay can have started meanwhile. Then the answer is only about that, and `ensureDeskPrivate` reads it.
+        if (check !== deskCheck || !idle()) return;
         const avail = review.availability();
         batch(() => {
           setDeskReviewEligible(ready);
@@ -398,6 +403,10 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       }
     } finally { if (!quietly) setCheckingReview(false); }
   }
+  /** While video plays, the answer says nothing about the clip library. Then only a known problem keeps the clips
+   * out of reach, because opening them asks again anyway. */
+  const offers = (reply: ReviewReply) => !closedOnTv(reply) &&
+    (reply.kind === "ready" ? reply.library_ready : reply.kind !== "disabled" && review.availability() !== "disabled");
   function ensureDeskPrivate() {
     if (deskChecked || deskCheckInFlight || reviewing()) return;
     deskCheckInFlight = true;
@@ -407,7 +416,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (confirmsPrivateDisplay(reply) ||
           ((reply.kind === "blocked" || reply.kind === "rejected") && reply.code === "playback_active")) {
         setDeskPrivate(true);
-        setDeskReviewEligible(!closedOnTv(reply) && review.availability() === "ready");
+        setDeskReviewEligible(offers(reply));
         deskChecked = true;
       } else if (deniesPrivateDisplay(reply)) {
         setDeskPrivate(false);
@@ -442,7 +451,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       void reviewPort.step({ op: "describe" }).then(reply => {
         if (!away() || asked !== deskCheck) return;
         if (deniesPrivateDisplay(reply)) revokeDeskPrivate();
-        else if (closedOnTv(reply)) setDeskReviewEligible(false);
+        else if (closedOnTv(reply) || (deskPrivate() && (reply.kind === "blocked" || reply.kind === "rejected") &&
+          reply.code === "playback_active")) setDeskReviewEligible(offers(reply));
       });
     };
     host.addEventListener("focus", check);
@@ -602,12 +612,18 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     }
   }
   async function switchCamera() { if (canSwitch()) await transition("camera"); }
+  /** Stop from the menu. The stopped screen would only ask to go on, so go on at once. The screen is checked again. */
+  async function stopToStart() {
+    if (reviewing() || switching()) return;
+    stop();
+    await switchCamera();
+  }
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
   return { onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
-    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera };
+    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips };
 }
 
 export function DelayStage(props: {
@@ -683,7 +699,7 @@ export function DelayStage(props: {
     () => status() === "stopped" || status() === "unsupported" || status() === "identify");
   const { onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
-    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera } = createDelaySession(
+    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips } = createDelaySession(
     props.port, props.expected, capturePort,
     (target, delay, show, freshStart, playNowAt) => {
       const io = openStageIO(host);
@@ -751,6 +767,48 @@ export function DelayStage(props: {
     setRemoteEpoch(reply.revocation_epoch);
   }
   const canControl = () => canControlPublicStage(status(), player(), reviewing());
+  const [menuWanted, setMenuWanted] = createSignal(false);
+  const [menuRefused, setMenuRefused] = createSignal(false);
+  /** Set after Stop in the menu, so the start screen can say what happened. */
+  const [justStopped, setJustStopped] = createSignal(false);
+  /** The menu only lies over the delayed picture. A phone that looks back, or a lost picture, closes it. */
+  const menuFits = () => status() === "playing" && !reviewing() && player()?.mode() === "live" &&
+    !issueSheetOpen() && !pairingSheetOpen() && !shareSheetOpen() && !settingsOpen();
+  const menuOpen = () => menuWanted() && menuFits();
+  createEffect(() => { if (menuWanted() && !menuFits()) setMenuWanted(false); });
+  createEffect(() => { if (status() !== "stopped" && status() !== "identify") setJustStopped(false); });
+  const clipsNote = () => offersClips() && !menuRefused() ? undefined
+    : review.closedOnTv() ? "Saved clips stay closed while a TV is the only screen. You can allow them in the settings on the start screen."
+    : deskPrivate() ? (review.libraryProblem() && libraryProblemMessage[review.libraryProblem()!]) || "Saved clips cannot open right now."
+      : "Saved clips are private, so they do not open on this screen.";
+  const menuPress = createMenuPress();
+  let lookBackBack: (() => boolean) | undefined;
+  const stageKeys = createStageKeys({
+    whole: !props.contained,
+    screen: createMemo(() => {
+      if (reviewing() && idle()) return "clips";
+      if (moreMenuOpen()) return "more";
+      if (settingsOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || shareSheetOpen()) return "window";
+      if (menuOpen()) return "menu";
+      const now = status();
+      return now === "waking" ? "warming" : now === "unsupported" ? "stopped" : now;
+    }),
+    pickDelay(arrow) {
+      if (timing() === "manual") return false;
+      setDuration(arrow === "left" ? 12000 : 45000);
+      return true;
+    },
+  });
+  async function clipsFromMenu() {
+    await openReviewPlaying();
+    // The screen is asked again before it closes the delayed video. If the answer is no, the menu says so.
+    if (menuOpen()) setMenuRefused(true);
+  }
+  function stopFromMenu() {
+    setMenuWanted(false);
+    void stopToStart();
+    setJustStopped(status() === "stopped");
+  }
   const canUsePhysicalInput = () => canControlPublicStage(status(), player(), reviewing(),
     settingsOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || moreMenuOpen() || shareSheetOpen() ||
     Boolean(document.querySelector("[data-overlay], dialog[open]")));
@@ -915,6 +973,7 @@ export function DelayStage(props: {
   });
   function triggerIssueCapture() {
     if (deskPrivate()) {
+      setSettingsOpen(false); // The settings lie above every other window and would lock it.
       setIssueSheetOpen(true);
       return;
     }
@@ -951,36 +1010,41 @@ export function DelayStage(props: {
   const warming = createMemo(() => {
     if (status() === "waking") {
       return { indeterminate: true, label: "The computer was asleep. Starting Live Delay again.",
-        need: 0, have: 0, ratio: 0, sub: detail() ?? "" };
+        need: 0, have: 0, left: 0, ratio: 0, sub: detail() ?? "" };
     }
     const notice = player()?.notice();
     const progress = player()?.warmup();
     const reconnecting = camera().reconnecting();
     if (reconnecting) {
-      return { indeterminate: true, label: "Video disconnected. Reconnecting…", need: 0, have: 0, ratio: 0, sub: obsHelp() };
+      return { indeterminate: true, label: "Video disconnected. Reconnecting…", need: 0, have: 0, left: 0, ratio: 0, sub: obsHelp() };
     }
     const retry = retryText();
     if (retry) {
-      return { indeterminate: true, label: retry, need: 0, have: 0, ratio: 0, sub: formatHelp() };
+      return { indeterminate: true, label: retry, need: 0, have: 0, left: 0, ratio: 0, sub: formatHelp() };
     }
     if (notice) {
-      return { indeterminate: true, label: notice, need: 0, have: 0, ratio: 0, sub: "" };
+      return { indeterminate: true, label: notice, need: 0, have: 0, left: 0, ratio: 0, sub: "" };
     }
     if (progress && typeof progress === "object" && progress.requiredMs > 0) {
       const need = Math.ceil(progress.requiredMs / 1000);
       const have = Math.min(Math.floor(progress.bufferedMs / 1000), need);
+      const left = Math.max(1, Math.ceil((progress.requiredMs - progress.bufferedMs) / 1000));
       const ratio = Math.max(0, Math.min(1, progress.bufferedMs / progress.requiredMs));
       return { indeterminate: false, need, have, ratio,
-        label: "Buffering delayed video", sub: `${have} of ${need} seconds ready` };
+        left, label: `Live Delay starts in about ${left} ${left === 1 ? "second" : "seconds"}`,
+        sub: `The video is arriving. It will play ${(player()?.delay ?? 12000) / 1000} seconds late, and a little extra is collected first so it runs smoothly.` };
     }
     if (progress === "waiting") {
       return {
         indeterminate: true,
-        label: camera().legacy() ? "Waiting for OBS video…" : "Connecting to camera…",
-        need: 0, have: 0, ratio: 0, sub: obsHelp(),
+        ...(camera().legacy() || camera().backup()
+          ? { label: "No video is coming from OBS yet",
+              sub: obsHelp() || "On the computer, open OBS and press Start Streaming. The picture then starts here by itself." }
+          : { label: "Waiting for the camera", sub: "If this takes long, check that its cable is plugged in at both ends." }),
+        need: 0, have: 0, left: 0, ratio: 0,
       };
     }
-    return { indeterminate: true, label: "Starting delayed video…", need: 0, have: 0, ratio: 0, sub: "" };
+    return { indeterminate: true, label: "Starting delayed video…", need: 0, have: 0, left: 0, ratio: 0, sub: "" };
   });
   createEffect(() => {
     const s = status();
@@ -1109,6 +1173,19 @@ export function DelayStage(props: {
       ac.abort();
     });
   });
+  /** What the next press does, for someone with keys or a remote. */
+  const keyHint = () => {
+    if (!stageKeys.keys() || moreMenuOpen() || settingsOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || issueSheetOpen()) return "";
+    const s = status(), on = stageKeys.selected();
+    if (s === "identify") {
+      if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${canReview() ? " Down goes to the saved clips." : ""}`;
+      if (on === "clips") return "OK opens the saved clips. Up goes back to Start.";
+      if (on === "choice") return "OK changes the choice. The arrows go on.";
+      return "OK presses the white button. The arrows go to another one.";
+    }
+    if ((s === "warming" || s === "waking") && on === "stop") return "You do not need to press anything. OK stops Live Delay.";
+    return "";
+  };
   const receiptActive = () =>
     status() === "playing" && !!receiptMessage(room.state(), room.continuity());
   const topRightOccupied = () =>
@@ -1154,11 +1231,10 @@ export function DelayStage(props: {
     const options = { signal: life.signal };
     const stopDomWatch = flightRecorder.startDomWatch();
     void flightRecorder.syncClock();
-    const unregisterBack = props.contained
-      ? () => {}
-      : registerBackHandler(() => {
+    const unregisterBack = registerBackHandler(form => {
           if (moreMenuOpen()) {
             setMoreMenuOpen(false);
+            moreTrigger?.focus();
             return true;
           }
           if (settingsOpen()) {
@@ -1185,12 +1261,26 @@ export function DelayStage(props: {
             backToCamera();
             return true;
           }
-          const p = player();
-          if (status() === "playing" && p && (p.mode() === "replay" || p.mode() === "entering")) {
-            p.returnLive();
+          if (menuOpen()) {
+            if (menuPress.isSecondForm(form)) return true;
+            menuPress.used(form);
+            setMenuWanted(false);
             return true;
           }
-          // A stray press must never end practice.
+          if (status() === "playing" && player()) {
+            // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
+            // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
+            const second = menuPress.isSecondForm(form);
+            const done = lookBackBack?.();
+            if (second) return true;
+            menuPress.used(form);
+            if (!done && stageKeys.settled()) {
+              setMenuRefused(false);
+              setMenuWanted(true);
+            }
+            return true;
+          }
+          // A stray press must never end practice. While Live Delay starts, only Stop can stop it.
           return false;
         });
     window.addEventListener("keydown", event => {
@@ -1238,7 +1328,7 @@ export function DelayStage(props: {
         />
       }
     >
-    <main class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
+    <main ref={stageKeys.attach} data-rf-keys={stageKeys.keys() ? "true" : undefined} class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
       <div class="absolute inset-0" ref={host} />
       <Show when={status() === "playing" && player()} keyed>
         {playback => (
@@ -1250,13 +1340,16 @@ export function DelayStage(props: {
             bindPhysicalInput={handler => { physicalInput = handler; }}
             adjust={mayAdjust}
             audioLabel={camera().audioLabel()}
+            bindBack={handler => { lookBackBack = handler; }}
+            menuOpen={menuOpen}
+            startByKeys={stageKeys.pressed()}
             onChromeHiddenChange={setChromeHidden}
             picture={() => host.lastElementChild}
           />
         )}
       </Show>
       <Show when={status() === "playing" && !receiptActive() && (canReviewPlaying() || (liveCornerEligible() && liveInsetHidden()))}>
-        <div class="rf-stage-actions" data-rf-stage-actions="true" inert={chromeHidden()}>
+        <div class="rf-stage-actions" data-rf-stage-actions="true" inert={chromeHidden() || menuOpen()}>
           <Show when={liveCornerEligible() && liveInsetHidden()}>
             <button
               type="button"
@@ -1417,9 +1510,12 @@ export function DelayStage(props: {
           <Switch>
             <Match when={status() === "identify"}>
               <div class="rf-cap-header grid justify-items-center gap-2.5">
-                <h1 class="text-[clamp(2.5rem,5.5vw,4.25rem)] font-semibold leading-none tracking-tight text-media-text">Display 1</h1>
-                <p class="text-base text-media-text-secondary">Watch here, or mirror a TV and check that it also shows Display 1.</p>
+                <h1 class="text-[clamp(2.25rem,4.7vw,4.25rem)] font-semibold leading-none tracking-tight text-media-text">Watch what you just did</h1>
+                <p class="text-[clamp(1rem,1.5vw,1.75rem)] leading-snug text-media-text-secondary">
+                  This screen shows the camera {timing() === "manual" ? "with a delay" : `${duration() / 1000} seconds late`}. Do something, then look up and see it.
+                </p>
               </div>
+              <p class="rf-cap-corner" data-rf-corner="true">This is Display 1.{justStopped() ? " Live Delay is stopped." : ""}</p>
               <Show when={heldMode() && previewSetting() === "desk" && !camera().legacy() && !camera().backup()}>
                 <div class="rf-live-preview-frame" data-rf-preview-frame="true">
                   <Show
@@ -1442,17 +1538,17 @@ export function DelayStage(props: {
                 </div>
               </Show>
               <Show when={camera()} keyed>{setup => <CameraSetup setup={setup} />}</Show>
-              <div class="flex flex-wrap items-center justify-center gap-3">
+              <div class="rf-cap-start flex flex-wrap items-center justify-center gap-3">
                 <Show when={timing() !== "manual"}>
                   <div class="rf-cap-seg" role="group" aria-label="Delay duration" data-rf-duration="true">
                     <For each={[12000, 45000] as const}>{ms =>
                       <button type="button" data-rf-delay-ms={ms} aria-pressed={duration() === ms}
-                        onClick={() => setDuration(ms)}>{ms / 1000}s</button>}
+                        onClick={() => setDuration(ms)}>{ms / 1000} seconds</button>}
                     </For>
                   </div>
                 </Show>
-                <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-delay="true"
-                  disabled={!camera().canStart() || switching()} onClick={beginDelay}>Start delay</button>
+                <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-delay="true" data-rf-first="true"
+                  disabled={!camera().canStart() || switching()} onClick={beginDelay}>Start Live Delay</button>
               </div>
             </Match>
             <Match when={holding() && heldMode() && (!!heldStill() || timing() !== "auto")}>
@@ -1468,18 +1564,18 @@ export function DelayStage(props: {
                     <Show when={timing() !== "auto" && elapsed() < MIN_PLAY_MS}><span>Available in {seconds(MIN_PLAY_MS - elapsed())}</span></Show>
                     <Show when={timing() === "manual" && elapsed() >= 40000}><span>Starts at 45s</span></Show>
                   </div>
-                  <button type="button" data-rf-hold-stop="true" class="rf-cap-btn rf-cap-btn--quiet" onClick={stop}>Stop</button>
+                  <button type="button" data-rf-hold-stop="true" data-rf-stop="true" data-rf-first="true" class="rf-cap-btn rf-cap-btn--quiet" onClick={stop}>Stop</button>
                 </div>
               </div>
             </Match>
             <Match when={status() === "warming" || status() === "waking"}>
               <div class="grid justify-items-center gap-5">
                 <div class="rf-ring" classList={{ "rf-ring--indeterminate": warming().indeterminate }}
-                  role="progressbar" aria-label={warming().label}
+                  role="progressbar" aria-label={warming().indeterminate ? warming().label : "Buffering delayed video"}
                   aria-valuemin={warming().indeterminate ? undefined : 0}
                   aria-valuemax={warming().indeterminate ? undefined : warming().need}
                   aria-valuenow={warming().indeterminate ? undefined : warming().have}
-                  aria-valuetext={warming().sub || warming().label}>
+                  aria-valuetext={warming().indeterminate ? warming().sub || warming().label : `${warming().have} of ${warming().need} seconds ready`}>
                   <svg viewBox="0 0 120 120" aria-hidden="true">
                     <circle class="rf-ring-track" cx="60" cy="60" r="54" />
                     <circle class="rf-ring-fill" cx="60" cy="60" r="54" transform="rotate(-90 60 60)"
@@ -1489,22 +1585,22 @@ export function DelayStage(props: {
                   </svg>
                   <Show when={!warming().indeterminate}>
                     <span class="rf-ring-readout rf-num">
-                      <strong>{warming().have}</strong>
-                      <span>/ {warming().need}s</span>
+                      <strong>{warming().left}</strong>
+                      <span>{warming().left === 1 ? "second" : "seconds"}</span>
                     </span>
                   </Show>
                 </div>
                 <div class="grid justify-items-center gap-1">
-                  <p class="text-xl font-medium text-media-text">{warming().label}</p>
+                  <p class="rf-cap-say rf-num font-medium text-media-text">{warming().label}</p>
                   <Show when={warming().sub}>
-                    <p class="rf-num text-sm text-media-text-tertiary">{warming().sub}</p>
+                    <p class="rf-cap-sub rf-num text-media-text-secondary">{warming().sub}</p>
                   </Show>
                 </div>
-                <button class="rf-cap-btn rf-cap-btn--quiet" onClick={stop}>Stop</button>
+                <button class="rf-cap-btn rf-cap-btn--quiet" data-rf-stop="true" data-rf-first="true" onClick={stop}>Stop</button>
               </div>
             </Match>
             <Match when={status() === "gesture"}>
-              <button class="rf-cap-btn rf-cap-btn--emphasis" onClick={resume}>{camera().audioLabel() ? "Play video" : "Play with sound"}</button>
+              <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-first="true" onClick={resume}>{camera().audioLabel() ? "Play video" : "Play with sound"}</button>
             </Match>
             <Match when={status() === "unsupported"}>
               <div class="grid justify-items-center gap-3">
@@ -1522,6 +1618,7 @@ export function DelayStage(props: {
               <div class="flex flex-wrap justify-center gap-3">
                 <button
                   class={lastDelay() === 45000 ? "rf-cap-btn rf-cap-btn--start" : "rf-cap-btn rf-cap-btn--emphasis"}
+                  data-rf-first={lastDelay() === 45000 ? undefined : "true"}
                   disabled={switching()}
                   onClick={() => start(12000)}
                 >
@@ -1529,6 +1626,7 @@ export function DelayStage(props: {
                 </button>
                 <button
                   class={lastDelay() === 45000 ? "rf-cap-btn rf-cap-btn--emphasis" : "rf-cap-btn rf-cap-btn--start"}
+                  data-rf-first={lastDelay() === 45000 ? "true" : undefined}
                   disabled={switching()}
                   onClick={() => start(45000)}
                 >
@@ -1558,7 +1656,7 @@ export function DelayStage(props: {
             </p>
           </Show>
           <Show when={canReview()}>
-            <button class="rf-cap-btn rf-cap-btn--quiet rf-num" disabled={camera().busy()} onClick={openReview}>
+            <button class="rf-cap-btn rf-cap-btn--quiet rf-num" data-rf-review-clips="true" disabled={camera().busy()} onClick={openReview}>
               Review saved clips ({review.savedCount()})
             </button>
           </Show>
@@ -1578,7 +1676,7 @@ export function DelayStage(props: {
               <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Switch camera</button>
             }>
               <div class="grid justify-items-center gap-3">
-                <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-again="true" disabled={switching()} onClick={switchCamera}>Start again</button>
+                <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-again="true" data-rf-first="true" disabled={switching()} onClick={switchCamera}>Start again</button>
                 <p class="text-base text-media-text-secondary">You can check the screen again before it starts.</p>
               </div>
             </Show>
@@ -1715,6 +1813,10 @@ export function DelayStage(props: {
           launcher={hasTauriDiagHost() ? "replay" : "browser_sandbox"}
           onClose={() => setIssueSheetOpen(false)}
         />
+      </Show>
+      <Show when={keyHint()}>{hint => <p class="rf-cap-keys" data-rf-key-hint="true">{hint()}</p>}</Show>
+      <Show when={menuOpen()}>
+        <LiveMenu clipsNote={clipsNote()} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
       </Show>
       <SaveReceipt room={room} />
     </main>

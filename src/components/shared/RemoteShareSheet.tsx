@@ -28,7 +28,7 @@ export function RemoteShareSheet(props: RemoteShareSheetProps) {
   return (
     <Show when={props.open}>
       <div
-        class="fixed inset-0 z-50 grid place-items-center bg-surface-scrim p-4"
+        class="fixed inset-0 z-50 grid place-items-center bg-media-scrim p-4"
         data-overlay="true"
         data-rf-remote-share-sheet="true"
         onClick={(e) => {

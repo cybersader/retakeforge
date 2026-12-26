@@ -18,7 +18,8 @@ export const bindings: Binding[] = [
   { action: 'Open filmstrip', keys: ['ArrowUp'], codes: [] },
   { action: 'Close filmstrip', keys: ['ArrowDown'], codes: [] },
   { action: 'Cycle speed: 1x → 0.5x → 0.25x → 1x', keys: ['MediaFastForward'], codes: ['MediaFastForward', 'KeyV'] },
-  { action: 'Return to Live Delay', keys: ['End', 'Escape', 'BrowserBack', 'GoBack', 'Backspace'], codes: ['BrowserBack'] },
+  { action: 'Return to Live Delay', keys: ['End'], codes: [] },
+  { action: 'Back: leave Look-Back, hide the controls, or open the menu', keys: ['Escape', 'BrowserBack', 'GoBack', 'Backspace'], codes: ['BrowserBack'] },
   { action: 'Jump to oldest buffered frame', keys: ['Home'], codes: [] },
   { action: 'One-button Save', keys: ['MediaRecord', 'F13'], codes: ['MediaRecord', 'KeyS', 'F13'] },
 ];

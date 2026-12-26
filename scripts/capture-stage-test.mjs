@@ -117,7 +117,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
 
     return {
       PASS:
-        desk.heading === "Display 1" &&
+        desk.heading === "Watch what you just did" &&
         desk.hasCameraSelect &&
         desk.hasModeSelect &&
         desk.hasStart12 &&
@@ -127,7 +127,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
         desk.overflowX === 0 &&
         deskA11y.PASS &&
         deskBorders.PASS &&
-        roomTv.heading === "Display 1" &&
+        roomTv.heading === "Watch what you just did" &&
         roomTv.hasStart12 &&
         roomTv.overflowX === 0 &&
         roomTvPrivacy.PASS,
@@ -799,7 +799,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
 
     // The TV is back. Nobody touches the page.
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setDisplay("same"));
-    await waitFor(page, () => document.body.innerText.includes("Buffering delayed video"), 12_000);
+    await waitFor(page, () => document.body.innerText.includes("Live Delay starts in about"), 12_000);
     await snap(page, "07d-after-sleep-filling-1920.png");
     const filling = await look();
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.advance(14_000));
@@ -1157,7 +1157,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
   await run("demoControlsCleanAndPrivate", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture`);
-    await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Display 1");
+    await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Watch what you just did");
     await snap(page, "11-demo-default-clean-1440.png");
 
     const initial = await page.evaluate(() => ({
@@ -1244,7 +1244,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
 
     await page.setViewport({ width: 390, height: 844 });
     await navigate(page, `${base}/?fixture=capture`);
-    await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Display 1");
+    await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Watch what you just did");
     await snap(page, "13-demo-phone-390.png");
     const phoneClosed = await page.evaluate(() => ({
       railOpen: window.__RF_CAPTURE_FIXTURE__?.getState().railOpen,
@@ -1718,7 +1718,9 @@ export async function backAndStartAgainTest(page, base) {
       await open("live");
       await pill("Live Delay 12s");
       const presses = [];
-      for (let i = 0; i < 3; i++) { await back(how); presses.push(await look()); }
+      await pause(3600); // The controls introduce themselves, and the first Back hides them.
+      for (let i = 0; i < 4; i++) { await back(how); await pause(1000); presses.push(await look()); }
+      if (await page.evaluate(() => !!document.querySelector("[data-rf-live-menu]"))) await back(how);
       await page.keyboard.press("ArrowLeft");
       await pill("Look-Back");
       await back("history");
@@ -1730,10 +1732,10 @@ export async function backAndStartAgainTest(page, base) {
 
   await run("backWhileLiveDelayFills", async () => {
     await open("buffering");
-    await waitFor(page, () => document.body.innerText.includes("Buffering delayed video"));
+    await waitFor(page, () => document.body.innerText.includes("Live Delay starts in about"));
     await back("history");
     const after = await look();
-    return { PASS: after.samePage && after.stops === 0 && after.text.includes("Buffering delayed video"), after };
+    return { PASS: after.samePage && after.stops === 0 && after.text.includes("Live Delay starts in about"), after };
   });
 
   await run("noBrowserMenuOnThePicture", async () => {
@@ -1772,7 +1774,7 @@ export async function backAndStartAgainTest(page, base) {
       const small = await look();
       await snap(page, `08-stopped-${source}-1280.png`);
       await clickButtonByText(page, "Start again");
-      await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Display 1");
+      await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Watch what you just did");
       await startDelay();
       const again = await look();
       return { PASS: !/restart/i.test(stopped.text) && stopped.fits && small.fits && again.samePage && again.badge.includes("Live Delay 12s"),

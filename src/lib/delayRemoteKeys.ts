@@ -11,6 +11,8 @@ export type DelayRemoteAction =
   | { kind: "scrub"; deltaMs: number }
   | { kind: "jump_oldest" }
   | { kind: "return_live" }
+  /** Goes to the handlers in `backNav`: Look-Back returns to Live, then the controls hide, then the menu opens. */
+  | { kind: "back" }
   | { kind: "set_frames"; open: boolean }
   | { kind: "cycle_speed" }
   | { kind: "save" };
@@ -74,6 +76,7 @@ export interface DelayRemoteActionHandlers {
   player: DelayRemotePlayer;
   move(deltaMs: number, immediate: boolean): void;
   backToLive(): void;
+  back(): void;
   triggerSave(): boolean | Promise<boolean>;
   showHud(): void;
 }
@@ -153,15 +156,11 @@ export function resolveDelayRemoteKey(
   if (key === "MediaFastForward" || code === "MediaFastForward" || code === "KeyV") {
     return { kind: "cycle_speed" };
   }
-  if (
-    key === "End" ||
-    key === "Escape" ||
-    key === "BrowserBack" ||
-    code === "BrowserBack" ||
-    key === "GoBack" ||
-    key === "Backspace"
-  ) {
+  if (key === "End") {
     return { kind: "return_live" };
+  }
+  if (key === "Escape" || key === "BrowserBack" || code === "BrowserBack" || key === "GoBack" || key === "Backspace") {
+    return { kind: "back" };
   }
   if (key === "Home") {
     return { kind: "jump_oldest" };
@@ -191,6 +190,12 @@ export function executeDelayRemoteAction(
     }, () => {
       showHud();
     });
+    return true;
+  }
+
+  if (action.kind === "back") {
+    if (options.repeat) return false;
+    handlers.back();
     return true;
   }
 

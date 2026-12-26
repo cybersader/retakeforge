@@ -986,6 +986,10 @@ label[for] {
   line-height: 24px;
 }
 .rf-capture-slate[data-preview="true"] h1 + p { display: none; }
+.rf-capture-slate[data-preview="true"] .rf-cap-corner {
+  top: calc(var(--edge) + 30px);
+  font-size: 15px;
+}
 .rf-capture .rf-cap-refresh {
   min-height: 36px;
   padding: 0 10px;
@@ -1019,6 +1023,10 @@ label[for] {
   }
   .rf-capture-slate:not([data-held="true"]) h1 + p {
     display: none;
+  }
+  .rf-capture-slate:not([data-held="true"]) .rf-cap-corner {
+    top: calc(var(--edge) + 28px);
+    font-size: 13px;
   }
   .rf-capture-slate:not([data-held="true"]) .rf-cap-setup {
     gap: 10px;
@@ -1262,6 +1270,161 @@ label[for] {
 .rf-capture .rf-cap-btn--quiet:hover:not(:disabled) {
   background: var(--token-media-control);
   color: var(--token-media-text);
+}
+
+/* The selection of a remote. White and a thick ring, so it shows from across a room. A mouse never sees it. */
+.rf-capture:not([data-rf-keys]) :is(.rf-capture-slate, .rf-live-menu) :is(button, select):focus-visible {
+  outline: none;
+}
+.rf-capture[data-rf-keys] .rf-capture-slate :is(button, select):focus,
+.rf-capture[data-rf-keys] .rf-live-menu button:focus {
+  outline: 5px solid var(--token-media-focus);
+  outline-offset: 4px;
+  background: var(--token-media-emphasis);
+  color: var(--token-media-emphasis-text);
+  opacity: 1;
+}
+/* Only the selected button is white. */
+.rf-capture[data-rf-keys] .rf-capture-slate .rf-cap-btn--emphasis:not(:focus) {
+  background: var(--token-media-control);
+  color: var(--token-media-text);
+}
+.rf-capture[data-rf-keys] .rf-cap-more-popover button:focus {
+  outline-width: 3px;
+  outline-offset: 1px;
+}
+.rf-capture[data-rf-keys] .rf-cap-more-popover button:focus .rf-cap-more-shortcut {
+  color: inherit;
+}
+.rf-capture[data-rf-keys] dialog :is(button, input, select):focus {
+  outline: 4px solid var(--token-media-focus);
+  outline-offset: 2px;
+}
+/* These windows follow the theme, which can be light. */
+.rf-capture[data-rf-keys] div[data-overlay] :is(button, input, select, textarea, summary, a):focus {
+  outline: 4px solid var(--token-text-primary);
+  outline-offset: 2px;
+}
+.rf-cap-corner {
+  position: fixed;
+  top: calc(var(--edge) + 6px);
+  left: var(--edge);
+  z-index: 14;
+  color: var(--token-media-text-secondary);
+  font-size: clamp(14px, 1.6vw, 26px);
+  line-height: 1.3;
+}
+.rf-cap-keys {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--edge) * 0.9);
+  z-index: 14;
+  padding: 0 var(--edge);
+  color: var(--token-media-text-secondary);
+  font-size: clamp(16px, 1.65vw, 30px);
+  line-height: 1.3;
+  text-align: center;
+  pointer-events: none;
+}
+.rf-cap-say {
+  font-size: clamp(1.25rem, 3.1vw, 3.5rem);
+  line-height: 1.15;
+  text-wrap: balance;
+}
+.rf-cap-sub {
+  max-width: 34em;
+  font-size: clamp(1rem, 1.7vw, 2rem);
+  line-height: 1.35;
+  text-wrap: balance;
+}
+/* On a TV the start buttons are large and stand in the order the arrows go through them. */
+@media (min-width: 1000px) and (min-height: 640px) {
+  .rf-capture-slate:not([data-preview="true"]) .rf-cap-setup {
+    max-width: min(1500px, 92vw);
+    gap: clamp(20px, 3.4vh, 40px);
+  }
+  .rf-capture-slate:not([data-preview="true"]) .rf-cap-start {
+    flex-direction: column;
+    gap: clamp(14px, 2.4vh, 28px);
+  }
+  .rf-capture-slate:not([data-preview="true"]) .rf-cap-start .rf-cap-seg button {
+    min-height: clamp(38px, 5vh, 56px);
+    padding: 0 1.1em;
+    font-size: clamp(16px, 1.7vw, 30px);
+  }
+  .rf-capture-slate:not([data-preview="true"]) .rf-cap-btn--emphasis {
+    min-height: clamp(56px, 9vh, 96px);
+    padding: 0 1.5em;
+    border-radius: 18px;
+    font-size: clamp(22px, 2.5vw, 46px);
+  }
+  .rf-capture-slate:not([data-preview="true"]) .rf-cap-btn--quiet:not(.rf-cap-refresh) {
+    min-height: clamp(48px, 7vh, 76px);
+    padding: 0 1.2em;
+    border-radius: 16px;
+    background: var(--token-media-control);
+    color: var(--token-media-text);
+    font-size: clamp(18px, 2vw, 36px);
+  }
+  .rf-capture-slate:not([data-held="true"]) {
+    padding-bottom: calc(var(--edge) + 56px);
+  }
+}
+@media (max-width: 999px), (max-height: 639px) {
+  .rf-cap-keys { display: none; }
+}
+@media (max-height: 860px) {
+  .rf-capture-slate[data-preview="true"] ~ .rf-cap-keys { display: none; }
+}
+
+/* Back over Live Delay. The delayed picture goes on behind it. */
+.rf-live-menu {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-content: safe center;
+  overflow: auto;
+  padding: var(--edge);
+  background: rgb(5 5 9 / 0.74);
+}
+/* The message about a Save stays readable over the menu, and never covers the buttons in the corner. */
+.rf-capture-slate ~ .rf-save-receipt { top: calc(var(--edge) + 48px); }
+.rf-live-menu-list {
+  width: min(62.5vw, 1200px);
+  display: grid;
+  gap: clamp(10px, 1.25vw, 24px);
+}
+.rf-capture .rf-live-menu button {
+  padding: 0.65em 1em;
+  border: 0;
+  border-radius: 0.6em;
+  background: rgb(40 41 52 / 0.96);
+  color: var(--token-media-text);
+  font-size: clamp(18px, 2.1vw, 40px);
+  font-weight: 620;
+  line-height: 1.25;
+  text-align: left;
+}
+.rf-capture .rf-live-menu button:hover {
+  box-shadow: inset 0 0 0 100vmax var(--token-media-control);
+}
+.rf-live-menu small {
+  display: block;
+  margin-top: 0.2em;
+  font-size: 0.7em;
+  font-weight: 480;
+  opacity: 0.85;
+}
+.rf-live-menu p {
+  padding: 0 1.4em;
+  color: var(--token-media-text-secondary);
+  font-size: clamp(15px, 1.5vw, 28px);
+  line-height: 1.35;
+}
+@media (max-width: 760px) {
+  .rf-live-menu-list { width: calc(100vw - 2 * var(--edge)); }
 }
 
 .rf-cap-select-wrap {
@@ -1639,7 +1802,7 @@ label[for] {
   position: absolute;
   top: var(--edge);
   right: var(--edge);
-  z-index: 20;
+  z-index: 31;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;

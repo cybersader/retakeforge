@@ -1,0 +1,71 @@
+import { createEffect, onCleanup, onMount, Show } from "solid-js";
+import { backKey } from "../../lib/backNav";
+
+/** Long enough to read, short enough that a forgotten menu does not cover practice. */
+export const MENU_CLOSES_MS = 20_000;
+
+const SAME_PRESS_MS = 300;
+
+/**
+ * Some remotes and air mice send one press of Back in two forms, for example a key and the side button. The first
+ * opens or closes the menu, and the second must not undo that. It belongs to the same press while the key is down
+ * and for a moment after. The same form again is always a new press.
+ */
+export function createMenuPress() {
+  let last: { form: string; down: boolean; at: number } | undefined;
+  onMount(() => {
+    const letGo = (event: KeyboardEvent) => {
+      if (last?.down && last.form === (backKey(event) ?? event.key)) last = { ...last, down: false, at: performance.now() };
+    };
+    window.addEventListener("keyup", letGo, true);
+    onCleanup(() => window.removeEventListener("keyup", letGo, true));
+  });
+  return {
+    /** Back acted on Live Delay in this form. */
+    used(form: string) { last = { form, down: form !== "button" && form !== "history", at: performance.now() }; },
+    isSecondForm: (form: string) => !!last && last.form !== form && (last.down || performance.now() - last.at < SAME_PRESS_MS),
+  };
+}
+
+/** The small menu that Back opens over Live Delay. The delayed video goes on behind it. */
+export function LiveMenu(props: {
+  /** Undefined offers the saved clips. Otherwise it says why not, never how many there are. */
+  clipsNote: string | undefined;
+  onKeep: () => void;
+  onClips: () => void;
+  onStop: () => void;
+}) {
+  let keep!: HTMLButtonElement;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function restart() {
+    clearTimeout(timer);
+    timer = setTimeout(() => props.onKeep(), MENU_CLOSES_MS);
+  }
+  createEffect(() => { props.clipsNote; restart(); });
+  onMount(() => {
+    keep.focus({ preventScroll: true });
+    // Key presses are taken before they get here, so count from when a key is let go.
+    const life = new AbortController(), options = { capture: true, passive: true, signal: life.signal };
+    for (const type of ["keyup", "pointermove", "pointerdown"] as const) window.addEventListener(type, restart, options);
+    onCleanup(() => { life.abort(); clearTimeout(timer); });
+  });
+  return (
+    <div class="rf-live-menu" data-rf-live-menu="true" role="dialog" aria-modal="true" aria-label="Live Delay menu"
+      onClick={e => { if (e.target === e.currentTarget) props.onKeep(); }}>
+      <div class="rf-live-menu-list">
+        <button ref={keep} type="button" data-rf-first="true" data-rf-menu-keep="true" onClick={() => props.onKeep()}>Keep watching</button>
+        <Show when={props.clipsNote === undefined} fallback={<p data-rf-menu-note="true">{props.clipsNote}</p>}>
+          <button type="button" data-rf-menu-clips="true" onClick={() => props.onClips()}>
+            Saved clips
+            <small>Live Delay leaves this screen while you watch them. The camera keeps running.</small>
+          </button>
+        </Show>
+        <button type="button" data-rf-menu-stop="true" onClick={() => props.onStop()}>
+          Stop Live Delay
+          <small>This goes back to the start screen. Your saved clips stay saved.</small>
+        </button>
+        <p class="rf-live-menu-hint">Up or down moves, OK chooses. Back closes this menu.</p>
+      </div>
+    </div>
+  );
+}

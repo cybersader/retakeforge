@@ -873,6 +873,11 @@ export async function libraryUnsavedTest(page, base) {
     await sideButton();
     await asked();
     seen.sideButton = await typed();
+    // Another way back is another press here, however soon it comes.
+    await page.keyboard.press("Escape");
+    await closed();
+    await sideButton();
+    await asked();
     await sideButton();
     await closed();
     // The same on Windows. One press asks once, a second one means Stay.

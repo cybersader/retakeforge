@@ -15,6 +15,7 @@ import { monitorSceneWizard } from "./monitor-scene-wizard-test.mjs";
 import { libraryShellTest, libraryUnsavedTest } from "./library-shell-test.mjs";
 import { libraryRemoteGridTest, libraryRemoteLayersTest, libraryRemoteSafetyTest, libraryRemoteWatchTest } from "./library-remote-test.mjs";
 import { backAndStartAgainTest, captureComingBackTest, captureScreensTest } from "./capture-stage-test.mjs";
+import { remoteAroundLiveDelayTest, remoteEdgesTest, remoteOnePressTest, remoteWindowsTest } from "./remote-only-test.mjs";
 import { saveRangeControlsTest, saveRangeHandoverTest } from "./save-range-test.mjs";
 import { remoteControlTest } from "./remote-control-test.mjs";
 import { diagFlightRecorderTest } from "./diag-flight-recorder-test.mjs";
@@ -38,6 +39,10 @@ const scenarios = [
   { name: "library-remote-layers", file: "library-remote-test", run: libraryRemoteLayersTest, heavy: false },
   { name: "library-remote-safety", file: "library-remote-test", run: libraryRemoteSafetyTest, heavy: false },
   { name: "back-and-start-again", file: "capture-stage-test", run: backAndStartAgainTest, heavy: false },
+  { name: "remote-only-practice", file: "remote-only-test", run: remoteAroundLiveDelayTest, heavy: false },
+  { name: "remote-only-edges", file: "remote-only-test", run: remoteEdgesTest, heavy: false },
+  { name: "remote-only-windows", file: "remote-only-test", run: remoteWindowsTest, heavy: false },
+  { name: "remote-only-one-press", file: "remote-only-test", run: remoteOnePressTest, heavy: false },
   { name: "capture-stage-test", run: captureScreensTest, heavy: true },
   { name: "capture-coming-back", file: "capture-stage-test", run: captureComingBackTest, heavy: true },
   { name: "save-range-controls", file: "save-range-test", run: saveRangeControlsTest, heavy: true },
