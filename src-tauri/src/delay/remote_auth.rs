@@ -187,7 +187,8 @@ impl RemoteSaveLedger {
     pub fn upsert(&mut self, status: RemoteSaveStatus) {
         let key = status.operation_id().to_string();
         if let Some(existing) = self.entries.get(&key) {
-            if existing.is_terminal() && !status.is_terminal() {
+            // A finished clip is the only news that may replace a final answer.
+            if existing.is_terminal() && !matches!(status, RemoteSaveStatus::Saved { .. }) {
                 return;
             }
         } else {

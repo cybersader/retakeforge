@@ -146,7 +146,7 @@ impl Service {
     }
 
     pub fn report_save_outcome(&self, status: RemoteSaveStatus) -> Result<(), String> {
-        self.core.report_save_outcome(status)
+        self.core.report_save_outcome(status).map(|_| ())
     }
 
     pub fn status_reply(&self, include_pairing: bool) -> RemoteControlReply {

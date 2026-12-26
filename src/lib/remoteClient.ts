@@ -62,6 +62,9 @@ export interface RemoteClientOptions {
   storageKey?: string;
   nonce?: () => string;
   receiptDismissMs?: number;
+  /** How often to ask the station about an open Save, and when to stop. The station itself stops sooner. */
+  askEveryMs?: number;
+  askLimitMs?: number;
 }
 
 function defaultNonce(): string {
@@ -78,6 +81,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
   const { transport, onUpdate } = options;
   const nonceGen = options.nonce ?? defaultNonce;
   const dismissMs = options.receiptDismissMs ?? 3500;
+  const askEveryMs = options.askEveryMs ?? 4000, askLimitMs = options.askLimitMs ?? 90_000;
   const storageKey = options.storageKey;
 
   let connection: RemoteConnectionStatus = "unpaired";
@@ -85,34 +89,36 @@ export function createRemoteClient(options: RemoteClientOptions) {
   let csrfToken = "";
   let capabilities: string[] = [];
   let pairError: string | null = null;
-  let pendingSave: RemoteSaveAction | null = loadStoredSave();
-  let receipt: PhoneSaveReceipt = pendingSave
-    ? { kind: "queued", operationId: pendingSave.operation_id }
-    : { kind: "idle" };
+  // One open Save: until when to ask about it, and whether the station may have it already.
+  let pendingSave: RemoteSaveAction | null = null;
+  let askUntil = 0, sent = false;
+  /** Until when to wait for the answer to the last question. 0 before it is asked, 1 once it was answered. */
+  let lastEnd = 0;
+  loadStoredSave();
+  let receipt: PhoneSaveReceipt = pendingSave ? waiting(pendingSave) : { kind: "idle" };
   let unsub: (() => void) | undefined;
   let dismissTimer: ReturnType<typeof setTimeout> | undefined;
+  let askTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  if (pendingSave) askTimer = setTimeout(askAgain, askEveryMs);
 
-  function loadStoredSave(): RemoteSaveAction | null {
-    if (!storageKey || typeof sessionStorage === "undefined") return null;
+  function loadStoredSave() {
+    if (!storageKey || typeof sessionStorage === "undefined") return;
     try {
-      const raw = sessionStorage.getItem(storageKey);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as RemoteSaveAction;
-      if (parsed && parsed.op === "save_6s" && typeof parsed.operation_id === "string") {
-        return parsed;
+      const { save, until, sent: had } = JSON.parse(sessionStorage.getItem(storageKey) ?? "{}");
+      if (save?.op === "save_6s" && typeof save.operation_id === "string" && Number.isFinite(until)) {
+        pendingSave = save; askUntil = until; sent = had === true;
       }
     } catch {
       // Ignore storage access errors in restricted contexts.
     }
-    return null;
   }
 
   function persistSave(next: RemoteSaveAction | null) {
     pendingSave = next;
     if (!storageKey || typeof sessionStorage === "undefined") return;
     try {
-      if (next) sessionStorage.setItem(storageKey, JSON.stringify(next));
+      if (next) sessionStorage.setItem(storageKey, JSON.stringify({ save: next, until: askUntil, sent }));
       else sessionStorage.removeItem(storageKey);
     } catch {
       // Ignore storage errors.
@@ -134,18 +140,39 @@ export function createRemoteClient(options: RemoteClientOptions) {
     if (!closed) onUpdate(snapshot());
   }
 
+  /** What to say while the station cannot be reached. */
+  function waiting(intent: RemoteSaveAction): PhoneSaveReceipt {
+    return { kind: sent ? "unconfirmed" : "queued", operationId: intent.operation_id };
+  }
+
   function setReceipt(next: PhoneSaveReceipt, autoClear = false) {
     clearTimeout(dismissTimer);
+    clearTimeout(askTimer);
     receipt = next;
     emit();
+    if (next.kind === "saving" || next.kind === "unconfirmed" || next.kind === "queued") askTimer = setTimeout(askAgain, askEveryMs);
     if (autoClear) {
       dismissTimer = setTimeout(() => {
         if (!closed && receipt === next) {
           receipt = { kind: "idle" };
           emit();
         }
-      }, dismissMs);
+      }, next.kind === "saved" ? dismissMs : Math.max(dismissMs, 10_000));
     }
+  }
+
+  /** Nobody has to press Retry. The same Save is asked about until the station settles it. After the limit
+   * there is one more question, because the phone may have been locked. */
+  function askAgain() {
+    if (closed || !pendingSave || connection === "revoked") return;
+    const now = Date.now();
+    if (now < lastEnd) { clearTimeout(askTimer); askTimer = setTimeout(askAgain, askEveryMs); return; }
+    if (now < askUntil || (sent && connection === "connected" && !lastEnd)) { void sendFrozenSave(pendingSave); return; }
+    const { operation_id } = pendingSave;
+    persistSave(null);
+    setReceipt({ kind: "failed", operationId: operation_id,
+      message: sent ? "The station did not confirm this clip. Look for it in the saved clips."
+        : "Nothing was saved. That video is gone." }, true);
   }
 
   function closeStream() {
@@ -171,7 +198,8 @@ export function createRemoteClient(options: RemoteClientOptions) {
       persistSave(null);
       setReceipt({ kind: "expired", operationId: valid.operation_id }, true);
     } else if (valid.kind === "saving") {
-      setReceipt({ kind: "saving", operationId: valid.operation_id });
+      // The station says this for every question, also while it is still checking.
+      if (receipt.kind !== "unconfirmed") setReceipt({ kind: "saving", operationId: valid.operation_id });
     } else if (valid.kind === "unconfirmed") {
       setReceipt({ kind: "unconfirmed", operationId: valid.operation_id });
     } else if (valid.kind === "rejected") {
@@ -180,7 +208,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
       } else {
         persistSave(null);
         setReceipt(
-          { kind: "failed", operationId: valid.operation_id, message: "Couldn't save clip" },
+          { kind: "failed", operationId: valid.operation_id, message: "Nothing was saved. Press Save again." },
           true,
         );
       }
@@ -196,7 +224,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
         state = parsePublicRemoteState(next);
         connection = "connected";
         emit();
-        void flushQueuedSave();
+        if (!sent) askAgain();
       },
       onSaveStatus(status) {
         if (closed || connection === "revoked") return;
@@ -233,8 +261,8 @@ export function createRemoteClient(options: RemoteClientOptions) {
     pairError = null;
     for (const s of valid.saves) applySaveOutcome(s);
     emit();
+    askAgain();
     openStream();
-    void flushQueuedSave();
   }
 
   async function pairWithToken(token: string): Promise<boolean> {
@@ -316,17 +344,21 @@ export function createRemoteClient(options: RemoteClientOptions) {
   async function sendFrozenSave(intent: RemoteSaveAction): Promise<void> {
     if (closed || connection === "revoked") return;
     if (connection !== "connected" || !csrfToken) {
-      setReceipt({ kind: "queued", operationId: intent.operation_id });
+      setReceipt(waiting(intent));
       return;
     }
-    setReceipt({ kind: "saving", operationId: intent.operation_id });
+    const now = Date.now(), end = lastEnd = now < askUntil ? 0 : now + 15_000;
+    if (!sent) { sent = true; persistSave(intent); }
+    setReceipt(receipt.kind === "unconfirmed" ? receipt : { kind: "saving", operationId: intent.operation_id });
     const res = await transport.action(csrfToken, intent);
+    if (end && end === lastEnd) lastEnd = 1;
     if (closed) return;
     if (!res.ok) {
       if (res.status === 401) {
         enterRevoked();
         return;
       }
+      if (pendingSave?.operation_id !== intent.operation_id) return;
       setReceipt({ kind: "unconfirmed", operationId: intent.operation_id });
       return;
     }
@@ -335,15 +367,8 @@ export function createRemoteClient(options: RemoteClientOptions) {
       applySaveOutcome(ack.save_status);
       return;
     }
-    if (!ack.accepted) {
+    if (!ack.accepted && pendingSave?.operation_id === intent.operation_id) {
       setReceipt({ kind: "unconfirmed", operationId: intent.operation_id });
-    }
-  }
-
-  async function flushQueuedSave(): Promise<void> {
-    if (!pendingSave || connection !== "connected" || !csrfToken) return;
-    if (receipt.kind === "queued") {
-      await sendFrozenSave(pendingSave);
     }
   }
 
@@ -374,14 +399,10 @@ export function createRemoteClient(options: RemoteClientOptions) {
       end_ms: sw.end_ms,
       source_mode: sw.source_mode,
     });
+    askUntil = Date.now() + askLimitMs; sent = false; lastEnd = 0;
     persistSave(frozen);
     await sendFrozenSave(frozen);
     return frozen;
-  }
-
-  async function retrySave(): Promise<void> {
-    if (closed || !pendingSave || connection === "revoked") return;
-    await sendFrozenSave(pendingSave);
   }
 
   function resetToPair() {
@@ -396,6 +417,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
   function close() {
     closed = true;
     clearTimeout(dismissTimer);
+    clearTimeout(askTimer);
     closeStream();
   }
 
@@ -409,7 +431,6 @@ export function createRemoteClient(options: RemoteClientOptions) {
     setSpeed: (speed: ReplayRate) => sendTransportAction({ op: "set_speed", speed }),
     returnLive: () => sendTransportAction({ op: "return_live" }),
     save6s,
-    retrySave,
     resetToPair,
     close,
   };

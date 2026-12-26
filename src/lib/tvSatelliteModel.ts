@@ -1,3 +1,4 @@
+import { askAgainAfter, askingTime, KEEP_ASKING_MS } from "./delaySave";
 import { canonicalSaveOperationId } from "./sha256";
 import type { ReplayRate } from "../types/delayLoop";
 
@@ -546,16 +547,19 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
     intent: TvPendingSaveIntent,
     commitFn: (intent: TvPendingSaveIntent) => Promise<TvSaveCommitResult> | TvSaveCommitResult,
   ): Promise<TvSatelliteSaveReceipt> {
+    const again = state.pendingSave?.operationId === intent.operationId;
     state = {
       ...state,
       pendingSave: intent,
-      saveReceipt: {
+      // Keep saying the same thing while the same Save is asked about again.
+      saveReceipt: again ? state.saveReceipt : {
         kind: "saving",
         operationId: intent.operationId,
         startMs: intent.startMs,
         endMs: intent.endMs,
       },
-      idleRemainingMs: TV_IDLE_AUTO_RETURN_MS,
+      // Only a press shows that someone is there. Asking again by itself does not.
+      idleRemainingMs: again ? state.idleRemainingMs : TV_IDLE_AUTO_RETURN_MS,
     };
     emit();
 
@@ -601,7 +605,8 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
     }
     const receipt: TvSatelliteSaveReceipt = {
       kind: "rejected",
-      message: result.message ?? (result.kind === "busy" ? "Core Save is busy. Retry." : "Save unavailable."),
+      message: result.kind === "busy" ? "Still saving the clip. You do not need to do anything."
+        : result.message ?? "Nothing was saved. Press Save again.",
     };
     state = { ...state, pendingSave: result.kind === "busy" ? intent : null, saveReceipt: receipt };
     emit();
@@ -611,6 +616,8 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
   async function triggerSave(
     commitFn: (intent: TvPendingSaveIntent) => Promise<TvSaveCommitResult> | TvSaveCommitResult,
   ): Promise<TvSatelliteSaveReceipt> {
+    // One press makes one clip. A new Save must not push out one that is still open.
+    if (state.pendingSave) return state.saveReceipt;
     if (state.connection !== "connected") {
       const receipt: TvSatelliteSaveReceipt = { kind: "rejected", message: "TV not connected." };
       state = { ...state, saveReceipt: receipt };
@@ -655,8 +662,27 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
   async function retryPendingSave(
     commitFn: (intent: TvPendingSaveIntent) => Promise<TvSaveCommitResult> | TvSaveCommitResult,
   ): Promise<TvSatelliteSaveReceipt | null> {
-    if (!state.pendingSave) return null;
+    if (!state.pendingSave || state.connection === "revoked") return null;
     return executeSaveIntent(state.pendingSave, commitFn);
+  }
+
+  /** Ask about an open Save until it is saved, refused or no longer in the buffer. Nobody has to press Retry. */
+  async function settlePendingSave(
+    commitFn: (intent: TvPendingSaveIntent) => Promise<TvSaveCommitResult> | TvSaveCommitResult,
+    { limitMs = KEEP_ASKING_MS, pause = askAgainAfter } = {},
+  ): Promise<void> {
+    const open = state.pendingSave?.operationId, time = askingTime(limitMs);
+    for (let turn = 0; open && state.pendingSave?.operationId === open && state.connection !== "revoked"; turn++) {
+      if (time.last()) {
+        state = { ...state, pendingSave: null, saveReceipt: { kind: "rejected",
+          message: "Replay could not confirm this clip. Look for it in the saved clips." } };
+        emit();
+        return;
+      }
+      await time.pause(pause(turn));
+      time.next();
+      await retryPendingSave(commitFn);
+    }
   }
 
   function revoke() {
@@ -738,6 +764,7 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
     dispatchAction,
     triggerSave,
     retryPendingSave,
+    settlePendingSave,
     revoke,
     repair,
     setAllowSave,

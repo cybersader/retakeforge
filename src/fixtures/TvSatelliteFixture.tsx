@@ -118,12 +118,12 @@ export function TvSatelliteFixture(props: { params: URLSearchParams }) {
     return { kind: "saved", durationMs, reused: false };
   }
 
-  function handleTriggerSave() {
-    void controller.triggerSave(commitSatelliteSave);
-  }
-
-  function handleRetrySave() {
-    void controller.retryPendingSave(commitSatelliteSave);
+  let settling = false;
+  async function handleTriggerSave() {
+    await controller.triggerSave(commitSatelliteSave);
+    if (settling) return;
+    settling = true;
+    try { await controller.settlePendingSave(commitSatelliteSave); } finally { settling = false; }
   }
 
   function revokeTv() {
@@ -358,7 +358,6 @@ export function TvSatelliteFixture(props: { params: URLSearchParams }) {
             snapshot={satSnap}
             onAction={action => controller.dispatchAction(action, handleTriggerSave)}
             onTriggerSave={handleTriggerSave}
-            onRetrySave={handleRetrySave}
           />
         </div>
       </main>

@@ -221,8 +221,14 @@ impl RemoteSaveStatus {
         }
     }
 
+    /// The station will not change its mind, so asking again must not start over.
     pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Saved { .. } | Self::Expired { .. })
+        use RemoteSaveRejectReason::{Busy, NotReady};
+        match self {
+            Self::Saved { .. } | Self::Expired { .. } => true,
+            Self::Rejected { reason, .. } => !matches!(reason, Busy | NotReady),
+            Self::Saving { .. } | Self::Unconfirmed { .. } => false,
+        }
     }
 }
 

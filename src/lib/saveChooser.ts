@@ -13,7 +13,8 @@ const SOON_MS = 8000;
 /** The strip follows the picture and shows what one press of Save keeps. The first touch on an edge
  * freezes that range and plays it as a Look-Back. Nothing here saves. */
 export function createSaveChooser(player: Player, quick: () => QuickSave | undefined, locked: () => boolean,
-  timer = (ms: number, fire: () => void) => { const id = setTimeout(fire, ms); return () => clearTimeout(id); }) {
+  timer = (ms: number, fire: () => void) => { const id = setTimeout(fire, ms); return () => clearTimeout(id); },
+  adjusting = () => {}) {
   const [open, setOpen] = createSignal(false);
   const [span, setSpan] = createSignal<Span>();
   const [view, setView] = createSignal<Span>();
@@ -55,6 +56,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
   /** Freeze the range on show, so it stops following the moving picture. */
   function take() {
     if (!open() || locked()) return false;
+    adjusting();
     if (span()) return true;
     const b = bounds(), s = shown(), next = b && s && keepSelectable(b, s);
     if (!next) return false;
@@ -133,7 +135,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
     change(next); preview(); settle();
   }
   return {
-    clear, nudge,
+    clear, nudge, locked,
     open, span, shown, shownView, bounds, part, setPart, dragging, shortened, saved, sync,
     show() {
       if (open()) return;
