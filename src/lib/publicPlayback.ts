@@ -17,6 +17,8 @@ type Switch = { target: Target; switch_id: string; cancel: () => void };
 type Mode = "live" | "entering" | "replay" | "returning";
 const passed = "That moment has passed. Returning to Live.";
 const MOST_REBUILDS = 6, REBUILDS_WITHIN_MS = 10_000;
+/** How long to keep asking for Look-Back when a chosen part is waiting for it and the node refuses. */
+const REFUSED_FOR_MS = 2000;
 function switchId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -55,7 +57,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let windowBusy = false, requestedSeek = false, retryRenew = false, ticking = false, epoch = 0;
   let peek: Promise<void> | undefined;
   let repeat: Span | undefined, holding = false, rebuilds: number[] = [], shownSince = true;
-  let queuedEntry: (() => void) | undefined, seeks = 0;
+  let queuedEntry: (() => void) | undefined, refusedSince: number | undefined, seeks = 0;
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
@@ -78,7 +80,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     const active = mode() === "live" ? snapshot?.target : target;
     tiles.clear(frames() ? active : undefined);
     basis = undefined; setFrames(false);
-    if (mode() === "live") { epoch++; queuedEntry = undefined; setBounds(undefined); }
+    if (mode() === "live") { epoch++; queuedEntry = refusedSince = undefined; setBounds(undefined); }
   }
   function status(next: StageStatus, detail?: string) {
     liveReady = next === "playing";
@@ -148,6 +150,32 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, delay);
     setShield(false);
     if (lost) stage.setSignalLost(true);
+  }
+  /** The node refused the switch and Live Delay never stopped. Someone may be choosing a part: then keep
+   * the strip and ask again on the next ticks, instead of losing what they chose. */
+  function refused() {
+    const part = repeat, at = cursor(), since = refusedSince ?? io.now();
+    const again = choosing() && !join && !lost && liveReady && io.now() - since < REFUSED_FOR_MS;
+    batch(() => {
+      stopIdle(); shortcut = repeat = undefined; join = requestedSeek = holding = false;
+      target = handoff = undefined;
+      setMode("live"); setChoosing(false);
+      if (!again) tuck();
+      else {
+        epoch++; refusedSince = since;
+        queuedEntry = function retry() {
+          batch(() => {
+            enter("scrub", at);
+            if (mode() === "live") queuedEntry = retry;
+            else if (part) playPart(part);
+          });
+        };
+      }
+      setPaused(false); setRate(1);
+      if (!liveReady) show("warming");
+      setShield(false);
+      if (lost) stage.setSignalLost(true);
+    });
   }
   function stop(reason: StageStatus = "stopped"): Promise<boolean> {
     if (stopping) return stopping;
@@ -251,19 +279,13 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         if (lostDisplay(r)) { op.cancel(); pending = undefined; return void stop(); }
         if (!enter || r.reason === "unavailable") return recover(op);
         op.cancel(); pending = undefined;
-        stopIdle(); shortcut = undefined; join = requestedSeek = false;
-        target = handoff = undefined;
-        setMode("live"); tuck(); setPaused(false); setRate(1);
-        if (!liveReady) show("warming");
-        setShield(false);
-        if (lost) stage.setSignalLost(true);
-        return;
+        return refused();
       }
       if (!("target" in r) || !successor(from, r.target)) return void stop();
       if (io.now() - sent >= 1000) return recover(op);
       op.cancel(); pending = undefined; target = Object.freeze({ ...r.target });
       if (enter) {
-        handoff!.commit(); liveReady = false;
+        handoff!.commit(); liveReady = false; refusedSince = undefined;
         setMode("replay");
         if (join || lost) return returnLive();
         if (r.kind !== "replay_window") return expired();
