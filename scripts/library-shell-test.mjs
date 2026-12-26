@@ -1303,8 +1303,7 @@ export async function libraryUnsavedTest(page, base) {
     });
     await page.click(title, { button: "right" });
     await page.keyboard.press("Escape");
-    await page.click('[aria-label="Clip timeline"]', { button: "right" });
-    await page.keyboard.press("Escape");
+    await page.click('[aria-label="Clip timeline"]', { button: "right" }); // No menu opens here, so there is none to close.
     await page.evaluate(sel => { document.querySelector(sel).readOnly = true; }, title);
     await page.click(title, { button: "right" });
     await page.keyboard.press("Escape");

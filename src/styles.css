@@ -640,6 +640,233 @@ label[for] {
   outline-offset: 2px;
 }
 
+/* ── Saved clips with a remote ──
+   Read from a couch, so sizes grow with the screen. One --u is one pixel of a 1440 by 810 screen. */
+[data-rf-library] {
+  --u: min(100vw / 1440, 100vh / 810);
+}
+[data-couch] .rf-desk-only {
+  display: none;
+}
+[data-rf-library][data-couch] button:focus {
+  outline: max(3px, calc(var(--u) * 6)) solid var(--token-text-primary);
+  outline-offset: max(2px, calc(var(--u) * 4));
+}
+.rf-couch-top {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 16);
+  padding: calc(var(--u) * 22) calc(var(--u) * 36) calc(var(--u) * 12);
+}
+.rf-couch-top h1 {
+  font-size: max(20px, calc(var(--u) * 38));
+  font-weight: 640;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.rf-couch-top p {
+  flex: 1;
+  color: var(--token-text-secondary);
+  font-size: max(13px, calc(var(--u) * 21));
+  line-height: 1.3;
+}
+.rf-couch-top button {
+  flex-shrink: 0;
+  border-radius: calc(var(--u) * 14);
+  background: var(--token-surface-active);
+  padding: calc(var(--u) * 11) calc(var(--u) * 24);
+  font-size: max(14px, calc(var(--u) * 23));
+  font-weight: 620;
+}
+.rf-couch-top button:focus,
+[data-couch] .rf-clip-card:focus .rf-clip-words {
+  background: var(--token-text-primary);
+  color: var(--token-surface);
+}
+[data-couch] .rf-clip-card:focus .rf-clip-words * {
+  color: inherit;
+}
+[data-couch] .rf-clip-scroll {
+  padding: calc(var(--u) * 14) calc(var(--u) * 36) calc(var(--u) * 24);
+}
+[data-couch] .rf-clip-scroll h2 {
+  font-size: max(15px, calc(var(--u) * 24));
+}
+[data-couch] .rf-clip-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--u) * 28);
+}
+[data-couch] .rf-clip-card {
+  scroll-margin: calc(var(--u) * 74) 0 calc(var(--u) * 24);
+}
+[data-couch] .rf-clip-words {
+  padding: calc(var(--u) * 12) calc(var(--u) * 18);
+}
+[data-couch] .rf-clip-words strong {
+  font-size: max(14px, calc(var(--u) * 25));
+}
+[data-couch] .rf-clip-words :not(strong, svg),
+[data-couch] .rf-clip-card .rf-media-edge {
+  font-size: max(12px, calc(var(--u) * 19));
+}
+[data-couch] .rf-clip-scroll h2 ~ span {
+  font-size: max(12px, calc(var(--u) * 19));
+}
+.rf-couch-foot {
+  padding: calc(var(--u) * 14) calc(var(--u) * 30) calc(var(--u) * 18);
+  text-align: center;
+  font-size: max(14px, calc(var(--u) * 23));
+  line-height: 1.35;
+}
+.rf-couch-foot p + p {
+  color: var(--token-text-secondary);
+  font-size: max(12px, calc(var(--u) * 19));
+}
+/* A question, and the page after the screen stopped being private. */
+[data-couch] dialog {
+  width: calc(var(--u) * 860);
+  padding: calc(var(--u) * 32);
+}
+[data-couch] :is(dialog, .rf-closed) :is(h1, h2) {
+  font-size: max(18px, calc(var(--u) * 32));
+}
+[data-couch] :is(dialog, .rf-closed, .rf-clip-scroll) p {
+  font-size: max(14px, calc(var(--u) * 24));
+  line-height: 1.4;
+}
+[data-couch] :is(dialog, .rf-closed) button {
+  height: auto;
+  padding: calc(var(--u) * 11) calc(var(--u) * 24);
+  font-size: max(14px, calc(var(--u) * 23));
+}
+[data-couch] dialog button + button {
+  margin-left: calc(var(--u) * 12);
+}
+
+/* The page lies below. The video is the one of the page, made larger, so it never loads again. */
+.rf-full-behind,
+.rf-full-picture,
+.rf-full,
+.rf-full-stage {
+  position: fixed;
+  inset: 0;
+}
+.rf-full-behind {
+  z-index: 40;
+  background: var(--token-media-stage);
+}
+.rf-full-behind img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.rf-full-picture {
+  z-index: 41;
+}
+.rf-full {
+  z-index: 42;
+  color: var(--token-media-text);
+  pointer-events: none;
+}
+.rf-full-stage {
+  outline: none;
+}
+.rf-full-message {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  transform: translate(-50%, -50%);
+  max-width: 80%;
+  border-radius: calc(var(--u) * 18);
+  background: var(--token-media-chip);
+  padding: calc(var(--u) * 18) calc(var(--u) * 34);
+  font-size: max(16px, calc(var(--u) * 32));
+  font-weight: 640;
+  text-align: center;
+}
+.rf-full-bar {
+  position: absolute;
+  inset: auto 0 0;
+  background: var(--token-media-dock-bg);
+  padding: calc(var(--u) * 16) calc(var(--u) * 36) calc(var(--u) * 20);
+  pointer-events: auto;
+}
+.rf-full[data-controls="hidden"] .rf-full-bar {
+  visibility: hidden;
+}
+.rf-full-line {
+  height: max(3px, calc(var(--u) * 7));
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--token-media-control-active);
+}
+.rf-full-line i {
+  display: block;
+  height: 100%;
+  background: var(--token-media-text);
+}
+.rf-full-words {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(var(--u) * 24);
+  margin-top: calc(var(--u) * 12);
+}
+.rf-full-words strong {
+  overflow: hidden;
+  font-size: max(15px, calc(var(--u) * 28));
+  font-weight: 640;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rf-full-words > span {
+  flex-shrink: 0;
+  color: var(--token-media-text-secondary);
+  font-size: max(12px, calc(var(--u) * 21));
+}
+.rf-full-buttons,
+.rf-full-speeds {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 12);
+}
+.rf-full-buttons {
+  flex-wrap: wrap;
+  margin-top: calc(var(--u) * 14);
+}
+.rf-full-buttons button {
+  border-radius: calc(var(--u) * 14);
+  background: var(--token-media-control);
+  padding: calc(var(--u) * 11) calc(var(--u) * 24);
+  color: var(--token-media-text);
+  font-size: max(13px, calc(var(--u) * 23));
+  font-weight: 620;
+  line-height: 1.25;
+}
+.rf-full-buttons button:hover {
+  background: var(--token-media-control-hover);
+}
+.rf-full-buttons button[aria-pressed="true"] {
+  background: var(--token-media-control-active);
+}
+[data-rf-library][data-couch] .rf-full-buttons button:focus {
+  background: var(--token-media-emphasis);
+  color: var(--token-media-emphasis-text);
+  outline-color: var(--token-media-focus);
+}
+.rf-full-page {
+  margin-left: auto;
+}
+@media (max-width: 760px) {
+  .rf-full-words {
+    display: block;
+  }
+  .rf-full-words > span {
+    display: block;
+    margin-top: 4px;
+  }
+}
+
 .rf-media-halo {
   box-shadow: 0 0 0 1px var(--token-media-halo);
 }

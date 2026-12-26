@@ -15,6 +15,8 @@ interface LibraryFixtureHandle {
   intercept?: (request: FixtureRequest) => unknown;
   /** The library itself, for changes from another window. */
   library: Pick<ReviewSim, "metaPort" | "packPort" | "reviewPort">;
+  /** How many pictures of clips were read so far. */
+  pictures(): number;
   /** Look at the screen again, as the app does by itself. */
   recheck(): void;
 }
@@ -23,6 +25,8 @@ declare global {
   interface Window {
     __RF_REMOTE_SHARE_FIXTURE__?: FixtureRemoteShareHandle;
     __RF_LIBRARY_FIXTURE__?: LibraryFixtureHandle;
+    /** A real clip as base64, for `media=real`. Set it before the page loads. */
+    __RF_LIBRARY_CLIP__?: string;
   }
 }
 
@@ -42,10 +46,33 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
   const shortTwoGopTake = props.params.get("short") === "1";
 
   const sim = createReviewSim(kind, { damagedTakeIds, shortTwoGopTake });
+  // `clips=200` adds older clips, and a small number leaves only the newest ones.
+  const wanted = Number(props.params.get("clips") ?? NaN);
+  for (let i = sim.getSavedCount(); i < wanted; i++) {
+    const day = new Date();
+    day.setDate(day.getDate() - 2 - Math.floor(i / 17));
+    day.setHours(18, 59 - (i % 17) * 3, 0, 0);
+    sim.addSavedTake({ durationMs: 6000 + (i % 5) * 1000, createdAtUtc: day.toISOString() });
+  }
+  if (wanted < 4) {
+    const { reviewPort } = sim;
+    sim.reviewPort = {
+      async step(request) {
+        const reply = await reviewPort.step(request);
+        if (reply.kind === "takes") return { ...reply, takes: reply.takes.slice(0, wanted) };
+        return reply.kind === "ready" ? { ...reply, saved_count: wanted } : reply;
+      },
+    };
+  }
   function watched<Q extends FixtureRequest, R>(port: { step(request: Q): Promise<R> }) {
     return { step: async (request: Q) => await window.__RF_LIBRARY_FIXTURE__?.intercept?.(request) as R | undefined ?? port.step(request) };
   }
-  const source: ReviewSim = { ...sim, metaPort: watched(sim.metaPort), packPort: watched(sim.packPort), reviewPort: watched(sim.reviewPort) };
+  let pictures = 0;
+  const source: ReviewSim = { ...sim, thumbPort: { step: request => { if (request.op === "tile") pictures++; return sim.thumbPort.step(request); } }, metaPort: watched(sim.metaPort), packPort: watched(sim.packPort), reviewPort: watched(sim.reviewPort),
+    ...(props.params.get("media") === "real" ? {
+      syntheticVideo: false,
+      loadMediaBlob: async () => new Blob([Uint8Array.from(atob(window.__RF_LIBRARY_CLIP__ ?? ""), char => char.charCodeAt(0))], { type: "video/mp4" }),
+    } : {}) };
   const remoteShare = createFixtureRemoteShare({
     initialTransportMode: parseTransportMode(props.params.get("remoteTransport")),
     initialIrohListenerActive: props.params.get("irohListener") === "active",
@@ -69,7 +96,7 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
     if (remoteShare) {
       window.__RF_REMOTE_SHARE_FIXTURE__ = remoteShare;
     }
-    window.__RF_LIBRARY_FIXTURE__ = { library: sim, recheck: () => void controller.checkAvailability() };
+    window.__RF_LIBRARY_FIXTURE__ = { library: sim, pictures: () => pictures, recheck: () => void controller.checkAvailability() };
     void open();
     onCleanup(() => {
       delete window.__RF_LIBRARY_FIXTURE__;

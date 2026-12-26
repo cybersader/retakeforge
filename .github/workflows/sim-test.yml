@@ -27,6 +27,7 @@ on:
       - "scripts/oneoff-*.mjs"
       - "scripts/monitor-scene-wizard-test.mjs"
       - "scripts/library-shell-test.mjs"
+      - "scripts/library-remote-test.mjs"
       - "scripts/capture-stage-test.mjs"
       - "scripts/save-range-test.mjs"
       - "scripts/remote-control-test.mjs"
