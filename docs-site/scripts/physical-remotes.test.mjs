@@ -20,6 +20,7 @@ function roomAction(event) {
     case 'set_frames': return action.open ? 'Open filmstrip' : 'Close filmstrip';
     case 'cycle_speed': return 'Cycle speed: 1x → 0.5x → 0.25x → 1x';
     case 'return_live': return 'Return to Live Delay';
+    case 'back': return 'Back: leave Look-Back, hide the controls, or open the menu';
     case 'jump_oldest': return 'Jump to oldest buffered frame';
     case 'save': return 'One-button Save';
     default: throw new Error(`Update the docs for ${action.kind}`);

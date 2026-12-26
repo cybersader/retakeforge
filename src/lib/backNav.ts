@@ -4,10 +4,12 @@
  * only removes that entry, the page stays, and the entry is put back at once.
  */
 
-/** Returns true when it used the press. Otherwise the handler registered before it gets a turn. */
-export type BackHandler = () => boolean;
+/** Returns true when it used the press. Otherwise the handler registered before it gets a turn.
+ * `form` is how the press arrived: the name of a key, "button" or "history". */
+export type BackHandler = (form: string) => boolean;
 
 const handlers: BackHandler[] = [];
+const keyWatchers = new Set<() => void>();
 let installed = false;
 
 function coverHistory() {
@@ -24,12 +26,13 @@ function onPopState(event: PopStateEvent) {
   // Only Forward can arrive on the extra entry.
   if ((event.state as { rfBack?: unknown } | null)?.rfBack === true) return;
   coverHistory();
-  goBack();
+  goBack("history");
 }
 
-function goBack() {
+/** For Back keys that a screen has to read itself, such as Escape and Backspace. */
+export function goBack(form = "key") {
   for (let i = handlers.length - 1; i >= 0; i--) {
-    if (handlers[i]()) return;
+    if (handlers[i](form)) return;
   }
 }
 
@@ -41,19 +44,27 @@ function goBack() {
 function onSideButton(event: MouseEvent) {
   if (event.button !== 3 && event.button !== 4) return;
   event.preventDefault();
-  if (event.button === 3) goBack();
+  if (event.button === 3) goBack("button");
+}
+
+/** The Back key an event is about, in either direction. Some remotes only fill in the code. */
+export function backKey(event: KeyboardEvent) {
+  if (event.key === "BrowserBack" || event.key === "GoBack" || event.code === "BrowserBack") return "BrowserBack";
+  return event.key === "Escape" || event.key === "Backspace" ? event.key : undefined;
 }
 
 function onBackKey(event: KeyboardEvent) {
   // On a Mac, Option and Left moves by a word in a text.
   const altLeft = event.key === "ArrowLeft" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
     !/mac/i.test(navigator.platform);
-  // While delayed video plays, a Back key belongs to the remote control of the picture.
-  const backKey = (event.key === "BrowserBack" || event.key === "GoBack") && !document.querySelector(".lb");
-  if (!altLeft && !backKey) return;
+  const form = altLeft ? "ArrowLeft" : backKey(event);
+  if (!form) return;
+  for (const watcher of keyWatchers) watcher();
+  // Escape and Backspace mean other things in a window or a text, so the screen reads them itself.
+  if (form === "Escape" || form === "Backspace") return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  if (!event.repeat) goBack();
+  if (!event.repeat) goBack(form);
 }
 
 const TEXT_FIELD = 'textarea, input:not([type]), input:is([type="text"], [type="search"], [type="url"], [type="email"], [type="password"], [type="tel"], [type="number"])';
@@ -82,6 +93,12 @@ export function installNavigationGuard() {
   window.addEventListener("mouseup", onSideButton, true);
   window.addEventListener("keydown", onBackKey, true);
   window.addEventListener("contextmenu", onContextMenu, true);
+}
+
+/** Tells when a Back key was used. Most of them never reach the screen. */
+export function watchBackKeys(watcher: () => void): () => void {
+  keyWatchers.add(watcher);
+  return () => { keyWatchers.delete(watcher); };
 }
 
 export function registerBackHandler(handler: BackHandler): () => void {

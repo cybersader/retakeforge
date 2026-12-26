@@ -216,7 +216,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
       case "whole": return "Left or right moves the whole clip, OK goes to Save.";
       case "save": return `OK saves this${length()}. Up changes it.`;
       case "other": return "OK presses the outlined button. Left or right picks another.";
-      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes what Save keeps, and down goes to Save.`;
+      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes what Save keeps, and down goes to Save. ${p.mode() === "live" ? "Back twice opens the menu." : "Back returns to Live."}`;
     }
   };
   const tip = () => {
@@ -225,7 +225,8 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     // Old news once another stream plays, unless that is the very thing it is about.
     if (state.kind === "failed" && (state.continuity === room.continuity() || state.hint === saveText.otherCamera.hint)) return state.hint;
     if (state.kind === "saving") return "Saving...";
-    if (room.missed()) return "Nothing was saved yet. Press Save again.";
+    const missed = room.missed();
+    if (missed) return missed.hint;
     if (c.saved() && props.byKeys) return "Saved. OK goes back to Live. Up changes the clip.";
     if (c.saved()) return "Saved. Go back to Live, or move an edge to save another part.";
     if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";
