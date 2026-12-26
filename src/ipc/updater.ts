@@ -57,6 +57,8 @@ export interface LastCheckRecordDto {
 export interface UpdaterStatusDto {
   currentVersion: string;
   targetPlatform: string;
+  /** True only when the app runs from an AppImage, the one install it can replace by itself. */
+  installsInPlace: boolean;
   remoteUpdatesCompiled: boolean;
   settings: UpdateSettingsDto;
   defaultGithubUrl: string | null;
@@ -84,9 +86,11 @@ export type UpdaterActionReply =
       notes: string;
       pub_date: string;
     }
+  | { kind: "nothing_on_channel"; channel: UpdateChannel }
   | { kind: "refused_downgrade"; candidate_version: string; floor_version: string }
   | { kind: "staged"; staged: StagedUpdateDto }
   | { kind: "applied"; mode: string; staged_path: string; message: string; requires_restart: boolean }
+  | { kind: "download_unusable"; message: string }
   | { kind: "error"; message: string };
 
 export interface UpdaterPort {
@@ -115,8 +119,42 @@ export const updaterPortLive: UpdaterPort = {
   discardStaged: () => invoke<UpdaterStatusDto>("updater_discard_staged"),
 };
 
+/** Uses the same decimal units as browsers and phones show for a download. */
 export function formatUpdateBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes < 1000) return `${bytes} bytes`;
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} KB`;
+  return `${Math.round(bytes / 1_000_000)} MB`;
+}
+
+export const RELEASES_PAGE = "github.com/cybersader/retakeforge/releases";
+
+/** The kind of version this is, read from its name: `1.2.0-beta.3` is a Beta version. */
+export function versionChannel(version: string): Exclude<UpdateChannel, "off"> {
+  return version.includes("-alpha.") ? "alpha" : version.includes("-beta.") ? "beta" : "stable";
+}
+
+/** Orders release versions for display. Rust makes every decision about what may be installed. */
+export function compareVersions(a: string, b: string): number {
+  const rank = { alpha: 0, beta: 1, stable: 2 };
+  const parts = (version: string) => {
+    const [core = "", pre = ""] = version.replace(/^v/, "").split("-");
+    return [...core.split(".").map(Number), rank[versionChannel(version)], Number(pre.split(".")[1] ?? 0)];
+  };
+  const left = parts(a);
+  const right = parts(b);
+  for (let i = 0; i < left.length; i++) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0);
+    if (diff) return Math.sign(diff);
+  }
+  return 0;
+}
+
+export type InstallKind = "replaces-itself" | "windows" | "mac" | "linux-other";
+
+/** Decides which next step to describe. Only an AppImage can replace itself. */
+export function installKind(status: Pick<UpdaterStatusDto, "targetPlatform" | "installsInPlace"> | null): InstallKind {
+  if (status?.installsInPlace) return "replaces-itself";
+  if (status?.targetPlatform.startsWith("windows")) return "windows";
+  if (status?.targetPlatform.startsWith("darwin")) return "mac";
+  return "linux-other";
 }

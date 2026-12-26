@@ -137,10 +137,10 @@ async fn fetch_bounded_bytes(
         .await
         .map_err(|e| UpdaterError::Network(e.to_string()))?;
     if !resp.status().is_success() {
-        return Err(UpdaterError::Network(format!(
-            "HTTP {} fetching {url}",
-            resp.status().as_u16()
-        )));
+        return Err(UpdaterError::HttpStatus {
+            status: resp.status().as_u16(),
+            url: url.to_string(),
+        });
     }
     if let Some(len) = resp.content_length() {
         if len > max_bytes as u64 {
@@ -175,7 +175,15 @@ pub async fn check_for_updates(
     }
     let (source_kind, manifest_url, checksums_url) = resolve_manifest_endpoint(settings)?;
     let client = build_http_client(source_kind, manifest_url.clone())?;
-    let bytes = fetch_bounded_bytes(&client, &manifest_url, MAX_MANIFEST_BYTES).await?;
+    let bytes = fetch_bounded_bytes(&client, &manifest_url, MAX_MANIFEST_BYTES)
+        .await
+        .map_err(|err| match err {
+            // A channel gets its manifest with its first release, so a missing one is not a fault.
+            UpdaterError::HttpStatus { status: 404, .. } => {
+                UpdaterError::NothingOnChannel(settings.channel)
+            }
+            other => other,
+        })?;
     let manifest = ChannelManifest::parse_json(&bytes).map_err(UpdaterError::ManifestInvalid)?;
 
     let current = SemVer::parse(current_version).map_err(UpdaterError::ManifestInvalid)?;

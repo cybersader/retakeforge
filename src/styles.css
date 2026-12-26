@@ -3810,3 +3810,17 @@ label[for] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* The main button of the Updates window. White is too faint on the orange, blue and dark-theme Paper accents,
+   so those get dark text. Every other style already pairs its accent with a readable text color. */
+.rf-update-primary {
+  color: var(--token-media-action-text);
+}
+:is([data-style="carbon"], [data-style="contrast"], [data-style="custom"], [data-theme="light"][data-style="paper"]) .rf-update-primary {
+  color: var(--token-accent-contrast);
+}
+@media (prefers-color-scheme: light) {
+  [data-theme="system"][data-style="paper"] .rf-update-primary {
+    color: var(--token-accent-contrast);
+  }
+}

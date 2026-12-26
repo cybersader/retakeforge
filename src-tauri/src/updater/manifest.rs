@@ -188,14 +188,16 @@ fn is_unique_local_ipv6(ip: Ipv6Addr) -> bool {
 pub fn validate_endpoint_url(raw: &str) -> Result<Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Update URL is empty.".into());
+        return Err("The address is empty.".into());
     }
-    let url = Url::parse(trimmed).map_err(|e| format!("Invalid update URL: {e}"))?;
+    let url = Url::parse(trimmed).map_err(|e| format!("This is not a valid web address: {e}."))?;
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("Update URL must not contain embedded credentials.".into());
+        return Err("The address must not contain a user name or password.".into());
     }
     if url.query().is_some() || url.fragment().is_some() {
-        return Err("Update URL must not contain query parameters or fragments.".into());
+        return Err(
+            "The address must not contain a question mark (?) or a number sign (#).".into(),
+        );
     }
     match url.scheme() {
         "https" => Ok(url),
@@ -204,12 +206,14 @@ pub fn validate_endpoint_url(raw: &str) -> Result<Url, String> {
                 Ok(url)
             } else {
                 Err(
-                    "Plain HTTP update URLs are allowed only for local LAN, Tailscale, or loopback mirrors. Use HTTPS for public hosts."
+                    "An address that starts with http:// must be on your local network, on Tailscale or on this computer, and it must use a number such as 192.168.1.42 or localhost. Use https:// for any other address."
                         .into(),
                 )
             }
         }
-        other => Err(format!("Unsupported URL scheme \"{other}\".")),
+        other => Err(format!(
+            "The address must start with https:// or http://. This one starts with \"{other}\"."
+        )),
     }
 }
 

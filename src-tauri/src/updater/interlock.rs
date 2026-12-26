@@ -20,13 +20,15 @@ pub enum InterlockBlocker {
 impl InterlockBlocker {
     pub fn label(self) -> &'static str {
         match self {
-            Self::RtmpIngestLive => "RTMP stream is live",
-            Self::CreatorRecordingActive => "Studio recording is active",
-            Self::DelayLoopActive => "Delay Loop session is active",
-            Self::DirectCaptureActive => "Direct camera capture is active",
-            Self::LiveDelayPlaybackActive => "Live Delay playback is active",
-            Self::CaptureHoldActive => "Capture safety hold is active",
-            Self::MirroredRoomTv => "Mirrored Room TV display cannot run updates",
+            Self::RtmpIngestLive => "Video is coming in from OBS or another streaming app.",
+            Self::CreatorRecordingActive => "A recording is running.",
+            Self::DelayLoopActive => "A Delay Loop session is open.",
+            Self::DirectCaptureActive => "RetakeForge is using the camera.",
+            Self::LiveDelayPlaybackActive => "Live Delay is running.",
+            Self::CaptureHoldActive => "Video is being recorded or delayed.",
+            Self::MirroredRoomTv => {
+                "This screen is shared or mirrored, or could not be confirmed as private."
+            }
         }
     }
 }

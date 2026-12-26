@@ -281,11 +281,7 @@ pub fn verify_and_stage_local_bundle(
         .iter()
         .map(|name| bundle_dir.join(name))
         .find(|p| p.exists())
-        .ok_or_else(|| {
-            UpdaterError::ManifestInvalid(
-                "No latest-{stable,beta,alpha}.json manifest found in selected folder.".into(),
-            )
-        })?;
+        .ok_or(UpdaterError::NoUpdateInFolder)?;
 
     let manifest_bytes = read_regular_file_bounded(&manifest_path, MAX_MANIFEST_BYTES)?;
     let manifest =
