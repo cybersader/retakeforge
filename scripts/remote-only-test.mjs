@@ -394,6 +394,12 @@ async function windowsAndForms(page, base, title, wanted) {
       await new Promise(done => setTimeout(done, 12));
     }
   }, forms);
+  const where = () => page.evaluate(() => {
+    const windows = [...document.querySelectorAll("[data-overlay], dialog[open]")], active = document.activeElement;
+    return { open: windows.length > 0, inside: windows.some(w => w.contains(active)), ring: !!active && getComputedStyle(active).outlineStyle !== "none" && parseFloat(getComputedStyle(active).outlineWidth) >= 3,
+      on: active?.getAttribute("aria-label") || active?.textContent?.trim().slice(0, 40), all: windows.map(w => w.querySelectorAll("button:not(:disabled), input, select, summary").length).join() };
+  });
+  const windowIs = want => waitFor(page, w => !!document.querySelector("[data-overlay], dialog[open]") === w, 5000, want);
   const mouseMoves = async () => { await page.mouse.move(300, 300); await page.mouse.move(340, 320); };
 
   for (const form of ["BrowserBack", "GoBack", "code"]) await run(`aMouseMovedBefore_${form}`, async () => {
@@ -504,12 +510,6 @@ async function windowsAndForms(page, base, title, wanted) {
     return { PASS: Object.values(seen).every(Boolean) && !byKeys && (await look()).menu, seen, byKeys };
   });
 
-  const where = () => page.evaluate(() => {
-    const windows = [...document.querySelectorAll("[data-overlay], dialog[open]")], active = document.activeElement;
-    return { open: windows.length > 0, inside: windows.some(w => w.contains(active)), ring: !!active && getComputedStyle(active).outlineStyle !== "none" && parseFloat(getComputedStyle(active).outlineWidth) >= 3,
-      on: active?.getAttribute("aria-label") || active?.textContent?.trim().slice(0, 40), all: windows.map(w => w.querySelectorAll("button:not(:disabled), input, select, summary").length).join() };
-  });
-  const windowIs = want => waitFor(page, w => !!document.querySelector("[data-overlay], dialog[open]") === w, 5000, want);
   for (const [name, item] of [["settings", "Start delay settings"], ["pair", "Pair phone"], ["report", "Report last 60s issue"], ["share", "Remote sharing"], ["updates", "Updates"]]) {
     await run(`aWindowKeepsTheRemote_${name}`, async () => {
       await page.setViewport({ width: 1280, height: 720 });

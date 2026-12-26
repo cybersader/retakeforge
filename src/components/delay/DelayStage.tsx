@@ -391,7 +391,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (previous) await Promise.resolve().then(() => previous.stop());
       if (idle() && !reviewing()) {
         const ready = await review.checkAvailability();
-        if (check !== deskCheck) return;
+        // Live Delay can have started meanwhile. Then the answer is only about that, and `ensureDeskPrivate` reads it.
+        if (check !== deskCheck || !idle()) return;
         const avail = review.availability();
         batch(() => {
           setDeskReviewEligible(ready);
