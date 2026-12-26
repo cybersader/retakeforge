@@ -15,6 +15,7 @@ import {
 } from "../../lib/delaySave";
 import { createFilmPictures } from "../../lib/filmPictures";
 import { saveOffLabel } from "../../lib/clipLibrary";
+import { createPressGuard } from "../../lib/onePress";
 import type { PublicPlayback } from "../../lib/publicPlayback";
 import { keptSpan, seconds, type Span } from "../../lib/saveSpan";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
@@ -60,6 +61,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     active = next;
     if (next) setContinuity(next.continuity ?? `${next.station_id}:${next.session_id}:${next.source_id}`);
   });
+  const sameAsBefore = createPressGuard();
   let gone = false;
   onCleanup(() => { gone = true; });
   // A phone may send the same Save again. It joins the one that is still running, or gets its final answer.
@@ -91,6 +93,10 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     missed,
     /** Every press ends with a message: from the Save it became, or from here. True when it became a Save. */
     async press(player: Pick<PublicPlayback, "shield" | "mode" | "cursor">): Promise<boolean> {
+      const part = chosen();
+      const again = part ? sameAsBefore(`${part.start_ms} ${part.end_ms}`) : sameAsBefore(player.mode(), player.cursor());
+      // A second click of the same press. The first one saves this clip already. After a refusal it may try again.
+      if (again && !missed() && state().kind !== "failed") return true;
       clearTimeout(forget); setMissed(undefined);
       const began = session();
       // After Live Delay has stopped, the press must not move on to what plays next.
@@ -230,7 +236,7 @@ export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
     <div class="lb-save-slot" data-fr="lb-save">
       <Show when={range()} fallback={<button class="lb-save-ghost" disabled tabindex={-1} aria-hidden="true">Save</button>}>{span =>
         <button class="lb-save rf-num" disabled={room.state().kind === "saving" || room.state().kind === "retry"}
-          onClick={() => void room.client.save(span())}>{saveLabel(kept(span()))}</button>
+          onClick={() => void room.press(player)}>{saveLabel(kept(span()))}</button>
       }</Show>
     </div>
   </Show>;

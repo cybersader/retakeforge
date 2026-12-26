@@ -34,7 +34,7 @@ import { LookBackOverlay } from "./LookBackOverlay";
 import { RemotePairingSheet } from "./RemotePairingSheet";
 import { createRoomSave, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
 import { browserStage, retryNotice, videoFormatRejected, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
-import { saveRange, type SaveState, type SaveStep } from "../../lib/delaySave";
+import { saveRange, wholeRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
 import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
 import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
@@ -917,7 +917,7 @@ export function DelayStage(props: {
     const computedRange =
       s === "playing" && p && src && !p.shield() &&
       p.mode() === (src.mode === "live_delay" ? "live" : "replay")
-        ? saveRange(src, p.cursor())
+        ? wholeRange(src.bounds, saveRange(src, p.cursor()))
         : undefined;
     const saveWindow: SaveWindow | null = computedRange
       ? {

@@ -1,4 +1,5 @@
 import { askAgainAfter, askingTime, KEEP_ASKING_MS } from "./delaySave";
+import { createPressGuard } from "./onePress";
 import { canonicalSaveOperationId } from "./sha256";
 import type { ReplayRate } from "../types/delayLoop";
 
@@ -613,11 +614,13 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
     return receipt;
   }
 
+  const sameAsBefore = createPressGuard();
   async function triggerSave(
     commitFn: (intent: TvPendingSaveIntent) => Promise<TvSaveCommitResult> | TvSaveCommitResult,
   ): Promise<TvSatelliteSaveReceipt> {
     // One press makes one clip. A new Save must not push out one that is still open.
-    if (state.pendingSave) return state.saveReceipt;
+    const again = sameAsBefore(state.mode, state.cursorMs);
+    if (state.pendingSave || (again && state.saveReceipt.kind === "saved")) return state.saveReceipt;
     if (state.connection !== "connected") {
       const receipt: TvSatelliteSaveReceipt = { kind: "rejected", message: "TV not connected." };
       state = { ...state, saveReceipt: receipt };

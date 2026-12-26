@@ -4,7 +4,7 @@ import { parseSaveReply, parseSaveRequest, type SaveIntent, type LibraryProblem,
 import type { RemoteSaveAction, RemoteSaveStatus } from "../types/remote";
 import { libraryProblem } from "./clipLibrary";
 import { sameTarget } from "./delayLoopController";
-import { requestFor, type Span } from "./saveSpan";
+import { keptSpan, requestFor, type Span } from "./saveSpan";
 import { canonicalSaveOperationId } from "./sha256";
 
 export type SaveSource = { mode: SaveRange["source_mode"]; target: Target; plan: Plan; bounds: Bounds };
@@ -138,6 +138,12 @@ export function saveRange(source: SaveSource, cursorMs: number): TrackedSaveRang
   const start_ms = Math.max(bounds.oldest_ms, end_ms - 6000);
   if (!Number.isSafeInteger(end_ms) || end_ms - start_ms < 1000) return;
   return { ...active, start_ms, end_ms };
+}
+
+/** The same range as the clip that it gives, so a phone names the length that is really kept. */
+export function wholeRange(bounds: Bounds, range: TrackedSaveRange | undefined): TrackedSaveRange | undefined {
+  const kept = range && keptSpan(bounds, range), wanted = kept && requestFor(bounds, kept);
+  return range && wanted ? { ...range, ...wanted } : range;
 }
 
 /** Freeze the range someone chose. It is saved whole or not at all. */

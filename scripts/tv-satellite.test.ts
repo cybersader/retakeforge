@@ -1,3 +1,4 @@
+import { ONE_PRESS_MS } from "../src/lib/onePress";
 import { describe, expect, test } from "bun:test";
 import {
   computeTvSaveRange,
@@ -168,6 +169,10 @@ describe("TV Satellite controller (independent Look-Back, 30s auto-return, Save,
     await settled;
     expect(ctrl.getState().saveReceipt.kind).toBe("saved");
     expect(new Set(auto).size).toBe(1);
+    // The second click of a double click makes no other clip. A press after that does.
+    await ctrl.triggerSave(commit);
+    expect(new Set(auto).size).toBe(1);
+    await Bun.sleep(ONE_PRESS_MS + 50);
     await ctrl.triggerSave(() => ({ kind: "unconfirmed" }));
     await ctrl.settlePendingSave(() => ({ kind: "unconfirmed" }), { limitMs: 20, pause: () => 5 });
     expect(ctrl.getState().pendingSave).toBeNull();

@@ -144,7 +144,7 @@ function randHex16(){
 }
 const $=id=>document.getElementById(id);
 const SAVE_KEY="rf_remote_pending_save";
-let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0,askTimer=0,askUntil=0,sent=false,lastEnd=0;
+let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0,askTimer=0,askUntil=0,sent=false,lastEnd=0,lastPress={at:0};
 try{const p=JSON.parse(sessionStorage.getItem(SAVE_KEY));if(p.until){pendingSave=p.save;askUntil=p.until;sent=p.sent;receipt=waiting();}}catch{}
 
 function persistSave(v){
@@ -326,6 +326,10 @@ document.querySelectorAll("[data-spd]").forEach(b=>{
 $("btnSave").onclick=()=>{
   const sw=state&&state.save_window;
   if(!sw)return;
+  // The same limit as ONE_PRESS_MS: a double tap is one press, unless the TV shows another part by now.
+  const before=lastPress;
+  lastPress={at:Date.now(),mode:sw.source_mode,start:sw.start_ms};
+  if(lastPress.at-before.at<700&&before.mode===sw.source_mode&&Math.abs(before.start-sw.start_ms)<2000&&receipt&&receipt.kind==="saved")return;
   const nonce=randHex16();
   const pre="retakeforge.save.v1\n"+nonce+"\n"+sw.station_id+"\n"+sw.session_id+"\n"+sw.source_id+"\n"+sw.start_ms+"\n"+sw.end_ms+"\n";
   const intent={op:"save_6s",operation_id:sha256(pre),nonce,station_id:sw.station_id,session_id:sw.session_id,source_id:sw.source_id,start_ms:sw.start_ms,end_ms:sw.end_ms,source_mode:sw.source_mode};

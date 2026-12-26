@@ -86,6 +86,16 @@ const saving = ({ operation_id }: Body): Answer => ({ accepted: true, save_statu
 const unsure = "The station did not confirm this clip. Look for it in the saved clips.";
 
 describe("the phone page", () => {
+  test("a double tap makes one clip, a later tap or another part makes the next one", async () => {
+    const p = phone(({ operation_id }) => ({ accepted: true, save_status: { kind: "saved", operation_id, duration_ms: 6000, reused: false } }));
+    await p.open();
+    await p.press(); await p.wait(120); await p.press(); await p.wait(400); await p.press();
+    expect(p.posts).toHaveLength(1); expect(p.receipt()).toBe("Saved clip");
+    await p.wait(1000); await p.press();
+    expect(p.posts).toHaveLength(2);
+    await p.wait(200); await p.send("state", { ...state, save_window: { ...state.save_window, source_mode: "look_back" } }); await p.press();
+    expect(p.posts).toHaveLength(3);
+  });
   test("a reload during an open Save keeps asking about that clip and shows when it is saved", async () => {
     const p = phone(saving);
     await p.open(); await p.press();

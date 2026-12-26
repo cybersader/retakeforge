@@ -30,6 +30,7 @@ on:
       - "scripts/library-remote-test.mjs"
       - "scripts/capture-stage-test.mjs"
       - "scripts/save-range-test.mjs"
+      - "scripts/coach-habits-test.mjs"
       - "scripts/remote-control-test.mjs"
       - "scripts/remote-share-ui-test.mjs"
       - "scripts/diag-flight-recorder-test.mjs"

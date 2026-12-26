@@ -47,7 +47,6 @@ export function LookBackOverlay(props: {
   let wokenByKeys = false;
   function usedKeys() { setByKeys(true); wokenByKeys = true; }
   const [focus, setFocus] = createSignal<SpanPart | "save" | "other">();
-  let away: ReturnType<typeof setTimeout> | undefined;
   let hide: ReturnType<typeof setTimeout>, commit: ReturnType<typeof setTimeout> | undefined;
   let drag: { id: number; x: number; y: number; t: number; speed: number; sign: number; rail: boolean; wasHidden: boolean } | undefined;
   let goal: number | undefined, at: number | undefined, pressed = -Infinity, flingUntil = 0, tuckedUntil = 0;
@@ -63,6 +62,10 @@ export function LookBackOverlay(props: {
     () => { if (room.state().kind === "failed") room.client.dismiss(); });
   /** The panel went away by itself while a remote was on Save and Replay was still asking. */
   let backToSave = false;
+  /** Where the mouse was last. A browser also reports a movement when the page changes under a mouse that lies still. */
+  let mouse: { x: number; y: number } | undefined;
+  /** The button under a mouse that lay still while the controls went away. */
+  let resting: HTMLButtonElement | null = null;
   /** One panel with the strip, or the plain bar with Frames where Save or adjusting is off. */
   const strip = createMemo(() => props.adjust() && room.state().kind !== "hidden");
   // Building the panel while Live Delay is starting makes the picture drop out a second time. After a
@@ -133,27 +136,22 @@ export function LookBackOverlay(props: {
   onCleanup(() => { gone = true; });
   function show() {
     if (gone) return; // The answer to a Save can come after Live Delay has stopped.
-    setHidden(false); clearTimeout(hide); clearTimeout(away); backToSave = false;
-    if (strip()) {
-      room.intro.done = true;
-      const idle = () => live() && !range.span();
-      // Someone reading a hint needs longer than someone moving a mouse.
-      const { kind } = room.state();
-      hide = setTimeout(() => { if (idle() && !panel.matches(":hover")) hideControls(true); },
-        place() || kind === "failed" || kind === "retry" ? 10_000 : 2600);
-      // A pointer left lying on the panel must not cover the picture for good.
-      away = setTimeout(() => { if (idle()) hideControls(true); }, 60_000);
-      return;
-    }
+    setHidden(false); clearTimeout(hide); backToSave = false;
+    if (strip()) room.intro.done = true;
+    // Someone reading a hint needs longer than someone moving a mouse.
+    const { kind } = room.state(), slowly = strip() && (place() || kind === "failed" || kind === "retry");
     hide = setTimeout(() => {
-      if (live() && !p.frames() && !dock.matches(":hover, :focus-within")) setHidden(true);
-    }, 2600);
+      const inUse = strip() ? !!range.span() : p.frames() || dock.matches(":focus-within");
+      // Under a mouse the panel waits for the answer to a Save. The end of that Save calls this again.
+      if (live() && !inUse && !(range.locked() && panel.matches(":hover"))) hideControls(true);
+    }, slowly ? 10_000 : 2600);
   }
   function hideControls(byItself = false) {
     const back = byItself && place() === "save" && range.locked();
+    resting = byItself ? dock.querySelector<HTMLButtonElement>("button:hover") : null;
     if (panel.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     // Losing focus calls show(), which starts these again for a panel that is going away.
-    clearTimeout(hide); clearTimeout(away);
+    clearTimeout(hide);
     setHidden(true);
     backToSave = back;
   }
@@ -217,6 +215,9 @@ export function LookBackOverlay(props: {
   }
   function wake(e: PointerEvent) {
     if (props.menuOpen()) return;
+    const before = mouse;
+    mouse = { x: e.clientX, y: e.clientY };
+    if (e.pointerType === "mouse" && before?.x === e.clientX && before.y === e.clientY) return;
     if (e.pointerType !== "touch" && performance.now() >= tuckedUntil) show();
   }
   function pointerMove(e: PointerEvent) {
@@ -244,8 +245,11 @@ export function LookBackOverlay(props: {
       const rect = canvas.getBoundingClientRect();
       move((e.clientX - rect.left - rect.width / 2) * 1000 / scale(), true);
     } else if (Math.abs(e.clientX - d.x) < 12 && Math.abs(e.clientY - d.y) < 12) {
-      if (d.wasHidden) show();
-      else tuckHud();
+      if (!d.wasHidden) return tuckHud();
+      // The mouse still lies on a button that has just gone away, so the click is meant for that button.
+      const meant = e.pointerType === "mouse" && mouse?.x === d.x && mouse.y === d.y ? resting : null;
+      show();
+      meant?.click();
     }
   }
   const order: readonly SpanPart[] = ["start", "end", "whole"];
@@ -273,7 +277,8 @@ export function LookBackOverlay(props: {
       });
     }
     // The hint has only just appeared. Without this, a panel under a mouse goes away before it can be read.
-    if (kind === "retry" && !hidden()) show();
+    // After the end of a Save, a panel under a mouse that lies still may go away again.
+    if ((kind === "retry" || kind === "saved") && !hidden()) show();
   }));
   /** Where a remote is. A button that was only clicked with a mouse does not count. */
   const place = () => byKeys() ? focus() : undefined;
@@ -366,7 +371,7 @@ export function LookBackOverlay(props: {
       const delta = horizontal ? e.deltaX : e.deltaY * sign;
       if (delta) move(delta * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientWidth : 1) * 1000 / scale());
     }, { passive: false, signal: life.signal });
-    onCleanup(() => { life.abort(); clearTimeout(hide); clearTimeout(away); clearGesture(); });
+    onCleanup(() => { life.abort(); clearTimeout(hide); clearGesture(); });
   });
   let first = true;
   createEffect(() => {
@@ -438,7 +443,7 @@ export function LookBackOverlay(props: {
         <canvas ref={canvas} data-fr="strip-canvas" width="0" height="0" aria-hidden="true" /><i class="lb-needle" />
       </div>
       <div ref={panel} class="lb-panel" data-fr="lb-panel" data-hidden={hidden() ? "" : undefined}
-        onPointerDown={() => setByKeys(false)} onPointerLeave={show} onFocusOut={() => setFocus(undefined)}
+        onPointerDown={() => setByKeys(false)} onFocusOut={() => setFocus(undefined)}
         onFocusIn={e => {
           const part = order.find(name => e.target.classList.contains(`lb-range-${name}`));
           setFocus(part ?? (e.target.matches("[data-range-save]") ? "save" : "other"));
@@ -451,7 +456,7 @@ export function LookBackOverlay(props: {
           onPointer={() => { setByKeys(false); show(); }} />
       </Show>
       <div ref={dock} class="lb-dock" data-fr="lb-dock" role="group" aria-label="Playback controls" inert={hidden()}
-        onPointerLeave={show} onFocusIn={show} onFocusOut={show}>
+        onFocusIn={show} onFocusOut={() => { if (!hidden()) show(); }}>
         <button title="Jump back 10s" aria-keyshortcuts="J" onClick={rewind}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.5 8.5 0 1 1 2 8M4 4v6h6" /></svg>-10s
         </button>

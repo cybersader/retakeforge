@@ -100,6 +100,8 @@ export interface CaptureFixtureHandle {
   setStartView(mode: StartViewMode): void;
   setSaveMode(mode: SaveOutcomeMode): void;
   setThumbDelay(ms: number): void;
+  setMediaTime(ms: number): void;
+  setSaveDelay(ms: number): void;
   setSeekStall(stalled: boolean): void;
   holdReply(op: Request["op"]): void;
   releaseReply(): void;
@@ -457,6 +459,8 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setStartView,
       setSaveMode,
       setThumbDelay: world.setThumbDelay,
+      setMediaTime: world.setMediaTime,
+      setSaveDelay: world.setSaveDelay,
       setSeekStall: world.setSeekStall,
       holdReply: world.holdReply,
       releaseReply: world.releaseReply,
