@@ -110,7 +110,7 @@ export async function remoteAroundLiveDelayTest(page, base) {
       await badge("Live Delay 12s"); await sleep(1100);
 
       // Look back, choose, save.
-      await press("ArrowLeft"); await badge("Look-Back"); await shot("12-look-back");
+      await press("ArrowLeft"); await badge("Look-Back"); await sleep(700); await shot("12-look-back"); // Keys do nothing while it opens.
       await press("ArrowDown");
       await waitFor(page, () => /^Save \d/.test(document.activeElement?.textContent?.trim() ?? "") && document.activeElement.getAttribute("aria-disabled") !== "true", 6000);
       await press("Enter");
@@ -283,6 +283,7 @@ export async function remoteEdgesTest(page, base) {
     await fixture("setSignalLost", true);
     // Not the menu line "Stop Live Delay", which has the same first word.
     await waitFor(page, () => document.activeElement?.matches("[data-rf-stop]"), 6000); await press("Enter"); await press("Escape");
+    await waitFor(page, () => document.body.innerText.includes("Video disconnected"), 5000);
     const lost = await look(); await snap("20-lost-behind-menu-1280");
     await fixture("setSignalLost", false); await sleep(1500); await fixture("advance", 30_000); await badge("Live Delay 12s");
     const back = await look();
