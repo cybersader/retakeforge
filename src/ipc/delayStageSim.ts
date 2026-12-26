@@ -26,6 +26,7 @@ import { parseSaveReply, parseSaveRequest, type SaveReply, type SaveRequest } fr
 import { createCaptureSim, type CaptureSim, type CaptureSurface } from "./captureSim";
 import type { DelayPort } from "./delayLoop";
 import type { ReviewPort } from "./review";
+import type { TvClipsPort } from "./tvClips";
 import { createReviewSim, type ReviewSim } from "./reviewSim";
 
 /** `busy` and `unconfirmed` last until the mode changes. `lost` writes the clip, but its first answer never arrives. */
@@ -39,6 +40,7 @@ export interface FixtureLogEntry {
 
 export interface CaptureWorldOptions {
   surface?: CaptureSurface;
+  onlyTv?: boolean;
   saveMode?: SaveOutcomeMode;
   prewarmMs?: number;
   noDevices?: boolean;
@@ -340,6 +342,13 @@ export interface CaptureWorld {
   saveStep: SaveStep;
   canvasStage(host: HTMLElement): StageIO;
   fullscreen(action: "read" | "toggle"): Promise<boolean | undefined>;
+  /** A TV is the only screen. False is an ordinary computer, or a second screen that was plugged in. */
+  setOnlyTv(on: boolean): void;
+  tvClipsPort: TvClipsPort;
+  /** The next change of that setting cannot be stored. */
+  failTvClips(): void;
+  /** Answers about the screen take this long. A second question meanwhile is told "busy", as in Rust. */
+  setScreenCheckDelay(ms: number): void;
   setSurface(surface: CaptureSurface): void;
   getSurface(): CaptureSurface;
   setSaveMode(mode: SaveOutcomeMode): void;
@@ -445,6 +454,11 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   let lastLivePlannedMs = 0;
   let pendingDiscontinuity: ReadError | undefined;
   let reviewOpen = false;
+  let onlyTv = options.onlyTv ?? false;
+  let tvClipsAllowed = false;
+  let tvClipsFail = false;
+  let screenCheckMs = 0;
+  let screenCheckRuns = false;
   let sleptMs = 0;
   let keptAwake = false, awakeRefused = false;
   let display: "same" | "other" | "missing" = "same";
@@ -586,9 +600,25 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   const reviewPort: ReviewPort = {
     async step(rawRequest: ReviewRequest): Promise<ReviewReply> {
       const request = parseReviewRequest(rawRequest);
+      if (request.op === "describe" && screenCheckMs) {
+        if (screenCheckRuns) return parseReviewReply({ kind: "rejected", code: "busy", message: "Review is busy. Try again shortly." });
+        screenCheckRuns = true;
+        await new Promise(done => setTimeout(done, screenCheckMs));
+        screenCheckRuns = false;
+      }
       if (request.op === "close_media") {
         const reply = await reviewSim.reviewPort.step(request);
         return parseReviewReply(reply);
+      }
+      if (surface === "desk" && onlyTv && !tvClipsAllowed) {
+        reviewOpen = false;
+        log("review.blocked", `op=${request.op} tv_only_screen`);
+        return parseReviewReply({
+          kind: "blocked",
+          code: "tv_only_screen",
+          message: "Saved clips are closed because a TV is the only screen of this computer.",
+          only_tv: true,
+        });
       }
       if (surface === "room_tv") {
         reviewOpen = false;
@@ -597,6 +627,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           kind: "blocked",
           code: "mirrored_display",
           message: "Private review is unavailable on a mirrored display.",
+          only_tv: false,
         });
       }
       if (target.reader !== null && request.op !== "cancel_export") {
@@ -605,6 +636,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           kind: "blocked",
           code: "playback_active",
           message: "Stop playback before opening private review.",
+          only_tv: onlyTv,
         });
       }
       const reply = await reviewSim.reviewPort.step(request);
@@ -612,7 +644,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         reviewOpen = true;
         log("review.open", `${reply.takes.length} takes`);
       }
-      return parseReviewReply(reply);
+      return parseReviewReply(reply.kind === "ready" ? { ...reply, only_tv: onlyTv } : reply);
     },
   };
 
@@ -1002,7 +1034,6 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         max_concurrent: 2,
         active_saves: activeOps.size,
         library_ready: true,
-        saved_count: reviewSim.getSavedCount(),
       });
     }
 
@@ -1628,6 +1659,22 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     saveStep,
     canvasStage,
     fullscreen,
+    setOnlyTv(on) {
+      onlyTv = on;
+      log("world.only_tv", String(on));
+    },
+    tvClipsPort: {
+      read: async () => ({ allowed: tvClipsAllowed, saved: true }),
+      async set(allowed) {
+        const saved = !tvClipsFail && !(allowed && surface === "room_tv");
+        tvClipsFail = false;
+        if (!allowed || saved) tvClipsAllowed = allowed;
+        log("world.tv_clips", `${allowed} saved=${saved}`);
+        return { allowed: tvClipsAllowed, saved };
+      },
+    },
+    failTvClips() { tvClipsFail = true; },
+    setScreenCheckDelay(ms) { screenCheckMs = Math.max(0, ms); },
     setSurface(next) {
       surface = next;
       captureSim.setSurface(next);

@@ -20,6 +20,7 @@ import { remoteControlTest } from "./remote-control-test.mjs";
 import { diagFlightRecorderTest } from "./diag-flight-recorder-test.mjs";
 import { tvSatelliteTest } from "./tv-satellite-test.mjs";
 import { responsiveLayoutOraclesTest } from "./responsive-layout-oracles-test.mjs";
+import { tvClipsTest } from "./tv-clips-test.mjs";
 import { remoteShareUiTest } from "./remote-share-ui-test.mjs";
 
 const scenarios = [
@@ -45,6 +46,7 @@ const scenarios = [
   { name: "diag-flight-recorder-test", run: diagFlightRecorderTest, heavy: false },
   { name: "tv-satellite-test", run: tvSatelliteTest, heavy: false },
   { name: "responsive-layout-oracles-test", run: responsiveLayoutOraclesTest, heavy: false },
+  { name: "tv-clips-test", run: tvClipsTest, heavy: false },
   { name: "remote-share-ui-test", run: remoteShareUiTest, heavy: false },
 ];
 

@@ -29,7 +29,7 @@ const TAKE_ID = "44444444444444444444444444444444";
 describe("meta_step v1 contract and controller", () => {
   test("meta golden fixture parses strictly and review golden remains unchanged", () => {
     expect(metaGolden.requests.length).toBe(5);
-    expect(metaGolden.replies.length).toBe(23);
+    expect(metaGolden.replies.length).toBe(24);
     for (const req of metaGolden.requests) expect(parseMetaRequest(req)).toEqual(req);
     for (const rep of metaGolden.replies) expect(parseMetaReply(rep)).toEqual(rep);
 
@@ -176,7 +176,7 @@ describe("meta_step v1 contract and controller", () => {
         const guardedReview = {
           availability: review.availability,
           checkAvailability: review.checkAvailability,
-          revokePrivacy(code: "mirrored_display" | "playback_active" | "denied", message: string) {
+          revokePrivacy(code: "mirrored_display" | "tv_only_screen" | "playback_active" | "denied", message: string) {
             revokedCode = code;
             review.revokePrivacy(code, message);
           },

@@ -82,6 +82,7 @@ describe("createCreatorLibrarySource", () => {
         saved_count: expectedTotal,
         min_trim_ms: 500,
         library_ready: true,
+        only_tv: false,
       });
 
       const listed = await source.reviewPort.step({ op: "list" });

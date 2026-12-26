@@ -255,6 +255,14 @@ impl AppState {
         }
     }
 
+    /// May clips and everything about them leave this computer or show on this screen?
+    pub(crate) fn clips_private(&self, screen: Option<&delay::playhead::VerifiedBinding>) -> bool {
+        match &self.pilot {
+            None => true,
+            Some(pilot) => screen.is_some_and(|b| pilot.clips_private(b)),
+        }
+    }
+
     pub(crate) fn refresh_interlock_watch(&self, private_allowed: bool) {
         let snap = self.interlock_snapshot(private_allowed);
         let _ = self.remote_share_interlock.send_if_modified(|current| {
@@ -305,6 +313,7 @@ impl AppState {
         )
         .map_err(|_| "cannot initialize isolated DVR")?;
         pilot.configure_saves(clip_folders.clone());
+        pilot.tv_clips.load(&data_dir);
         let settings = AppSettings::load(&data_dir);
         Ok(Self::assemble(
             data_dir,
@@ -702,16 +711,13 @@ fn spawn_interlock_watch(app_handle: tauri::AppHandle) {
             let handle = app_handle.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let state = handle.state::<AppState>();
-                let private_allowed = if state.pilot.is_none() {
-                    true
-                } else {
-                    handle
-                        .get_webview_window("main")
-                        .and_then(|window| delay::playhead::VerifiedBinding::verify_review(&window))
-                        .map(|b| b.private_review_allowed())
-                        .unwrap_or(false)
-                };
-                state.refresh_interlock_watch(private_allowed);
+                // Without a pilot nothing has to be asked.
+                let screen = state.pilot.as_ref().and_then(|_| {
+                    delay::playhead::VerifiedBinding::verify_review(
+                        &handle.get_webview_window("main")?,
+                    )
+                });
+                state.refresh_interlock_watch(state.clips_private(screen.as_ref()));
             })
             .await;
         }
@@ -838,6 +844,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
             delay::pilot_window_fullscreen,
             delay::toggle_pilot_fullscreen,
             delay::wake::sleep_status,
+            delay::tv_clips::tv_clips_step,
             delay::awake::stage_running,
             capture::ipc::capture_step,
             diag_ipc::diag_clock,

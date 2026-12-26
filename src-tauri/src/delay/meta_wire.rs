@@ -102,6 +102,7 @@ wire::object_only!(Request);
 #[serde(rename_all = "snake_case")]
 pub enum Code {
     MirroredDisplay,
+    TvOnlyScreen,
     PlaybackActive,
     NotReady,
     NotFound,
@@ -116,6 +117,9 @@ impl Code {
     fn message(self) -> String {
         match self {
             Self::MirroredDisplay => "Private review is unavailable on the mirrored display.",
+            Self::TvOnlyScreen => {
+                "Saved clips are closed because a TV is the only screen of this computer."
+            }
             Self::PlaybackActive => "Stop playback before opening private review.",
             Self::NotReady => "The local library is starting up.",
             Self::NotFound => "This Take was not found.",
@@ -140,6 +144,7 @@ impl From<review_wire::Code> for Code {
     fn from(code: review_wire::Code) -> Self {
         match code {
             review_wire::Code::MirroredDisplay => Self::MirroredDisplay,
+            review_wire::Code::TvOnlyScreen => Self::TvOnlyScreen,
             review_wire::Code::PlaybackActive => Self::PlaybackActive,
             review_wire::Code::Busy => Self::Busy,
             _ => Self::Denied,
@@ -269,7 +274,7 @@ mod tests {
         let reqs = golden["requests"].as_array().unwrap();
         let reps = golden["replies"].as_array().unwrap();
         assert_eq!(reqs.len(), 5);
-        assert_eq!(reps.len(), 23);
+        assert_eq!(reps.len(), 24);
 
         for req in reqs {
             let parsed: Request = serde_json::from_value(req.clone()).unwrap();
@@ -284,7 +289,7 @@ mod tests {
                 codes.insert(format!("{code:?}"));
             }
         }
-        assert_eq!(codes.len(), 9);
+        assert_eq!(codes.len(), 10);
 
         // Strict wire rejections: unknown fields, array-for-object, noncanonical revision, unsafe ms
         assert!(serde_json::from_value::<Request>(json!({"op":"list_meta","extra":1})).is_err());

@@ -61,6 +61,7 @@ pub struct VerifiedBinding {
     output: Option<String>,
     hdmi_mirror: bool,
     private_review_allowed: bool,
+    only_tv: bool,
     audience: String,
     station: String,
     epoch: u64,
@@ -74,6 +75,7 @@ impl VerifiedBinding {
             output: None,
             hdmi_mirror: false,
             private_review_allowed: false,
+            only_tv: false,
             audience: "public".into(),
             station: STATION.into(),
             epoch: 1,
@@ -106,18 +108,30 @@ impl VerifiedBinding {
             return None;
         }
         #[cfg(target_os = "linux")]
-        let private_review_allowed = super::mirror::private_output(window);
+        let privacy = super::mirror::private_output(window);
         #[cfg(target_os = "windows")]
-        let private_review_allowed = super::mirror_windows::private_output(window);
+        let privacy = super::mirror_windows::private_output(window);
         #[cfg(target_os = "macos")]
-        let private_review_allowed = super::mirror_macos::private_output(window);
+        let privacy = super::mirror_macos::private_output(window);
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let (private_review_allowed, only_tv) = {
+            use super::tv_screen::Privacy;
+            (privacy != Privacy::Shared, privacy == Privacy::OnlyTv)
+        };
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-        let private_review_allowed = false;
+        let (private_review_allowed, only_tv) = (false, false);
         Some(Self {
             private_review_allowed,
+            only_tv,
             ..Self::main()
         })
     }
+    /// This screen is not mirrored, but it is a TV and the computer has no other screen. Settings,
+    /// updates and pairing still work there. Saved clips and Remote sharing need `Pilot::tv_clips`.
+    pub(crate) fn only_tv(&self) -> bool {
+        self.only_tv
+    }
+    /// Nothing mirrors this screen, as far as the computer can tell.
     pub(crate) fn private_review_allowed(&self) -> bool {
         self.private_review_allowed && self.trusted() && !self.hdmi_mirror
     }
@@ -135,6 +149,13 @@ impl VerifiedBinding {
         Self {
             private_review_allowed: true,
             ..Self::main()
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn lone_tv() -> Self {
+        Self {
+            only_tv: true,
+            ..Self::desk_private()
         }
     }
     #[cfg(test)]
@@ -309,6 +330,7 @@ pub struct PlayheadRegistry {
 }
 pub struct Pilot {
     pub(super) review: super::review::Service,
+    pub(crate) tv_clips: super::tv_clips::TvClips,
     pub(crate) remote: super::remote::Service,
     pub(crate) tv_satellite: super::tv_satellite::Service,
     pub(super) pack_permit: Arc<Semaphore>,
@@ -357,6 +379,7 @@ impl Pilot {
         let feed = DvrFeed::new(source, clock).map_err(|_| Unavailable)?;
         Ok(Self {
             review: super::review::Service::new(),
+            tv_clips: Default::default(),
             remote: super::remote::Service::new(),
             tv_satellite: super::tv_satellite::Service::new(),
             pack_permit: Arc::new(Semaphore::new(1)),
