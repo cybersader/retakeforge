@@ -40,9 +40,11 @@ Wired HDMI timing at 12 and 45 seconds of delay still needs to be measured with 
 
 ## Signed alpha updates
 
-Alpha update bundles for Linux, Windows, and macOS carry a Minisign signature that RetakeForge verifies before staging an update. Updates are off by default, so the app never contacts an update server until you choose a channel and select **Check now**. Updates wait while you are recording, streaming, or running Live Delay.
+Updates are off by default, so the app never looks for a new version until you choose **Stable**, **Beta** or **Alpha** and select **Check now**. If there is a newer version, you choose when to download it and when to install it. Updates wait while you are recording, streaming, or running Live Delay.
 
-You can check against GitHub Releases, point the updater at an on-site local venue mirror, or verify an offline update bundle from a USB drive.
+Every update file for Linux, Windows, and macOS carries a Minisign signature. RetakeForge checks it after the download, and a file that fails this safety check is never installed.
+
+Updates come from GitHub Releases unless you choose another source. Under **For technicians** in the Updates window, you can enter the address of a copy kept at your venue (a mirror), or select **Choose folder** to use an update from a folder or USB drive without internet.
 
 :::caution
 In-app updates from GitHub do not work in versions up to `v0.1.0-alpha.11`: the check never finishes. Download the newer version by hand once from [GitHub Releases](https://github.com/cybersader/retakeforge/releases).
