@@ -29,7 +29,8 @@ export function nearestBox(from: Box, boxes: readonly Box[], arrow: Arrow): numb
     const aside = across ? apart(from.top, from.bottom, box.top, box.bottom) : apart(from.left, from.right, box.left, box.right);
     if (gap < -2 || (across && aside > 0)) return;
     const middle = across ? 0 : Math.abs((from.left + from.right) - (box.left + box.right)) / 2;
-    const score = gap + 2 * aside + middle / 10;
+    // The next row counts more than being right above or below, or a wide line further away would win.
+    const score = gap + aside / 4 + middle / 10;
     if (score < bestScore) { best = i; bestScore = score; }
   });
   return best;
