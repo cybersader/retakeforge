@@ -1700,5 +1700,34 @@ export async function backAndStartAgainTest(page, base) {
     });
   }
 
+  await run("unsavedTitleSurvivesARevokedScreen", async () => {
+    await page.setViewport({ width: 1440, height: 900 });
+    await open("live", "desk");
+    await pill("Live Delay 12s");
+    await moveThenClick(page, "Saved clips");
+    await page.waitForSelector("button[data-take-id]");
+    await page.click("button[data-take-id]");
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Forge"));
+    await clickButtonByText(page, "Forge");
+    await clickButtonByText(page, "Details");
+    await page.type('input[aria-label="Clip title"]', "Good entry");
+    await page.click('button[aria-label="Move In later by half a second"]');
+    // A TV starts to mirror the private screen. It has to close at once, without a question.
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSurface("room_tv", { remount: false }));
+    await waitFor(page, () => document.body.innerText.includes("Review closed."));
+    const shared = await page.evaluate(() => ({ dialog: !!document.querySelector("dialog"), title: document.body.innerText.includes("Good entry") }));
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSurface("desk", { remount: false }));
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => !b.disabled && /^Review saved clips/.test(b.textContent?.trim() ?? "")));
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => /^Review saved clips/.test(b.textContent?.trim() ?? "")).click());
+    await waitFor(page, () => document.querySelector("dialog")?.open);
+    await snap(page, "09-unsaved-still-here-1440.png");
+    await page.setViewport({ width: 1280, height: 720 });
+    await snap(page, "09-unsaved-still-here-1280.png");
+    await clickButtonByText(page, "Continue");
+    await waitFor(page, () => document.querySelector('input[aria-label="Clip title"]')?.value === "Good entry");
+    const buttons = await page.evaluate(() => [...document.querySelectorAll("button")].map(b => b.textContent?.trim()));
+    return { PASS: !shared.dialog && !shared.title && buttons.includes("Save details") && buttons.includes("Save trim"), shared };
+  });
+
   return { PASS: Object.values(results).every(r => r.PASS), results };
 }

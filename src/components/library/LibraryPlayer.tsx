@@ -39,6 +39,8 @@ export interface LibraryPlayerProps {
   seekTarget: () => SeekTarget | null;
   onSeekConsumed: (seq: number) => void;
   onEnterForge: (tab?: "queue" | "details" | "export") => void;
+  /** Runs the step at once, or asks first about changes that are not saved. */
+  beforeLeaving: (then: () => void, parts?: readonly ("details" | "trim" | "note")[]) => void;
   onPosterCaptured: (takeId: string, dataUrl: string) => void;
   exportTriggerRef?: (el: HTMLButtonElement) => void;
 }
@@ -605,6 +607,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
           <button
             type="button"
             disabled={markDisabled()}
+            title={props.metaDirty ? "Save or discard the clip details first." : undefined}
             onClick={() => void markHighlight()}
             class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface-subtle px-2.5 text-xs font-medium text-text-primary hover:border-hairline-strong hover:bg-surface-hover disabled:opacity-35"
           >
@@ -620,6 +623,8 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
               if (props.mode !== "forge") {
                 props.onEnterForge("details");
                 if (!c.trimOpen()) c.toggleTrim();
+              } else if (c.hasUnsavedTrim()) {
+                props.beforeLeaving(() => {}, ["trim"]); // Either answer closes the trim.
               } else {
                 c.toggleTrim();
               }
@@ -638,7 +643,6 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
               disabled={
                 packs.summaryOpen() ||
                 !c.selectedTake() ||
-                props.metaDirty ||
                 props.meta.saving() ||
                 c.savingTrim() ||
                 c.preparingExport() ||
@@ -646,10 +650,12 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
                 c.exporting()
               }
               onClick={() => {
-                if (props.metaDirty || props.meta.saving()) return;
+                if (props.meta.saving()) return;
                 pauseMedia();
-                props.onEnterForge("export");
-                void c.prepareExport();
+                props.beforeLeaving(() => {
+                  props.onEnterForge("export");
+                  void c.prepareExport();
+                });
               }}
               class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-subtle px-2.5 text-xs font-medium text-text-primary hover:bg-surface-hover disabled:opacity-35"
             >
@@ -664,6 +670,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
                 type="button"
                 aria-expanded={slot.drawerOpen()}
                 disabled={slot.locked()}
+                title={slot.locked() && c.hasUnsavedTrim() ? "Save or discard your trim first." : undefined}
                 onClick={event => {
                   props.onEnterForge("details");
                   slot.toggleDrawer(event.currentTarget);

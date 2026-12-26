@@ -10,6 +10,8 @@ let cancellationBarrier: Promise<void> = Promise.resolve();
 
 export function createReviewPacks(review: PrivateReviewController, registry: readonly ReviewPack[], port: PackPort = packPortLive) {
   const [menuOpen, setMenuOpen] = createSignal(false);
+  /** The screen around the packs can ask about an unsaved note before it closes. */
+  let beforeLeavingNote = (leave: () => void) => leave();
   const [available, setAvailable] = createSignal(false);
   const [discoveryBusy, setDiscoveryBusy] = createSignal(false);
   let closed = false;
@@ -86,6 +88,31 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
     const active = () => ready() && !!info()?.enabled && loaded();
     const annotation = (takeId: string) => annotations().get(takeId);
     let trigger: HTMLButtonElement | undefined;
+    const noEditor = async () => false;
+    let saveNote: () => Promise<boolean> = noEditor;
+    let readNote: () => PackData | undefined = () => undefined;
+    let resumedNote: PackData | undefined;
+    /** The open editor knows the text. `save` is true only after the library confirmed it. */
+    function bindEditor(save: () => Promise<boolean>, read: () => PackData) {
+      saveNote = save;
+      readNote = read;
+      return () => {
+        if (saveNote !== save) return;
+        saveNote = noEditor;
+        readNote = () => undefined;
+      };
+    }
+    const unsavedNote = () => dirty() ? readNote() : undefined;
+    /** Open the editor with text from before the private screen closed. */
+    function resumeNote(data: PackData) {
+      resumedNote = data;
+      setDrawerOpen(true);
+    }
+    function takeResumedNote() {
+      const data = resumedNote;
+      resumedNote = undefined;
+      return data;
+    }
     let seq = 0, draft = 0;
     let scan: Promise<void> | undefined;
 
@@ -233,9 +260,14 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       if (restoreFocus) trigger?.focus();
       trigger = undefined;
     }
+    /** Close the note, but ask first if it has text that is not saved. */
+    function leaveNote() {
+      if (dirty()) beforeLeavingNote(() => dismiss());
+      else dismiss();
+    }
     function toggleDrawer(button: HTMLButtonElement) {
       if (!active() || viewLocked()) return;
-      if (drawerOpen()) return dismiss();
+      if (drawerOpen()) return leaveNote();
       trigger = button;
       setDrawerOpen(true);
     }
@@ -364,7 +396,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
     };
     return { pack, info, setInfo, active, setEnabled, toggling, refresh, selectionChanged, purge, locked: viewLocked, dirty, setDirty,
       grouped, changeGrouping, summary, annotatedCount, annotation, filter, changeFilter, matches,
-      drawerOpen, toggleDrawer, dismiss, saving, write, outcome, error };
+      drawerOpen, toggleDrawer, dismiss, leaveNote, bindEditor, unsavedNote, resumeNote, takeResumedNote, saveNote: () => saveNote(), saving, write, outcome, error };
   }
 
   const slots = registry.map(createSlot);
@@ -454,7 +486,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
     createEffect(reconcile);
     onCleanup(close);
   }
-  return { watch, syncAvailability, selectionChanged, close, available, unsupported, discoveryBusy, slots, active, locked, menuOpen, setMenuOpen,
+  return { watch, askBeforeLeavingNote: (ask: typeof beforeLeavingNote) => { beforeLeavingNote = ask; }, syncAvailability, selectionChanged, close, available, unsupported, discoveryBusy, slots, active, locked, menuOpen, setMenuOpen,
     clips, groups, summaryOpen, summaryConfirming, noMatches, reconcile, player, editorOpen,
     clearFilters: () => batch(() => slots.forEach(slot => slot.changeFilter())) };
 }

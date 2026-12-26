@@ -1,7 +1,8 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
 import { hasTauriDiagHost } from "../../ipc/diag";
 import { hasTauriRemoteShareHost, type RemoteSharePort } from "../../ipc/remoteShare";
 import { registerBackHandler } from "../../lib/backNav";
+import { closeWindow, holdWindowOpen } from "../../lib/closeGuard";
 import { flightRecorder } from "../../lib/flightRecorder";
 import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
@@ -14,16 +15,27 @@ import {
   type LibrarySource,
 } from "../../lib/librarySource";
 import { createReviewPacks } from "../../lib/packs";
-import type { PrivateReviewController } from "../../lib/privateReview";
+import type { DetailsDraft, NoteDraft, PrivateReviewController } from "../../lib/privateReview";
 import { backToCameraDisabled } from "../../lib/reviewPlayback";
 import { createTakeMeta } from "../../lib/takeMeta";
 import { createTakeThumbs } from "../../lib/takeThumbs";
 import { LibraryGallery } from "./LibraryGallery";
 import { LibraryInspector, type InspectorTab } from "./LibraryInspector";
-import { KeepStatusPill } from "./LibraryMetaEditor";
+import { KeepStatusPill, type DetailsEditor } from "./LibraryMetaEditor";
 import { LibraryPlayer, type SeekTarget } from "./LibraryPlayer";
+import { UnsavedDialog } from "./UnsavedDialog";
 
 export type LibraryViewMode = "library" | "watch" | "forge";
+
+export type UnsavedPart = "details" | "trim" | "note";
+const partName: Record<UnsavedPart, string> = { details: "the details", trim: "the trim", note: "the note" };
+const everything: readonly UnsavedPart[] = ["details", "trim", "note"];
+/** The trim stays with the clip when only the side panel changes. */
+const panelOnly: readonly UnsavedPart[] = ["details", "note"];
+const listed = (parts: readonly UnsavedPart[]) => {
+  const names = parts.map(part => partName[part]);
+  return names.length < 2 ? names.join() : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+};
 
 export interface LibraryShellProps {
   controller: PrivateReviewController;
@@ -47,7 +59,15 @@ export function LibraryShell(props: LibraryShellProps) {
   const [filterState, setFilterState] = createSignal<LibraryFilterState>("all");
   const [activeQueueIds, setActiveQueueIds] = createSignal<readonly string[] | null>(null);
   const [posters, setPosters] = createSignal<Map<string, string>>(new Map());
-  const [metaDirty, setMetaDirty] = createSignal(false);
+  const metaDirty = () => !!c.detailsDraft();
+  let detailsEditor: DetailsEditor | undefined;
+  const [resumedDetails, setResumedDetails] = createSignal<DetailsDraft>();
+  const [resumedNote, setResumedNote] = createSignal<NoteDraft>();
+  const [resumeLater, setResumeLater] = createSignal(false);
+  /** Someone wants to leave, and `parts` would be lost. */
+  const [leaving, setLeaving] = createSignal<{ parts: readonly UnsavedPart[]; then: () => void }>();
+  const [settling, setSettling] = createSignal(false);
+  const [leaveProblem, setLeaveProblem] = createSignal("");
   const [seekTarget, setSeekTarget] = createSignal<SeekTarget | null>(null);
   const [issueSheetOpen, setIssueSheetOpen] = createSignal(false);
   const [remoteShareTarget, setRemoteShareTarget] = createSignal<{
@@ -66,6 +86,7 @@ export function LibraryShell(props: LibraryShellProps) {
   createEffect(() => {
     if (c.availability() !== "ready") {
       setMoreMenuOpen(false);
+      setLeaving(undefined);
       if (issueSheetOpen()) {
         flightRecorder.recordAction("sheet_revoked");
         setIssueSheetOpen(false);
@@ -113,8 +134,115 @@ export function LibraryShell(props: LibraryShellProps) {
   const allNumbers = createMemo(() => new Map(c.takes().map((take, i, all) => [take.take_id, all.length - i])));
   const packDirty = () => packs.active().some(slot => slot.dirty());
   const exportOpen = () => c.preparingExport() || !!c.preparedExport();
-  const surfaceLocked = () =>
-    c.navigationDisabled() || packs.summaryOpen() || exportOpen() || packDirty() || metaDirty() || meta.saving();
+  /** An unsaved trim alone does not count here. The buttons stay on and ask about it. */
+  const navigationBusy = () => c.hasUnsavedTrim()
+    ? props.controller.navigationDisabled() || packs.summaryConfirming()
+    : c.navigationDisabled();
+  const surfaceLocked = () => navigationBusy() || packs.summaryOpen() || exportOpen() || meta.saving();
+
+  const unsaved = (parts: readonly UnsavedPart[]) => parts.filter(part =>
+    part === "details" ? metaDirty() : part === "trim" ? c.hasUnsavedTrim() : packDirty());
+  const anyUnsaved = createMemo(() => unsaved(everything).length > 0);
+
+  /** Do it now, or ask first if something would be lost. */
+  function leave(then: () => void, parts = everything) {
+    if (!unsaved(parts).length) return then();
+    setLeaveProblem("");
+    setLeaving({ parts, then });
+  }
+  const stay = () => setLeaving(undefined);
+  function finishLeaving(ask: { then: () => void }) {
+    if (leaving() !== ask) return;
+    setLeaving(undefined);
+    ask.then();
+  }
+  // A save that was already running when the question came up has finished well.
+  createEffect(() => {
+    const ask = leaving();
+    if (!ask || settling() || leaveProblem() || c.availability() !== "ready" || unsaved(ask.parts).length) return;
+    untrack(() => finishLeaving(ask));
+  });
+  async function saveAndLeave() {
+    const ask = leaving();
+    if (!ask || settling()) return;
+    setSettling(true);
+    setLeaveProblem("");
+    const reason = await saveUnsaved(ask.parts);
+    batch(() => {
+      setSettling(false);
+      if (reason === undefined || leaving() !== ask) return;
+      // If the clip changed elsewhere, its latest trim has replaced this one, and the reason says so.
+      const kept = unsaved(ask.parts).length > 0;
+      setLeaveProblem(kept ? `Your changes could not be saved. They are still here. ${reason}`.trim() : reason);
+    });
+    if (reason === undefined) finishLeaving(ask);
+  }
+  /** Undefined when everything is saved, otherwise the reason. */
+  async function saveUnsaved(parts: readonly UnsavedPart[]): Promise<string | undefined> {
+    const waiting = unsaved(parts);
+    if (waiting.includes("details") && !await detailsEditor?.save()) return detailsEditor?.problem() ?? "";
+    if (waiting.includes("note")) {
+      for (const slot of packs.active()) {
+        if (slot.dirty() && !await slot.saveNote()) return slot.error();
+      }
+    }
+    if (waiting.includes("trim") && !await c.saveTrim()) return c.error() || c.trimNotice();
+  }
+  function leaveWithoutSaving() {
+    const ask = leaving();
+    if (!ask || settling()) return;
+    const waiting = unsaved(ask.parts);
+    // In one step. Leaving halfway would let the rest of it reach the next clip.
+    batch(() => {
+      if (waiting.includes("details")) {
+        detailsEditor?.discard();
+        c.setDetailsDraft(undefined);
+      }
+      if (waiting.includes("note")) packs.active().forEach(slot => { if (slot.dirty()) slot.dismiss(false); });
+      if (waiting.includes("trim")) c.toggleTrim();
+    });
+    finishLeaving(ask);
+  }
+  packs.askBeforeLeavingNote(then => leave(then, ["note"]));
+  createEffect(() => {
+    if (!anyUnsaved()) return;
+    onCleanup(holdWindowOpen(() => leave(() => void closeWindow())));
+  });
+
+  createEffect(() => {
+    const slot = packs.active().find(s => s.dirty()), data = slot?.unsavedNote();
+    c.setNoteDraft(slot && data ? { pack_id: slot.pack.id, data } : undefined);
+  });
+  const keptWork = () => !resumeLater() && !c.loading() && c.takes().length > 0 ? c.keptWork() : undefined;
+  function continueKeptWork() {
+    const work = c.resumeWork();
+    if (!work) return;
+    setResumedDetails(work.details);
+    setResumedNote(work.note);
+    setActiveQueueIds(null);
+    setSeekTarget(null);
+    if (work.details || work.note) setInspectorTab("details");
+    setMode("forge");
+  }
+  // Used once. A later visit to the clip starts from what is saved.
+  createEffect(() => { if (c.detailsDraft()) setResumedDetails(undefined); });
+  // Notes load after the clips do, and choosing a clip closes its note.
+  createEffect(() => {
+    const note = resumedNote();
+    const slot = note && c.mediaGrant() && packs.active().find(s => s.pack.id === note.pack_id);
+    if (!note || !slot) return;
+    setResumedNote(undefined);
+    slot.resumeNote(note.data);
+  });
+
+  function leaveLibrary() {
+    leave(() => {
+      meta.close();
+      thumbs.close();
+      packs.close();
+      props.onBack();
+    });
+  }
 
   const visibleTakes = createMemo(() =>
     filterLibraryTakes(packs.clips(), {
@@ -145,7 +273,7 @@ export function LibraryShell(props: LibraryShellProps) {
 
   const queueController: PrivateReviewController = {
     ...c,
-    navigationDisabled: () => c.navigationDisabled() || metaDirty() || meta.saving(),
+    navigationDisabled: () => navigationBusy() || meta.saving(),
     hasPrev: () => {
       if (!activeQueueIds()) return c.hasPrev();
       const items = queueClips();
@@ -160,6 +288,10 @@ export function LibraryShell(props: LibraryShellProps) {
     },
     prevTake: () => {
       if (queueController.navigationDisabled()) return false;
+      if (anyUnsaved()) {
+        leave(() => void queueController.prevTake());
+        return false;
+      }
       if (!activeQueueIds()) return c.prevTake();
       const items = queueClips();
       const idx = items.findIndex(t => t.take_id === c.selectedId());
@@ -168,6 +300,10 @@ export function LibraryShell(props: LibraryShellProps) {
     },
     nextTake: () => {
       if (queueController.navigationDisabled()) return false;
+      if (anyUnsaved()) {
+        leave(() => void queueController.nextTake());
+        return false;
+      }
       if (!activeQueueIds()) return c.nextTake();
       const items = queueClips();
       const idx = items.findIndex(t => t.take_id === c.selectedId());
@@ -202,6 +338,14 @@ export function LibraryShell(props: LibraryShellProps) {
 
   onMount(() => {
     const unregister = registerBackHandler(() => {
+      if (leaving()) {
+        stay();
+        return true;
+      }
+      if (keptWork()) {
+        setResumeLater(true);
+        return true;
+      }
       if (remoteShareTarget()) {
         setRemoteShareTarget(null);
         return true;
@@ -218,7 +362,7 @@ export function LibraryShell(props: LibraryShellProps) {
         setWatchInfoOpen(false);
         return true;
       }
-      if (mode() !== "library" && !surfaceLocked()) {
+      if (mode() !== "library") {
         returnToLibrary();
         return true;
       }
@@ -268,9 +412,12 @@ export function LibraryShell(props: LibraryShellProps) {
 
   function returnToLibrary() {
     if (surfaceLocked()) return;
-    setSeekTarget(null);
-    setActiveQueueIds(null);
-    setMode("library");
+    leave(() => {
+      if (c.trimOpen()) c.toggleTrim(); // An open trim would bring the clip back at once.
+      setSeekTarget(null);
+      setActiveQueueIds(null);
+      setMode("library");
+    });
   }
 
   function enterForge(tab?: InspectorTab) {
@@ -324,7 +471,7 @@ export function LibraryShell(props: LibraryShellProps) {
                           role="switch"
                           class="mt-0.5 accent-accent"
                           checked={info().enabled}
-                          disabled={slot.toggling() || packs.locked() || packs.summaryConfirming()}
+                          disabled={slot.toggling() || packs.locked() || packs.summaryConfirming() || slot.dirty()}
                           onChange={e => {
                             const enabled = e.currentTarget.checked;
                             e.currentTarget.checked = info().enabled;
@@ -334,6 +481,11 @@ export function LibraryShell(props: LibraryShellProps) {
                         <span>
                           <span class="font-medium text-text-primary">{info().name}</span>
                           <span class="mt-0.5 block text-[11px] text-text-secondary">{info().summary}</span>
+                          <Show when={slot.dirty() || c.hasUnsavedTrim()}>
+                            <span class="mt-1 block text-[11px] text-text-secondary">
+                              {slot.dirty() ? "Save or cancel your note first." : "Save or discard your trim first."}
+                            </span>
+                          </Show>
                         </span>
                       </label>
                     )}
@@ -422,12 +574,7 @@ export function LibraryShell(props: LibraryShellProps) {
               <button
                 type="button"
                 disabled={backToCameraDisabled(packs)}
-                onClick={() => {
-                  meta.close();
-                  thumbs.close();
-                  packs.close();
-                  props.onBack();
-                }}
+                onClick={leaveLibrary}
                 class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-subtle px-3 text-xs font-medium text-text-primary hover:bg-surface-hover disabled:opacity-40"
               >
                 <ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
@@ -515,7 +662,7 @@ export function LibraryShell(props: LibraryShellProps) {
                   type="button"
                   aria-pressed={mode() === "watch"}
                   disabled={surfaceLocked()}
-                  onClick={() => setMode("watch")}
+                  onClick={() => leave(() => setMode("watch"), panelOnly)}
                   class="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-text-secondary hover:text-text-primary aria-pressed:bg-surface-active aria-pressed:text-text-primary disabled:opacity-40"
                 >
                   <Eye class="h-3.5 w-3.5" aria-hidden="true" />
@@ -524,7 +671,7 @@ export function LibraryShell(props: LibraryShellProps) {
                 <button
                   type="button"
                   aria-pressed={mode() === "forge"}
-                  disabled={packs.summaryOpen() || packDirty() || metaDirty() || meta.saving()}
+                  disabled={packs.summaryOpen() || meta.saving()}
                   onClick={() => setMode("forge")}
                   class="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-text-secondary hover:text-text-primary aria-pressed:bg-surface-active aria-pressed:text-text-primary disabled:opacity-40"
                 >
@@ -550,12 +697,7 @@ export function LibraryShell(props: LibraryShellProps) {
               <button
                 type="button"
                 disabled={backToCameraDisabled(packs)}
-                onClick={() => {
-                  meta.close();
-                  thumbs.close();
-                  packs.close();
-                  props.onBack();
-                }}
+                onClick={leaveLibrary}
                 class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong bg-surface-subtle px-3 text-xs font-medium text-text-primary hover:bg-surface-hover disabled:opacity-40"
               >
                 <ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
@@ -604,6 +746,7 @@ export function LibraryShell(props: LibraryShellProps) {
                       seekTarget={seekTarget}
                       onSeekConsumed={consumeSeek}
                       onEnterForge={enterForge}
+                      beforeLeaving={leave}
                       onPosterCaptured={capturePoster}
                       exportTriggerRef={el => (exportTrigger = el)}
                     />
@@ -620,12 +763,17 @@ export function LibraryShell(props: LibraryShellProps) {
                   mode={mode() === "forge" ? "forge" : "watch"}
                   tab={inspectorTab()}
                   tabsDisabled={surfaceLocked()}
-                  onTabChange={setInspectorTab}
+                  onTabChange={tab => {
+                    if (tab !== inspectorTab()) leave(() => setInspectorTab(tab), panelOnly);
+                  }}
+                  onSelectTake={takeId => leave(() => void c.selectTake(takeId))}
                   onSeek={atMs => {
                     const id = c.selectedId();
                     if (id) requestSeek(id, atMs);
                   }}
-                  onMetaDirtyChange={setMetaDirty}
+                  onDetailsDraft={c.setDetailsDraft}
+                  bindDetails={editor => { detailsEditor = editor; }}
+                  resumed={resumedDetails()}
                   onOpenForgeDetails={() => enterForge("details")}
                   allNumbers={allNumbers()}
                   getExportTrigger={() => exportTrigger}
@@ -639,6 +787,40 @@ export function LibraryShell(props: LibraryShellProps) {
             </div>
           </div>
         </Show>
+      </Show>
+      <Show when={c.availability() === "ready" && leaving()}>
+        {ask => {
+          const busy = () => settling() || meta.saving() || c.savingTrim();
+          return (
+            <UnsavedDialog
+              title="Save your changes?"
+              text={unsaved(ask().parts).length
+                ? `You have not saved ${listed(unsaved(ask().parts))} of this clip yet.`
+                : "This clip was changed somewhere else."}
+              problem={leaveProblem()}
+              onEscape={stay}
+              choices={[
+                { label: "Save and leave", main: true, disabled: busy, onChoose: () => void saveAndLeave() },
+                { label: "Leave without saving", disabled: busy, onChoose: leaveWithoutSaving },
+                { label: "Stay", safe: true, onChoose: stay },
+              ]}
+            />
+          );
+        }}
+      </Show>
+      <Show when={c.availability() === "ready" && !leaving() && keptWork()}>
+        {work => (
+          <UnsavedDialog
+            title="Your unsaved changes are still here"
+            text={`The saved clips closed before you saved ${listed(everything.filter(part => work()[part]))} of a clip. You can continue where you stopped.`}
+            onEscape={() => setResumeLater(true)}
+            choices={[
+              { label: "Continue", main: true, safe: true, onChoose: continueKeptWork },
+              { label: "Discard changes", onChoose: c.forgetKeptWork },
+              { label: "Not now", onChoose: () => setResumeLater(true) },
+            ]}
+          />
+        )}
       </Show>
       <Show when={c.availability() === "ready" && issueSheetOpen()}>
         <IssueCaptureSheet

@@ -9,6 +9,7 @@ import { createPrivateReview } from "../lib/privateReview";
 declare global {
   interface Window {
     __RF_REMOTE_SHARE_FIXTURE__?: FixtureRemoteShareHandle;
+    __RF_LIBRARY_FIXTURE__?: { failSaves(fail: boolean): void };
   }
 }
 
@@ -27,7 +28,16 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
     props.params.get("damaged") === "1" ? ["66666666666666666666666666666666"] : undefined;
   const shortTwoGopTake = props.params.get("short") === "1";
 
-  const source = createReviewSim(kind, { damagedTakeIds, shortTwoGopTake });
+  const sim = createReviewSim(kind, { damagedTakeIds, shortTwoGopTake });
+  let failSaves = false;
+  const source: typeof sim = {
+    ...sim,
+    metaPort: {
+      step: async request => failSaves && request.op === "set_meta"
+        ? { kind: "rejected", code: "storage_error", message: "The local library could not verify or save these details." }
+        : sim.metaPort.step(request),
+    },
+  };
   const remoteShare = createFixtureRemoteShare({
     initialTransportMode: parseTransportMode(props.params.get("remoteTransport")),
     initialIrohListenerActive: props.params.get("irohListener") === "active",
@@ -51,8 +61,10 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
     if (remoteShare) {
       window.__RF_REMOTE_SHARE_FIXTURE__ = remoteShare;
     }
+    window.__RF_LIBRARY_FIXTURE__ = { failSaves: fail => { failSaves = fail; } };
     void open();
     onCleanup(() => {
+      delete window.__RF_LIBRARY_FIXTURE__;
       if (remoteShare && window.__RF_REMOTE_SHARE_FIXTURE__ === remoteShare) {
         delete window.__RF_REMOTE_SHARE_FIXTURE__;
       }

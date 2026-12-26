@@ -250,14 +250,28 @@ export function DivingPackEditor(props: { slot: PackSlot; takeId: string }) {
     const original = saved();
     return data && (data.dive_code !== original?.dive_code || data.board !== original?.board || data.note !== original?.note);
   };
+  async function save() {
+    const data = draft();
+    if (!data || !changed()) return !edited();
+    await slot.write(props.takeId, data, baseRevision());
+    return !edited();
+  }
+  onCleanup(slot.bindEditor(save, () => ({ dive_code: code(), board: board(), note: note() })));
   let input!: HTMLInputElement;
   onMount(() => {
+    const resumed = slot.takeResumedNote() as DivingNoteData | undefined;
+    if (resumed) {
+      setCode(resumed.dive_code ?? "");
+      setBoard(resumed.board);
+      setNote(resumed.note ?? "");
+      setEdited();
+    }
     input.focus();
     function escape(event: KeyboardEvent) {
       if (event.key !== "Escape" || event.isComposing || slot.locked()) return;
       event.preventDefault();
       event.stopPropagation();
-      slot.dismiss();
+      slot.leaveNote();
     }
     window.addEventListener("keydown", escape);
     onCleanup(() => window.removeEventListener("keydown", escape));
@@ -331,10 +345,7 @@ export function DivingPackEditor(props: { slot: PackSlot; takeId: string }) {
           type="button"
           class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-contrast hover:bg-accent-hover disabled:opacity-40"
           disabled={slot.saving() || stale() || !changed()}
-          onClick={() => {
-            const data = draft();
-            if (data && changed()) void slot.write(props.takeId, data, baseRevision());
-          }}
+          onClick={() => void save()}
         >
           <CheckIcon class="h-3.5 w-3.5" />
           <span>{slot.saving() ? "Saving…" : "Save note"}</span>

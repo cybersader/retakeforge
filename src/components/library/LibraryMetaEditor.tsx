@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { AlertTriangle, Check, Plus, RotateCcw, Star, Tag, Trash2, X } from "./LibraryIcons";
 import { formatTimecode, keepStatusLabel, markerKindLabel } from "../../lib/librarySource";
+import type { DetailsDraft } from "../../lib/privateReview";
 import type { TakeMetaController } from "../../lib/takeMeta";
 import type { Hex } from "../../types/delayLoop";
 import {
@@ -70,7 +71,19 @@ export interface LibraryMetaEditorProps {
   currentTimeMs: () => number;
   disabled: boolean;
   onSeek: (atMs: number) => void;
-  onDirtyChange: (dirty: boolean) => void;
+  /** Everything typed and not saved, or undefined. */
+  onDraftChange: (draft: DetailsDraft | undefined) => void;
+  /** Hands out the two ways to settle the draft from outside. */
+  bind: (editor: DetailsEditor | undefined) => void;
+  /** Work from before the private screen closed. */
+  resume?: DetailsDraft;
+}
+
+export interface DetailsEditor {
+  /** True only after the library confirmed it. Otherwise the text stays and `problem` says why. */
+  save(): Promise<boolean>;
+  discard(): void;
+  problem(): string;
 }
 
 export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
@@ -97,7 +110,7 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
   const isOutsideTrim = (atMs: number) =>
     props.trimmed && (atMs < props.activeStartMs || atMs > props.activeEndMs);
 
-  function loadFromConfirmed(clearTakeOutcome = false) {
+  function loadFromConfirmed(clearTakeOutcome = false, keepTyped = false) {
     const body = confirmed();
     const rev = revision();
     setKeepStatus(body.keep_status);
@@ -113,8 +126,10 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
       markers: body.markers.map(m => ({ ...m })),
     });
     setBaseRevision(rev);
-    setTagDraft("");
-    setMarkerLabel("");
+    if (!keepTyped) {
+      setTagDraft("");
+      setMarkerLabel("");
+    }
     setLocalError("");
     setReplaceConfirmed(false);
     if (clearTakeOutcome) props.meta.clearOutcome(props.takeId);
@@ -138,16 +153,46 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
     const key = `${props.takeId}:${revision()}`;
     const takeChanged = syncedKey.split(":")[0] !== props.takeId;
     if (takeChanged || (!dirty() && key !== syncedKey)) {
-      loadFromConfirmed(false);
+      loadFromConfirmed(false, !takeChanged);
     }
   });
 
-  createEffect(() => {
-    props.onDirtyChange(dirty());
+  /** A typed tag or marker label counts too, although it is not part of the clip yet. */
+  const unsaved = createMemo(() => !unreadable() && (dirty() || !!tagDraft().trim() || !!markerLabel().trim()));
+
+  onMount(() => {
+    const draft = props.resume;
+    if (!draft || draft.take_id !== props.takeId) return;
+    setKeepStatus(draft.body.keep_status);
+    setTitle(draft.body.title);
+    setNote(draft.body.note);
+    setTags([...draft.body.tags]);
+    setMarkers(draft.body.markers.map(m => ({ ...m })));
+    setBaseBody(draft.base_body);
+    setBaseRevision(draft.base_revision);
+    setTagDraft(draft.tag);
+    setMarkerLabel(draft.marker_label);
   });
 
+  createEffect(() => {
+    props.onDraftChange(unsaved() ? {
+      take_id: props.takeId,
+      base_revision: baseRevision(),
+      base_body: baseBody(),
+      body: draftBody(),
+      tag: tagDraft(),
+      marker_label: markerLabel(),
+    } : undefined);
+  });
+
+  onMount(() => props.bind({
+    save: saveBeforeLeaving,
+    discard: () => loadFromConfirmed(true),
+    problem: () => localError() || draftValidationError() || takeError(),
+  }));
   onCleanup(() => {
-    props.onDirtyChange(false);
+    props.bind(undefined);
+    props.onDraftChange(undefined);
   });
 
   const normalizedDraft = createMemo(() => normalizeMetaBody(draftBody(), props.durationMs));
@@ -166,26 +211,28 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
   );
   const staleConflict = () => takeOutcome() === "stale" && baseRevision() !== revision();
 
-  function addTag() {
+  /** False if the typed tag could not be added. It stays in its field then. */
+  function addTag(): boolean {
     setLocalError("");
     const raw = tagDraft().trim();
-    if (!raw) return;
+    if (!raw) return true;
     if (tags().length >= MAX_TAGS) {
       setLocalError(`Maximum ${MAX_TAGS} tags per clip.`);
-      return;
+      return false;
     }
     if ([...raw].length > MAX_TAG_SCALARS) {
       setLocalError(`Tags must be ${MAX_TAG_SCALARS} characters or fewer.`);
-      return;
+      return false;
     }
     const candidate = [...tags(), raw];
     const validated = normalizeMetaBody({ ...emptyMetaBody(), tags: candidate }, props.durationMs);
     if (!validated) {
       setLocalError("Duplicate or invalid tag.");
-      return;
+      return false;
     }
     setTags(validated.tags);
     setTagDraft("");
+    return true;
   }
 
   function removeTag(index: number) {
@@ -236,17 +283,26 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
     await props.meta.setKeepStatus(props.takeId, status);
   }
 
-  async function saveDraft() {
-    setLocalError("");
+  async function saveDraft(): Promise<boolean> {
+    if (!addTag()) return false;
     const normalized = normalizedDraft();
     if (!normalized) {
       setLocalError(draftValidationError() || "Check title, note, tags, and markers before saving.");
-      return;
+      return false;
     }
     const ok = await props.meta.save(props.takeId, normalized, baseRevision());
     if (ok) {
-      loadFromConfirmed(false);
+      loadFromConfirmed(false, true);
     }
+    return ok;
+  }
+
+  async function saveBeforeLeaving(): Promise<boolean> {
+    if (markerLabel().trim()) {
+      setLocalError("You typed a marker label, but there is no marker for it yet. Add the marker or clear the label first.");
+      return false;
+    }
+    return saveDraft();
   }
 
   async function clearDetails() {
@@ -554,11 +610,15 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
           </div>
         </div>
 
-        <Show when={dirty()}>
-          <div class="flex items-center gap-2 border-t border-hairline pt-3">
+        <Show when={dirty() || tagDraft().trim()}>
+          <p class="border-t border-hairline pt-3 text-[11px] text-text-secondary">
+            Mark and Auto-next wait until you save or discard these changes.
+          </p>
+          <div class="flex items-center gap-2">
             <button
               type="button"
               disabled={props.disabled || props.meta.saving() || !normalizedDraft() || staleConflict()}
+              title={staleConflict() ? "Reload the latest details first." : undefined}
               onClick={() => void saveDraft()}
               class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-contrast hover:bg-accent-hover disabled:opacity-40"
             >

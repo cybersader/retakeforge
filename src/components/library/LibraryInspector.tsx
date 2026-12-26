@@ -24,10 +24,11 @@ import {
 } from "../../lib/librarySource";
 import type { ReviewPacks } from "../../lib/packs";
 import { cancelRelease, receiptText, releaseDetails } from "../../lib/reviewPlayback";
+import type { DetailsDraft } from "../../lib/privateReview";
 import type { TakeMetaController } from "../../lib/takeMeta";
 import type { Hex } from "../../types/delayLoop";
 import type { ReviewTakeDto } from "../../types/review";
-import { KeepStatusPill, LibraryMetaEditor, markerDotClass } from "./LibraryMetaEditor";
+import { KeepStatusPill, LibraryMetaEditor, markerDotClass, type DetailsEditor } from "./LibraryMetaEditor";
 
 export type InspectorTab = "queue" | "details" | "export";
 
@@ -41,7 +42,10 @@ export interface LibraryInspectorProps {
   tabsDisabled: boolean;
   onTabChange: (tab: InspectorTab) => void;
   onSeek: (atMs: number) => void;
-  onMetaDirtyChange: (dirty: boolean) => void;
+  onSelectTake: (takeId: string) => void;
+  onDetailsDraft: (draft: DetailsDraft | undefined) => void;
+  bindDetails: (editor: DetailsEditor | undefined) => void;
+  resumed?: DetailsDraft;
   onOpenForgeDetails: () => void;
   allNumbers: ReadonlyMap<string, number>;
   getExportTrigger: () => HTMLButtonElement | undefined;
@@ -276,7 +280,9 @@ export function LibraryInspector(props: LibraryInspectorProps) {
                         currentTimeMs={() => c.currentTimeMs()}
                         disabled={c.savingTrim() || c.exporting() || packs.summaryOpen()}
                         onSeek={props.onSeek}
-                        onDirtyChange={props.onMetaDirtyChange}
+                        onDraftChange={props.onDetailsDraft}
+                        bind={props.bindDetails}
+                        resume={props.resumed}
                       />
                     </Show>
                   </>
@@ -355,8 +361,8 @@ export function LibraryInspector(props: LibraryInspectorProps) {
                     <button
                       type="button"
                       aria-current={take.take_id === c.selectedId() ? "true" : undefined}
-                      disabled={c.navigationDisabled() || props.tabsDisabled}
-                      onClick={() => c.selectTake(take.take_id)}
+                      disabled={props.tabsDisabled}
+                      onClick={() => props.onSelectTake(take.take_id)}
                       class="grid w-full gap-1 rounded-lg px-2.5 py-2.5 text-left text-xs transition-colors hover:bg-surface-hover aria-[current=true]:bg-surface-active disabled:opacity-40"
                     >
                       <span class="flex flex-wrap justify-between gap-2">
