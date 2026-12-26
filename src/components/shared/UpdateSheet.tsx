@@ -42,7 +42,7 @@ export function UpdateSheet(props: UpdateSheetProps) {
             <div>
               <h2 class="text-sm font-semibold text-text-primary">Updates</h2>
               <p class="text-xs text-text-secondary">
-                Opt-in signed updates from GitHub Releases, an on-site venue mirror, or USB.
+                RetakeForge never updates by itself. You choose when to check, download and install.
               </p>
             </div>
             <button

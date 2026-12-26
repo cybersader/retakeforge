@@ -69,7 +69,7 @@ RetakeForge writes one log file per day, named `retakeforge.log.YYYY-MM-DD`. A l
 
 ## First-Launch Warnings
 
-RetakeForge alpha installers are **not yet code-signed for Windows or macOS**, so those systems show a warning the first time you launch the app. In-app alpha update files do carry a Minisign signature that RetakeForge checks before staging, but Windows and macOS do not use that signature for OS Gatekeeper or SmartScreen checks.
+RetakeForge alpha installers are **not yet code-signed for Windows or macOS**, so those systems show a warning the first time you launch the app. In-app alpha update files do carry a Minisign signature that RetakeForge checks before it offers to install them, but Windows and macOS do not use that signature for OS Gatekeeper or SmartScreen checks.
 
 ### Windows
 
@@ -133,13 +133,18 @@ In AppImages up to `v0.1.0-alpha.7`, video did not play on Fedora and similar sy
 
 ## Updates
 
-In-app updates are off by default. If you choose the Alpha channel in update settings, RetakeForge checks for a new version only when you select **Check now**, and it verifies the Minisign signature before staging the file. On Linux, in-app updates deliver the AppImage, which can replace itself and keeps the previous version as a backup. If you installed the `.rpm` or `.deb`, download the newer package from GitHub Releases and install it with the same command instead. On Windows and macOS, close RetakeForge and run the verified file it staged.
+In-app updates are off by default. After you turn on **Alpha** in the Updates window, RetakeForge looks for a new version only when you select **Check now**. If there is one, select **Download version**. RetakeForge checks the file's Minisign signature, and nothing is installed until you choose the next step:
+
+- **Linux AppImage:** Select **Install version**, and then close and reopen RetakeForge. The previous version stays next to the new one as a backup.
+- **Linux `.rpm` or `.deb`:** Download the newer package from GitHub Releases and install it with the same command as before. The in-app download is the AppImage and does not replace an installed package.
+- **Windows:** Select **Show the next steps**, close RetakeForge, and run the installer it shows you.
+- **macOS:** Select **Show the next steps**, close RetakeForge, unpack the file it shows you, and replace the app in your Applications folder.
 
 :::caution
 In versions up to `v0.1.0-alpha.11`, **Check now** never finishes when it asks GitHub. Download the newer version by hand once.
 :::
 
-See [Signed alpha updates](../early-access.md#signed-alpha-updates) for GitHub Releases, venue mirror, and offline USB options.
+See [Signed alpha updates](../early-access.md#signed-alpha-updates) for updates from a venue mirror or a USB drive.
 
 ## Runtime Requirements (Required for Prebuilt Installers and Source Builds)
 

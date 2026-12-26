@@ -208,14 +208,14 @@ impl UpdaterLedger {
         let staged = self
             .staged
             .as_ref()
-            .ok_or_else(|| UpdaterError::ManifestInvalid("No staged update available.".into()))?;
+            .ok_or(UpdaterError::NothingDownloaded)?;
         let version = self.require_newer(&staged.version, current_version)?;
         if staged.platform != platform
             || release_artifact_filename(platform, version).as_deref()
                 != Some(staged.artifact_filename.as_str())
         {
             return Err(UpdaterError::ReleaseMismatch(
-                "The waiting installer is not for this computer.".into(),
+                "The downloaded installer is not for this computer.".into(),
             ));
         }
         let path = Path::new(&staged.staged_path);

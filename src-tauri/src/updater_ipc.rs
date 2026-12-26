@@ -25,6 +25,7 @@ use tauri::Manager;
 pub struct UpdaterStatusDto {
     pub current_version: String,
     pub target_platform: String,
+    pub installs_in_place: bool,
     pub remote_updates_compiled: bool,
     pub settings: UpdateSettings,
     pub default_github_url: Option<String>,
@@ -59,6 +60,9 @@ pub enum UpdaterActionReply {
         notes: String,
         pub_date: String,
     },
+    NothingOnChannel {
+        channel: UpdateChannel,
+    },
     RefusedDowngrade {
         candidate_version: String,
         floor_version: String,
@@ -72,9 +76,38 @@ pub enum UpdaterActionReply {
         message: String,
         requires_restart: bool,
     },
+    /// The waiting download is missing or no longer what was verified. It has to be removed.
+    DownloadUnusable {
+        message: String,
+    },
     Error {
         message: String,
     },
+}
+
+/// The AppImage file this app runs from, if any. It is the only install that can replace itself.
+fn running_appimage() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let path = PathBuf::from(std::env::var("APPIMAGE").ok()?.trim());
+    path.is_file().then_some(path)
+}
+
+/// Says what the person must do when the app cannot replace itself.
+fn handoff_message(version: &str, staged_path: &Path) -> String {
+    let steps = if cfg!(target_os = "windows") {
+        "Close RetakeForge, and then open the file below to install it. Windows may show a warning first."
+    } else if cfg!(target_os = "macos") {
+        "Close RetakeForge, and then open the file below to unpack it. Move the new RetakeForge app to your Applications folder and replace the old one. macOS may show a warning the first time you open it."
+    } else {
+        // Opened without arguments, the AppImage starts the recorder even for someone who uses Replay.
+        "Get the newer .rpm or .deb package from github.com/cybersader/retakeforge/releases and install it the same way as before. You can remove this download.\nFor technicians: The downloaded file is an AppImage. Once it is allowed to run as a program, it runs without installation. Opening it starts the RetakeForge recorder. To start RetakeForge Replay, run it with --launcher replay."
+    };
+    format!(
+        "Version {version} passed its safety check, but it is not installed yet. {steps}\nFile: {}",
+        staged_path.display()
+    )
 }
 
 fn check_private_gate(window: &tauri::WebviewWindow, state: &AppState) -> bool {
@@ -102,6 +135,7 @@ fn build_status(state: &AppState, private_allowed: bool) -> UpdaterStatusDto {
     UpdaterStatusDto {
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         target_platform: current_target_platform().to_string(),
+        installs_in_place: running_appimage().is_some(),
         remote_updates_compiled: cfg!(feature = "remote-updates"),
         settings,
         default_github_url,
@@ -122,6 +156,7 @@ fn map_updater_err(err: UpdaterError) -> UpdaterActionReply {
             current_version: env!("CARGO_PKG_VERSION").to_string(),
             manifest_version: v,
         },
+        UpdaterError::NothingOnChannel(channel) => UpdaterActionReply::NothingOnChannel { channel },
         UpdaterError::DowngradeRefused { candidate, floor } => {
             UpdaterActionReply::RefusedDowngrade {
                 candidate_version: candidate,
@@ -134,16 +169,18 @@ fn map_updater_err(err: UpdaterError) -> UpdaterActionReply {
     }
 }
 
+const PRIVATE_SCREEN_NEEDED: &str = "Updates can only be changed on a private screen. This screen is shared or mirrored, or RetakeForge could not confirm that it is private.";
+
+fn stopped_message(err: &impl std::fmt::Display) -> String {
+    format!("{}\nTechnical detail: {err}", UpdaterError::TaskStopped)
+}
+
 /// A panic in the network code would otherwise leave the window waiting for a reply forever.
 #[cfg(feature = "remote-updates")]
 async fn finished<T>(
     job: tauri::async_runtime::JoinHandle<Result<T, UpdaterError>>,
 ) -> Result<T, UpdaterError> {
-    job.await.unwrap_or_else(|_| {
-        Err(UpdaterError::Network(
-            "the update task stopped unexpectedly. Nothing was installed.".into(),
-        ))
-    })
+    job.await.unwrap_or(Err(UpdaterError::TaskStopped))
 }
 
 #[tauri::command]
@@ -154,7 +191,7 @@ pub async fn updater_status(window: tauri::WebviewWindow) -> Result<UpdaterStatu
         Ok(build_status(&state, private_allowed))
     })
     .await
-    .map_err(|e| format!("Updater status task failed: {e}"))?
+    .map_err(|e| format!("Close this window and open it again.\nTechnical detail: {e}"))?
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -174,7 +211,7 @@ pub async fn updater_set_config(
         let state = window.state::<AppState>();
         let private_allowed = check_private_gate(&window, &state);
         if !private_allowed {
-            return Err("Updates cannot be configured on a mirrored Room TV display.".into());
+            return Err(PRIVATE_SCREEN_NEEDED.into());
         }
 
         let normalized_mirror = match config
@@ -194,10 +231,9 @@ pub async fn updater_set_config(
         };
 
         let snapshot = {
-            let mut settings = state
-                .settings
-                .write()
-                .map_err(|_| "Settings lock poisoned.".to_string())?;
+            let mut settings = state.settings.write().map_err(|_| {
+                "RetakeForge could not change its settings. Restart it and try again.".to_string()
+            })?;
             settings.updates = next;
             settings.clone()
         };
@@ -205,7 +241,7 @@ pub async fn updater_set_config(
         Ok(build_status(&state, private_allowed))
     })
     .await
-    .map_err(|e| format!("Updater config task failed: {e}"))?
+    .map_err(|e| format!("Something stopped unexpectedly. Try again.\nTechnical detail: {e}"))?
 }
 
 #[tauri::command]
@@ -242,7 +278,7 @@ pub async fn updater_check(window: tauri::WebviewWindow) -> UpdaterActionReply {
         Ok(Err(reply)) => return reply,
         Err(e) => {
             return UpdaterActionReply::Error {
-                message: format!("Updater check failed: {e}"),
+                message: stopped_message(&e),
             }
         }
     };
@@ -293,7 +329,7 @@ pub async fn updater_check(window: tauri::WebviewWindow) -> UpdaterActionReply {
     {
         let _ = (settings, data_dir);
         UpdaterActionReply::Error {
-            message: "This build was compiled without remote update networking (use local/USB bundle verification).".into(),
+            message: "This copy of RetakeForge was built without online updates. You can still use an update from a folder or USB drive.".into(),
         }
     }
 }
@@ -337,7 +373,7 @@ pub async fn updater_stage(window: tauri::WebviewWindow) -> UpdaterActionReply {
         Ok(Err(reply)) => return reply,
         Err(e) => {
             return UpdaterActionReply::Error {
-                message: format!("Updater stage failed: {e}"),
+                message: stopped_message(&e),
             }
         }
     };
@@ -368,7 +404,7 @@ pub async fn updater_stage(window: tauri::WebviewWindow) -> UpdaterActionReply {
     {
         let _ = (settings, data_dir, pk);
         UpdaterActionReply::Error {
-            message: "This build was compiled without remote update networking (use local/USB bundle verification).".into(),
+            message: "This copy of RetakeForge was built without online updates. You can still use an update from a folder or USB drive.".into(),
         }
     }
 }
@@ -421,7 +457,7 @@ pub async fn updater_verify_local_bundle(
     })
     .await
     .unwrap_or_else(|e| UpdaterActionReply::Error {
-        message: format!("USB verification task failed: {e}"),
+        message: stopped_message(&e),
     })
 }
 
@@ -434,7 +470,7 @@ pub async fn updater_set_defer_apply(
         let state = window.state::<AppState>();
         let private_allowed = check_private_gate(&window, &state);
         if !private_allowed {
-            return Err("Updates cannot be managed on a mirrored Room TV display.".into());
+            return Err(PRIVATE_SCREEN_NEEDED.into());
         }
         UpdaterLedger::update(&state.data_dir, |ledger| {
             if let Some(staged) = ledger.staged.as_mut() {
@@ -446,7 +482,7 @@ pub async fn updater_set_defer_apply(
         Ok(build_status(&state, private_allowed))
     })
     .await
-    .map_err(|e| format!("Defer update task failed: {e}"))?
+    .map_err(|e| format!("Something stopped unexpectedly. Try again.\nTechnical detail: {e}"))?
 }
 
 #[tauri::command]
@@ -457,7 +493,7 @@ pub async fn updater_discard_staged(
         let state = window.state::<AppState>();
         let private_allowed = check_private_gate(&window, &state);
         if !private_allowed {
-            return Err("Updates cannot be managed on a mirrored Room TV display.".into());
+            return Err(PRIVATE_SCREEN_NEEDED.into());
         }
         UpdaterLedger::update(&state.data_dir, |ledger| {
             ledger.discard_staged(&state.data_dir)
@@ -466,7 +502,7 @@ pub async fn updater_discard_staged(
         Ok(build_status(&state, private_allowed))
     })
     .await
-    .map_err(|e| format!("Discard staged update task failed: {e}"))?
+    .map_err(|e| format!("Something stopped unexpectedly. Try again.\nTechnical detail: {e}"))?
 }
 
 #[tauri::command]
@@ -490,6 +526,16 @@ pub async fn updater_apply_staged(window: tauri::WebviewWindow) -> UpdaterAction
             .verify_staged_integrity(env!("CARGO_PKG_VERSION"), current_target_platform())
         {
             Ok(s) => s.clone(),
+            Err(
+                err @ (UpdaterError::ArtifactMissing(_)
+                | UpdaterError::ChecksumMismatch { .. }
+                | UpdaterError::ReleaseMismatch(_)
+                | UpdaterError::UnsafePath(_)),
+            ) => {
+                return UpdaterActionReply::DownloadUnusable {
+                    message: err.to_string(),
+                }
+            }
             Err(err) => return map_updater_err(err),
         };
         let staged_path = PathBuf::from(&staged.staged_path);
@@ -497,51 +543,48 @@ pub async fn updater_apply_staged(window: tauri::WebviewWindow) -> UpdaterAction
         // Atomic Linux AppImage swap with `.prev` rollback backup when running from an AppImage.
         #[cfg(target_os = "linux")]
         if staged.artifact_filename.ends_with(".AppImage") {
-            if let Ok(appimage_env) = std::env::var("APPIMAGE") {
-                let current_appimage = PathBuf::from(appimage_env.trim());
-                if current_appimage.is_file() {
-                    let backup_path = current_appimage.with_extension("AppImage.prev");
-                    let tmp_target = current_appimage.with_extension("AppImage.new");
-                    if let Err(e) = std::fs::copy(&staged_path, &tmp_target) {
-                        return UpdaterActionReply::Error {
-                            message: format!("Could not stage AppImage next to running binary: {e}"),
-                        };
-                    }
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(
-                        &tmp_target,
-                        std::fs::Permissions::from_mode(0o755),
-                    );
-                    if let Err(e) = std::fs::copy(&current_appimage, &backup_path) {
-                        let _ = std::fs::remove_file(&tmp_target);
-                        return UpdaterActionReply::Error {
-                            message: format!("Could not create rollback backup before swap: {e}"),
-                        };
-                    }
-                    if let Err(e) = std::fs::rename(&tmp_target, &current_appimage) {
-                        let _ = std::fs::remove_file(&tmp_target);
-                        return UpdaterActionReply::Error {
-                            message: format!("Atomic AppImage swap failed (previous copy intact): {e}"),
-                        };
-                    }
-                    let _ = UpdaterLedger::update(&state.data_dir, |ledger| {
-                        ledger.previous_version = Some(env!("CARGO_PKG_VERSION").to_string());
-                        if ledger.staged.as_ref() == Some(&staged) {
-                            ledger.staged = None;
-                        }
-                        Ok(())
-                    });
-                    return UpdaterActionReply::Applied {
-                        mode: "appimage_atomic_swap".into(),
-                        staged_path: current_appimage.to_string_lossy().to_string(),
-                        message: format!(
-                            "Installed {}. Previous version backed up to {} for rollback. Restart RetakeForge to launch the new build.",
-                            staged.version,
-                            backup_path.display()
-                        ),
-                        requires_restart: true,
+            if let Some(current_appimage) = running_appimage() {
+                let backup_path = current_appimage.with_extension("AppImage.prev");
+                let tmp_target = current_appimage.with_extension("AppImage.new");
+                if let Err(e) = std::fs::copy(&staged_path, &tmp_target) {
+                    return UpdaterActionReply::Error {
+                        message: format!("The new version could not be copied next to your current one, so nothing was changed. Check that there is enough space and that you may change files in that folder.\nTechnical detail: {e}"),
                     };
                 }
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &tmp_target,
+                    std::fs::Permissions::from_mode(0o755),
+                );
+                if let Err(e) = std::fs::copy(&current_appimage, &backup_path) {
+                    let _ = std::fs::remove_file(&tmp_target);
+                    return UpdaterActionReply::Error {
+                        message: format!("RetakeForge could not make a backup of your current version, so it did not install the new one. Check that there is enough space.\nTechnical detail: {e}"),
+                    };
+                }
+                if let Err(e) = std::fs::rename(&tmp_target, &current_appimage) {
+                    let _ = std::fs::remove_file(&tmp_target);
+                    return UpdaterActionReply::Error {
+                        message: format!("The new version could not be put in place. Your current version is unchanged.\nTechnical detail: {e}"),
+                    };
+                }
+                let _ = UpdaterLedger::update(&state.data_dir, |ledger| {
+                    ledger.previous_version = Some(env!("CARGO_PKG_VERSION").to_string());
+                    if ledger.staged.as_ref() == Some(&staged) {
+                        ledger.staged = None;
+                    }
+                    Ok(())
+                });
+                return UpdaterActionReply::Applied {
+                    mode: "appimage_atomic_swap".into(),
+                    staged_path: current_appimage.to_string_lossy().to_string(),
+                    message: format!(
+                        "Version {} is installed, and you are still using the old version until you close and reopen RetakeForge. The file keeps its old name, even if that name contains the old version number.\nBackup of your old version: {}",
+                        staged.version,
+                        backup_path.display()
+                    ),
+                    requires_restart: true,
+                };
             }
         }
 
@@ -554,18 +597,13 @@ pub async fn updater_apply_staged(window: tauri::WebviewWindow) -> UpdaterAction
         UpdaterActionReply::Applied {
             mode: "staged_verified_handoff".into(),
             staged_path: staged_path.to_string_lossy().to_string(),
-            message: format!(
-                "Verified {} (SHA-256 {}...) is staged locally. Close RetakeForge and run the staged installer at {}",
-                staged.version,
-                &staged.sha256[..12],
-                staged_path.display()
-            ),
+            message: handoff_message(&staged.version, &staged_path),
             requires_restart: true,
         }
     })
     .await
     .unwrap_or_else(|e| UpdaterActionReply::Error {
-        message: format!("Apply update task failed: {e}"),
+        message: format!("The update stopped unexpectedly. Close RetakeForge and open it again to see which version you have.\nTechnical detail: {e}"),
     })
 }
 

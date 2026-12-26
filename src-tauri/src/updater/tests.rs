@@ -415,6 +415,43 @@ async fn spawn_mirror(
 
 #[cfg(feature = "remote-updates")]
 #[tokio::test]
+async fn a_channel_without_a_release_is_reported_as_empty_and_other_failures_are_not() {
+    // This mirror offers only an Alpha manifest and answers 404 for everything else.
+    let (base_url, server) =
+        spawn_mirror("0.2.0-alpha.1", "linux-x86_64", TEST_FILENAME, TEST_SIG).await;
+    let tmp = TempDir::new().unwrap();
+    let check = |channel, mirror: String| {
+        let dir = tmp.path().to_path_buf();
+        async move {
+            let settings = UpdateSettings {
+                channel,
+                custom_mirror_url: Some(mirror),
+                auto_check_on_idle: false,
+            };
+            let mut ledger = UpdaterLedger::default();
+            super::fetch::check_for_updates(
+                &settings,
+                "0.1.0-alpha.1",
+                "linux-x86_64",
+                &mut ledger,
+                &dir,
+            )
+            .await
+        }
+    };
+
+    let err = check(UpdateChannel::Beta, base_url).await.unwrap_err();
+    assert_eq!(err, UpdaterError::NothingOnChannel(UpdateChannel::Beta));
+    server.abort();
+
+    let err = check(UpdateChannel::Beta, "http://127.0.0.1:1".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, UpdaterError::Network(_)), "{err}");
+}
+
+#[cfg(feature = "remote-updates")]
+#[tokio::test]
 async fn venue_mirror_end_to_end_check_download_verify_and_stage() {
     let sha = sha256_hex(TEST_PAYLOAD);
     let (base_url, server) =
@@ -607,7 +644,7 @@ fn stage_usb(
 fn assert_release_mismatch(result: Result<StagedUpdate, UpdaterError>) {
     match result {
         Err(err) => assert!(
-            err.to_string().starts_with("Refused update:"),
+            matches!(err, UpdaterError::ReleaseMismatch(_)),
             "unexpected error: {err}"
         ),
         Ok(staged) => panic!(
