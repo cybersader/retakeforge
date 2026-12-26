@@ -157,6 +157,12 @@ describe("TV Satellite controller (independent Look-Back, 30s auto-return, Save,
     };
     await ctrl.triggerSave(commit);
     expect(ctrl.getState().saveReceipt).toMatchObject({ kind: "rejected", message: "Still saving the clip. You do not need to do anything." });
+    ctrl.dispatchAction({ kind: "rewind_10s" });
+    ctrl.tick(4_000, 114_000, 12_000, 60_000);
+    const idle = ctrl.getState().idleRemainingMs;
+    expect(idle).toBeLessThan(30_000);
+    await ctrl.retryPendingSave(() => ({ kind: "busy" }));
+    expect(ctrl.getState().idleRemainingMs).toBe(idle); // Only a person's press starts the return timer again.
     const settled = ctrl.settlePendingSave(commit, { pause: () => 5 });
     await ctrl.triggerSave(commit);
     await settled;

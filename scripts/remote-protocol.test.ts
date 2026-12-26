@@ -299,6 +299,97 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     client.close(); bridge.close();
   });
 
+  test("a final refusal stays final when the phone asks late, and busy may still end as saved", async () => {
+    const window: SaveWindow = { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16),
+      source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 };
+    for (const [reason, final] of [["stale_session", true], ["invalid_range", true], ["unsupported", true], ["busy", false], ["not_ready", false]] as const) {
+      const sim = createRemoteSim({ startEnabled: true });
+      const runs: RemoteSaveAction[] = [];
+      const bridge = createRemoteBridge({
+        port: sim.hostPort,
+        stage: {
+          canControl: () => true, togglePause: () => {}, rewind10s: () => {}, setSpeed: () => {}, returnLive: () => {},
+          async saveFrozenIntent(intent) {
+            runs.push(intent);
+            const { operation_id } = intent;
+            return runs.length > 1 ? { kind: "saved", operation_id, duration_ms: 6000, reused: false } : { kind: "rejected", operation_id, reason };
+          },
+        },
+      });
+      await bridge.start();
+      bridge.pushState({ ...initialPublicRemoteState("Display 1", "1"), mode: "live_delay", can_control: true, can_save: true, save_window: window });
+      const session = await sim.clientTransport.pair({ method: "token", token: sim.getCredentials().qrToken });
+      if (!session.ok) throw new Error("pairing failed");
+      const { available_ms: _, ...fields } = window, nonce = "ab".repeat(16);
+      const action: RemoteSaveAction = { op: "save_6s", nonce, ...fields, operation_id: canonicalSaveOperationId({ nonce, ...fields }) };
+      const ask = async () => {
+        const res = await sim.clientTransport.action(session.payload.csrf_token, action);
+        return res.ok ? res.ack.save_status?.kind : undefined;
+      };
+      expect(await ask()).toBe("rejected");
+      expect(await ask()).toBe(final ? "rejected" : "saved");
+      expect(runs).toHaveLength(final ? 1 : 2);
+      bridge.close();
+    }
+  });
+
+  test("a reload or a lost connection keeps the same Save, its true state and its time limit", async () => {
+    const stored = new Map<string, string>();
+    const before = (globalThis as { sessionStorage?: unknown }).sessionStorage;
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: {
+      getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => stored.set(k, v), removeItem: (k: string) => stored.delete(k) } });
+    try {
+      const sim = createRemoteSim({ startEnabled: true });
+      let answer: RemoteSaveStatus["kind"] = "unconfirmed";
+      const asked: string[] = [];
+      const bridge = createRemoteBridge({
+        port: sim.hostPort,
+        stage: {
+          canControl: () => true, togglePause: () => {}, rewind10s: () => {}, setSpeed: () => {}, returnLive: () => {},
+          async saveFrozenIntent({ operation_id }) {
+            asked.push(operation_id);
+            return answer === "saved" ? { kind: "saved", operation_id, duration_ms: 6000, reused: false } : { kind: "unconfirmed", operation_id };
+          },
+        },
+      });
+      await bridge.start();
+      bridge.pushState({ ...initialPublicRemoteState("Display 1", "1"), mode: "live_delay", can_control: true, can_save: true,
+        save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16),
+          source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 } });
+      let latest!: RemoteClientSnapshot;
+      const load = () => createRemoteClient({ transport: sim.clientTransport, onUpdate: snap => { latest = snap; }, storageKey: "k", askEveryMs: 20, askLimitMs: 300 });
+      const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+      let client = load();
+      await client.pairWithToken(sim.getCredentials().qrToken);
+      const began = Date.now();
+      await client.save6s(); await wait(30); client.close();
+      client = load();
+      await client.refreshSession(); await wait(70);
+      expect(latest.receipt.kind).toBe("unconfirmed");
+      sim.setNetworkDropped(true); await wait(50);
+      expect(latest.receipt.kind).toBe("unconfirmed"); // Not "queued": the station already has it.
+      sim.setNetworkDropped(false); await wait(40);
+      expect(latest.pendingSave?.operation_id).toBe(asked[0]);
+      while (latest.pendingSave && Date.now() - began < 2000) await wait(10);
+      expect(Date.now() - began).toBeLessThan(450);
+      expect(latest.receipt.kind).toBe("failed");
+
+      await client.save6s(); client.close();
+      answer = "saved"; client = load();
+      await client.refreshSession(); await wait(40);
+      expect(latest.receipt.kind).toBe("saved");
+      expect(new Set(asked).size).toBe(2); expect(stored.size).toBe(0);
+
+      // Offline before the press, and for too long.
+      sim.setNetworkDropped(true); await client.save6s();
+      expect(latest.receipt.kind).toBe("queued");
+      await wait(360);
+      expect(latest.receipt).toMatchObject({ kind: "failed", message: "Nothing was saved. That video is gone." });
+      client.close(); bridge.close();
+    } finally { Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: before }); }
+  });
+
   test("remoteBridge throttles continuous updates to <= 4 Hz while publishing discrete changes immediately", () => {
     let clock = 1000;
     const published: PublicRemoteState[] = [];
@@ -459,6 +550,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     shielded = false;
     const afterResume = await saveFrozenIntent(step, frozen, basis);
     expect(afterResume).toEqual({ kind: "saved", operation_id, duration_ms: 6000, reused: false });
-    expect(savedReq?.op === "save" ? savedReq.source_mode : undefined).toBe("live_delay");
+    // The station compares this with what plays now, not with what played at the press.
+    expect(savedReq?.op === "save" ? savedReq.source_mode : undefined).toBe("look_back");
   });
 });

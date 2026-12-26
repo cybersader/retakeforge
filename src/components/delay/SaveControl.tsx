@@ -24,7 +24,9 @@ export const saveStepLive: SaveStep = async request => {
 };
 
 // The intent belongs to the room, not to a decoder or a transient playback overlay.
-export function createRoomSave(port: DelayPort, playing: () => boolean, step: SaveStep = saveStepLive) {
+export function createRoomSave(port: DelayPort, playing: () => boolean, step: SaveStep = saveStepLive,
+  /** Live Delay has ended, so a clip that is not on the disk yet can never be made. */
+  over = () => false) {
   const [state, setState] = createSignal<SaveState>({ kind: "hidden" });
   const [source, setSource] = createSignal<SaveSource>();
   const [continuity, setContinuity] = createSignal<string>();
@@ -37,9 +39,15 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   onCleanup(() => clearTimeout(forget));
   let active: SaveBasis | undefined;
   const currentBasis = () => (playing() ? active : undefined);
-  const client = createSaveClient(step, setState, currentBasis);
+  const client = createSaveClient(step, setState, currentBasis, undefined, undefined, undefined, { over });
   onMount(() => void client.describe());
   onCleanup(client.close);
+  // Here and not in the receipt, which is gone while the saved clips are open and would show old news after that.
+  createEffect(() => {
+    if (state().kind !== "saved") return;
+    const timeout = setTimeout(client.dismiss, 3000);
+    onCleanup(() => clearTimeout(timeout));
+  });
   const playbackPort = observeSaveSource(port, watching, setSource, next => {
     if (next?.continuity !== active?.continuity || next?.session_id !== active?.session_id || next?.source_id !== active?.source_id) {
       setSource(undefined);
@@ -49,12 +57,12 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   });
   let gone = false;
   onCleanup(() => { gone = true; });
-  // A phone may send the same Save again. It joins the one that is still running.
+  // A phone may send the same Save again. It joins the one that is still running, or gets the same answer,
+  // so asking late never starts a Save that has already ended.
   const running = new Map<string, Promise<RemoteSaveStatus>>();
   function runFrozenIntent(intent: RemoteSaveAction): Promise<RemoteSaveStatus> {
     const id = intent.operation_id;
-    const run = running.get(id) ?? keepAskingFrozenIntent(step, intent, currentBasis, { stopped: () => gone })
-      .finally(() => running.delete(id));
+    const run = running.get(id) ?? keepAskingFrozenIntent(step, intent, currentBasis, { stopped: () => gone, over });
     running.set(id, run);
     return run;
   }
@@ -221,10 +229,9 @@ export function receiptMessage(state: SaveState, activeKey?: string) {
 export function SaveReceipt(props: { room: RoomSave }) {
   const { room } = props;
   createEffect(() => {
-    const kind = room.state().kind;
-    if (kind !== "saved" && kind !== "failed") return;
-    // Bad news stays long enough to be read from across a room. Save works meanwhile.
-    const timeout = setTimeout(room.client.dismiss, kind === "failed" ? 10_000 : 3000);
+    if (room.state().kind !== "failed") return;
+    // Bad news stays long enough to be read from across a room, and waits for someone to be there. Save works meanwhile.
+    const timeout = setTimeout(room.client.dismiss, 10_000);
     onCleanup(() => clearTimeout(timeout));
   });
   const message = () => receiptMessage(room.state(), room.continuity());

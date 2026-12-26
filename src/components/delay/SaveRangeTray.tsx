@@ -2,6 +2,7 @@ import { createEffect, createMemo, For, onCleanup, Show, untrack } from "solid-j
 import type { PublicPlayback } from "../../lib/publicPlayback";
 import type { SaveChooser } from "../../lib/saveChooser";
 import { seconds, selectableFrom, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
+import { saveText } from "../../lib/delaySave";
 import { currentSaveRange, type RoomSave } from "./SaveControl";
 
 const parts: readonly SpanPart[] = ["whole", "start", "end"];
@@ -220,7 +221,9 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
   };
   const tip = () => {
     const state = room.state();
-    if (state.kind === "retry" || state.kind === "failed") return state.hint;
+    if (state.kind === "retry") return state.hint;
+    // Old news once another stream plays, unless that is the very thing it is about.
+    if (state.kind === "failed" && (state.continuity === room.continuity() || state.hint === saveText.otherCamera.hint)) return state.hint;
     if (state.kind === "saving") return "Saving...";
     if (room.missed()) return "Nothing was saved yet. Press Save again.";
     if (c.saved() && props.byKeys) return "Saved. OK goes back to Live. Up changes the clip.";

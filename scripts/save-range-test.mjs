@@ -502,6 +502,36 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     };
   });
 
+  await run("aFailedSaveGivesARemoteItsPlaceBackButNotAMouse", async () => {
+    const goes = hidden => waitFor(page, h => document.querySelector(".lb-panel")?.hasAttribute("data-hidden") === h, 14_000, hidden);
+    await open(1280, 720, TV);
+    await fixture("setSaveMode", "busy");
+    await page.keyboard.press("ArrowDown"); await saveReady(); await page.keyboard.press("Enter");
+    await goes(true);
+    const asking = await state();
+    await fixture("setSaveMode", "rolled_off");
+    await tipSays("Nothing was saved"); await goes(false); await sleep(100);
+    const remote = await state();
+    // Changing the part answers the message, so the usual hints come back at once.
+    await page.keyboard.press("ArrowUp"); await page.keyboard.press("ArrowLeft"); await sleep(100);
+    const changed = await state();
+    await page.keyboard.press("Escape"); await live();
+
+    await fixture("setSaveMode", "busy"); await wake();
+    await page.click("[data-range-save]"); await page.mouse.move(300, 300);
+    await tipSays("still trying");
+    await sleep(5000); const reading = await state();
+    await goes(true);
+    await fixture("setSaveMode", "rolled_off");
+    await tipSays("Nothing was saved"); await goes(false); await sleep(100);
+    const mouse = await state();
+    return {
+      PASS: asking.focus === null && !!remote.focus?.startsWith("Save") && remote.badge.includes("Live Delay") &&
+        !changed.tip.includes("Nothing was saved") && !changed.receipt && !reading.hidden && reading.tip.includes("still trying") && mouse.focus === null,
+      asking, remote, changed, reading, mouse,
+    };
+  });
+
   await run("rollOffShortensThenReturnsToLive", async () => {
     await open();
     await drag(".lb-range-whole", -4); await stateIs("chosen");

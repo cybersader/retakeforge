@@ -603,6 +603,34 @@ export async function captureStageTest(page, base) {
     };
   });
 
+  await run("aSaveConfirmedWhileTheClipsAreOpenIsInTheList", async () => {
+    const fixture = (name, value) => page.evaluate((n, v) => window.__RF_CAPTURE_FIXTURE__[n](v), name, value);
+    const receipt = text => waitFor(page, t => document.querySelector(".rf-save-receipt")?.textContent?.includes(t), 8_000, text);
+    await page.setViewport({ width: 1440, height: 900 });
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+    await waitFor(page, () => document.querySelector(".lb-badge")?.textContent?.includes("Live Delay 12s"), 10_000);
+    await fixture("setSaveMode", "unconfirmed");
+    await moveThenClick(page, "Save 6s");
+    await receipt("Checking if the clip was saved");
+    await fixture("setSignalLost", true);
+    await waitFor(page, () => document.body.innerText.includes("Video disconnected. Reconnecting"), 10_000);
+    await clickButtonByText(page, "Stop");
+    await waitFor(page, () => document.body.innerText.includes("Review saved clips (4)"), 10_000);
+    await clickButtonByText(page, "Review saved clips (4)");
+    const clips = n => waitFor(page, want => document.querySelectorAll("button[data-take-id]").length === want &&
+      !!document.querySelector('button[data-take-id][aria-current="true"]'), 10_000, n);
+    const watched = () => page.evaluate(() => document.querySelector('button[data-take-id][aria-current="true"]').dataset.takeId);
+    await clips(4); const before = await watched();
+    await fixture("setSaveMode", "ok");
+    await clips(5); const after = await watched();
+    // The message about that Save ends while the clips are open, so it does not come up on the way back.
+    await page.evaluate(() => new Promise(done => setTimeout(done, 3300)));
+    await clickButtonByText(page, "Back to camera");
+    await waitFor(page, () => !!document.querySelector("main.rf-capture"), 10_000);
+    const old = await page.evaluate(() => document.querySelector(".rf-save-receipt")?.textContent ?? "");
+    return { PASS: before === after && old === "", before, after, old };
+  });
+
   await run("signalLostAndDeskLibraryRevocation", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
@@ -704,22 +732,22 @@ export async function captureStageTest(page, base) {
 
     await page.setViewport({ width: 1920, height: 1080 });
     await open("tv");
-    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSaveMode("unconfirmed_once"));
+    // The clip is written, but the computer sleeps before Replay hears about it.
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSaveMode("lost"));
+    const before = (await readSaveAudit(page)).savedCount;
     await page.mouse.move(400, 300); await page.mouse.move(420, 310);
     await waitFor(page, () => [...document.querySelectorAll("button")].some(b => !b.disabled && b.textContent?.startsWith("Save ")), 5_000);
     await page.evaluate(() => [...document.querySelectorAll("button")].find(b => !b.disabled && b.textContent?.startsWith("Save ")).click());
-    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getLog().some(e => e.category.startsWith("save.")), 3_000);
-    const saves = (await readSaveAudit(page)).savedCount;
+    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getLog().some(e => e.category === "save.committed"), 3_000);
     await night("missing");
     await waitFor(page, waiting, 3_000);
     await waitFor(page, () => document.body.innerText.includes("Waiting for the screen to come back."), 3_000);
     await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
     await snap(page, "07c-after-sleep-waiting-1920.png");
     const during = await look();
-    // The Save from before the sleep is settled without a person.
-    await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getLog().some(e => e.category === "save.status") ||
-      !document.body.innerText.includes("Checking if the clip was saved"), 6_000);
-    await waitFor(page, () => !document.body.innerText.includes("Checking if the clip was saved"), 6_000);
+    // Nobody helps, and the clip from before the sleep is confirmed. One question may take 15 seconds.
+    await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Saved clip"), 25_000);
+    const saves = (await readSaveAudit(page)).savedCount - before;
 
     // The TV is back. Nobody touches the page.
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setDisplay("same"));
@@ -744,7 +772,7 @@ export async function captureStageTest(page, base) {
     const stopped = await look();
 
     return {
-      PASS: during.picture === 0 && during.buttons.includes("Stop") && during.overflowX === 0 &&
+      PASS: saves === 1 && during.picture === 0 && during.buttons.includes("Stop") && during.overflowX === 0 &&
         filling.picture === 0 && filling.starts === during.starts + 1 && back.picture > 0 &&
         phone.picture === 0 && phone.overflowX === 0 && phone.buttons.join() === "Stop" &&
         stopped.text.includes("Live Delay stopped.") && !stopped.text.includes("Waiting") && stopped.starts === phone.starts,
@@ -1603,6 +1631,7 @@ export async function captureStageTest(page, base) {
     "demoControlsCleanAndPrivate",
     "startViewHeldFrameRoomTvAndRingOnly",
   ];
-  const PASS = expected.every(k => results[k]?.PASS);
+  // The list only proves that nothing was left out. Every section has to pass.
+  const PASS = expected.every(k => results[k]) && Object.values(results).every(r => r?.PASS);
   return { PASS, results };
 }

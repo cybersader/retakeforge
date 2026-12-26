@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import golden from "./fixtures/delay-save.json";
 import playback from "./fixtures/delay-lookback.json";
@@ -6,7 +6,7 @@ import { libraryProblemMessage, saveOffLabel } from "../src/lib/clipLibrary";
 import { libraryReasons, parseSaveReply, parseSaveRequest, type SaveIntent, type SaveRequest } from "../src/types/save";
 import { parseReply, type Reply, type Request } from "../src/types/delayLoop";
 import type { RemoteSaveAction } from "../src/types/remote";
-import { createSaveClient, keepAskingFrozenIntent, observeSaveSource, operationId, saveRange, saveText, type SaveBasis, type SaveSource, type SaveState } from "../src/lib/delaySave";
+import { askingTime, createSaveClient, keepAskingFrozenIntent, observeSaveSource, operationId, saveRange, saveText, type SaveBasis, type SaveSource, type SaveState } from "../src/lib/delaySave";
 import { pressSave, receiptMessage, saveLabel } from "../src/components/delay/SaveControl";
 
 const [describeRequest, intent, status] = golden.requests as SaveRequest[];
@@ -215,7 +215,7 @@ describe("the room uses existing delay_step ownership, never a new reader", () =
   });
 });
 
-function harness(responses: unknown[], timeout = 1000, timing: { limitMs?: number; quietMs?: number; pause?: (turn: number) => number } = {}) {
+function harness(responses: unknown[], timeout = 1000, timing: { limitMs?: number; quietMs?: number; pause?: (turn: number) => number; over?: () => boolean } = {}) {
   const calls: SaveRequest[] = [], states: SaveState[] = [];
   let active: SaveBasis | undefined = range;
   const client = createSaveClient(async r => {
@@ -400,6 +400,48 @@ describe("explicit Save and durable receipt", () => {
       expect(states.at(-1)).toEqual(savedState as SaveState);
     }
   });
+  test("a computer that slept during a question asks once more before it gives up", async () => {
+    let slept = 0;
+    const clocks = [spyOn(Date, "now"), spyOn(performance, "now")];
+    const start = process.hrtime.bigint();
+    clocks.forEach(c => c.mockImplementation(() => 1e6 + Number(process.hrtime.bigint() - start) / 1e6 + slept));
+    try {
+      const night = (reply: unknown) => () => { slept += 28_800_000; if (reply instanceof Error) throw reply; return reply; };
+      for (const first of [busy, failure]) {
+        const { client, last } = harness([ready, night(first), missing, saved]);
+        await client.describe(); await client.save(range);
+        expect(last()).toEqual(savedState);
+      }
+      // It is only once. A station that is still busy after that ends the Save.
+      const { client, calls, last } = harness([ready, night(busy), missing, busy, missing, saved]);
+      await client.describe(); await client.save(range);
+      expect(last()).toEqual(failed(saveText.gone)); expect(saves(calls)).toHaveLength(2);
+    } finally { clocks.forEach(c => c.mockRestore()); }
+  });
+  test("Save is never held much longer than 75 seconds and one question", () => {
+    let now = 1000;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const time = askingTime(75_000, 15_000);
+      time.next(); expect(time.left()).toBe(15_000); expect(time.last()).toBe(false);
+      now += 74_900; time.next(); expect(time.left()).toBe(1000); expect(time.last()).toBe(false);
+      now += 1000; time.next(); expect(time.last()).toBe(true);
+      now += 5000; expect(time.left()).toBe(10_000); // Both halves of the last question share its time.
+    } finally { clock.mockRestore(); }
+  });
+  test("Live Delay stopped: a busy Save ends soon, and one that may be on the disk is still looked up", async () => {
+    const stopped = async (replies: unknown[]) => {
+      const h = harness(replies, 1000, { over: () => h.calls.length > 1 });
+      await h.client.describe(); h.play(); await h.client.save(range);
+      return h;
+    };
+    const none = await stopped([ready, busy]);
+    expect(none.last()).toEqual(failed(saveText.stopped)); expect(none.calls).toHaveLength(2);
+    const written = await stopped([ready, storageError, missing, busy, missing, { ...saved, reused: true }]);
+    expect(written.last()).toEqual(savedState);
+    const refused = await stopped([ready, storageError, missing, staleSession]);
+    expect(refused.last()).toEqual(failed(saveText.stopped));
+  });
   test("a part that is too large and media that cannot be copied are refused at once", async () => {
     for (const [code, text] of [["invalid_range", saveText.tooLarge], ["audio_unsupported", saveText.refused],
       ["timing_unsupported", saveText.refused]] as const) {
@@ -442,7 +484,7 @@ describe("explicit Save and durable receipt", () => {
     expect(ui).not.toMatch(/Queued|\b(Trim|Gallery|Release|Library)\b|thumbnail|<img|<video|href=|location\.reload|[\u00b7\u2022\u2219]/i);
     for (const copy of ["Saving clip...", "Saved clip"]) expect(ui).toContain(copy);
     expect(ui).not.toContain("Check / Retry");
-    expect(ui).toContain("setTimeout(room.client.dismiss");
+    expect(ui).toContain("setTimeout(room.client.dismiss"); expect(ui).toContain("setTimeout(client.dismiss");
   });
   test("teardown during status cannot resend or publish a late receipt", async () => {
     let resolve!: (value: unknown) => void;
@@ -475,6 +517,33 @@ describe("a Save from a phone is followed to its end by the station", () => {
       expect(outcome).toMatchObject({ kind: "saved", operation_id });
       expect(calls.every(c => c.op !== "describe" && c.operation_id === operation_id)).toBe(true);
     }
+  });
+  test("Look-Back and Live Delay may change hands during a retry", async () => {
+    // Like Pilot::pin: a request that names the other kind of playback is stale.
+    for (const [before, now] of [["look_back", "live_delay"], ["live_delay", "look_back"]] as const) {
+      const asked: SaveIntent[] = [];
+      const outcome = await keepAskingFrozenIntent(async r => {
+        if (r.op !== "save") return missing;
+        asked.push(r);
+        if (asked.length === 1) return busy;
+        return r.source_mode === now ? saved : staleSession;
+      }, { ...action, source_mode: before }, () => ({ ...range, source_mode: asked.length ? now : before }), { limitMs: 60, pause: () => 5 });
+      expect(outcome).toMatchObject({ kind: "saved", operation_id });
+      expect(new Set(asked.map(a => `${a.operation_id} ${a.source_id} ${a.start_ms} ${a.end_ms}`)).size).toBe(1);
+    }
+  });
+  test("Live Delay stopped: a busy Save ends soon, and one that may be on the disk is still finished", async () => {
+    let live = true;
+    const ask = (replies: unknown[]) => {
+      live = true;
+      return keepAskingFrozenIntent(async () => { const reply = replies.shift(); if (reply !== missing) live = false; return reply; },
+        action, () => live ? range : undefined, { limitMs: 1000, pause: () => 5, over: () => !live });
+    };
+    const busyThenStopped = [missing, busy, missing, saved];
+    expect(await ask(busyThenStopped)).toMatchObject({ kind: "rejected", reason: "stale_session" });
+    expect(busyThenStopped).toHaveLength(2);
+    expect((await ask([missing, storageError, missing, { ...saved, reused: true }])).kind).toBe("saved");
+    expect(await ask([missing, storageError, missing, staleSession])).toMatchObject({ kind: "rejected", reason: "stale_session" });
   });
   test("it stops when the video is gone, when nothing is certain, and when the camera started again", async () => {
     expect((await run([missing, busy, missing, expired])).outcome.kind).toBe("expired");

@@ -446,7 +446,9 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     };
   }
   function saveStateChanged(kind: SaveState["kind"]) {
-    if (!reviewing() && (kind === "saved" || (kind === "idle" && review.availability() === "initializing"))) {
+    if (reviewing()) {
+      if (kind === "saved") void review.refresh();
+    } else if (kind === "saved" || (kind === "idle" && review.availability() === "initializing")) {
       void refreshReview();
     }
   }
@@ -658,7 +660,8 @@ export function DelayStage(props: {
     clearHeldStill();
     clearLiveStill();
   }
-  const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep);
+  const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
+    () => status() === "stopped" || status() === "unsupported" || status() === "identify");
   const { camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera } = createDelaySession(

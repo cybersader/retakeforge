@@ -1,4 +1,4 @@
-import { askAgainAfter, KEEP_ASKING_MS } from "./delaySave";
+import { askAgainAfter, askingTime, KEEP_ASKING_MS } from "./delaySave";
 import { canonicalSaveOperationId } from "./sha256";
 import type { ReplayRate } from "../types/delayLoop";
 
@@ -558,7 +558,8 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
         startMs: intent.startMs,
         endMs: intent.endMs,
       },
-      idleRemainingMs: TV_IDLE_AUTO_RETURN_MS,
+      // Only a press shows that someone is there. Asking again by itself does not.
+      idleRemainingMs: again ? state.idleRemainingMs : TV_IDLE_AUTO_RETURN_MS,
     };
     emit();
 
@@ -670,15 +671,16 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
     commitFn: (intent: TvPendingSaveIntent) => Promise<TvSaveCommitResult> | TvSaveCommitResult,
     { limitMs = KEEP_ASKING_MS, pause = askAgainAfter } = {},
   ): Promise<void> {
-    const open = state.pendingSave?.operationId, started = Date.now();
+    const open = state.pendingSave?.operationId, time = askingTime(limitMs);
     for (let turn = 0; open && state.pendingSave?.operationId === open && state.connection !== "revoked"; turn++) {
-      if (Date.now() - started >= limitMs) {
+      if (time.last()) {
         state = { ...state, pendingSave: null, saveReceipt: { kind: "rejected",
           message: "Replay could not confirm this clip. Look for it in the saved clips." } };
         emit();
         return;
       }
-      await new Promise<void>(resolve => setTimeout(resolve, pause(turn)));
+      await time.pause(pause(turn));
+      time.next();
       await retryPendingSave(commitFn);
     }
   }
