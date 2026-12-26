@@ -119,7 +119,7 @@ export function DivingSummaryExport(props: { slot: PackSlot }) {
   }
   onMount(() => {
     function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.isComposing || !summary.open()) return;
+      if (event.key !== "Escape" || event.isComposing || !summary.open() || document.querySelector("[data-rf-unsaved]")) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       cancel();
@@ -250,7 +250,7 @@ export function DivingPackEditor(props: { slot: PackSlot; takeId: string }) {
     slot.takeResumedNote(editor.resume);
     input.focus();
     function escape(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.isComposing || slot.locked()) return;
+      if (event.key !== "Escape" || event.isComposing || slot.noteLocked()) return;
       event.preventDefault();
       event.stopPropagation();
       slot.leaveNote();
@@ -260,7 +260,7 @@ export function DivingPackEditor(props: { slot: PackSlot; takeId: string }) {
   });
 
   return (
-    <fieldset class="min-w-0 space-y-2.5 text-xs" disabled={slot.locked()}>
+    <fieldset class="min-w-0 space-y-2.5 text-xs" disabled={slot.noteLocked()}>
       <legend class="sr-only">Dive note</legend>
       <label class="grid gap-1">
         <span class="font-medium text-text-secondary">Dive code</span>

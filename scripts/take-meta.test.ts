@@ -86,6 +86,36 @@ describe("meta_step v1 contract and controller", () => {
     ).toBeNull();
   });
 
+  test("a given up save frees the next one, and its late answer changes nothing", async () => {
+    await createRoot(async dispose => {
+      try {
+        const sim = createReviewSim("dvr");
+        const review = createPrivateReview(sim.reviewPort);
+        await review.checkAvailability();
+        await review.list();
+        let answer: (() => void) | undefined;
+        let hang = true;
+        const meta = createTakeMeta(review, { async step(request) {
+          if (hang && request.op === "set_meta") await new Promise<void>(done => { answer = done; });
+          return sim.metaPort.step(request);
+        } });
+        await meta.refresh();
+        const lost = meta.save(TAKE_ID, { ...emptyMetaBody(), title: "Lost" }, "0");
+        await new Promise(done => setTimeout(done, 0));
+        expect(meta.saving()).toBe(true);
+        meta.abandonSave();
+        expect(meta.saving()).toBe(false);
+        hang = false;
+        const other = "55555555555555555555555555555555";
+        expect(await meta.save(other, { ...emptyMetaBody(), title: "Next" }, "0")).toBe(true);
+        answer!();
+        expect(await lost).toBe(false);
+        expect(meta.outcomeFor(other)).toBe("saved");
+        expect(meta.bodyFor(other).title).toBe("Next");
+      } finally { dispose(); }
+    });
+  });
+
   test("sim CAS, clear at n+1, stale recovery adopting equal body, and keep-status from confirmed state", async () => {
     await createRoot(async dispose => {
       try {

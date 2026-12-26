@@ -349,8 +349,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       if (enabled) await refresh();
     }
     async function write(takeId: string, payload: PackData | null, baseRevision: string) {
-      // An unsaved trim does not matter here. Both can be waiting to be saved.
-      if (!active() || busy() || summary.open() || saving() || toggling() || review.selectedId() !== takeId) return;
+      if (!active() || noteLocked() || saving() || toggling() || review.selectedId() !== takeId) return;
       if (baseRevision !== (annotation(takeId)?.revision ?? "0")) {
         setOutcome("stale");
         return;
@@ -388,6 +387,8 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       dismiss(false);
     }
     const viewLocked = () => locked() || summary.open();
+    /** An unsaved trim does not lock an open note. Both can be waiting to be saved. */
+    const noteLocked = () => busy() || summary.open();
     function changeGrouping(value: boolean) {
       if (active() && !viewLocked() && pack.groupTakes) setGrouped(value);
     }
@@ -398,7 +399,7 @@ export function createReviewPacks(review: PrivateReviewController, registry: rea
       const query = filter();
       return !query || pack.matches(annotation(takeId)?.data, query);
     };
-    return { pack, info, setInfo, active, setEnabled, toggling, refresh, selectionChanged, purge, locked: viewLocked, dirty, setDirty,
+    return { pack, info, setInfo, active, setEnabled, toggling, refresh, selectionChanged, purge, locked: viewLocked, noteLocked, dirty, setDirty,
       grouped, changeGrouping, summary, annotatedCount, annotation, filter, changeFilter, matches,
       drawerOpen, toggleDrawer, dismiss, leaveNote, bindEditor, unsavedNote, resumeNote, takeResumedNote, editor: () => editor, saving, write, outcome, error };
   }

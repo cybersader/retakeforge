@@ -66,7 +66,8 @@ export function LibraryShell(props: LibraryShellProps) {
   const [resumeLater, setResumeLater] = createSignal(false);
   /** Someone wants to leave, and `parts` would be lost. */
   const [leaving, setLeaving] = createSignal<{ parts: readonly UnsavedPart[]; then: () => void }>();
-  const [settling, setSettling] = createSignal(false);
+  /** The question whose "Save and leave" is still running. */
+  const [settling, setSettling] = createSignal<object>();
   const [leaveProblem, setLeaveProblem] = createSignal("");
   const [seekTarget, setSeekTarget] = createSignal<SeekTarget | null>(null);
   const [issueSheetOpen, setIssueSheetOpen] = createSignal(false);
@@ -160,18 +161,19 @@ export function LibraryShell(props: LibraryShellProps) {
   // A save that was already running when the question came up has finished well.
   createEffect(() => {
     const ask = leaving();
-    if (!ask || settling() || leaveProblem() || c.availability() !== "ready" || unsaved(ask.parts).length) return;
+    if (!ask || settling() === ask || leaveProblem() || c.availability() !== "ready" || unsaved(ask.parts).length) return;
     untrack(() => finishLeaving(ask));
   });
   async function saveAndLeave() {
     const ask = leaving();
-    if (!ask || settling()) return;
-    setSettling(true);
+    if (!ask || settling() === ask) return;
+    setSettling(ask);
     setLeaveProblem("");
     const reason = await saveUnsaved(ask.parts, () => leaving() === ask);
+    if (leaving() !== ask) return;
     batch(() => {
-      setSettling(false);
-      if (reason === undefined || leaving() !== ask) return;
+      setSettling(undefined);
+      if (reason === undefined) return;
       // If the clip changed elsewhere, its latest trim has replaced this one, and the reason says so.
       const kept = unsaved(ask.parts).length > 0;
       setLeaveProblem(kept ? `Your changes could not be saved. They are still here. ${reason}`.trim() : reason);
@@ -198,6 +200,9 @@ export function LibraryShell(props: LibraryShellProps) {
     const waiting = unsaved(ask.parts);
     // In one step. Leaving halfway would let the rest of it reach the next clip.
     batch(() => {
+      // A save that hangs would still hold the clip, so give it up as well.
+      if (ask.parts.includes("details")) meta.abandonSave();
+      if (ask.parts.includes("trim")) c.discardTrim();
       if (waiting.includes("details")) {
         detailsEditor?.discard();
         c.setDetailsDraft(undefined);
@@ -206,7 +211,6 @@ export function LibraryShell(props: LibraryShellProps) {
         setResumedNote(undefined);
         packs.active().forEach(slot => { if (slot.dirty()) slot.dismiss(false); });
       }
-      if (waiting.includes("trim")) c.toggleTrim();
     });
     finishLeaving(ask);
   }
@@ -220,7 +224,7 @@ export function LibraryShell(props: LibraryShellProps) {
     const slot = packs.active().find(s => s.dirty()), note = slot?.unsavedNote(), take_id = c.selectedId();
     c.setNoteDraft(slot && note && take_id ? { pack_id: slot.pack.id, take_id, ...note } : resumedNote());
   });
-  const keptWork = () => !resumeLater() && !c.loading() && c.takes().length > 0 ? c.keptWork() : undefined;
+  const keptWork = () => !resumeLater() && !c.loading() && (c.takes().length > 0 || c.savedCount() === 0) ? c.keptWork() : undefined;
   const keptClipExists = () => c.takes().some(t => t.take_id === c.keptWork()?.take_id);
   function continueKeptWork() {
     const work = c.resumeWork();
@@ -796,7 +800,7 @@ export function LibraryShell(props: LibraryShellProps) {
       </Show>
       <Show when={c.availability() === "ready" && leaving()}>
         {ask => {
-          const busy = () => settling() || meta.saving() || c.savingTrim();
+          const busy = () => settling() === ask() || meta.saving() || c.savingTrim();
           // A save that never answers must not hold the person here.
           const [slow, setSlow] = createSignal(false);
           createEffect(() => {

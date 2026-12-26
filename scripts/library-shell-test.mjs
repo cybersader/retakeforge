@@ -875,6 +875,16 @@ export async function libraryUnsavedTest(page, base) {
     seen.sideButton = await typed();
     await sideButton();
     await closed();
+    // The same on Windows. One press asks once, a second one means Stay.
+    const altLeft = async () => { await page.keyboard.down("Alt"); await page.keyboard.press("ArrowLeft"); await page.keyboard.up("Alt"); };
+    for (const press of [() => page.mouse.click(400, 300, { button: "back" }), altLeft]) {
+      await press();
+      await asked();
+      await new Promise(done => setTimeout(done, 300));
+      if (!await page.evaluate(() => document.querySelector("dialog")?.open)) seen.twice = "one press acted twice";
+      await press();
+      await closed();
+    }
     await clickButtonByText(page, "Next");
     await asked();
     await clickButtonByText(page, "Save and leave");
@@ -1067,6 +1077,55 @@ export async function libraryUnsavedTest(page, base) {
     return { PASS: true };
   });
 
+  await run("aTrimDoesNotLockANote", async () => {
+    await openWithPack();
+    await openNote();
+    await retype(codeField, "a drill with far too long a name");
+    await page.click(later);
+    await clickButtonByText(page, "Back to camera");
+    await asked();
+    await clickButtonByText(page, "Save and leave");
+    await problem("at most 24 characters");
+    await clickButtonByText(page, "Stay");
+    await closed();
+    const locked = await page.$eval(codeField, field => field.matches(":disabled"));
+    await retype(codeField, "203C");
+    await clickButtonByText(page, "Save note");
+    await waitFor(page, () => document.body.innerText.includes("Note saved."));
+    await clickButtonByText(page, "Cancel");
+    await waitFor(page, sel => !document.querySelector(sel), 3_000, codeField);
+    return { PASS: !locked && (await savedNote()).data.dive_code === "203C" && (await savedTake()).trim_start_ms === 0, locked };
+  });
+
+  for (const [op, port] of [["set_meta", "metaPort"], ["set_trim", "reviewPort"]]) {
+    await run(`leavingLeavesAHungSave_${op}`, async () => {
+      await edit();
+      if (op === "set_meta") await page.type(title, "Mine");
+      else await page.click(later);
+      await page.evaluate((op, port) => {
+        const fixture = window.__RF_LIBRARY_FIXTURE__;
+        fixture.intercept = r => r.op === op ? new Promise(done => { window.__late = () => done(fixture.library[port].step(r)); }) : undefined;
+      }, op, port);
+      await clickButtonByText(page, "Next");
+      await asked();
+      await clickButtonByText(page, "Save and leave");
+      await waitFor(page, () => [...document.querySelectorAll("dialog button")].some(b => !b.disabled && b.textContent.trim() === "Leave without saving"), 8_000);
+      await clickButtonByText(page, "Leave without saving");
+      await waitFor(page, () => document.body.innerText.includes("2 of 4"), 3_000);
+      await waitFor(page, sel => document.querySelector(sel)?.value === "", 3_000, title);
+      await page.type(title, "Next clip");
+      await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = undefined; window.__late(); });
+      await new Promise(done => setTimeout(done, 300));
+      const kept = await typed(), at = await position();
+      const clean = await page.evaluate(() => !/Trim saved|Details saved/.test(document.body.innerText));
+      await clickButtonByText(page, "Save details");
+      await waitFor(page, () => document.body.innerText.includes("Details saved."), 3_000);
+      await clickButtonByText(page, "Library");
+      await page.waitForSelector("button[data-take-id]");
+      return { PASS: kept === "Next clip" && at === "2" && clean, kept, at, clean };
+    });
+  }
+
   await run("aFilterDoesNotDropATitle", async () => {
     await openWithPack();
     await clickButtonByText(page, "Queue");
@@ -1146,14 +1205,14 @@ export async function libraryUnsavedTest(page, base) {
       shown, note, take, meta };
   });
 
-  await run("keptWorkOfADeletedClipSaysSo", async () => {
+  for (const others of [true, false]) await run(`keptWorkOfADeletedClipSaysSo_${others ? "others" : "none"}Left`, async () => {
     await edit();
     await page.type(title, "Mine");
     await loseTheScreen();
-    await page.evaluate(async id => {
+    await page.evaluate(async (id, others) => {
       const { takes } = await window.__RF_LIBRARY_FIXTURE__.library.reviewPort.step({ op: "list" });
-      window.__RF_LIBRARY_FIXTURE__.intercept = r => r.op === "list" ? { kind: "takes", takes: takes.filter(t => t.take_id !== id) } : undefined;
-    }, first);
+      window.__RF_LIBRARY_FIXTURE__.intercept = r => r.op === "list" ? { kind: "takes", takes: takes.filter(t => others && t.take_id !== id) } : undefined;
+    }, first, others);
     await clickButtonByText(page, "Reopen Library");
     await asked();
     const shown = await question();

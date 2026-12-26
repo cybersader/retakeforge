@@ -472,6 +472,16 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     setTrimNotice("");
     setTrimOpen(!trimOpen());
   }
+  /** Close the trim without saving. A save that never answered is given up, and its late answer is ignored. */
+  function discardTrim() {
+    if (savingTrim()) openSeq++;
+    batch(() => {
+      setSavingTrim(false);
+      resetDraft(selectedTake());
+      setTrimNotice("");
+      setTrimOpen(false);
+    });
+  }
   function setDraftStartMs(value: number) {
     if (!selectedTake() || savingTrim() || exporting() || !Number.isFinite(value)) return;
     void cancelExport();
@@ -538,7 +548,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     takes, selectedId, selectedTake, selectTake, clearSelection, mediaGrant, mediaUrl, loading, error,
     hasNext, hasPrev, navigationDisabled, nextTake, prevTake, playbackEnded, autoAdvance, setAutoAdvance, speed, setSpeed,
     playing, setPlaying, currentTimeMs, setCurrentTimeMs, activeStartMs, activeEndMs,
-    trimOpen, toggleTrim, savingTrim, trimNotice, draftStartMs, draftEndMs, setDraftStartMs, setDraftEndMs,
+    trimOpen, toggleTrim, discardTrim, savingTrim, trimNotice, draftStartMs, draftEndMs, setDraftStartMs, setDraftEndMs,
     nudgeStart: (delta: number) => setDraftStartMs(draftStartMs() + delta),
     nudgeEnd: (delta: number) => setDraftEndMs(draftEndMs() + delta),
     setInAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => setDraftStartMs(video ? Math.round(video.currentTime * 1000) : currentTimeMs()),
