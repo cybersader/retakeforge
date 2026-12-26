@@ -60,12 +60,12 @@ export function LookBackOverlay(props: {
   const range = createSaveChooser(p, quick, () => room.state().kind === "saving" || room.state().kind === "retry", undefined,
     // Someone who changes the part has read why the last Save failed.
     () => { if (room.state().kind === "failed") room.client.dismiss(); });
-  /** The panel went away by itself while a remote was on Save and Replay was still asking. */
-  let backToSave = false;
   /** Where the mouse was last. A browser also reports a movement when the page changes under a mouse that lies still. */
   let mouse: { x: number; y: number } | undefined;
-  /** The button under a mouse that lay still while the controls went away. */
-  let resting: HTMLButtonElement | null = null;
+  /** The button under a mouse that lay still while the controls went away, for as long as the mouse stays there. */
+  let resting: { button: HTMLButtonElement; x: number; y: number } | undefined;
+  /** The outline went from Save to Live by itself, so an OK right after it was still meant for Save. */
+  let sentToLive = false;
   /** One panel with the strip, or the plain bar with Frames where Save or adjusting is off. */
   const strip = createMemo(() => props.adjust() && room.state().kind !== "hidden");
   // Building the panel while Live Delay is starting makes the picture drop out a second time. After a
@@ -136,24 +136,23 @@ export function LookBackOverlay(props: {
   onCleanup(() => { gone = true; });
   function show() {
     if (gone) return; // The answer to a Save can come after Live Delay has stopped.
-    setHidden(false); clearTimeout(hide); backToSave = false;
+    setHidden(false); clearTimeout(hide); resting = undefined;
     if (strip()) room.intro.done = true;
     // Someone reading a hint needs longer than someone moving a mouse.
     const { kind } = room.state(), slowly = strip() && (place() || kind === "failed" || kind === "retry");
     hide = setTimeout(() => {
-      const inUse = strip() ? !!range.span() : p.frames() || dock.matches(":focus-within");
-      // Under a mouse the panel waits for the answer to a Save. The end of that Save calls this again.
-      if (live() && !inUse && !(range.locked() && panel.matches(":hover"))) hideControls(true);
+      // It waits for the answer to a Save. The end of that Save calls this again.
+      const inUse = range.locked() || (strip() ? !!range.span() : p.frames() || !!place());
+      if (live() && !inUse) hideControls(true);
     }, slowly ? 10_000 : 2600);
   }
   function hideControls(byItself = false) {
-    const back = byItself && place() === "save" && range.locked();
-    resting = byItself ? dock.querySelector<HTMLButtonElement>("button:hover") : null;
+    const button = byItself && mouse && dock.querySelector<HTMLButtonElement>("button:hover");
     if (panel.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     // Losing focus calls show(), which starts these again for a panel that is going away.
     clearTimeout(hide);
     setHidden(true);
-    backToSave = back;
+    resting = button ? { button, ...mouse! } : undefined;
   }
   function tuckHud() {
     clearTimeout(hide);
@@ -201,13 +200,18 @@ export function LookBackOverlay(props: {
     return usesThePress;
   }
   function rewind() { range.clear(); p.rewind10s(); }
+  /** The hidden button that a click here is meant for. A hand may tremble a little. */
+  const meantAt = (e: PointerEvent) => hidden() && resting && e.pointerType === "mouse" && e.button === 0 &&
+    Math.hypot(e.clientX - resting.x, e.clientY - resting.y) <= 6 ? resting.button : undefined;
   function pointerDown(e: PointerEvent) {
     if (e.button === 3 || e.button === 4) return; // Back and Forward, see `backNav`.
     if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("button")) {
       show();
       return;
     }
-    const wasHidden = hidden();
+    const wasHidden = hidden(), meant = meantAt(e);
+    if (meant) { show(); meant.click(); return; }
+    resting = undefined;
     const rail = !!(e.target as Element).closest('[role="slider"]');
     if (rail) show();
     surface.setPointerCapture(e.pointerId);
@@ -245,11 +249,8 @@ export function LookBackOverlay(props: {
       const rect = canvas.getBoundingClientRect();
       move((e.clientX - rect.left - rect.width / 2) * 1000 / scale(), true);
     } else if (Math.abs(e.clientX - d.x) < 12 && Math.abs(e.clientY - d.y) < 12) {
-      if (!d.wasHidden) return tuckHud();
-      // The mouse still lies on a button that has just gone away, so the click is meant for that button.
-      const meant = e.pointerType === "mouse" && mouse?.x === d.x && mouse.y === d.y ? resting : null;
-      show();
-      meant?.click();
+      if (d.wasHidden) show();
+      else tuckHud();
     }
   }
   const order: readonly SpanPart[] = ["start", "end", "whole"];
@@ -263,22 +264,13 @@ export function LookBackOverlay(props: {
     (all.find(b => b.matches("[data-range-save]")) ?? all.find(b => b.matches(".lb-live")))?.focus();
   }
   // The clip is safe, so the next OK on a remote goes back to Live.
-  createEffect(() => { if (range.saved() && untrack(byKeys)) focusSave(); });
+  createEffect(() => { if (range.saved() && untrack(byKeys)) { focusSave(); sentToLive = true; } });
   createEffect(on(() => room.state().kind, kind => {
-    // This also stops a second OK on Save from keeping nearly the same clip twice.
-    if (kind === "saved" && place() === "save") dock.querySelector<HTMLElement>(".lb-live")?.focus();
-    // A lost clip is said in the panel, and Save has to be within reach for another try.
-    if (kind === "failed" && steady()) {
-      const back = backToSave;
-      show();
-      // After this effect, because the panel cannot take focus until it shows.
-      if (back) queueMicrotask(() => {
-        if (!hidden() && props.canControl() && (document.activeElement ?? document.body) === document.body) focusSave();
-      });
-    }
-    // The hint has only just appeared. Without this, a panel under a mouse goes away before it can be read.
-    // After the end of a Save, a panel under a mouse that lies still may go away again.
-    if ((kind === "retry" || kind === "saved") && !hidden()) show();
+    if (kind === "saved" && place() === "save") { dock.querySelector<HTMLElement>(".lb-live")?.focus(); sentToLive = true; }
+    // A lost clip is said in the panel, also if someone had closed it.
+    if (kind === "failed" && steady()) show();
+    // The panel waited for this end, and may go away again now.
+    if (kind === "saved" && !hidden()) show();
   }));
   /** Where a remote is. A button that was only clicked with a mouse does not count. */
   const place = () => byKeys() ? focus() : undefined;
@@ -313,7 +305,7 @@ export function LookBackOverlay(props: {
   function dispatch(action: DelayRemoteAction, source: RemoteInputSource, repeat: boolean) {
     if (props.menuOpen() && action.kind !== "save") return;
     if (!props.canControl() || (repeat && action.kind !== "scrub") || !accept(action, source)) return;
-    if (action.kind !== "save") usedKeys();
+    if (action.kind !== "save") { room.otherInput(); usedKeys(); }
     if (strip()) {
       if (action.kind !== "save") show();
       if (panelAction(action)) {
@@ -354,6 +346,21 @@ export function LookBackOverlay(props: {
     props.bindBack(back);
     onCleanup(() => { props.bindPhysicalInput(undefined); props.bindBack(undefined); });
     const life = new AbortController();
+    // Everything except Save itself ends the time in which a second press of Save is ignored.
+    const isSave = (el: Element | null) => !!el?.closest(".lb-save");
+    window.addEventListener("keydown", e => {
+      if (e.repeat) return;
+      const focused = document.activeElement, ok = e.key === "Enter" || e.key === " ";
+      if (ok && sentToLive && focused?.matches(".lb-live") && room.justPressed()) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        return;
+      }
+      sentToLive = false;
+      if (ok ? !isSave(focused) : resolveDelayRemoteKey(e, readDelayRemoteKeyContext(e, hidden()))?.kind !== "save") room.otherInput();
+    }, { capture: true, signal: life.signal });
+    window.addEventListener("pointerdown", e => {
+      if (!isSave(e.target as Element) && !isSave(meantAt(e) ?? null)) room.otherInput();
+    }, { capture: true, signal: life.signal });
     window.addEventListener("keydown", key, { signal: life.signal });
     surface.addEventListener("pointerdown", () => { pressed = performance.now(); }, { capture: true, signal: life.signal });
     // The live corner lies on top of this layer, and covers the middle while it shrinks into its place.

@@ -334,6 +334,8 @@ export const saveText = {
   otherCamera: { message: "Previous clip not saved", hint: "The previous clip was not saved, because the video started again. Press Save to keep the part marked now." },
   stopped: { message: "Nothing was saved. Live Delay stopped.",
     hint: "Nothing was saved, because Live Delay stopped before this clip was ready." },
+  waiting: { message: "The last press was not saved. Two clips are still being saved.",
+    hint: "The last press was not saved, because two clips are still being saved. Press Save again in a moment." },
   off: { message: "Nothing was saved. Save is off.", hint: "Nothing was saved, because Save does not work here right now." },
   unconfirmed: { message: "Could not confirm the clip. Check your saved clips.",
     hint: "Replay could not confirm this clip. Look for it in your saved clips. You can press Save again." },

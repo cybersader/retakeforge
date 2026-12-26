@@ -34,9 +34,8 @@ button:active:not(:disabled){background:var(--ctrl-a)}
 button:focus-visible{outline:2px solid var(--emph);outline-offset:2px}
 button:disabled{opacity:.38;cursor:default}
 .btn-p{height:72px;font-size:17px;font-weight:600}
-.btn-p[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
 .btn-s{height:56px;font-size:16px;font-weight:600}
-.btn-s[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
+button[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
 .btn-save{height:72px;width:100%;font-size:19px;font-weight:700;background:var(--act);color:var(--act-t)}
 .btn-save:active:not(:disabled){opacity:.88}
 .receipt{height:56px;text-align:center;display:flex;align-items:center;justify-content:center;gap:12px;font-size:14px;font-weight:500;color:var(--text2)}
@@ -99,14 +98,12 @@ button:disabled{opacity:.38;cursor:default}
 <script nonce="__RF_CSP_NONCE__">
 (function(){
 "use strict";
-const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+// The constants of SHA-256: the fractions of the cube roots of the first 64 primes.
+const K=[];
+for(let n=2;K.length<64;n++){
+  let d=2;while(n%d)d++;
+  if(d===n)K.push(Math.cbrt(n)%1*2**32|0);
+}
 function sha256(str){
   const enc=new TextEncoder().encode(str),len=enc.length,bits=len*8;
   const padLen=((len+9+63)&~63),buf=new Uint8Array(padLen);
@@ -138,13 +135,12 @@ function sha256(str){
 }
 function randHex16(){
   const b=new Uint8Array(16);
-  if(window.crypto&&crypto.getRandomValues)crypto.getRandomValues(b);
-  else for(let i=0;i<16;i++)b[i]=Math.floor(Math.random()*256);
+  crypto.getRandomValues(b);
   return Array.from(b,v=>v.toString(16).padStart(2,"0")).join("");
 }
 const $=id=>document.getElementById(id);
 const SAVE_KEY="rf_remote_pending_save";
-let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0,askTimer=0,askUntil=0,sent=false,lastEnd=0,tap=[0];
+let csrf="",state=null,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,retryTimer=0,clearTimer=0,askTimer=0,askUntil=0,sent=false,lastEnd=0,tap=0;
 try{const p=JSON.parse(sessionStorage.getItem(SAVE_KEY));if(p.until){pendingSave=p.save;askUntil=p.until;sent=p.sent;receipt=waiting();}}catch{}
 
 function persistSave(v){
@@ -317,17 +313,20 @@ $("pairBtn").onclick=()=>{
 };
 $("codeIn").onkeydown=e=>{if(e.key==="Enter")$("pairBtn").click();};
 $("pairAgainBtn").onclick=()=>{revoked=false;csrf="";$("codeIn").value="";$("pairErr").textContent="";render();};
-$("btnRew").onclick=()=>sendAction({op:"rewind_10s"});
-$("btnPlay").onclick=()=>sendAction({op:"toggle_pause"});
-$("btnLive").onclick=()=>sendAction({op:"return_live"});
+const act=action=>{tap=0;sendAction(action);};
+$("btnRew").onclick=()=>act({op:"rewind_10s"});
+$("btnPlay").onclick=()=>act({op:"toggle_pause"});
+$("btnLive").onclick=()=>act({op:"return_live"});
 document.querySelectorAll("[data-spd]").forEach(b=>{
-  b.onclick=()=>sendAction({op:"set_speed",speed:Number(b.getAttribute("data-spd"))});
+  b.onclick=()=>act({op:"set_speed",speed:Number(b.getAttribute("data-spd"))});
 });
 $("btnSave").onclick=()=>{
   const sw=state&&state.save_window;
   if(!sw)return;
-  const [t,at]=tap;tap=[Date.now(),sw.start_ms];
-  if(tap[0]-t<700&&Math.abs(tap[1]-at)<2000)return;
+  // ONE_PRESS_MS in onePress.ts. After another button or a refusal the next tap always counts.
+  if(receipt&&receipt.kind==="failed")tap=0;
+  if(Date.now()-tap<700)return;
+  tap=Date.now();
   const nonce=randHex16();
   const pre="retakeforge.save.v1\n"+nonce+"\n"+sw.station_id+"\n"+sw.session_id+"\n"+sw.source_id+"\n"+sw.start_ms+"\n"+sw.end_ms+"\n";
   const intent={op:"save_6s",operation_id:sha256(pre),nonce,station_id:sw.station_id,session_id:sw.session_id,source_id:sw.source_id,start_ms:sw.start_ms,end_ms:sw.end_ms,source_mode:sw.source_mode};

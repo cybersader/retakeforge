@@ -390,12 +390,12 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
           event.preventDefault();
           if (!c.trimOpen()) c.toggleTrim();
           pauseMedia();
-          c.setInAtCurrent();
+          c.setInAtCurrent(video);
         } else if (event.key === "o" || event.key === "O") {
           event.preventDefault();
           if (!c.trimOpen()) c.toggleTrim();
           pauseMedia();
-          c.setOutAtCurrent();
+          c.setOutAtCurrent(video);
         }
       }
     }

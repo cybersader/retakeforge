@@ -37,11 +37,24 @@ export function dragTrim(limits: TrimLimits, span: Span, edge: TrimEdge, toMs: n
   return best;
 }
 
+/** The possible trim nearest to a step that was made before the places were known. It never goes back to where the
+ * edge was, or the step would be lost. */
+export function keepStep(limits: TrimLimits, span: Span, edge: TrimEdge, toMs: number): Span {
+  const from = position(span, edge), way = Math.sign(toMs - from);
+  let best = span, gap = Infinity;
+  for (const next of choices(limits, span, edge)) {
+    const at = position(next, edge);
+    if (Math.sign(at - from) === way && Math.abs(at - toMs) < gap) { best = next; gap = Math.abs(at - toMs); }
+  }
+  return best;
+}
+
 /** Start or end at the picture on screen. That picture always stays in the clip. */
 export function trimAt(limits: TrimLimits, span: Span, edge: TrimEdge, atMs: number): Span {
+  if (position(span, edge) === atMs) return span; // The picture waits at an edge that is already there.
   const all = choices(limits, span, edge);
   return (edge === "start" ? all.filter(next => next.start_ms <= atMs).pop() ?? all[0]
-    : all.find(next => next.end_ms >= atMs) ?? all[all.length - 1]) ?? span;
+    : all.find(next => next.end_ms > atMs) ?? all[all.length - 1]) ?? span;
 }
 
 /** One press moves half a second, or to the next possible place when that is further. */

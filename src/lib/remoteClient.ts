@@ -101,7 +101,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
   let dismissTimer: ReturnType<typeof setTimeout> | undefined;
   let askTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
-  const sameAsBefore = createPressGuard();
+  const guard = createPressGuard();
   if (pendingSave) askTimer = setTimeout(askAgain, askEveryMs);
 
   function loadStoredSave() {
@@ -329,6 +329,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
   }
 
   async function sendTransportAction(action: Exclude<RemoteAction, RemoteSaveAction>): Promise<RemoteAck | null> {
+    guard.clear();
     if (closed || !csrfToken || connection !== "connected") return null;
     const res = await transport.action(csrfToken, action);
     if (closed) return null;
@@ -381,7 +382,8 @@ export function createRemoteClient(options: RemoteClientOptions) {
     }
     const sw = state.save_window;
     if (!sw || !state.can_save) return null;
-    if (sameAsBefore(sw.source_mode, sw.start_ms) && receipt.kind === "saved") return null;
+    if (receipt.kind === "failed" || receipt.kind === "expired") guard.clear();
+    if (guard.press()) return null;
     const nonce = nonceGen();
     const operation_id = canonicalSaveOperationId({
       nonce,

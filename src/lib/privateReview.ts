@@ -6,7 +6,7 @@ import type { LibraryProblem } from "../types/save";
 import type { MetaBody } from "../types/takeMeta";
 import { libraryProblem } from "./clipLibrary";
 import type { Span } from "./saveSpan";
-import { dragTrim, nudgeTrim, savedTrim, trimAt, type Cuts, type TrimEdge } from "./trimCuts";
+import { dragTrim, keepStep, nudgeTrim, savedTrim, trimAt, type Cuts, type TrimEdge, type TrimLimits } from "./trimCuts";
 
 type ExportReceipt = { filename: string; exportedDurationMs: number; trimmed: boolean; exportLocation: string };
 
@@ -518,10 +518,22 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   function showDraft(next: Span) {
     batch(() => { setStart(next.start_ms); setEnd(next.end_ms); });
   }
-  /** A trim from before the possible places were known shows at once what saving it would keep. */
+  const savedSpan = (): Span => ({ start_ms: selectedTake()?.trim_start_ms ?? 0, end_ms: selectedTake()?.trim_end_ms ?? 0 });
+  /** A trim that keeps the same pictures as the saved one is the saved one. An old one can end a little earlier,
+   * without the sound after the last picture, and nobody asked to change that. */
+  function orSaved(limits: TrimLimits, next: Span): Span {
+    const now = savedTrim(limits, savedSpan());
+    return now.start_ms === next.start_ms && now.end_ms === next.end_ms ? savedSpan() : next;
+  }
+  /** A trim from before the possible places were known moves to them, and stays a change. */
   function fitDraft() {
-    const limits = trimLimits();
-    if (limits && hasUnsavedTrim() && !savingTrim()) showDraft(savedTrim(limits, draft()));
+    const limits = trimLimits(), wanted = draft();
+    if (!limits || !hasUnsavedTrim() || savingTrim()) return;
+    const saved = savedSpan();
+    let next = saved;
+    if (wanted.start_ms !== saved.start_ms) next = keepStep(limits, next, "start", wanted.start_ms);
+    if (wanted.end_ms !== saved.end_ms) next = keepStep(limits, next, "end", wanted.end_ms);
+    showDraft(orSaved(limits, next));
   }
   function setCuts(takeId: Hex, next: Cuts) {
     if (cuts()?.take_id === takeId && cuts()?.cuts === next) return;
@@ -543,14 +555,14 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   }
   function moveTrim(edge: TrimEdge, value: number, move: typeof dragTrim) {
     const limits = trimLimits();
-    editTrim(value, () => limits ? move(limits, draft(), edge, value) : anywhere(edge, value));
+    editTrim(value, () => limits ? orSaved(limits, move(limits, draft(), edge, value)) : anywhere(edge, value));
   }
   const setDraftStartMs = (value: number) => moveTrim("start", value, dragTrim);
   const setDraftEndMs = (value: number) => moveTrim("end", value, dragTrim);
   function nudged(edge: TrimEdge, delta: number) {
     const limits = trimLimits(), now = draft();
     if (!selectedTake()) return now;
-    return limits ? nudgeTrim(limits, now, edge, delta) : anywhere(edge, (edge === "start" ? now.start_ms : now.end_ms) + delta);
+    return limits ? orSaved(limits, nudgeTrim(limits, now, edge, delta)) : anywhere(edge, (edge === "start" ? now.start_ms : now.end_ms) + delta);
   }
   const nudge = (edge: TrimEdge, delta: number) => editTrim(delta, () => nudged(edge, delta));
   /** How far one press would really move this edge. 0 when it cannot go further. */

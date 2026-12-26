@@ -123,8 +123,6 @@ describe("Save with and without a chosen range", () => {
     const r = room(), p = player({ mode: () => mode, shield: () => mode === "entering" });
     const wait = async () => { if (++waits === 3) mode = "replay"; };
     const first = pressSave(r, p, wait);
-    // A second press while the first is kept must not make a second clip.
-    expect(await pressSave(r, p, wait)).toBe(true);
     expect(await first).toBe(true);
     expect(r.sent).toHaveLength(1);
     expect(r.sent[0]).toMatchObject(span(44_300, 50_300));

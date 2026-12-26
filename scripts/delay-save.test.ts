@@ -8,7 +8,7 @@ import { libraryReasons, parseSaveReply, parseSaveRequest, type SaveIntent, type
 import { parseReply, type Reply, type Request } from "../src/types/delayLoop";
 import type { RemoteSaveAction } from "../src/types/remote";
 import { askingTime, createSaveClient, keepAskingFrozenIntent, observeSaveSource, operationId, saveRange, saveText, type SaveBasis, type SaveSource, type SaveState } from "../src/lib/delaySave";
-import { createRoomSave, pressSave, receiptMessage, saveLabel } from "../src/components/delay/SaveControl";
+import { createRoomSave, receiptMessage, saveLabel } from "../src/components/delay/SaveControl";
 
 const [describeRequest, intent, status] = golden.requests as SaveRequest[];
 const { op, nonce, operation_id, ...range } = intent as SaveIntent;
@@ -456,13 +456,6 @@ describe("explicit Save and durable receipt", () => {
     await client.describe(); await Bun.sleep(30);
     expect(last()).toEqual({ kind: "idle" });
     client.close();
-  });
-  test("a press while Replay is still asking is never answered with 'Nothing was saved yet'", async () => {
-    for (const kind of ["saving", "retry"] as const) {
-      const room = { state: () => ({ kind }) as SaveState, source: () => undefined, peekSource: async () => undefined,
-        client: { save: () => { throw new Error("a second Save"); } } };
-      expect(await pressSave(room as never, { shield: () => false, mode: () => "live", cursor: () => 0 })).toBe(true);
-    }
   });
   test("every new text is a plain sentence", () => {
     for (const { message, hint } of Object.values(saveText)) {

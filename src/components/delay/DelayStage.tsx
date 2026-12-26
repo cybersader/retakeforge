@@ -874,10 +874,10 @@ export function DelayStage(props: {
     port: remotePort,
     stage: {
       canControl,
-      togglePause: () => player()?.togglePause(),
-      rewind10s: () => player()?.rewind10s(),
-      setSpeed: speed => player()?.setSpeed(speed),
-      returnLive: () => player()?.returnLive(),
+      togglePause: () => { room.otherInput(); player()?.togglePause(); },
+      rewind10s: () => { room.otherInput(); player()?.rewind10s(); },
+      setSpeed: speed => { room.otherInput(); player()?.setSpeed(speed); },
+      returnLive: () => { room.otherInput(); player()?.returnLive(); },
       async saveFrozenIntent(intent) {
         setActiveRemoteSaveOp(intent.operation_id);
         try {

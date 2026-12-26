@@ -43,6 +43,10 @@ describe("a trim is shown as it will be saved", () => {
     const c = clip(1000, 7);
     expect(trimAt(c, whole(c), "start", 2900).start_ms).toBe(2000);
     expect(trimAt(c, whole(c), "end", 4100).end_ms).toBe(5000);
+    // The picture at 5.0 seconds is the first one of the next stretch.
+    expect(trimAt(c, whole(c), "end", 5000).end_ms).toBe(6000);
+    // Unless the end was put there a moment ago and the picture only waits at it.
+    expect(trimAt(c, { start_ms: 0, end_ms: 5000 }, "end", 5000).end_ms).toBe(5000);
   });
   test("taking everything back gives the whole clip with its last sound", () => {
     const c = clip(1000, 7), trimmed = nudgeTrim(c, whole(c), "start", 500);
@@ -59,10 +63,26 @@ test("the phone names the length that is really kept", () => {
   expect(wholeRange(bounds, undefined)).toBeUndefined();
 });
 
-test("presses close together are one press, unless something else is chosen by then", () => {
-  let now = 0;
-  const guard = createPressGuard(() => now);
-  const press = (after: number, part = "live", at = 0) => { now += after; return guard(part, at); };
-  expect([press(0), press(100), press(660), press(660), press(1000), press(500), press(100, "other"), press(100, "other", 10_000)])
-    .toEqual([false, true, true, true, false, true, false, false]);
+describe("which presses of Save are one press", () => {
+  function hand() {
+    let now = 10_000;
+    const guard = createPressGuard(() => now);
+    return { guard, press: (after: number) => { now += after; return guard.press(); } };
+  }
+  test("the second half of a double click, and nothing later, even after an ignored press", () => {
+    const { press } = hand();
+    expect([press(0), press(300), press(300), press(300)]).toEqual([false, true, true, false]);
+  });
+  test("anything else in between makes it a new press", () => {
+    const { guard, press } = hand();
+    press(0); guard.clear();
+    expect(press(50)).toBe(false);
+  });
+  test("a held key that arrives as separate presses stays one press", () => {
+    const { press } = hand();
+    press(0);
+    expect(press(660)).toBe(true);
+    expect(Array.from({ length: 100 }, () => press(33)).every(Boolean)).toBe(true);
+    expect(press(800)).toBe(false);
+  });
 });

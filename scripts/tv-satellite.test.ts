@@ -1,4 +1,3 @@
-import { ONE_PRESS_MS } from "../src/lib/onePress";
 import { describe, expect, test } from "bun:test";
 import {
   computeTvSaveRange,
@@ -156,6 +155,7 @@ describe("TV Satellite controller (independent Look-Back, 30s auto-return, Save,
       auto.push(intent.operationId);
       return turns++ < 2 ? { kind: "busy" as const } : { kind: "saved" as const, durationMs: 6_000 };
     };
+    ctrl.dispatchAction({ kind: "close_action_row" }); // Another key, so this is a new press.
     await ctrl.triggerSave(commit);
     expect(ctrl.getState().saveReceipt).toMatchObject({ kind: "rejected", message: "Still saving the clip. You do not need to do anything." });
     ctrl.dispatchAction({ kind: "rewind_10s" });
@@ -169,14 +169,15 @@ describe("TV Satellite controller (independent Look-Back, 30s auto-return, Save,
     await settled;
     expect(ctrl.getState().saveReceipt.kind).toBe("saved");
     expect(new Set(auto).size).toBe(1);
-    // The second click of a double click makes no other clip. A press after that does.
-    await ctrl.triggerSave(commit);
-    expect(new Set(auto).size).toBe(1);
-    await Bun.sleep(ONE_PRESS_MS + 50);
+    // The rewind came in between, so the next press is a new one, but the second half of a double press is not. A press after another key does.
+    await ctrl.triggerSave(commit); await ctrl.triggerSave(commit);
+    expect(new Set(auto).size).toBe(2);
+    ctrl.dispatchAction({ kind: "toggle_frames" });
     await ctrl.triggerSave(() => ({ kind: "unconfirmed" }));
     await ctrl.settlePendingSave(() => ({ kind: "unconfirmed" }), { limitMs: 20, pause: () => 5 });
     expect(ctrl.getState().pendingSave).toBeNull();
 
+    // It was refused, so the next press works at once.
     // Expired outcome never substitutes HDMI range.
     const rExp = await ctrl.triggerSave(() => ({ kind: "expired" }));
     expect(rExp.kind).toBe("expired");

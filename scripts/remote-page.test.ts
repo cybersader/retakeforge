@@ -64,7 +64,7 @@ function phone(answer: (body: Body, ms: number) => Answer) {
     writes: () => writes,
     receipt: () => elements.get("receipt")?.textContent as string,
     saveOff: () => elements.get("btnSave").disabled as boolean,
-    async press() { elements.get("btnSave").onclick(); await settle(); },
+    async press(button = "btnSave") { elements.get(button).onclick(); await settle(); },
     async send(name: string, data: unknown) { events.get(name)!({ data: JSON.stringify(data) }); await settle(); },
     async network(next: boolean) { online = next; if (!next) source.onerror(); await settle(); },
     remember(next: unknown[]) { saves = next; },
@@ -87,15 +87,27 @@ const unsure = "The station did not confirm this clip. Look for it in the saved 
 
 describe("the phone page", () => {
   // The page has the limit of `ONE_PRESS_MS` as a number, because it cannot import anything.
-  test("a double tap makes one clip, a later tap or another part makes the next one", async () => {
+  test("a double tap makes one clip, a later tap or one after another button makes the next", async () => {
     const p = phone(({ operation_id }) => ({ accepted: true, save_status: { kind: "saved", operation_id, duration_ms: 6000, reused: false } }));
+    const clips = () => p.posts.filter(b => b.op === "save_6s").length;
     await p.open();
     await p.press(); await p.wait(120); await p.press(); await p.wait(400); await p.press();
-    expect(p.posts).toHaveLength(1); expect(p.receipt()).toBe("Saved clip");
-    await p.wait(1000); await p.press();
-    expect(p.posts).toHaveLength(2);
-    await p.wait(200); await p.send("state", { ...state, save_window: { ...state.save_window, source_mode: "look_back", start_ms: 6000, end_ms: 12000 } }); await p.press();
-    expect(p.posts).toHaveLength(3);
+    expect(clips()).toBe(1); expect(p.receipt()).toBe("Saved clip");
+    await p.wait(200); await p.press(); // The ignored taps do not count.
+    expect(clips()).toBe(2);
+    await p.wait(100); await p.press("btnRew"); await p.press();
+    expect(clips()).toBe(3);
+  });
+  test("after a refusal the next tap works at once", async () => {
+    const p = phone(({ operation_id }) => ({ accepted: true, save_status: p.posts.length > 1 ? { kind: "saved", operation_id }
+      : { kind: "rejected", operation_id, reason: "invalid_range" } }));
+    await p.open(); await p.press();
+    expect(p.receipt()).toBe("Nothing was saved. Press Save again.");
+    await p.press();
+    expect(p.receipt()).toBe("Saved clip");
+  });
+  test("the page has room to spare, also with Windows line endings", () => {
+    expect(html.replace(/\r?\n/g, "\r\n").length).toBeLessThan(18_432 - 200);
   });
   test("a reload during an open Save keeps asking about that clip and shows when it is saved", async () => {
     const p = phone(saving);

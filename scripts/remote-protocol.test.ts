@@ -314,8 +314,10 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     await client.pairWithToken(sim.getCredentials().qrToken);
     await client.save6s(); await client.save6s();
     expect(saved).toHaveLength(1);
-    await Bun.sleep(ONE_PRESS_MS + 100); await client.save6s();
+    await client.rewind10s(); await client.save6s();
     expect(saved).toHaveLength(2);
+    await Bun.sleep(ONE_PRESS_MS + 50); await client.save6s();
+    expect(saved).toHaveLength(3);
     client.close(); bridge.close();
   });
 

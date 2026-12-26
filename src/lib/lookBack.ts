@@ -193,7 +193,7 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
             // computer that takes a while, so ask again for as long as this grant lasts.
             if (!(error instanceof StageHttpError) || error.status !== 503 || io.now() + BUSY_MS >= deadline) throw error;
             await new Promise<void>(resolve => io.timer(BUSY_MS, resolve));
-            check(!s.aborted && io.now() < deadline);
+            if (s.aborted || io.now() >= deadline) throw error; // The player is fine, so do not make a new one.
           }
         }
       });
