@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
 import type { DelayPort } from "../../ipc/delayLoop";
 import {
   chosenSaveRange,
@@ -29,9 +29,7 @@ export const saveStepLive: SaveStep = async request => {
 // The intent belongs to the room, not to a decoder or a transient playback overlay.
 export function createRoomSave(port: DelayPort, playing: () => boolean, step: SaveStep = saveStepLive,
   /** Live Delay has ended, so a clip that is not on the disk yet can never be made. */
-  over = () => false,
-  /** How long a result stays before a waiting Save starts and says "Saving". */
-  resultMs = 1200) {
+  over = () => false) {
   const [state, setState] = createSignal<SaveState>({ kind: "hidden" });
   const [source, setSource] = createSignal<SaveSource>();
   const [continuity, setContinuity] = createSignal<string>();
@@ -58,32 +56,45 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     forget = setTimeout(() => setMissed(undefined), 10_000);
   }
   // One clip is written at a time. One Save of another moment may wait for it, with the part as it was when pressed.
-  let running: TrackedSaveRange | undefined, waiting: { range: TrackedSaveRange; began: number | undefined } | undefined;
+  let running: TrackedSaveRange | undefined, refused = false;
+  const [waiting, setWaiting] = createSignal<{ range: TrackedSaveRange; began: number | undefined }>();
+  /** The worst that happened since Replay last had nothing to save, not counting what `state` says now. */
+  const [before, setBefore] = createSignal<Ended>();
   const same = (a: TrackedSaveRange | undefined, b: TrackedSaveRange) => a?.start_ms === b.start_ms && a.end_ms === b.end_ms && a.source_id === b.source_id;
   async function save(range: TrackedSaveRange): Promise<void> {
     if (running) {
-      if (same(running, range) || same(waiting?.range, range)) return;
-      if (waiting) miss(saveText.waiting); else waiting = { range, began: session() };
+      if (same(running, range) || same(waiting()?.range, range)) return;
+      if (waiting()) { refused = true; miss(saveText.waiting); } else setWaiting({ range, began: session() });
       return;
     }
-    running = range;
-    await saver.save(range);
-    if (waiting && session() === waiting.began) {
-      const ms = state().kind === "failed" ? resultMs * 3 : resultMs;
-      await new Promise(resolve => setTimeout(resolve, ms));
+    setBefore(undefined);
+    for (let next: TrackedSaveRange | undefined = range; next;) {
+      running = next;
+      await saver.save(running);
+      running = next = undefined;
+      if (gone) return;
+      const now = state(), after = waiting();
+      const ended: Ended = now.kind === "saved" ? "saved" : now.kind === "failed" && now.message === saveText.unconfirmed.message ? "unsure" : "failed";
+      batch(() => {
+        // From here on another press can wait, so "two clips are still being saved" is no longer true.
+        if (missed() === saveText.waiting) setMissed(undefined);
+        const news = [before(), refused && "refused", after && ended].filter(e => !!e);
+        setBefore(endings.find(e => news.includes(e)));
+        refused = false;
+        setWaiting(undefined);
+        if (!after) return;
+        if (session() !== after.began) miss(ended === "saved" ? saveText.nextStopped : ended === "unsure" ? saveText.unsureStopped : saveText.stopped);
+        else if (now.kind === "hidden") miss(saveText.off);
+        else next = after.range;
+      });
     }
-    const next = waiting;
-    running = waiting = undefined;
-    if (!next || gone) return;
-    if (session() !== next.began) return miss(saveText.stopped);
-    if (state().kind === "hidden") return miss(saveText.off);
-    return save(next.range);
   }
   const client = { ...saver, save };
   // Here and not in the receipt, which is gone while the saved clips are open and would show old news after that.
   createEffect(() => {
     if (state().kind !== "saved" || missed()) return;
-    const timeout = setTimeout(client.dismiss, 3000);
+    // Bad news about the clip before it needs longer.
+    const timeout = setTimeout(client.dismiss, (before() ?? "saved") === "saved" ? 3000 : 10_000);
     onCleanup(() => clearTimeout(timeout));
   });
   const playbackPort = observeSaveSource(port, watching, setSource, next => {
@@ -121,13 +132,15 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     intro: { done: false },
     /** Why the last press of Save saved nothing, if it never became a Save. It belongs to the room, because the panel can be rebuilt meanwhile. */
     missed,
-    /** Every press ends with a message: from the Save it became, or from here. True when it became a Save. */
+    before,
+    waiting,
     /** Any other button, key or click. The next press of Save then always counts. */
     otherInput: guard.clear,
-    /** Save was pressed so short a time ago that another press is probably its second half. */
-    justPressed: guard.recent,
+    /** Call for a press that comes right after Save. True when it still belongs to that Save. */
+    againSave: guard.press,
     /** The part that is being written right now. */
     writing: () => running,
+    /** Every press ends with a message: from the Save it became, or from here. True when it became a Save. */
     async press(player: Pick<PublicPlayback, "shield" | "mode" | "cursor">): Promise<boolean> {
       // After a refusal the next press always tries again.
       if (missed() || state().kind === "failed") guard.clear();
@@ -161,6 +174,13 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   };
 }
 export type RoomSave = ReturnType<typeof createRoomSave>;
+
+/** How a Save ended, from bad to good. `refused` is a press that found no free place. */
+const endings = ["failed", "unsure", "refused", "saved"] as const;
+type Ended = typeof endings[number];
+const endedText: Record<Ended, string> = {
+  saved: "One clip is saved", refused: "One press was not saved", unsure: "One clip could not be confirmed", failed: "One clip was not saved",
+};
 
 export function saveLabel(span: { start_ms: number; end_ms: number }) {
   const ms = span.end_ms - span.start_ms;
@@ -250,8 +270,7 @@ export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
     const bounds = room.source()?.bounds;
     return (bounds && keptSpan(bounds, span)) ?? span;
   };
-  // The slot keeps its width while the Save range is still resolving, so the
-  // rest of the dock does not shift under the pointer.
+  const saving = () => room.state().kind === "saving" || room.state().kind === "retry";
   const problem = () => {
     const state = room.state();
     return state.kind === "hidden" ? state.problem : undefined;
@@ -260,10 +279,9 @@ export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
     <Show when={problem()}>{reason => <p class="lb-save-off" data-rf-save-off={reason()}>{saveOffLabel[reason()]}</p>}</Show>
   }>
     <div class="lb-save-slot" data-fr="lb-save">
-      <Show when={range()} fallback={<button class="lb-save-ghost" disabled tabindex={-1} aria-hidden="true">Save</button>}>{span =>
-        <button class="lb-save rf-num" disabled={room.state().kind === "saving" || room.state().kind === "retry"}
-          onClick={() => void room.press(player)}>{saveLabel(kept(span()))}</button>
-      }</Show>
+      <button class="lb-save rf-num" aria-disabled={saving() || !range()} onClick={() => void room.press(player)}>
+        {saving() ? "Saving..." : range() ? saveLabel(kept(range()!)) : "Save"}
+      </button>
     </div>
   </Show>;
 }
@@ -277,6 +295,23 @@ export function receiptMessage(state: SaveState, activeKey?: string) {
   if (state.kind === "failed") return previous && state.message !== saveText.unconfirmed.message ? "Previous clip not saved" : state.message;
 }
 
+/** What the corner says about everything that was pressed lately. */
+export function saveNews(room: Pick<RoomSave, "state" | "missed" | "before" | "waiting" | "continuity">) {
+  const missed = room.missed(), state = room.state(), before = room.before();
+  if (missed) return { kind: "failed" as const, text: missed.message };
+  const text = receiptMessage(state, room.continuity());
+  if (!text || !("source_id" in state)) return;
+  const { kind } = state;
+  if (kind === "saving" || kind === "retry") {
+    return { kind, text: before ? `${endedText[before]}. The next ${before === "refused" ? "clip" : "one"} is still being saved.`
+      : room.waiting() && kind === "saving" ? "Saving 2 clips..." : text };
+  }
+  if (kind === "failed") {
+    return { kind, text: before === "saved" && state.message !== saveText.unconfirmed.message ? "One clip is saved, but the next one was not saved." : text };
+  }
+  return { kind, text: before && before !== "saved" ? `${text}. ${endedText[before]}.` : text };
+}
+
 // Keep receipts visible even after the playback dock tucks away.
 export function SaveReceipt(props: { room: RoomSave }) {
   const { room } = props;
@@ -286,10 +321,8 @@ export function SaveReceipt(props: { room: RoomSave }) {
     const timeout = setTimeout(room.client.dismiss, 10_000);
     onCleanup(() => clearTimeout(timeout));
   });
-  // The last press comes first. A clip from before it is announced afterwards.
-  const kind = () => room.missed() ? undefined : room.state().kind;
-  const message = () => room.missed()?.message ?? receiptMessage(room.state(), room.continuity());
-  return <Show when={message()}>
+  const news = () => saveNews(room), kind = () => news()?.kind;
+  return <Show when={news()}>
     <div class="rf-save-receipt rf-num" data-fr="rf-save-receipt">
       <Show when={kind() === "saving" || kind() === "retry"}>
         <svg class="rf-save-receipt-spin" viewBox="0 0 20 20" aria-hidden="true">
@@ -304,10 +337,10 @@ export function SaveReceipt(props: { room: RoomSave }) {
           <path d="M4.5 10.5l3.5 3.5 7.5-8" />
         </svg>
       </Show>
-      <Show when={kind() === "failed" || room.missed()}>
+      <Show when={kind() === "failed"}>
         <span class="rf-save-receipt-dot rf-save-receipt-dot--failed" aria-hidden="true" />
       </Show>
-      <span role="status">{message()}</span>
+      <span role="status">{news()?.text}</span>
     </div>
   </Show>;
 }

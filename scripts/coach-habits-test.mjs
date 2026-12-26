@@ -93,13 +93,25 @@ export async function coachSaveTest(page, base) {
   await run("aSaveDuringAnotherSaveIsNotLost", async () => {
     await s.open();
     await s.fixture("setSaveDelay", 1500);
+    // Everything the message in the corner says, together with how many clips are really on the disk.
+    await page.evaluate(() => {
+      window.__seen = [];
+      window.__news = setInterval(() => {
+        const text = document.querySelector(".rf-save-receipt")?.textContent;
+        const clips = window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").length;
+        if (window.__seen.at(-1)?.text !== text) window.__seen.push({ text, clips });
+      }, 5);
+    });
     await page.keyboard.press("s"); await sleep(250);
     await page.keyboard.press("j"); // Ten seconds back, while the first clip is still being written.
     await until(page, "Look-Back", () => document.querySelector(".lb-badge")?.textContent.includes("Look-Back"));
     await sleep(300); await page.keyboard.press("s");
     await until(page, "the second clip", () => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").length === 2, 7000);
     const from = (await s.clips()).map(c => Number(c.match(/from=(\d+)/)[1]));
-    return { PASS: from[0] - from[1] >= 7000, from };
+    await sleep(100); const news = await page.evaluate(() => { clearInterval(window.__news); return window.__seen; });
+    const early = news.filter(n => n.clips < 2 && n.text?.startsWith("Saved clip"));
+    return { PASS: from[0] - from[1] >= 7000 && !early.length && news.some(n => n.text === "One clip is saved. The next one is still being saved.") &&
+      news.at(-1).text?.startsWith("Saved clip"), from, news };
   });
 
   await run("aRefusedSaveCanBePressedAgainAtOnce", async () => {
@@ -122,6 +134,37 @@ export async function coachSaveTest(page, base) {
     const after = await s.range(), clips = (await s.clips()).length;
     await page.keyboard.press("Enter"); await s.live();
     return { PASS: after.badge.includes("Look-Back") && clips === 1, after, clips };
+  });
+
+  await run("holdingOkOnSaveStaysInLookBack", async () => {
+    const seen = [];
+    for (const flagged of [true, false]) {
+      await s.open(1280, 720);
+      await s.fixture("setSaveDelay", 20);
+      for (const key of ["ArrowUp", "ArrowLeft"]) { await page.keyboard.press(key); await sleep(400); }
+      await page.keyboard.press("ArrowDown"); await s.saveReady();
+      // Desktops wait 660 ms before a held key repeats. Some remotes send every repeat as a press of its own.
+      const pulse = () => flagged ? page.keyboard.down("Enter") : page.keyboard.press("Enter");
+      await pulse(); await sleep(660);
+      for (let i = 0; i < 30; i++) { await pulse(); await sleep(30); }
+      if (flagged) await page.keyboard.up("Enter");
+      await sleep(400);
+      const now = await s.range(), clips = (await s.clips()).length;
+      await sleep(400); await page.keyboard.press("Enter"); await s.live();
+      seen.push({ flagged, badge: now.badge, clips });
+    }
+    return { PASS: seen.every(x => x.badge.includes("Look-Back") && x.clips === 1), seen };
+  });
+
+  await run("thePlainBarTakesASecondSaveWhileItSaves", async () => {
+    await s.open(1280, 720, "&adjust=off");
+    await s.fixture("setSaveDelay", 3500);
+    await sleep(1000); // An OK in the first second of a screen is ignored.
+    await page.focus(".lb-save"); await page.keyboard.press("Enter"); await sleep(1800); // Another second of video by then.
+    const focused = await page.evaluate(() => document.activeElement?.matches(".lb-save") && document.activeElement.textContent.trim() === "Saving...");
+    await page.keyboard.press("Enter");
+    await until(page, "the second clip", () => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").length === 2, 7000);
+    return { PASS: focused, focused };
   });
 
   await run("anotherPartIsAlwaysAnotherSave", async () => {
@@ -221,20 +264,56 @@ export async function coachPanelTest(page, base) {
     return { PASS: saved.clips === 1 && !saved.hidden && plain.clips === 1 && plain.badge.includes("Live Delay"), saved, plain };
   });
 
-  await run("aButtonIsForgottenOnceTheMouseMovesAway", async () => {
-    await s.open();
+  for (const [name, query] of [["withTheStrip", ""], ["withThePlainBar", "&adjust=off"]]) {
+    await run(`aClickUnderAHiddenPanelFollowsTheUsualRules_${name}`, async () => {
+      await s.open(1280, 720, query);
+      await s.fixture("setSaveDelay", 20);
+      const seen = {}, save = await s.center(".lb-save");
+      const rest = async () => { await page.mouse.move(save.x, save.y); await s.hiddenIs(true); };
+      const count = async (what, act) => {
+        const before = (await s.clips()).length; await act(); await sleep(800); seen[what] = (await s.clips()).length - before;
+      };
+      await rest(); await count("still", async () => { await page.mouse.down(); await sleep(60); await page.mouse.up(); });
+      await rest(); await count("tremor", async () => { await page.mouse.down(); await page.mouse.move(save.x + 3, save.y + 2); await page.mouse.up(); });
+      await page.mouse.move(save.x - 1, save.y);
+      await rest(); await count("draggedAway", async () => { await page.mouse.down(); await page.mouse.move(640, 300, { steps: 4 }); await page.mouse.up(); });
+      await rest(); await count("rightButton", () => page.mouse.click(save.x, save.y, { button: "right" }));
+      // Onto empty video, a click that hides the panel, and another one.
+      await rest(); await count("movedAway", async () => {
+        await page.mouse.move(640, 300); await page.mouse.move(650, 310); await sleep(100);
+        await page.mouse.click(650, 310); await s.hiddenIs(true, 1000); await sleep(500); await page.mouse.click(650, 310);
+      });
+      return { PASS: JSON.stringify(seen) === '{"still":1,"tremor":1,"draggedAway":0,"rightButton":0,"movedAway":0}', seen };
+    });
+  }
+
+  await run("aPanelHiddenUnderTheMouseIsHiddenForEveryoneElse", async () => {
+    await s.open(1280, 720);
     const save = await s.center("[data-range-save]");
-    await page.mouse.move(save.x, save.y); await s.hiddenIs(true);
-    // Onto empty video, a click that hides the panel, and another one.
-    await page.mouse.move(700, 400); await page.mouse.move(720, 410); await s.hiddenIs(false);
-    await sleep(100); await page.mouse.click(720, 410); await s.hiddenIs(true, 1000);
-    await sleep(500); await page.mouse.click(720, 410); await sleep(700);
-    const away = (await s.clips()).length;
-    // A hand that trembles during the click still means the button.
-    await page.mouse.move(save.x, save.y); await s.hiddenIs(true);
-    await page.mouse.down(); await page.mouse.move(save.x + 3, save.y + 2); await page.mouse.up(); await sleep(900);
-    const tremor = (await s.clips()).length;
-    return { PASS: away === 0 && tremor === 1, away, tremor };
+    const rest = async () => { await page.mouse.move(save.x - 2, save.y); await page.mouse.move(save.x, save.y); await s.hiddenIs(true); };
+    const inPanel = () => page.evaluate(() => !!document.activeElement?.closest(".lb-panel"));
+    await rest();
+    const spoken = await page.evaluate(() => {
+      const panel = document.querySelector(".lb-panel"), style = getComputedStyle(panel);
+      return panel.getAttribute("aria-hidden") !== "true" && style.visibility !== "hidden";
+    });
+    await page.keyboard.press("Tab"); const tab = await inPanel();
+    await rest(); await page.keyboard.press("Escape"); await sleep(200);
+    const menu = await page.evaluate(() => !!document.querySelector("[data-rf-live-menu]"));
+    await page.keyboard.press("Escape"); await sleep(200);
+    await rest(); await page.keyboard.press("ArrowUp"); await sleep(200);
+    const up = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    return { PASS: !spoken && !tab && menu && up === "Start of the clip", spoken, tab, menu, up };
+  });
+
+  await run("aFingerNeverPressesAButtonThatIsGone", async () => {
+    await s.open(1280, 720);
+    const save = await s.center("[data-range-save]"), rate = await s.center(".lb-rates button");
+    await page.touchscreen.tap(rate.x, rate.y); await s.hiddenIs(true);
+    await page.touchscreen.tap(save.x, save.y); await sleep(700);
+    const first = (await s.clips()).length, hidden = await s.hidden();
+    await page.touchscreen.tap(save.x, save.y); await sleep(700);
+    return { PASS: first === 0 && !hidden && (await s.clips()).length === 1, first, hidden };
   });
 
   await run("theMouseMayLeaveDuringASlowSave", async () => {

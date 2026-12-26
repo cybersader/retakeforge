@@ -84,5 +84,6 @@ describe("which presses of Save are one press", () => {
     expect(press(660)).toBe(true);
     expect(Array.from({ length: 100 }, () => press(33)).every(Boolean)).toBe(true);
     expect(press(800)).toBe(false);
+    expect([press(660), press(40), press(40)]).toEqual([true, true, true]); // The second pulse can come after the 0.7 seconds.
   });
 });
