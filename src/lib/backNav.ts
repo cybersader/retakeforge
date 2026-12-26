@@ -34,14 +34,26 @@ function goBack() {
 }
 
 /**
- * The desktop hosts on Linux and macOS send the side buttons as a mouse event made by a script, and
- * go through the history only if the page leaves that event alone. WebKit can drop the first such
- * step after a start, so take the event here. A real mouse event still arrives as `popstate`.
+ * Browsers can skip the extra entry, because no person's action created it, and then a first Back does
+ * nothing. So take the side buttons and the Back keys here, which also keeps them out of the history.
+ * Other ways back, for example a swipe, still arrive as `popstate`.
  */
 function onSideButton(event: MouseEvent) {
-  if (event.isTrusted || (event.button !== 3 && event.button !== 4)) return;
+  if (event.button !== 3 && event.button !== 4) return;
   event.preventDefault();
   if (event.button === 3) goBack();
+}
+
+function onBackKey(event: KeyboardEvent) {
+  // On a Mac, Option and Left moves by a word in a text.
+  const altLeft = event.key === "ArrowLeft" && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+    !/mac/i.test(navigator.platform);
+  // While delayed video plays, a Back key belongs to the remote control of the picture.
+  const backKey = (event.key === "BrowserBack" || event.key === "GoBack") && !document.querySelector(".lb");
+  if (!altLeft && !backKey) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (!event.repeat) goBack();
 }
 
 const TEXT_FIELD = 'textarea, input:not([type]), input:is([type="text"], [type="search"], [type="url"], [type="email"], [type="password"], [type="tel"], [type="number"])';
@@ -68,6 +80,7 @@ export function installNavigationGuard() {
   coverHistory();
   window.addEventListener("popstate", onPopState);
   window.addEventListener("mouseup", onSideButton, true);
+  window.addEventListener("keydown", onBackKey, true);
   window.addEventListener("contextmenu", onContextMenu, true);
 }
 

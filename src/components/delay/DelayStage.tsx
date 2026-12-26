@@ -590,7 +590,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       }
       target = display.target;
       const next = createCameraSetup(capture);
-      if (ended()) void review.close(); // Also drops a check that is still on its way.
+      if (!reviewing()) void review.close(); // Also drops a check that is still on its way.
       batch(() => {
         if (!revoked) forgetDesk();
         setCamera(next);

@@ -3,7 +3,7 @@ import golden from "./fixtures/delay-review.json";
 import { createDelaySession, handlePilotFullscreen } from "../src/components/delay/DelayStage";
 import { bindClipBoundary, cancelRelease, receiptText, releaseDetails } from "../src/lib/reviewPlayback";
 import { loadReviewClipBlob, reviewMediaUrl, reviewPortLive, type ReviewPort } from "../src/ipc/review";
-import type { StageDelay, StageReporter } from "../src/lib/delayStage";
+import { pictureLost, type StageDelay, type StageReporter } from "../src/lib/delayStage";
 import type { CapturePort } from "../src/ipc/capture";
 import { createCaptureSim } from "../src/ipc/captureSim";
 import { createPrivateReview, reviewMime } from "../src/lib/privateReview";
@@ -1154,9 +1154,27 @@ function warmSession() {
     stageEvents,
     s,
     setHidden(value: boolean) { hidden = value; },
-    report: (status: Parameters<StageReporter>[0]) => report(status),
+    report: (...args: Parameters<StageReporter>) => report(...args),
   };
 }
+
+test("switching the camera during warming drops a screen check from before", async () => {
+  const { s, overrides, report } = warmSession();
+  await s.camera().refresh(); await s.refreshReview();
+  const old = deferred(); overrides.describe = old.promise;
+  const before = s.refreshReview(); // The TV is not connected yet.
+  await settle();
+  await s.start(12000); report("warming", pictureLost);
+  expect(s.canSwitch()).toBe(true);
+  overrides.describe = mirrored; // Now it is.
+  await s.switchCamera();
+  expect(s.status()).toBe("identify");
+  const after = s.refreshReview();
+  old.resolve(ready); await before; await after;
+  expect(s.deskPrivate()).toBe(false);
+  expect(s.canReview()).toBe(false);
+  s.stop();
+});
 
 describe("DelayStage background-ingest parking and warm Live Delay return", () => {
   test("opening Review while playing parks reader without stopping capture and Back to camera resumes warm", async () => {
