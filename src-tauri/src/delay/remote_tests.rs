@@ -1,7 +1,7 @@
 use super::remote::Service;
 use super::remote_auth::{
-    PairError, RemoteAuthState, CODE_GLOBAL_ROTATE_FAILURES, CODE_MAX_FAILURES_PER_IP,
-    SAVE_LEDGER_CAPACITY,
+    PairError, RemoteAuthState, RemoteSaveLedger, CODE_GLOBAL_ROTATE_FAILURES,
+    CODE_MAX_FAILURES_PER_IP, SAVE_LEDGER_CAPACITY,
 };
 use super::remote_http::{
     is_allowed_peer_ip, validate_host_header, EMBEDDED_UI_HTML, EMBEDDED_UI_MAX_BYTES,
@@ -9,7 +9,7 @@ use super::remote_http::{
 };
 use super::remote_wire::{
     canonical_save_operation_id, PublicRemoteState, RemoteAck, RemoteAction, RemotePlaybackMode,
-    RemoteSaveStatus, RemoteSpeed, SaveWindow,
+    RemoteSaveRejectReason, RemoteSaveStatus, RemoteSpeed, SaveWindow,
 };
 use super::save_wire::{Intent, SourceMode};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -149,6 +149,43 @@ fn public_state_never_serializes_private_or_undelayed_fields() {
             !save_json.contains(forbidden),
             "save status leaked {forbidden}"
         );
+    }
+}
+
+#[test]
+fn a_final_refusal_stays_final_and_busy_can_still_end_as_saved() {
+    use RemoteSaveRejectReason::*;
+    let operation_id = "a".repeat(64);
+    let saving = RemoteSaveStatus::Saving {
+        operation_id: operation_id.clone(),
+    };
+    let saved = RemoteSaveStatus::Saved {
+        operation_id: operation_id.clone(),
+        duration_ms: 6_000,
+        reused: false,
+    };
+    for (reason, terminal) in [
+        (StaleSession, true),
+        (InvalidRange, true),
+        (Unsupported, true),
+        (Failed, true),
+        (Busy, false),
+        (NotReady, false),
+    ] {
+        let refused = RemoteSaveStatus::Rejected {
+            operation_id: operation_id.clone(),
+            reason,
+        };
+        assert_eq!(refused.is_terminal(), terminal);
+        let mut ledger = RemoteSaveLedger::new();
+        ledger.upsert(refused.clone());
+        ledger.upsert(saving.clone());
+        let kept = if terminal { &refused } else { &saving };
+        assert_eq!(ledger.get(&operation_id), Some(kept));
+        // A late refusal never hides a clip that is on the disk.
+        ledger.upsert(saved.clone());
+        ledger.upsert(refused);
+        assert_eq!(ledger.get(&operation_id), Some(&saved));
     }
 }
 

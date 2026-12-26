@@ -236,12 +236,17 @@ export async function remoteControlTest(page, base) {
     );
 
     // 2. Unconfirmed save -> the station asks again with the same operation_id -> Saved clip
-    await page.evaluate(() => window.__RF_REMOTE_FIXTURE__?.setSaveMode("unconfirmed_once"));
+    await page.evaluate(() => window.__RF_REMOTE_FIXTURE__?.setSaveMode("unconfirmed"));
     await page.click('[data-rf-remote-save="true"]');
-    await waitFor(page, () => Boolean(window.__RF_REMOTE_FIXTURE__?.getState().phone.pendingSave), 6_000);
+    await waitFor(
+      page,
+      () => document.querySelector('[data-rf-remote-receipt="true"]')?.textContent?.includes("Checking if the clip was saved"),
+      8_000,
+    );
     const retryOpId = await page.evaluate(
       () => window.__RF_REMOTE_FIXTURE__?.getState().phone.pendingSave?.operation_id ?? null,
     );
+    await page.evaluate(() => window.__RF_REMOTE_FIXTURE__?.setSaveMode("ok"));
     await waitFor(
       page,
       () => document.querySelector('[data-rf-remote-receipt="true"]')?.textContent?.includes("Saved clip"),
