@@ -2456,6 +2456,48 @@ fn a_lone_tv_shows_no_clip_until_the_setting_allows_it() {
 }
 
 #[test]
+fn sharing_follows_the_setting_on_a_lone_tv() {
+    let settings = TempDir::new().unwrap();
+    let state = crate::AppState::new_pilot(
+        settings.path().to_path_buf(),
+        crate::clip_library::ClipFolders::none(),
+    )
+    .unwrap();
+    let setting = &state.pilot.as_ref().unwrap().tv_clips;
+    let mut watch = state.remote_share_interlock.subscribe();
+    let mut may_share = |screen: Option<VerifiedBinding>| {
+        state.refresh_interlock_watch(state.clips_private(screen.as_ref()));
+        watch.borrow_and_update().check_maintenance_safe().is_ok()
+    };
+    assert!(may_share(caller()));
+    assert!(!may_share(lone_tv()));
+    setting.set(true).unwrap();
+    assert!(may_share(lone_tv()));
+    assert!(!may_share(mirror()));
+    assert!(!may_share(None));
+    setting.set(false).unwrap();
+    assert!(!may_share(lone_tv()));
+}
+
+#[test]
+fn a_second_screen_after_the_clips_were_closed_is_an_ordinary_computer() {
+    let tmp = TempDir::new().unwrap();
+    let (r, take, ..) = saved(tmp.path());
+    let settings = TempDir::new().unwrap();
+    r.pilot.tv_clips.load(settings.path());
+    r.pilot.tv_clips.set(true).unwrap();
+    grant_on(&r, &take, lone_tv);
+    assert_eq!(
+        r.pilot.review_step(Request::CloseMedia {}, lone_tv),
+        Reply::Closed {}
+    );
+    assert!(matches!(
+        step(&r, Request::Describe {}),
+        Reply::Ready { .. }
+    ));
+}
+
+#[test]
 fn a_second_screen_closes_clips_that_were_open_on_a_lone_tv() {
     let tmp = TempDir::new().unwrap();
     let (r, take, ..) = saved(tmp.path());

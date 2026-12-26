@@ -255,6 +255,11 @@ impl AppState {
         }
     }
 
+    /// May clips and everything about them leave this computer or show on this screen?
+    pub(crate) fn clips_private(&self, screen: Option<&delay::playhead::VerifiedBinding>) -> bool {
+        self.pilot.is_none() || screen.is_some_and(|b| b.private_review_allowed())
+    }
+
     pub(crate) fn refresh_interlock_watch(&self, private_allowed: bool) {
         let snap = self.interlock_snapshot(private_allowed);
         let _ = self.remote_share_interlock.send_if_modified(|current| {
