@@ -30,7 +30,7 @@ async function snap(page, name) {
 
 if (import.meta.main) await withBase(async base => {
   process.env.BASE = base;
-  await standalone(captureStageTest);
+  await standalone(process.argv[2] === "back" ? backAndStartAgainTest : captureStageTest);
 });
 
 async function clickButtonByText(page, matchText) {
@@ -1603,4 +1603,102 @@ export async function captureStageTest(page, base) {
   ];
   const PASS = expected.every(k => results[k]?.PASS);
   return { PASS, results };
+}
+
+/** A stray Back press or right-click never ends practice, and every stop can be undone in the app. */
+export async function backAndStartAgainTest(page, base) {
+  const { results, run } = createSectionRunner(page, "back-and-start-again");
+  const pause = ms => new Promise(done => setTimeout(done, ms));
+  const pill = text => waitFor(page, t => Boolean(document.querySelector(".lb-badge")?.textContent?.includes(t)), 10_000, text);
+  const look = () => page.evaluate(() => ({
+    text: document.querySelector("main")?.innerText ?? document.body.innerText,
+    badge: document.querySelector(".lb-badge")?.textContent ?? "",
+    samePage: window.__samePage === true,
+    stops: window.__RF_CAPTURE_FIXTURE__?.getLog().filter(e => e.category === "delay.stop").length,
+    fits: document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("main button")].every(b => {
+      const r = b.getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+    }),
+  }));
+  const back = async how => {
+    if (how === "mouse") await page.mouse.click(640, 300, { button: "back" });
+    // The desktop hosts on Linux and macOS turn the side button into exactly this call.
+    else await page.evaluate(() => { history.back(); });
+    await pause(400);
+  };
+  const open = async (state, surface = "tv") => {
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}`);
+    await waitFor(page, () => Boolean(window.__RF_CAPTURE_FIXTURE__));
+    await page.evaluate(() => { window.__samePage = true; });
+  };
+
+  for (const how of ["history", "mouse"]) {
+    await run(`backDuringLiveDelay_${how}`, async () => {
+      await page.setViewport({ width: 1280, height: 720 });
+      await open("live");
+      await pill("Live Delay 12s");
+      const presses = [];
+      for (let i = 0; i < 3; i++) { await back(how); presses.push(await look()); }
+      await page.keyboard.press("ArrowLeft");
+      await pill("Look-Back");
+      await back("history");
+      await pill("Live Delay 12s");
+      const after = await look();
+      return { PASS: [...presses, after].every(p => p.badge.includes("Live Delay 12s") && p.samePage && p.stops === 0), presses, after };
+    });
+  }
+
+  await run("backWhileLiveDelayFills", async () => {
+    await open("buffering");
+    await waitFor(page, () => document.body.innerText.includes("Buffering delayed video"));
+    await back("history");
+    const after = await look();
+    return { PASS: after.samePage && after.stops === 0 && after.text.includes("Buffering delayed video"), after };
+  });
+
+  await run("noBrowserMenuOnThePicture", async () => {
+    await open("live");
+    await pill("Live Delay 12s");
+    await page.evaluate(() => {
+      window.__menus = [];
+      window.addEventListener("contextmenu", e => window.__menus.push(e.defaultPrevented));
+    });
+    await page.mouse.click(640, 300, { button: "right" });
+    await pause(300);
+    const menus = await page.evaluate(() => window.__menus);
+    const after = await look();
+    return { PASS: menus.length === 1 && menus[0] && after.badge.includes("Live Delay 12s"), menus, after };
+  });
+
+  for (const source of ["camera", "obs"]) {
+    await run(`startsAgainWithoutRestart_${source}`, async () => {
+      await page.setViewport({ width: 1440, height: 900 });
+      await open("setup");
+      if (source === "obs") await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setLegacyDisabled(true));
+      const startDelay = async () => {
+        await waitFor(page, () => document.querySelector('[data-rf-start-delay="true"]')?.disabled === false);
+        await page.click('[data-rf-start-delay="true"]');
+        await waitFor(page, () => window.__RF_CAPTURE_FIXTURE__.getState().readerMode === "live");
+        await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.advance(24_000));
+        await pill("Live Delay 12s");
+      };
+      await startDelay();
+      await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent("pagehide")); });
+      await waitFor(page, () => document.body.innerText.includes("Live Delay stopped."));
+      await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
+      const stopped = await look();
+      await snap(page, `08-stopped-${source}-1440.png`);
+      await page.setViewport({ width: 1280, height: 720 });
+      const small = await look();
+      await snap(page, `08-stopped-${source}-1280.png`);
+      await clickButtonByText(page, "Start again");
+      await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Display 1");
+      await startDelay();
+      const again = await look();
+      return { PASS: !/restart/i.test(stopped.text) && stopped.fits && small.fits && again.samePage && again.badge.includes("Live Delay 12s"),
+        stopped, small, again };
+    });
+  }
+
+  return { PASS: Object.values(results).every(r => r.PASS), results };
 }

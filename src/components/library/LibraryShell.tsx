@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { hasTauriDiagHost } from "../../ipc/diag";
 import { hasTauriRemoteShareHost, type RemoteSharePort } from "../../ipc/remoteShare";
-import { registerBackHandler, syncBackSentinel } from "../../lib/backNav";
+import { registerBackHandler } from "../../lib/backNav";
 import { flightRecorder } from "../../lib/flightRecorder";
 import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
@@ -200,41 +200,31 @@ export function LibraryShell(props: LibraryShellProps) {
     }
   });
 
-  const canPopWithinLibrary = () =>
-    Boolean(remoteShareTarget()) || issueSheetOpen() || moreMenuOpen() || watchInfoOpen() || mode() !== "library";
-
   onMount(() => {
-    const unregister = registerBackHandler({
-      active: canPopWithinLibrary,
-      handle: () => {
-        if (remoteShareTarget()) {
-          setRemoteShareTarget(null);
-          return true;
-        }
-        if (issueSheetOpen()) {
-          setIssueSheetOpen(false);
-          return true;
-        }
-        if (moreMenuOpen()) {
-          setMoreMenuOpen(false);
-          return true;
-        }
-        if (watchInfoOpen()) {
-          setWatchInfoOpen(false);
-          return true;
-        }
-        if (mode() !== "library" && !surfaceLocked()) {
-          returnToLibrary();
-          return true;
-        }
-        return false;
-      },
+    const unregister = registerBackHandler(() => {
+      if (remoteShareTarget()) {
+        setRemoteShareTarget(null);
+        return true;
+      }
+      if (issueSheetOpen()) {
+        setIssueSheetOpen(false);
+        return true;
+      }
+      if (moreMenuOpen()) {
+        setMoreMenuOpen(false);
+        return true;
+      }
+      if (watchInfoOpen()) {
+        setWatchInfoOpen(false);
+        return true;
+      }
+      if (mode() !== "library" && !surfaceLocked()) {
+        returnToLibrary();
+        return true;
+      }
+      return false;
     });
     onCleanup(unregister);
-  });
-
-  createEffect(() => {
-    if (canPopWithinLibrary()) syncBackSentinel();
   });
 
   function capturePoster(takeId: string, dataUrl: string) {

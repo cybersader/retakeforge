@@ -409,7 +409,7 @@ export function createCameraSetup(port: CapturePort) {
       }
       if (reply.kind !== "status" || reply.run_id !== owned || reply.source_kind !== status()?.source_kind || !active(reply)) {
         setRunning(false);
-        setMessage("Video disconnected. Check the connection and restart the app.");
+        setMessage("Video disconnected. Check the connection, then start again.");
         return false;
       }
       setStatus(reply);
