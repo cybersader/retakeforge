@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // The saved clips with only the arrows, OK and Back of a TV remote, and a clip on the whole screen.
-// `bun scripts/library-remote-test.mjs [grid|watch|safety]`, with RF_SHOTS for pictures.
+// `bun scripts/library-remote-test.mjs [grid|watch|safety|layers]`, with RF_SHOTS for pictures.
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createSectionRunner, navigate, standalone, waitFor } from "./lib/browser.mjs";
@@ -360,8 +360,16 @@ export async function libraryRemoteWatchTest(page, base) {
   return done(results);
 }
 
-export async function libraryRemoteSafetyTest(page, base) {
-  const { results, run } = createSectionRunner(page, "library-remote-safety");
+/** These sections run as a scenario of their own, so that both stay within the time limit. */
+const layers = new Set(["aVeryShortClipPlaysAgainAtOnce", "tabAndEnterKeepThePageOfToday", "anOpenQuestionStaysAndTakesBackFirst",
+  "anOpenMenuTakesBackFirstAndNeverStaysBehind", "escapeStopsAnExportThatIsBeingPrepared", "aClosedScreenCanAlwaysBeLeft_mouse",
+  "aClosedScreenCanAlwaysBeLeft_remote", "aRightClickWithoutAMenuDoesNotEatEscape", "selectIsOkToo"]);
+export const libraryRemoteSafetyTest = (page, base) => safety(page, base, "library-remote-safety", name => !layers.has(name));
+export const libraryRemoteLayersTest = (page, base) => safety(page, base, "library-remote-layers", name => layers.has(name));
+
+async function safety(page, base, name, wanted) {
+  const { results, run: section } = createSectionRunner(page, name);
+  const run = async (part, fn) => { if (wanted(part)) await section(part, fn); };
   const { press, state, until, focusOn, fullScreen, showing, snap, open, openClip, realClip, plays, returned, click } = tools(page, base);
   await realClip();
 
@@ -427,6 +435,12 @@ export async function libraryRemoteSafetyTest(page, base) {
     return { PASS: left === 0, left };
   });
 
+  const newest = "44444444444444444444444444444444";
+  const toMouse = async () => {
+    await page.mouse.move(300, 300);
+    await page.mouse.move(330, 330);
+    await until("the page for the mouse", () => !document.querySelector("[data-couch]"));
+  };
   const title = 'input[aria-label="Clip title"]';
   const edit = async () => {
     await open();
@@ -462,6 +476,171 @@ export async function libraryRemoteSafetyTest(page, base) {
     return { PASS: asked.dialog.includes("the details") && !asked.full && kept === "Mine" && held, kept, held };
   });
 
+  await run("aVeryShortClipPlaysAgainAtOnce", async () => {
+    await open("&media=real&clips=1");
+    await focusOn("Clip 1");
+    await page.evaluate(id => window.__RF_LIBRARY_FIXTURE__.library.reviewPort.step({ op: "set_trim", take_id: id, expected_revision: "0", trim_start_ms: 0, trim_end_ms: 500 }), newest);
+    await press("Escape");
+    await returned();
+    await page.focus("button");
+    await press("Enter");
+    await focusOn("Clip 1");
+    await pause(HOLD);
+    await page.evaluate(() => {
+      window.__plays = 0;
+      document.addEventListener("play", () => { window.__plays++; }, true);
+    });
+    await press("Enter");
+    await until("the end", () => /OK plays it again/.test(document.querySelector("[data-rf-full-screen]")?.innerText));
+    await press("Enter");
+    await until("the clip plays again", () => window.__plays === 2, undefined, 1500);
+    return { PASS: true };
+  });
+
+  await run("tabAndEnterKeepThePageOfToday", async () => {
+    await page.setViewport({ width: 1280, height: 720 });
+    await navigate(page, `${base}/?fixture=library`);
+    await until("the clips", () => document.querySelector("button[data-take-id]"));
+    for (let i = 0; i < 30 && !(await state()).id; i++) await press("Tab");
+    const card = (await state()).on;
+    await press("Enter");
+    await until("the page of the clip", () => document.body.innerText.includes("Forge"));
+    const opened = await page.evaluate(() => !!document.querySelector("[data-couch], [data-rf-full-screen]"));
+    await click("Back to camera");
+    await returned();
+    await press("Tab");
+    await press("Enter");
+    await until("the clips again", () => document.querySelector("button[data-take-id]"));
+    const again = await page.evaluate(() => !!document.querySelector("[data-couch]"));
+    return { PASS: !!card && !opened && !again, card, opened, again };
+  });
+
+  const withPack = async () => {
+    await open();
+    await toMouse();
+    await click("Packs");
+    await page.click('input[role="switch"]');
+    await until("the pack", () => document.body.innerText.includes("By dive"));
+    await click("Packs");
+  };
+  await run("anOpenQuestionStaysAndTakesBackFirst", async () => {
+    await withPack();
+    await click("Export notes");
+    await until("the question about the notes", () => document.querySelector("fieldset input[type=checkbox]"));
+    await page.evaluate(() => document.activeElement.blur());
+    await press("ArrowDown");
+    const seen = await page.evaluate(() => !!document.querySelector("fieldset input[type=checkbox]")?.offsetParent);
+    await press("Backspace");
+    await until("the question closes", () => !document.querySelector("fieldset input[type=checkbox]"));
+    const stayed = await page.evaluate(() => !document.body.innerText.includes("Returned from Library"));
+    await press("ArrowDown");
+    await until("the page for the remote", () => document.querySelector("[data-couch]") && document.activeElement.dataset.takeId);
+    return { PASS: seen && stayed, seen, stayed };
+  });
+
+  await run("anOpenMenuTakesBackFirstAndNeverStaysBehind", async () => {
+    await open();
+    await toMouse();
+    const more = '[data-rf-library-more-trigger]', items = "[data-rf-library-report-issue]";
+    await page.click(more);
+    await page.evaluate(() => document.activeElement.blur());
+    await press("ArrowDown");
+    const seen = await page.evaluate(sel => !!document.querySelector(sel)?.offsetParent, items);
+    await press("Backspace");
+    await until("the menu closes", sel => !document.querySelector(sel), items);
+    const stayed = await page.evaluate(() => !!document.querySelector("button[data-take-id]"));
+    await toMouse();
+    await page.click("button[data-take-id]");
+    await until("the page of the clip", () => document.body.innerText.includes("Forge"));
+    await page.click(more);
+    await click("Full screen");
+    await fullScreen();
+    await press("Escape");
+    await fullScreen(false);
+    return { PASS: seen && stayed, seen, stayed };
+  });
+
+  await run("escapeStopsAnExportThatIsBeingPrepared", async () => {
+    await edit();
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = r => r.op === "prepare_export" ? new Promise(done => { window.__late = () => done(undefined); }) : undefined; });
+    await click("Export");
+    await until("preparing", () => window.__late);
+    await press("Escape");
+    await until("the page is free again", () => [...document.querySelectorAll("button")].some(b => b.textContent.trim() === "Library" && !b.disabled), undefined, 2000);
+    const here = await page.evaluate(() => document.body.innerText.includes("Forge"));
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = undefined; window.__late(); });
+    return { PASS: here };
+  });
+
+  const code = 'input[placeholder^="e.g. 105B"]';
+  for (const way of ["the mouse", "the remote"]) await run(`aClosedScreenCanAlwaysBeLeft_${way.slice(4)}`, async () => {
+    const lose = async () => {
+      await page.evaluate(() => {
+        const fixture = window.__RF_LIBRARY_FIXTURE__;
+        fixture.intercept = r => r.op === "describe" ? { kind: "blocked", code: "mirrored_display", message: "Shared screen." } : undefined;
+        fixture.recheck();
+      });
+      await until("the closed page", () => document.body.innerText.includes("Shared screen."));
+    };
+    const leave = async () => {
+      if (way === "the mouse") await click("Back to camera");
+      else await press("Escape");
+      await returned();
+    };
+    await withPack();
+    await page.click("button[data-take-id]");
+    await until("the page of the clip", () => document.body.innerText.includes("Forge"));
+    await click("Dive note");
+    await page.waitForSelector(code);
+    await page.type(code, "X");
+    await lose();
+    await leave();
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = r => r.op === "list_annotations" ? new Promise(() => {}) : undefined; });
+    await click("Reopen Library");
+    await until("the offer", () => document.querySelector("dialog")?.innerText.includes("Continue"));
+    await click("Continue");
+    await until("the offer closes", () => !document.querySelector("dialog"));
+    await lose(); // Before the pack has loaded.
+    await leave();
+    await page.evaluate(() => { window.__RF_LIBRARY_FIXTURE__.intercept = undefined; });
+    await click("Reopen Library");
+    await until("the offer again", () => document.querySelector("dialog")?.innerText.includes("Continue"));
+    await click("Continue");
+    await until("the note", sel => document.querySelector(sel)?.value === "105BX", code);
+    return { PASS: true };
+  });
+
+  await run("aRightClickWithoutAMenuDoesNotEatEscape", async () => {
+    await open();
+    await toMouse();
+    await page.click("button[data-take-id]", { button: "right" });
+    await press("Escape");
+    await returned();
+    return { PASS: true };
+  });
+
+  await run("selectIsOkToo", async () => {
+    const select = () => page.evaluate(() => { document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Select", bubbles: true, cancelable: true })); });
+    await open();
+    await focusOn("Clip 4");
+    await page.keyboard.down("Control"); await page.keyboard.down("Shift");
+    await press("KeyI");
+    await page.keyboard.up("Shift"); await page.keyboard.up("Control");
+    await page.waitForSelector("[data-overlay]");
+    await press("Escape");
+    await until("the report closes", () => !document.querySelector("[data-overlay]"));
+    await focusOn("Clip 4");
+    await pause(HOLD);
+    await select();
+    await fullScreen();
+    await press("ArrowDown"); await press("ArrowRight");
+    await focusOn("0.5x");
+    await pause(HOLD);
+    await select();
+    await until("half speed", () => document.querySelector('[data-speed="0.5"]').getAttribute("aria-pressed") === "true");
+    return { PASS: true };
+  });
+
   await run("backWorksAfterEditDetailsInForge", async () => {
     await edit();
     await click("Clip Info");
@@ -493,4 +672,4 @@ export async function libraryRemoteSafetyTest(page, base) {
   return done(results);
 }
 
-if (import.meta.main) await standalone({ watch: libraryRemoteWatchTest, safety: libraryRemoteSafetyTest }[process.argv[2]] ?? libraryRemoteGridTest);
+if (import.meta.main) await standalone({ watch: libraryRemoteWatchTest, safety: libraryRemoteSafetyTest, layers: libraryRemoteLayersTest }[process.argv[2]] ?? libraryRemoteGridTest);
