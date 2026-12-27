@@ -52,7 +52,7 @@ pub(crate) fn mode(
     CaptureModeDto {
         mode_id: format!("{format}-{width}x{height}-{fps_num}-{fps_den}"),
         label: if format == "auto" {
-            format!("{width} x {height}, {rate} fps (try with Check camera)")
+            format!("{width} x {height}, {rate} fps (test it first)")
         } else {
             format!("{width} x {height}, {rate} fps, {format}")
         },

@@ -1066,8 +1066,13 @@ label[for] {
   box-shadow: inset 0 0 0 1px var(--token-media-dock-border);
   color: var(--token-media-text);
   text-align: left;
-  font-size: clamp(15px, min(1.25vw, 2.1vh), 44px);
+  font-size: 15px;
   line-height: 1.35;
+}
+/* From the size on where the start screen gets its large text. The small text in here is then still at least
+   two thirds as large as the normal text there. */
+@media (min-width: 1000px) and (min-height: 640px) {
+  .rf-window { width: min(30em, 94vw); font-size: clamp(17px, min(1.4vw, 2.5vh), 44px); }
 }
 .rf-window::backdrop { background: var(--token-media-scrim); }
 .rf-window header { display: flex; justify-content: space-between; align-items: center; gap: 1em; }
@@ -1170,10 +1175,17 @@ label[for] {
 .rf-cap-camera-name { display: inline-flex; align-items: center; gap: 0.5em; min-inline-size: 0; overflow-wrap: anywhere; }
 .rf-cap-camera-icon { flex: none; width: 1.1em; height: 1.1em; color: var(--token-media-text-secondary); }
 .rf-capture .rf-cap-camera .rf-cap-camera-btn { min-height: 44px; padding: 0.35em 0.9em; font-size: inherit; }
+.rf-capture .rf-cap-btn[aria-disabled="true"] { opacity: 0.42; }
 .rf-cap-camera-help { max-width: 40em; color: var(--token-media-text-secondary); font-size: 0.85em; line-height: 1.35; text-wrap: balance; }
 .rf-cap-camera .rf-cap-alert { font-size: 0.85em; }
 .rf-holding { display: grid; gap: 10px; justify-items: center; }
 .rf-hold-title { font-size: clamp(1.35rem, 2.8vw, 3.2rem); font-weight: 600; line-height: 1.15; text-wrap: balance; }
+/* As wide as the longest countdown, so the line does not move when a number loses a digit. */
+.rf-hold-title[data-widest] { display: inline-grid; justify-items: start; text-align: left; }
+.rf-hold-title[data-widest]::after { content: attr(data-widest); height: 0; overflow: hidden; visibility: hidden; }
+@media (max-width: 640px) {
+  .rf-hold-title[data-widest] { justify-items: center; text-align: center; }
+}
 .rf-hold-more { color: var(--token-media-text-secondary); font-size: clamp(1rem, 1.55vw, 2rem); line-height: 1.35; text-wrap: balance; }
 .rf-hold-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
 /* The number changes every second, and the button keeps its place. */

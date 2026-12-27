@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import wire from "./fixtures/capture-wire.json";
-import { cameraName, createCameraSetup, modeName, probeText } from "../src/components/delay/CameraSetup";
+import { cameraName, cameraNames, createCameraSetup, modeName, probeText } from "../src/components/delay/CameraSetup";
 import type { ProbeIssue, ProbeReply, ProbeState } from "../src/types/capture";
 import { createDelaySession } from "../src/components/delay/DelayStage";
 import type { Target } from "../src/types/delayLoop";
@@ -184,6 +184,43 @@ describe("Identify camera selection and ownership", () => {
     const legacy = setup(disabled).camera;
     await legacy.refresh();
     expect(legacy.line()).toBe("Video from OBS");
+  });
+  test("cameras with the same name get a number in the order of the list, and others do not", async () => {
+    const twin = (id: string, name = "USB Camera") => ({ ...device, device_id: id, name });
+    const devices = [twin("a"), twin("b", "Front"), twin("c"), twin("d", "/dev/video0")];
+    expect(cameraNames(devices)).toEqual(["USB Camera (1)", "Front", "USB Camera (2)", "Camera 4"]);
+    const { camera } = setup({ ...catalog, devices });
+    await camera.refresh();
+    await camera.selectDevice(devices[2]);
+    expect(camera.line()).toBe("USB Camera (2), without sound");
+    await camera.selectDevice(devices[1]);
+    expect(camera.line()).toBe("Front, without sound");
+  });
+  test("a press waits for the picture before the start to open and close, and is not lost", async () => {
+    let opened!: (reply: CaptureReply) => void, closed!: (reply: CaptureReply) => void;
+    const { camera, calls } = setup(catalog, new Promise(done => { opened = done; }), new Promise(done => { closed = done; }));
+    await camera.refresh();
+    void camera.startPreview();
+    const first = camera.setMode(device.modes[1]), second = camera.setBackup(true);
+    opened(running);
+    await new Promise(done => setTimeout(done, 0));
+    expect(calls).toEqual([list, direct, stop]);
+    closed(idle);
+    await Promise.all([first, second]);
+    expect(camera.mode()).toEqual(device.modes[1]);
+    expect(camera.backup()).toBe(true);
+  });
+  test("a camera test that could not be stopped can be stopped again", async () => {
+    const { camera, calls } = setup(catalog, { ...fixture("running"), elapsed_secs: 0 }, new Error("x"), new Error("x"), fixture("idle"));
+    await camera.refresh();
+    await camera.startProbe();
+    expect(await camera.stopTest()).toBe(false);
+    expect([camera.probing(), camera.stopFailed(), camera.canStart()]).toEqual([true, true, false]);
+    expect(camera.line()).toContain("the camera test is still running");
+    expect(await camera.stopAgain()).toBe(true);
+    expect([camera.probing(), camera.stopFailed(), camera.canStart(), camera.message()]).toEqual([false, false, true, ""]);
+    expect(calls).toEqual([list, probeStart, probeCancel, probeCancel, probeCancel]);
+    await camera.stop();
   });
   test("the picture quality is automatic until a person picks one, and for every other camera", async () => {
     const other = { ...device, device_id: "d2" };

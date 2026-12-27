@@ -729,6 +729,7 @@ export function DelayStage(props: {
       const io = openStageIO(host);
       setStageTransport(io);
       setHeldReader(freshStart && heldMode());
+      batch(() => { setStartedNow(false); setPressedNow(false); });
       const playback = createPublicPlayback(room.playbackPort, target, delay, io, show,
         () => !!camera().audioLabel(), heldReader() || playNowAt !== undefined ? "held" : "buffered", playNowAt);
       setPlayer(playback);
@@ -738,20 +739,27 @@ export function DelayStage(props: {
   const timing = () => heldMode() ? startMode() : "auto";
   const previewEligible = () => status() === "identify" && previewSetting() === "desk" && heldMode() &&
     !camera().legacy() && camera().choice()?.source_kind === "direct" && !camera().probing() &&
-    !switching() && !reviewing() && visible() && !liveStillUnsupported() && !cameraOpen();
+    !switching() && !reviewing() && visible() && !liveStillUnsupported();
   const previewActive = () => previewEligible() && camera().previewing();
   const elapsed = () => {
     const progress = player()?.warmup();
     return typeof progress === "object" ? progress.bufferedMs : progress === "waiting" ? 0 : player()?.delay ?? 0;
   };
   const seconds = (ms: number) => { const n = Math.max(1, Math.ceil(ms / 1000)); return `${n} ${n === 1 ? "second" : "seconds"}`; };
-  const maxDelay = () => lastDelay() ?? 12000;
-  /** Only then is there a picture to wait for. */
-  const arriving = () => typeof player()?.warmup() === "object";
+  /** False while the camera or OBS sends nothing. Then there is nothing to count. */
+  const arriving = () => player()?.warmup() !== "waiting";
+  /** Counts to the delay that a person has already chosen with Start now, if the video had to begin again. */
+  const left = () => {
+    const progress = player()?.warmup();
+    return typeof progress === "object" ? progress.requiredMs - progress.bufferedMs : 0;
+  };
+  /** Start now was used for this start, so its button does not come back. */
+  const [startedNow, setStartedNow] = createSignal(false);
+  const [pressedNow, setPressedNow] = createSignal(false);
   /** The words over the picture that stands still. */
+  const countsDown = () => arriving() && (timing() !== "manual" || pressedNow() || elapsed() >= 40000);
   const holdTitle = () => !arriving() ? warming().label
-    : timing() === "manual" && elapsed() < 40000 ? "Press Start now when you want to begin"
-    : `The delayed video starts in about ${seconds(maxDelay() - elapsed())}`;
+    : countsDown() ? `The delayed video starts in about ${seconds(left())}` : "Press Start now when you want to begin";
   const holdMore = () => !arriving() ? warming().sub
     : heldStill() ? "This is the first picture. It starts to move when the delayed video begins." : "";
   function beginDelay() {
@@ -1113,6 +1121,7 @@ export function DelayStage(props: {
   createEffect(() => {
     const s = status();
     if (s === "playing") {
+      if (untrack(heldReader)) setStartedNow(untrack(pressedNow));
       // A start that hides its picture again returns to the plain waiting screen, not to a blurred still.
       const settled = setTimeout(() => {
         setHadFrame(true);
@@ -1242,9 +1251,11 @@ export function DelayStage(props: {
     if (!stageKeys.keys() || moreMenuOpen() || settingsOpen() || cameraOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || issueSheetOpen()) return "";
     const s = status(), on = stageKeys.selected();
     if (s === "identify") {
+      const canStart = camera().canStart() && !switching();
+      const down = canStart ? " Down goes back to Start." : canReview() ? " Down goes to the saved clips." : "";
       if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${camera().legacy() ? "" : " Up goes to the camera."}${canReview() ? " Down goes to the saved clips." : ""}`;
-      if (on === "clips") return "OK opens the saved clips. Up goes back to Start.";
-      if (on === "camera") return "OK opens the camera choices. Down goes back to Start.";
+      if (on === "clips") return `OK opens the saved clips.${canStart ? " Up goes back to Start." : camera().legacy() ? "" : " Up goes to the camera."}`;
+      if (on === "camera") return `OK opens the camera choices.${down}`;
       return "OK presses the white button. The arrows go to another one.";
     }
     if ((s === "warming" || s === "waking") && on === "stop") return "You do not need to press anything. OK stops Live Delay.";
@@ -1619,13 +1630,14 @@ export function DelayStage(props: {
             </Match>
             <Match when={holding() && heldMode() && (!!heldStill() || timing() !== "auto")}>
               <div class="rf-holding" data-rf-holding="true">
-                <p class="rf-hold-title rf-num" data-rf-elapsed={Math.round(elapsed())}>{holdTitle()}</p>
+                <p class="rf-hold-title rf-num" data-rf-elapsed={Math.round(elapsed())}
+                  data-widest={countsDown() ? "The delayed video starts in about 45 seconds" : undefined}><span>{holdTitle()}</span></p>
                 <Show when={holdMore()}><p class="rf-hold-more">{holdMore()}</p></Show>
                 <div class="rf-hold-controls">
-                  <Show when={timing() !== "auto" && arriving()}>
+                  <Show when={timing() !== "auto" && !startedNow()}>
                     <button type="button" data-rf-play-now="true" class="rf-cap-btn rf-cap-btn--emphasis rf-num"
-                      disabled={elapsed() < MIN_PLAY_MS || !player()?.warmup()} onClick={() => player()?.playNow()}>{
-                      elapsed() < MIN_PLAY_MS ? `You can start in ${seconds(MIN_PLAY_MS - elapsed())}`
+                      disabled={elapsed() < MIN_PLAY_MS || !player()?.warmup()} onClick={() => { setPressedNow(true); player()?.playNow(); }}>{
+                      !arriving() ? "Start now" : elapsed() < MIN_PLAY_MS ? `You can start in ${seconds(MIN_PLAY_MS - elapsed())}`
                         // The player fixes the delay when the press arrives there, a moment after this number was drawn.
                         : `Start now, about ${Math.round(elapsed() / 1000)} seconds late`}</button>
                   </Show>

@@ -1603,24 +1603,29 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
   await run("holdingTransportStable", async () => {
     await hold("early_play");
     const checks = [];
-    for (const [delta, before, after] of [[3900, "3900", "4000"], [5900, "9900", "10000"]]) {
+    // Each step changes the number of digits in the line, the words on the button, the digits on the button, or
+    // "seconds" to "second" in the line. Nothing may move.
+    for (const [delta, before, after] of [[1900, "1900", "2000"], [900, "2900", "3000"], [900, "3900", "4000"], [5400, "9400", "9500"], [1400, "10900", "11000"]]) {
       await advance(delta);
       await expectElapsed(before);
+      const says = () => page.evaluate(() => [document.querySelector("[data-rf-elapsed]").innerText.trim(), document.querySelector("[data-rf-play-now]").textContent]);
+      const from = await says();
       const result = await assertNoLayoutJitter(page, {
-        targets: { play: "[data-rf-play-now]", stop: "[data-rf-hold-stop]" },
-        requireSameNode: ["play", "stop"], tolerancePx: 1,
+        targets: { line: "[data-rf-elapsed]", words: "[data-rf-elapsed] > span", play: "[data-rf-play-now]", stop: "[data-rf-hold-stop]" },
+        requireSameNode: ["line", "words", "play", "stop"], tolerancePx: 1,
         action: async () => { await advance(100); await expectElapsed(after); },
       });
-      checks.push(result.metrics);
+      checks.push({ from, to: await says(), metrics: result.metrics });
     }
-    return { PASS: true, checks };
+    const [a, b, c, d, e] = checks, digits = text => text.match(/\d+/)?.[0].length;
+    return { PASS: a.from[0] !== a.to[0] && digits(b.from[0]) === 2 && digits(b.to[0]) === 1 && c.from[1].startsWith("You can") && c.to[1].startsWith("Start now") &&
+      digits(d.from[1]) === 1 && digits(d.to[1]) === 2 && /seconds$/.test(e.from[0]) && /second$/.test(e.to[0]), checks };
   });
   await run("previewProbeExclusiveOwnership", async () => {
     await setup();
     await waitFor(page, () => !!document.querySelector("[data-rf-live-preview]"));
     await page.click("[data-rf-change-camera]");
-    // The window needs the camera for itself. The picture on the start screen lets go of it first.
-    await waitFor(page, () => !!document.querySelector("[data-rf-camera-window]") && !window.__RF_CAPTURE_FIXTURE__.getState().activeCaptureRunId);
+    await waitFor(page, () => !!document.querySelector("[data-rf-camera-window]"));
     await page.click("[data-rf-camera-check]");
     await waitFor(page, () => !!document.querySelector('[data-rf-camera-check][data-view="running"]'));
     const checking = await state();

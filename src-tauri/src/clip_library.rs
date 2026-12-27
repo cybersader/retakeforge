@@ -236,7 +236,7 @@ impl ClipFolders {
                 prepare(&root).map_err(|_| Disabled::LibraryInvalid)?;
                 Ok(root)
             })
-            .map_err(|reason| format!("Remote sharing is unavailable. {}", explain(reason, "clip")))
+            .map_err(|reason| format!("Clips cannot be shared. {}", explain(reason, "clip")))
     }
 
     /// For an app state with no clip folders of its own.

@@ -298,7 +298,7 @@ export async function remoteControlTest(page, base) {
       8_000,
     );
 
-    // Open Desk-only More options -> Pair phone
+    // Open Desk-only More options -> Use a phone as the remote
     const opened = await page.evaluate(() => window.__RF_REMOTE_FIXTURE__?.openPairingSheet());
     if (!opened) throw new Error("Pairing sheet failed to open on Desk");
     await waitFor(
@@ -363,7 +363,7 @@ export async function remoteControlTest(page, base) {
       return {
         hasPairingSheet: Boolean(document.querySelector('[data-rf-pairing-sheet="true"]')),
         hasPairTrigger: Boolean(document.querySelector('[data-rf-pair-phone-trigger="true"]')),
-        hasPairText: /Pair phone|Fallback code|Disconnect all/i.test(tvText),
+        hasPairText: /Use a phone as the remote|Fallback code|Disconnect all/i.test(tvText),
       };
     });
 
@@ -377,7 +377,7 @@ export async function remoteControlTest(page, base) {
     const roomTvPrivacy = await assertRoomTvPrivacyIsolation(page);
     const tvHasPair = await page.evaluate(() =>
       Boolean(document.querySelector('[data-rf-pairing-sheet="true"], [data-rf-pair-phone-trigger="true"]')) ||
-      /Pair phone|Fallback code/i.test(document.body.innerText ?? ""),
+      /Use a phone as the remote|Fallback code/i.test(document.body.innerText ?? ""),
     );
 
     return {

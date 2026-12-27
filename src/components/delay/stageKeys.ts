@@ -80,6 +80,10 @@ export function createStageKeys(options: {
     clearTimeout(wait);
     wait = setTimeout(() => { wait = undefined; keep(true); }, ms);
   }
+  /** The selection moved by itself from one button to another, so an OK that is on its way was not meant for it. */
+  function changedUnderTheFinger() {
+    if (came) { since = performance.now(); seen = false; }
+  }
   function keepInside(area: HTMLElement) {
     const active = document.activeElement, inside = !!active && area.contains(active) && inUse(active);
     if (inside && (active.matches(TARGETS) || !keys())) return true;
@@ -115,12 +119,13 @@ export function createStageKeys(options: {
     const first = root.querySelector<HTMLElement>("[data-rf-first]:not(:disabled)");
     if (first) {
       clearTimeout(wait); wait = stopgap = undefined;
+      if (first !== active) changedUnderTheFinger();
       focus(first);
     } else if (inUse(active)) return;
     else if (!late) { if (!wait) later(STOPGAP_MS); }
     else {
       const other = [...root.querySelectorAll<HTMLElement>(TARGETS)].find(el => visible(el) && !el.closest(".rf-cap-top-actions"));
-      if (other) { stopgap = other; focus(other); }
+      if (other) { changedUnderTheFinger(); stopgap = other; focus(other); }
     }
   }
   function move(arrow: Arrow, area: ParentNode) {

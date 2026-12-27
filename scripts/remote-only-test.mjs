@@ -542,13 +542,14 @@ async function windowsAndForms(page, base, title, wanted) {
     const before = await line();
     await press("ArrowUp"); await selected("Change camera"); await press("Enter"); await windowIs(true); await sleep(300);
     const opened = await where(), held = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getState().activeCaptureRunId ?? null);
+    // The picture goes on until something needs the camera.
     await press("ArrowDown"); const source = await list("source"); await press("Enter"); await sleep(200); const picked = await list("source");
     await press("ArrowDown"); const quality = await list("quality");
     await send("BrowserBack"); await windowIs(false); await selected("Change camera"); await preview();
     const after = await line(); await press("ArrowDown"); await selected("Start Live Delay");
     await press("Enter"); await selected("Stop", 8000);
     const { starts } = await look();
-    return { PASS: opened.inside && held === null && source.on && picked.on && source.at !== picked.at && quality.on && quality.value.startsWith("Automatic, now 1080p at 30 fps") &&
+    return { PASS: opened.inside && held !== null && source.on && picked.on && source.at !== picked.at && quality.on && quality.value.startsWith("Automatic, now 1080p at 30 fps") &&
       before !== after && after === `${picked.value}, without sound` && starts >= 1, before, after, opened, held, source, picked, quality, starts };
   });
 
@@ -572,6 +573,162 @@ async function windowsAndForms(page, base, title, wanted) {
     const { starts } = await look();
     return { PASS: guarded && lost.length === 0 && new Set(reached).size >= 4 && automatic.at === 0 && own.at > 0 && obs === "Video from OBS" &&
       /then press Start Streaming in OBS/.test(help) && camera === "Studio Camera A, without sound" && starts === 0, guarded, reached, lost, automatic, own, obs, help, camera, starts };
+  });
+
+  const startNowOn = () => page.evaluate(() => document.activeElement?.matches("[data-rf-play-now]") ?? false);
+  /** Waiting with the camera picture, with Start now selected and `elapsed` milliseconds of video there. */
+  async function waitingWithStartNow(mode, elapsed) {
+    await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&surface=desk&startView=held_frame&startMode=${mode}&history=0`);
+    await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
+    await selected("Start Live Delay"); await sleep(1100); await press("Enter"); await selected("Stop");
+    await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq, 5000);
+    await fixture("advance", elapsed);
+    await waitFor(page, () => document.querySelector("[data-rf-play-now]")?.disabled === false, 5000);
+    await press("ArrowLeft"); if (!await startNowOn()) await press("ArrowUp");
+    if (!await startNowOn()) throw new Error("Start now was not selected");
+    await sleep(1100);
+  }
+
+  for (const [mode, ceiling] of [["early_play", 12_000], ["manual", 45_000]]) await run(`okOnStartNowNeverStops_${mode}`, async () => {
+    const seen = [];
+    for (const gap of [40, 150, 400, 800]) {
+      await waitingWithStartNow(mode, 7300);
+      await press("Enter"); await sleep(gap); await press("Enter");
+      await badge("Live Delay 7.3s"); const now = await look(); seen.push({ gap, stops: now.stops, starts: now.starts });
+    }
+    // The countdown ends at the moment of the press, and a nervous finger goes on pressing.
+    await waitingWithStartNow(mode, ceiling - 100);
+    await page.evaluate(() => { window.__RF_CAPTURE_FIXTURE__.advance(100); });
+    for (let i = 0; i < 12; i++) { await press("Enter"); await sleep(60); }
+    await badge("Live Delay"); const ended = await look();
+    return { PASS: seen.every(s => s.stops === 0 && s.starts === 1) && ended.stops === 0 && ended.starts === 1, seen, ended: { stops: ended.stops, starts: ended.starts, badge: ended.badge } };
+  });
+
+  await run("aStartNowThatBeginsAgainKeepsItsDelay", async () => {
+    await waitingWithStartNow("early_play", 7300);
+    await press("Enter"); await badge("Live Delay 7.3s"); await fixture("failPlayer");
+    const after = await waitFor(page, () => {
+      const title = document.querySelector("[data-rf-elapsed]")?.textContent;
+      return title && { title, again: !!document.querySelector("[data-rf-play-now]") };
+    }, 6000);
+    await fixture("advance", 2000); await sleep(600);
+    const later = await page.evaluate(() => ({ title: document.querySelector("[data-rf-elapsed]")?.textContent ?? "", again: !!document.querySelector("[data-rf-play-now]") }));
+    await fixture("advance", 8000); await badge("Live Delay 7.3s");
+    const counted = [after.title, later.title].map(t => Number(t.match(/about (\d+) second/)?.[1] ?? 0));
+    return { PASS: !after.again && !later.again && counted.every(n => n <= 8), after, later };
+  });
+
+  await run("theSelectionThatMovesByItselfIsGuarded", async () => {
+    await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("No camera was found");
+    await selected("Look for cameras again"); await sleep(1100);
+    await fixture("setNoDevices", false); await fixture("setCameraManners", { listMs: 500 }); await press("Enter");
+    // The search goes on. The same button stays selected, although pressing it again would do nothing new.
+    await sleep(150); const searching = (await look()).on;
+    await selected("Start Live Delay"); await press("Enter"); await sleep(300); const early = await look();
+    await sleep(900); await press("Enter"); await selected("Stop"); const meant = await look();
+    return { PASS: searching === "Look for cameras again" && early.starts === 0 && meant.starts === 1, searching, early: early.starts, meant: meant.starts };
+  });
+
+  await run("lookingAtTheCameraWindowCostsNothing", async () => {
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=held_frame`);
+    await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
+    const run1 = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getState());
+    await selected("Start Live Delay"); await sleep(1100); await press("ArrowUp"); await press("Enter"); await windowIs(true); await sleep(400);
+    await press("Escape"); await windowIs(false); await sleep(100);
+    const run2 = await page.evaluate(() => ({ ...window.__RF_CAPTURE_FIXTURE__.getState(), ready: document.querySelector("[data-rf-start-delay]").disabled === false }));
+    // A camera that closes slowly. Every press waits for it, and none is lost.
+    await fixture("setCameraManners", { stopMs: 700 });
+    const log = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().map(e => e.category));
+    await sleep(1100); await press("Enter"); await windowIs(true);
+    await page.evaluate(() => { window.__RF_CAPTURE_FIXTURE__.clearLog(); document.querySelector("[data-rf-camera-window] [data-rf-camera-search]").click(); });
+    await sleep(1200); const searched = (await log()).includes("capture.list");
+    await page.waitForSelector("[data-rf-camera-check]");
+    await sleep(500); await page.evaluate(() => document.querySelector("[data-rf-camera-check]").click());
+    await waitFor(page, () => document.querySelector("[data-rf-camera-check]")?.dataset.view === "running", 5000);
+    await press("Escape"); await windowIs(false); await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
+    // Two quick presses on the list of cameras with a remote: both count, and the list stays selected.
+    await sleep(1100); await press("Enter"); await windowIs(true); await sleep(1100); await press("ArrowDown");
+    const first = await list("source"); await press("Enter"); await sleep(100); const during = await list("source"); await sleep(1500);
+    const chosen = await list("source"); await press("Escape"); await windowIs(false);
+    return { PASS: run1.activeCaptureRunId === run2.activeCaptureRunId && run2.ready && run1.captureStarts === run2.captureStarts && searched &&
+      first.on && during.on && chosen.on && chosen.at !== first.at && (await line()) === `${chosen.value}, without sound`,
+      runs: [run1.activeCaptureRunId, run2.activeCaptureRunId], ready: run2.ready, searched, first, during, chosen, line: await line() };
+  });
+
+  await run("theHintsNameWhatTheKeysDo", async () => {
+    await page.setViewport({ width: 1280, height: 720 });
+    await open("setup", "desk"); await fixture("setNoDevices", true); await fixture("setSurface", "desk"); await lineIs("No camera was found");
+    await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000);
+    await selected("Look for cameras again"); await press("ArrowRight"); await selected("Change camera");
+    const hint = () => page.evaluate(() => document.querySelector("[data-rf-key-hint]")?.textContent ?? "");
+    const camera = await hint(); await press("ArrowDown"); await selected("Saved clips"); const clips = await hint();
+    await press("ArrowUp"); const up = (await look()).on;
+    return { PASS: !/Start/.test(camera) && /Down goes to the saved clips/.test(camera) && !/Start/.test(clips) && /Up goes to the camera/.test(clips) &&
+      ["Change camera", "Look for cameras again"].includes(up), camera, clips, up };
+  });
+
+  await run("aTestThatCannotBeStoppedHasAWayOut", async () => {
+    await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100);
+    await press("ArrowUp"); await press("Enter"); await windowIs(true);
+    await page.evaluate(() => document.querySelector("[data-rf-camera-check]").click());
+    await waitFor(page, () => document.querySelector("[data-rf-camera-check]")?.dataset.view === "running", 4000);
+    await fixture("setCameraManners", { testStops: false });
+    await press("Escape"); await windowIs(false);
+    await waitFor(page, () => !!document.querySelector('[data-rf-camera] [data-rf-stop-again]'), 4000);
+    const stuck = await look(), name = await line(), locked = await page.evaluate(() => document.querySelector("[data-rf-start-delay]").disabled); await snap("41-test-still-runs-1280");
+    await press("ArrowDown"); for (let i = 0; i < 3 && (await look()).on !== "Retry stop"; i++) await press("ArrowDown");
+    const reached = (await look()).on; await fixture("setCameraManners", { testStops: true }); await sleep(1100); await press("Enter");
+    await waitFor(page, () => document.querySelector("[data-rf-start-delay]").disabled === false, 4000);
+    await selected("Start Live Delay");
+    return { PASS: locked && /test is still running/.test(name) && reached === "Retry stop" && (await line()) === "Studio Camera A, without sound", locked, name, reached, text: stuck.text };
+  });
+
+  await run("closingTheWindowWhileCamerasAreLookedFor", async () => {
+    await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100);
+    await press("ArrowUp"); await press("Enter"); await windowIs(true); await fixture("setCameraManners", { listMs: 1500 });
+    await page.evaluate(() => document.querySelector("[data-rf-camera-window] [data-rf-camera-search]").click());
+    await sleep(200); await press("Escape"); await windowIs(false); await sleep(100);
+    const during = await look(), name = await line(); await lineIs("Studio Camera A, without sound");
+    return { PASS: during.on === "Change camera" && name === "Looking for cameras", on: during.on, name, after: (await look()).on };
+  });
+
+  for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080], [3840, 2160]]) await run(`theWindowsCanBeReadLikeTheStartScreen_${width}`, async () => {
+    await page.setViewport({ width, height });
+    const seen = {};
+    for (const [name, trigger] of [["camera", "[data-rf-change-camera]"], ["settings", "[data-rf-start-settings-trigger]"]]) {
+      await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=ring`); await selected("Start Live Delay");
+      const normal = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".rf-cap-lead")).fontSize));
+      if (name === "settings") { await page.waitForSelector("[data-rf-more-trigger]"); await page.click("[data-rf-more-trigger]"); }
+      await page.click(trigger); await windowIs(true); await sleep(200);
+      if (name === "settings") await page.evaluate(() => [...document.querySelectorAll("dialog button")].find(b => b.textContent.startsWith("Show the camera picture")).click());
+      await snap(`40-${name}-${width}`);
+      const small = await page.evaluate(() => {
+        const walk = document.createTreeWalker(document.querySelector("dialog[open]"), NodeFilter.SHOW_TEXT), sizes = [];
+        while (walk.nextNode()) if (walk.currentNode.data.trim()) sizes.push(parseFloat(getComputedStyle(walk.currentNode.parentElement).fontSize));
+        return Math.min(...sizes);
+      });
+      // Scrolling inside is fine, as long as the selected part is always completely in sight.
+      const cut = [];
+      for (let i = 0; i < 16; i++) {
+        await press("ArrowDown");
+        const now = await page.evaluate(() => { const a = document.activeElement.getBoundingClientRect(), d = document.querySelector("dialog[open]").getBoundingClientRect();
+          return { on: document.activeElement.textContent.slice(0, 30), fits: a.top >= d.top - 1 && a.bottom <= d.bottom + 1 && d.top >= 0 && d.bottom <= innerHeight }; });
+        if (!now.fits) cut.push(now.on);
+      }
+      const wide = await page.evaluate(() => document.querySelector("dialog[open]").getBoundingClientRect().width / innerWidth);
+      seen[name] = { normal, small, ratio: small / normal, cut, wide };
+    }
+    return { PASS: Object.values(seen).every(w => w.ratio >= 2 / 3 && w.cut.length === 0 && w.wide < 0.62), seen };
+  });
+
+  await run("theWindowsStayAsTheyAreOnSmallScreens", async () => {
+    const sizes = [];
+    for (const [width, height] of [[390, 844], [844, 390], [900, 700]]) {
+      await page.setViewport({ width, height });
+      await open("setup", "tv"); await selected("Start Live Delay"); await page.click("[data-rf-change-camera]"); await windowIs(true);
+      sizes.push(await page.evaluate(() => getComputedStyle(document.querySelector("dialog[open]")).fontSize));
+    }
+    return { PASS: sizes.every(size => size === "15px"), sizes };
   });
 
   await run("aCameraTestEndsWithItsWindow", async () => {

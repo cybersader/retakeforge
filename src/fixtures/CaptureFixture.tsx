@@ -84,6 +84,8 @@ function CloseIcon() {
   );
 }
 
+interface CameraManners { listMs: number; stopMs: number; testStops: boolean }
+
 export interface CaptureFixtureHandle {
   getState(): ReturnType<ReturnType<typeof createCaptureWorld>["getState"]> & {
     preset: CapturePreset;
@@ -113,6 +115,8 @@ export interface CaptureFixtureHandle {
   setAwakeRefused(refused: boolean): void;
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
+  /** A slow or stubborn camera: how long a search and a stop take, and whether a test can be stopped. */
+  setCameraManners(manners: Partial<CameraManners>): void;
   advance(ms: number): void;
   freezeClock(frozen: boolean): void;
   applyPreset(preset: CapturePreset): Promise<void>;
@@ -166,12 +170,18 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
 
   if (props.params.get("clock") === "manual") world.freezeClock(true);
   const remoteShare = createFixtureRemoteShare();
+  const manners: CameraManners = { listMs: 0, stopMs: 0, testStops: true };
   const delayHost: DelayHost = {
     stillTransport: () => {
       const { windows, fetch } = world.canvasStage(stageWrapRef);
       return { windows, fetch };
     },
-    capture: world.capturePort,
+    capture: { async step(request) {
+      const wait = request.op === "list" ? manners.listMs : request.op === "stop" ? manners.stopMs : 0;
+      if (wait) await new Promise(done => setTimeout(done, wait));
+      if (request.op === "probe_cancel" && !manners.testStops) throw new Error("The camera does not answer");
+      return world.capturePort.step(request);
+    } },
     review: world.reviewPort,
     save: world.saveStep,
     sleep: world.sleepPort,
@@ -477,6 +487,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
         world.setLegacyDisabled(disabled);
         remountStage();
       },
+      setCameraManners: next => { Object.assign(manners, next); },
       freezeClock: world.freezeClock,
       advance: ms => {
         world.advance(ms);

@@ -48,6 +48,12 @@ export function cameraName(device: CaptureDeviceDto, index: number) {
   const name = device.name.trim();
   return !name || /\/dev\/|v4l2|ffmpeg|flv|[\xB7\u{2022}\u{2219}\u{2014}]|\bstation\b/iu.test(name) ? `Camera ${index + 1}` : name;
 }
+/** The names of a whole list. Two cameras with the same name get a number, in the order of the list. */
+export function cameraNames(devices: readonly CaptureDeviceDto[]) {
+  const names = devices.map(cameraName);
+  return names.map((name, i) => names.indexOf(name) === names.lastIndexOf(name) ? name
+    : `${name} (${names.slice(0, i + 1).filter(other => other === name).length})`);
+}
 function recommended(device: CaptureDeviceDto) {
   return device.modes.find(m => m.supported && m.width === 1920 && m.height === 1080 && m.fps_num === 30 * m.fps_den)
     ?? device.modes.find(m => m.supported);
@@ -97,6 +103,24 @@ export function createCameraSetup(port: CapturePort) {
   let owned: U64 | undefined;
   let releasing: Promise<boolean> | undefined;
   let closed = false, checking = false;
+  /** The picture before the start is opening or closing. Nothing else can use the camera until that is done. */
+  let previewTurn: Promise<unknown> | undefined;
+  /** False until the first search has ended. Then there is nothing to choose from yet. */
+  const [searched, setSearched] = createSignal(false);
+  function takeTurn<T>(work: Promise<T>) {
+    const turn = work.finally(() => { if (previewTurn === turn) previewTurn = undefined; });
+    previewTurn = turn;
+    return turn;
+  }
+  /** Takes the camera away from the picture before the start. A press waits for that and is not lost. */
+  async function free() {
+    while (!closed && (previewTurn || previewing())) {
+      if (previewTurn) await previewTurn.catch(() => {});
+      else if (!await releasePreview()) return false;
+    }
+    return !closed;
+  }
+  const taken = () => previewing() || !!previewTurn;
 
   const locked = () => closed || busy() || probing() || owned !== undefined || legacy();
   function chooseDevice(next?: CaptureDeviceDto) {
@@ -111,14 +135,14 @@ export function createCameraSetup(port: CapturePort) {
     setMessage("");
   }
   async function selectDevice(next?: CaptureDeviceDto) {
-    if (previewing() && !await releasePreview()) return;
+    if (taken() && !await free()) return;
     if (locked()) return;
     clearFeedback();
     chooseDevice(next);
   }
   /** Without a mode, the app picks the recommended one again. */
   async function setMode(next?: CaptureModeDto) {
-    if (previewing() && !await releasePreview()) return;
+    if (taken() && !await free()) return;
     if (locked()) return;
     clearFeedback();
     const camera = device();
@@ -128,7 +152,7 @@ export function createCameraSetup(port: CapturePort) {
     });
   }
   async function setBackup(next: boolean) {
-    if (previewing() && !await releasePreview()) return;
+    if (taken() && !await free()) return;
     if (locked()) return;
     clearFeedback();
     chooseBackup(next);
@@ -153,13 +177,13 @@ export function createCameraSetup(port: CapturePort) {
     chooseDevice(reply.devices.find(recommended) ?? reply.devices[0]);
   }
   async function refresh() {
-    if (previewing() && !await releasePreview()) return;
+    if (taken() && !await free()) return;
     if (locked()) return;
     setBusy(true);
     setMessage("");
     try { await load(); }
     catch { setMessage("The cameras could not be listed. Choose “Look for cameras again”."); }
-    finally { setBusy(false); }
+    finally { batch(() => { setSearched(true); setBusy(false); }); }
   }
   function choice(): CaptureRequest & { op: "start" } | undefined {
     const list = catalog(), camera = device(), setting = mode();
@@ -214,11 +238,17 @@ export function createCameraSetup(port: CapturePort) {
     if (backup()) return "Video from OBS";
     const camera = device();
     if (!camera) return "No camera was found";
-    const name = cameraName(camera, catalog()!.devices.indexOf(camera));
+    const devices = catalog()!.devices, name = cameraNames(devices)[devices.indexOf(camera)];
+    if (probing()) return `${name}, the camera test is still running`;
     return choice() ? `${name}, without sound` : `Live Delay cannot use ${name}`;
   }
   /** Someone has to act before a camera can start. */
-  const searchHelps = () => !legacy() && !backup() && !busy() && (!!message() || (!!catalog() && !choice()));
+  const searchHelps = () => !legacy() && !backup() && !probing() && !stopFailed() &&
+    (searching() || (!busy() && (!!message() || (!!catalog() && !choice()))));
+  /** Looking again, after a first search. The button stays, so nobody loses their place. */
+  const searching = () => searched() && busy() && !catalog();
+  /** Whatever could not be stopped before. Without this, Start would stay locked. */
+  const stopAgain = () => probing() ? cancelProbe() : releasePreview();
   function audioLabel() {
     const audio = status()?.audio_provenance ?? choice()?.audio_mode;
     return audio === "silent_synthetic" ? "No camera audio" : "";
@@ -320,7 +350,7 @@ export function createCameraSetup(port: CapturePort) {
     probePoll = timer;
   }
   async function startProbe() {
-    if (previewing() && !await releasePreview()) return false;
+    if (taken() && !await free()) return false;
     const request = choice();
     if (!canStart() || legacy() || request?.source_kind !== "direct") return false;
     setBusy(true);
@@ -359,7 +389,7 @@ export function createCameraSetup(port: CapturePort) {
   }
   async function startPreview() {
     if (previewing() || choice()?.source_kind !== "direct" || message()) return false;
-    return start(true);
+    return takeTurn(start(true));
   }
   // A preview is an owned capture, not a second device lease. Only an explicit
   // handoff may keep that run alive when setup leaves the screen.
@@ -370,6 +400,9 @@ export function createCameraSetup(port: CapturePort) {
   }
   async function releasePreview(lost = false) {
     if (!previewing() && !(stopFailed() && owned !== undefined)) return releasing ?? true;
+    return takeTurn(closePreview(lost));
+  }
+  async function closePreview(lost: boolean) {
     batch(() => { setBusy(true); setPreviewing(false); });
     const released = await release();
     batch(() => {
@@ -453,7 +486,7 @@ export function createCameraSetup(port: CapturePort) {
     setRunning(false);
     return release();
   }
-  return { catalog, legacy, device, selectDevice, mode, setMode, automatic, line, searchHelps, backup, setBackup, busy, message,
+  return { catalog, legacy, device, selectDevice, mode, setMode, automatic, line, searchHelps, searched, searching, stopAgain, backup, setBackup, busy, message,
     canStart, emptyMessage, audioLabel, refresh, start, check, stop, reconnecting, stopFailed, running,
     showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, startPreview, takePreview, releasePreview, previewing };
 }
@@ -656,11 +689,12 @@ export function CameraLine(props: { setup: Setup; open: () => void; windowOpen: 
           <span data-rf-camera-line="true">{setup.line()}</span>
         </span>
         <Show when={setup.searchHelps()}>
-          <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-camera-search="true" onClick={setup.refresh}>Look for cameras again</button>
+          <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-camera-search="true"
+            aria-disabled={setup.searching()} onClick={setup.refresh}>Look for cameras again</button>
         </Show>
         <Show when={!setup.legacy()}>
           <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-change-camera="true"
-            disabled={setup.busy() && !setup.catalog()} onClick={() => props.open()}>Change camera</button>
+            disabled={!setup.searched()} onClick={() => props.open()}>Change camera</button>
         </Show>
       </div>
       <Show when={help()}><p class="rf-cap-camera-help" data-rf-camera-help="true">{help()}</p></Show>
@@ -677,25 +711,26 @@ function CameraTrouble(props: { setup: Setup }) {
         <span>{props.setup.message()}</span>
       </p>
     </Show>
-    <Show when={props.setup.stopFailed() && !props.setup.probing()}>
-      <button type="button" class="rf-cap-btn rf-cap-camera-btn" onClick={() => props.setup.releasePreview()}>Retry stop</button>
+    <Show when={props.setup.stopFailed()}>
+      <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-stop-again="true" onClick={() => void props.setup.stopAgain()}>Retry stop</button>
     </Show>
   </>;
 }
 
 /**
- * Everything about the camera that nobody needs before starting. The buttons stay switched on while the camera
- * is busy, and ignore a press then, so a remote never loses its place.
+ * Everything about the camera that nobody needs before starting. The picture before the start goes on behind this
+ * window until something here needs the camera. The lists stay switched on meanwhile, so a remote keeps its place.
  */
 export function CameraChoices(props: { setup: Setup }) {
   const setup = props.setup;
   const [probePending, setProbePending] = createSignal<"starting" | "stopping">();
   const devices = () => setup.catalog()?.devices ?? [];
+  const names = createMemo(() => cameraNames(devices()));
   const suggested = createMemo(() => {
     const camera = setup.device();
     return camera && recommended(camera);
   });
-  const locked = () => setup.busy() || setup.probing();
+  const locked = () => setup.probing() || !!probePending();
   function pickSource(index: number) {
     // Without a camera, the first entry says so. Otherwise a list with only OBS in it could not be chosen from.
     if (index >= Math.max(1, devices().length)) return void setup.setBackup(true);
@@ -722,7 +757,7 @@ export function CameraChoices(props: { setup: Setup }) {
           <select class="rf-cap-select" disabled={locked()} aria-labelledby="rf-camera-source" data-rf-camera-source="true"
             onChange={event => pickSource(event.currentTarget.selectedIndex)}>
             <For each={devices()}>{(item, i) =>
-              <option selected={!setup.backup() && item === setup.device()}>{cameraName(item, i())}</option>}
+              <option selected={!setup.backup() && item === setup.device()}>{names()[i()]}</option>}
             </For>
             <Show when={!devices().length}><option selected={!setup.backup()}>No camera was found</option></Show>
             <Show when={setup.catalog()?.obs_backup_available}>
@@ -764,8 +799,9 @@ export function CameraChoices(props: { setup: Setup }) {
         <Show when={result()}><p class="rf-window-note" data-rf-camera-result="true">{result()}</p></Show>
         <Show when={setup.probe()?.state === "failed" && setup.probe()?.report_json}>{report => <CopyDetails report={report()} />}</Show>
       </Show>
-      <button type="button" class="rf-cap-btn rf-window-wide" data-rf-camera-search="true" onClick={setup.refresh}>
-        {setup.busy() && !setup.catalog() ? "Looking for cameras" : "Look for cameras again"}
+      <button type="button" class="rf-cap-btn rf-window-wide" data-rf-camera-search="true"
+        disabled={locked()} aria-disabled={setup.searching()} onClick={setup.refresh}>
+        {setup.searching() ? "Looking for cameras" : "Look for cameras again"}
       </button>
       <CameraTrouble setup={setup} />
     </section>
