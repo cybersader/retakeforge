@@ -6,16 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
-## [0.1.0-alpha.15] - 2026-12-26
-
 ### Fixed
-- **A Save on the phone never keeps other video:** If the camera or OBS started its video again while the phone had no connection, a waiting Save could keep a different moment. Replay now checks that the video is still the same one. If it is not, nothing is saved, and the phone says "Nothing was saved. The video stopped or started again." A phone page from before this update cannot make new clips. Load it again.
-- **Save right after unlocking the phone keeps the right moment:** The page still knew the time from before the phone was locked, so a quick press kept old video. A press in Live Delay now keeps what the TV shows at that moment.
+- **A Save on the phone never keeps other video:** If the camera or OBS started its video again while the phone had no connection, a waiting Save could keep a different moment. Now nothing is saved then, and the phone says "Nothing was saved. The TV picture changed before the clip was ready." The same happens if the saved clips are opened on the TV first. A phone page from before this update cannot make new clips. Load it again.
+- **Save right after unlocking the phone keeps what is on the TV:** The page still knew the picture from before the phone was locked, so a quick press kept old video. The phone now asks the TV first, also if someone else has looked back or changed the delay. If it cannot reach Replay, the clip is only made if the TV was still in the same Live Delay when the phone came back. Otherwise the phone says that nothing was saved.
 - **The phone saves the part that is marked on the TV:** While a part was chosen in Look-Back, the phone kept the last 6 seconds instead. Its button now names the length of the marked part and saves exactly that.
-- **Every press on the phone gets an answer:** If the network is slow, the phone says that it waits for the TV. If no answer comes, or the TV did not take the press, it says so. Until now such a press just disappeared.
+- **Every press on the phone gets an answer:** If the network is slow, the phone says that it waits for the TV. If no answer comes, or the TV did not take the press, it says so, also while a clip is being saved. Until now such a press just disappeared.
 - **Quick presses arrive in their order:** Two quick presses of "-10s" now both count, also while the picture is still changing, and "Live" is always the last word if you pressed it last. Two phones that press Pause at the same moment no longer undo each other.
 - **The phone finds its way back by itself:** After a lock, a change of network or a sleeping computer, it notices within about 10 seconds that the connection is dead, and right away when you look at it again. Old connections no longer keep it out for minutes.
-- **The phone says what the TV shows:** It no longer claims that Live Delay runs while it is stopped, while saved clips are open or while the camera is missing. An old QR code now leads to the page for the code, and a phone that was disconnected says what became of its open Save.
+- **The phone says what the TV shows:** It no longer claims that Live Delay runs while it is stopped, while saved clips are open or while no usable video arrives. An old QR code now leads to the page for the code, and a phone that was disconnected says what became of its open Save.
+
+## [0.1.0-alpha.15] - 2026-12-26
 
 ### Fixed
 - **A double click on Save makes one clip:** A double click, a button that bounces or a key that is held down used to keep two almost identical clips. A press less than 0.7 seconds after the last one now belongs to it, also on the phone remote. If you pressed anything else in between, or if nothing was saved, the next press always counts.
