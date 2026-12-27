@@ -361,7 +361,7 @@ export async function remoteEdgesTest(page, base) {
 }
 
 const onePress = name => name.startsWith("onePress");
-const startScreen = name => /^(changeTheCamera|theCameraWindow|aCameraTest|noCamera|savedSettings|okOnStartNow|aStartNow|theSelectionThat|lookingAt|theHints|aTestThat|closingTheWindow|theWindows)/.test(name);
+const startScreen = name => /^(changeTheCamera|theCameraWindow|aCameraTest|noCamera|savedSettings|okOnStartNow|aStartNow|theSelectionThat|lookingAt|theHints|aTestThat|closingTheWindow|theWindows|quickPresses|startNowIs)/.test(name);
 /** Remotes that send Back in other ways, a mouse and a remote in turns, and the windows over the stage. */
 export const remoteWindowsTest = (page, base) => windowsAndForms(page, base, "remote-only-windows", name => !onePress(name) && !startScreen(name));
 /** Scenarios of their own, so that each stays within the time limit for one scenario. Every section belongs to exactly one. */
@@ -662,6 +662,41 @@ async function windowsAndForms(page, base, title, wanted) {
       runs: [run1.activeCaptureRunId, run2.activeCaptureRunId], ready: run2.ready, searched, first, during, chosen, line: await line() };
   });
 
+  await run("quickPressesInTheCameraWindow", async () => {
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=held_frame`);
+    const preview = () => waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
+    await preview(); await fixture("setCameraManners", { stopMs: 900 }); await selected("Start Live Delay");
+    const before = await line();
+    // The other camera, OBS, and the first camera again, faster than the camera can close.
+    await press("ArrowUp"); await press("Enter"); await windowIs(true); await press("ArrowDown"); await press("Enter", 3); await sleep(1300);
+    const again = await list("source"); await press("Escape"); await windowIs(false); await lineIs(before); await preview();
+    // The test, and then the window closes at once.
+    await press("ArrowDown"); await press("ArrowUp"); await press("Enter"); await windowIs(true);
+    await page.evaluate(() => { window.__RF_CAPTURE_FIXTURE__.clearLog(); document.querySelector("[data-rf-camera-check]").click(); });
+    await press("Escape"); await windowIs(false); await sleep(1500);
+    const tested = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().some(e => e.category === "capture.probe_start"));
+    await waitFor(page, () => document.querySelector("[data-rf-start-delay]").disabled === false, 3000);
+    return { PASS: again.on && again.value === "Studio Camera A" && !tested && (await line()) === before, before, again, tested, line: await line() };
+  });
+
+  await run("startNowIsNeverLost", async () => {
+    const title = () => page.evaluate(() => document.querySelector("[data-rf-elapsed]")?.textContent ?? "");
+    const waits = "Press Start now when you want to begin";
+    // The answer takes a moment. Until it is there, nothing has been promised.
+    await waitingWithStartNow("manual", 7300); await fixture("holdReply", "play"); await press("Enter"); await sleep(400);
+    const asked = await title(); await fixture("releaseReply"); await badge("Live Delay 7.3s");
+    // Refused for a moment. The press is tried again by itself.
+    await waitingWithStartNow("manual", 7300); await fixture("refusePlay", 2);
+    const seen = await page.evaluate(async () => {
+      const titles = new Set(), until = performance.now() + 600;
+      document.querySelector("[data-rf-play-now]").click();
+      while (performance.now() < until && document.querySelector("[data-rf-elapsed]")) { titles.add(document.querySelector("[data-rf-elapsed]").textContent); await new Promise(requestAnimationFrame); }
+      return [...titles];
+    });
+    await badge("Live Delay 7.3s"); const { stops } = await look();
+    return { PASS: asked === waits && seen[0] === waits && !seen.some(t => /about \d\d seconds/.test(t)) && stops === 0, asked, seen, stops };
+  });
+
   await run("theHintsNameWhatTheKeysDo", async () => {
     await page.setViewport({ width: 1280, height: 720 });
     await open("setup", "desk"); await fixture("setNoDevices", true); await fixture("setSurface", "desk"); await lineIs("No camera was found");
@@ -691,12 +726,13 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   await run("closingTheWindowWhileCamerasAreLookedFor", async () => {
-    await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100);
+    await open("setup", "desk"); await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000); await selected("Start Live Delay");
     await press("ArrowUp"); await press("Enter"); await windowIs(true); await fixture("setCameraManners", { listMs: 1500 });
     await page.evaluate(() => document.querySelector("[data-rf-camera-window] [data-rf-camera-search]").click());
     await sleep(200); await press("Escape"); await windowIs(false); await sleep(100);
     const during = await look(), name = await line(); await lineIs("Studio Camera A, without sound");
-    return { PASS: during.on === "Change camera" && name === "Looking for cameras", on: during.on, name, after: (await look()).on };
+    // The saved clips are switched off while the camera is busy, so the hint does not name them.
+    return { PASS: during.on === "Change camera" && name === "Looking for cameras" && /OK opens the camera choices/.test(during.text) && !/Down goes/.test(during.text), text: during.text, on: during.on, name, after: (await look()).on };
   });
 
   for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080], [3840, 2160]]) await run(`theWindowsCanBeReadLikeTheStartScreen_${width}`, async () => {

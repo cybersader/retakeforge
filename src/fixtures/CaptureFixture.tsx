@@ -108,6 +108,7 @@ export interface CaptureFixtureHandle {
   holdReply(op: Request["op"]): void;
   releaseReply(): void;
   refuseLookBack(times: number): void;
+  refusePlay(times: number): void;
   setSignalLost(lost: boolean): void;
   failPlayer(): void;
   sleep(ms: number): void;
@@ -477,6 +478,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       holdReply: world.holdReply,
       releaseReply: world.releaseReply,
       refuseLookBack: world.refuseLookBack,
+      refusePlay: world.refusePlay,
       setSignalLost,
       failPlayer: () => world.failPlayer(),
       sleep: world.sleep,
