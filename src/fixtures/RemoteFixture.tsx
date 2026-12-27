@@ -32,7 +32,7 @@ export interface RemoteFixtureHandle {
   revokeAll(): void;
   /** For the real page of the phone, see scripts/lib/phone-station.mjs. */
   station: ReturnType<typeof createRemoteSim>["station"];
-  world: Pick<ReturnType<typeof createCaptureWorld>, "getLog" | "resetRing" | "setSignalLost" | "setSaveDelay" | "sleep">;
+  world: Pick<ReturnType<typeof createCaptureWorld>, "getLog" | "resetRing" | "setSignalLost" | "setSaveDelay" | "setMediaTime" | "sleep">;
   pairPhone(): Promise<boolean>;
   openPairingSheet(): Promise<boolean>;
   advance(ms: number): void;
