@@ -166,7 +166,8 @@ runs:
               const st = fs.lstatSync(full);
               if (st.isSymbolicLink()) continue;
               if (st.isDirectory()) walk(full);
-              else if (keep.some(rx => rx.test(entry))) {
+              // Tauri leaves its own AppImage tools in the bundle folder. Only our files may be published.
+              else if (entry.startsWith("RetakeForge") && keep.some(rx => rx.test(entry))) {
                 // Refuse to overwrite: two packages under one name would hide which one ships.
                 fs.copyFileSync(full, path.join(outDir, stagedName(entry)), fs.constants.COPYFILE_EXCL);
               }

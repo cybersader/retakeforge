@@ -499,6 +499,9 @@ runs:
       writeFileSync(join(dir, "src-tauri/tauri.conf.json"), JSON.stringify({ version: "1.2.3-alpha.4" }));
       writeFileSync(join(bundle, "appimage/RetakeForge_1.2.3-alpha.4_amd64.AppImage"), "appimage");
       writeFileSync(join(bundle, "deb/RetakeForge_1.2.3-alpha.4_amd64.deb"), "deb");
+      // Tauri leaves its own tools here. They must never be signed or published as ours.
+      mkdirSync(join(bundle, "appimage/tools"));
+      writeFileSync(join(bundle, "appimage/tools/linuxdeploy-07333c6-x86_64.AppImage"), "tool");
       writeFileSync(join(bundle, "rpm/RetakeForge-1.2.3-0.alpha.4.x86_64.rpm"), "rpm");
       const stage = () => spawnSync("bash", ["-c", run ?? "exit 1"], {
         cwd: dir,
