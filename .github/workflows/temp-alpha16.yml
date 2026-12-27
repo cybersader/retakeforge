@@ -11,10 +11,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: flicker-1, run: "phone-flicker.mjs" }
-          - { name: flicker-2, run: "phone-flicker.mjs" }
-          - { name: flicker-3, run: "phone-flicker.mjs" }
-          - { name: flicker-4, run: "phone-flicker.mjs" }
+          - { name: firsts-1, run: "phone-first.mjs" }
+          - { name: firsts-2, run: "phone-first.mjs" }
+          - { name: firsts-3, run: "phone-first.mjs" }
+          - { name: firsts-4, run: "phone-first.mjs" }
+          - { name: firsts-5, run: "phone-first.mjs" }
+          - { name: firsts-6, run: "phone-first.mjs" }
+          - { name: firsts-7, run: "phone-first.mjs" }
+          - { name: firsts-8, run: "phone-first.mjs" }
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     env: { GH_TOKEN: "${{ github.token }}" }
@@ -31,7 +35,7 @@ jobs:
             npm ci --ignore-scripts --no-audit --no-fund > /dev/null
             sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr zbar-tools imagemagick > /dev/null
             pid=$(docker inspect -f '{{.State.Pid}}' rep-tools)
-            sudo nsenter -t "$pid" -n sudo -u runner env HOME="$HOME" PATH="$PATH" timeout 3000 node longrun/${{ matrix.run }} | tee out/result.txt
+            sudo nsenter -t "$pid" -n sudo -u runner env HOME="$HOME" PATH="$PATH" bash -c 'for k in $(seq 1 14); do timeout 220 node longrun/${{ matrix.run }} $k | grep -vE "code read|^ok"; done' | tee out/result.txt
           else
             timeout 3300 python3 longrun/${{ matrix.run }} | tee out/result.txt
           fi
