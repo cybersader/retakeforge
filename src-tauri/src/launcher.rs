@@ -53,6 +53,16 @@ impl LauncherProfile {
         }
     }
 
+    /// The file name of this launcher's menu entry without ".desktop". On Wayland, the desktop finds the icon and
+    /// the name of a window only through a menu entry with exactly the name that the window sends.
+    #[cfg(target_os = "linux")]
+    pub const fn desktop_entry(self) -> &'static str {
+        match self {
+            Self::Studio => "RetakeForge",
+            Self::Replay => "com.retakeforge.replay",
+        }
+    }
+
     pub const fn is_replay(self) -> bool {
         matches!(self, Self::Replay)
     }
@@ -235,6 +245,16 @@ pub fn configure_tauri_config(
     config: &mut tauri::Config,
     profile: LauncherProfile,
 ) -> Result<(), String> {
+    // On a Mac screen smaller than the window, Tauri would put its left edge and the close button outside. Leave
+    // room for the title bar too, which Tauri does not count (28 points, so 56 pixels on a Retina screen).
+    #[cfg(target_os = "macos")]
+    for window in &mut config.app.windows {
+        use tauri::utils::config::{PreventOverflowConfig, PreventOverflowMargin};
+        window.prevent_overflow = Some(PreventOverflowConfig::Margin(PreventOverflowMargin {
+            width: 0,
+            height: 56,
+        }));
+    }
     match profile {
         LauncherProfile::Replay => {
             let [window] = config.app.windows.as_mut_slice() else {

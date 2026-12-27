@@ -5,7 +5,7 @@ description: Set up a local development environment for RetakeForge, including p
 
 ## Prerequisites
 
-- **Rust (1.82+ stable):** Install from [rustup.rs](https://rustup.rs) and restart your terminal.
+- **Rust (1.94+ stable):** Install from [rustup.rs](https://rustup.rs) and restart your terminal.
 - **Bun and Node.js 22+ (with npm):** Install both [bun.sh](https://bun.sh) and [nodejs.org](https://nodejs.org). Tauri hooks and repo scripts invoke both `bun` and `node`/`npm`/`npx`.
 - **OBS Studio (28+):** Install from [obsproject.com](https://obsproject.com). Required for Creator Mode, optional for Replay.
 - **FFmpeg:** Required on your system `PATH` for default video export and Direct Capture.

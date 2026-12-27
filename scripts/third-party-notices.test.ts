@@ -89,6 +89,25 @@ describe("Third-party notices generator and bundling contract", () => {
     expect(cliCheck.status, cliCheck.stderr).toBe(0);
   });
 
+  // The notices are made from package-lock.json, but releases are installed with bun.
+  test("both lockfiles name the same version of every package in the app", () => {
+    const listed = spawnSync(process.execPath, ["bun.lockb"], { cwd: repoRoot, encoding: "utf8" });
+    expect(listed.status, listed.stderr).toBe(0);
+    const built = new Map<string, string[]>();
+    for (const [, name, version] of listed.stdout.matchAll(/^"?((?:@[^/\s"]+\/)?[^@\s"]+)@.*:\n {2}version "([^"]+)"/gm)) {
+      built.set(name, [...(built.get(name) ?? []), version]);
+    }
+    const { packages } = JSON.parse(readFileSync(join(repoRoot, "package-lock.json"), "utf8")) as {
+      packages: Record<string, { version: string; dev?: boolean; devOptional?: boolean }>;
+    };
+    const shipped = Object.entries(packages).filter(([path, info]) => path && !info.dev && !info.devOptional);
+    expect(shipped.length).toBeGreaterThan(3);
+    for (const [path, info] of shipped) {
+      const name = path.replace(/^.*node_modules\//, "");
+      expect(built.get(name), `${name} in bun.lockb`).toEqual([info.version]);
+    }
+  });
+
   test("staleness check fails when Cargo.lock or package-lock.json changes", () => {
     const root = makeFixtureRepo();
     try {

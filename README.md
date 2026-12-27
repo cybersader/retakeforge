@@ -119,7 +119,7 @@ Live Delay refuses other formats, such as 60 fps, and tells you on screen what t
 
 ## Build from source
 
-You need Rust 1.82 or newer, Bun, Node.js 22 or newer, FFmpeg, and the [build libraries for your system](docs-site/src/content/docs/getting-started/installation.md#prerequisites-building-from-source).
+You need Rust 1.94 or newer, Bun, Node.js 22 or newer, FFmpeg, and the [build libraries for your system](docs-site/src/content/docs/getting-started/installation.md#prerequisites-building-from-source).
 
 ```bash
 git clone https://github.com/cybersader/retakeforge.git

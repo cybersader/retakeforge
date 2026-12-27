@@ -57,8 +57,8 @@ for (const [name, command] of Object.entries(scripts)) {
 check(
   "Tauri CLI manifest version is pinned",
   "package.json",
-  packageJson.devDependencies?.["@tauri-apps/cli"] === "2.11.4",
-  '@tauri-apps/cli must be pinned exactly to "2.11.4"',
+  packageJson.devDependencies?.["@tauri-apps/cli"] === "2.13.1",
+  '@tauri-apps/cli must be pinned exactly to "2.13.1"',
 );
 
 const packageLock = readJson("package-lock.json");
@@ -66,14 +66,14 @@ const lockPackages = packageLock.packages ?? {};
 check(
   "npm lock root pins the Tauri CLI",
   "package-lock.json",
-  lockPackages[""]?.devDependencies?.["@tauri-apps/cli"] === "2.11.4",
-  "root devDependency must pin @tauri-apps/cli to 2.11.4",
+  lockPackages[""]?.devDependencies?.["@tauri-apps/cli"] === "2.13.1",
+  "root devDependency must pin @tauri-apps/cli to 2.13.1",
 );
 check(
   "npm lock resolves the Tauri CLI",
   "package-lock.json",
-  lockPackages["node_modules/@tauri-apps/cli"]?.version === "2.11.4",
-  "main @tauri-apps/cli entry must resolve to 2.11.4",
+  lockPackages["node_modules/@tauri-apps/cli"]?.version === "2.13.1",
+  "main @tauri-apps/cli entry must resolve to 2.13.1",
 );
 
 const nativeCliEntries = Object.entries(lockPackages).filter(([path]) =>
@@ -89,8 +89,8 @@ for (const [path, entry] of nativeCliEntries) {
   check(
     `npm lock pins ${path.replace("node_modules/", "")}`,
     "package-lock.json",
-    entry.version === "2.11.4",
-    `${path} resolves to ${entry.version ?? "<missing>"}, expected 2.11.4`,
+    entry.version === "2.13.1",
+    `${path} resolves to ${entry.version ?? "<missing>"}, expected 2.13.1`,
   );
 }
 
@@ -191,8 +191,8 @@ if (checkInstalledCli) {
   check(
     "installed Tauri CLI matches the pinned contract",
     installedPath,
-    installed.version === "2.11.4",
-    `installed version is ${installed.version ?? "<missing>"}, expected 2.11.4`,
+    installed.version === "2.13.1",
+    `installed version is ${installed.version ?? "<missing>"}, expected 2.13.1`,
   );
 }
 

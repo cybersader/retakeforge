@@ -9,7 +9,7 @@ RetakeForge is licensed under the GNU Affero General Public License v3.0 or late
 ## Getting Started
 
 1. Fork `https://github.com/cybersader/retakeforge` and clone your fork.
-2. Check your prerequisites (Rust 1.82+ stable, Bun, Node.js 22+ with npm, FFmpeg, and platform Tauri build libraries including `patchelf` on Linux for AppImage builds):
+2. Check your prerequisites (Rust 1.94+ stable, Bun, Node.js 22+ with npm, FFmpeg, and platform Tauri build libraries including `patchelf` on Linux for AppImage builds):
    ```bash
    bun run prereqs
    ```

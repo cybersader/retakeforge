@@ -221,7 +221,7 @@ if (allGood) {
   console.log(`${COLORS.red}${COLORS.bold}Missing prerequisites:${COLORS.reset}\n`);
 
   if (missing.includes('rust') || missing.includes('cargo')) {
-    console.log(`${COLORS.bold}Install Rust 1.82+ (stable):${COLORS.reset}`);
+    console.log(`${COLORS.bold}Install Rust 1.94+ (stable):${COLORS.reset}`);
     if (platform === 'windows') {
       info('Download and run: https://rustup.rs/');
       info('Or run in PowerShell: winget install Rustlang.Rustup\n');

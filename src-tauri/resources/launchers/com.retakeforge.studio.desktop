@@ -11,4 +11,4 @@ Terminal=false
 Categories=AudioVideo;Video;Recorder;
 Keywords=retakeforge;studio;obs;recording;retakes;video;
 StartupNotify=true
-StartupWMClass=com.retakeforge.app
+StartupWMClass=RetakeForge

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+- **The window frame on Linux comes from your desktop:** With the .deb and .rpm on Wayland, desktops such as KDE Plasma now draw the title bar themselves, as they do for other windows. Until now the app drew its own. RetakeForge and RetakeForge Replay are now two separate programs for the desktop, each with its own name and icon. The AppImage still draws its window the way it did.
+- **Newer app framework:** RetakeForge now uses Tauri 2.13. Building it yourself needs Rust 1.94 or newer.
+
+### Fixed
+- **Replay comes back by itself on a Mac:** If macOS ends the page of Replay, for example because memory runs out, the window used to stay blank until you closed it. It now loads its page again.
+
 ## [0.1.0-alpha.16] - 2026-12-27
 
 ### Fixed

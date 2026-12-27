@@ -25,7 +25,15 @@ sha2 = "0.10"
 
 [dependencies]
 # Tauri framework
-tauri = { version = "2", features = [] }
+# These are Tauri's default features without "dbus". With it, Tauri asks the desktop portal for the light or
+# dark setting on the main thread and waits up to 5 seconds, so a portal that hangs would hold up the window.
+tauri = { version = "2.13", default-features = false, features = [
+  "wry",
+  "compression",
+  "common-controls-v6",
+  "dynamic-acl",
+  "x11",
+] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
@@ -116,11 +124,11 @@ ashpd = { version = "0.13", default-features = false, features = [
   "tokio",
   "global_shortcuts",
 ] }
-# Same webkit2gtk crate wry 0.54.1 pins (see its Cargo.toml: "=2.0.2", features ["v2_38"]),
+# Same webkit2gtk crate that wry 0.58 uses (see its Cargo.toml: "3", features ["v2_38"]),
 # so no second copy compiles. Used in main.rs setup to enable WebKitSettings
 # enable-media-stream and to attach a scoped permission-request handler for the OBS
 # virtual-camera live monitor (getUserMedia is unavailable without both).
-webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+webkit2gtk = { version = "3", features = ["v2_38"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Flush, access list and drive checks for the clip library, and the request to keep the screen on. Tauri already brings in this version.
@@ -162,8 +170,3 @@ debug = "line-tables-only"
 # lto = true
 # codegen-units = 1
 # strip = true
-
-# One corrected field, see vendor/tauri-runtime-wry/CHANGES.md. Remove this once Tauri is updated to a
-# version that no longer copies tao's window target on several threads.
-[patch.crates-io]
-tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }

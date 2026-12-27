@@ -32,7 +32,7 @@ Always distinguish working code, automated tests, and physical hardware verifica
 
 ## Setup and Verification
 
-Prerequisites: Rust 1.82+ stable, Bun, Node.js 22+ (with npm and npx), platform Tauri build libraries (including `patchelf` on Linux for AppImage builds), and FFmpeg on `PATH`. Run `bun run prereqs` to check your environment and `bun run setup` for initial setup and Git hooks.
+Prerequisites: Rust 1.94+ stable, Bun, Node.js 22+ (with npm and npx), platform Tauri build libraries (including `patchelf` on Linux for AppImage builds), and FFmpeg on `PATH`. Run `bun run prereqs` to check your environment and `bun run setup` for initial setup and Git hooks.
 
 | Task | Command |
 | --- | --- |
