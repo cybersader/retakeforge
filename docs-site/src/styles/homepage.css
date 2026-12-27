@@ -68,6 +68,7 @@
 .rf-cta-row {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 0.75rem;
   margin-block: 0.5rem 2.5rem;
 }
@@ -630,4 +631,9 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem 1.25rem;
+}
+
+/* Starlight puts space between neighbours in the text. In a grid that pushes every card but the first one down. */
+:is(.rf-compare, .rf-flow, .rf-features, .rf-linkout) > * {
+  margin-top: 0;
 }

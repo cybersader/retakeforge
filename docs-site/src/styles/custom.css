@@ -262,7 +262,8 @@ h1, h2, h3 {
 .hero h1 {
   font-size: var(--rf-text-display-lg);
   font-weight: 700;
-  letter-spacing: var(--rf-tracking-tighter);
+  letter-spacing: var(--rf-tracking-tight);
+  word-spacing: 0.08em;
   text-wrap: balance;
 }
 
@@ -296,12 +297,6 @@ h1, h2, h3 {
   border-radius: 50%;
   background: var(--sl-color-accent);
   opacity: 0.7;
-}
-
-@media (min-width: 50rem) {
-  .rf-hero-chips {
-    justify-content: flex-start;
-  }
 }
 
 /* ============================================================
