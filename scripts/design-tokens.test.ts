@@ -33,7 +33,7 @@ interface LegacyBudget {
 }
 
 const LEGACY_VIOLATION_BUDGETS: Record<string, LegacyBudget> = {
-  "src/components/AppFrame.tsx": { midDot: 10 },
+  "src/components/AppFrame.tsx": { midDot: 9 },
   "src/components/BufferBar.tsx": { midDot: 2 },
   "src/components/ControlBar.tsx": { rawTw: 2 },
   "src/components/ForgeSettings.tsx": { rawTw: 1, midDot: 23 },
@@ -48,7 +48,7 @@ const LEGACY_VIOLATION_BUDGETS: Record<string, LegacyBudget> = {
   "src/components/modes/CaptureEdit.tsx": { rawTw: 38, midDot: 20 },
   "src/components/modes/Compare.tsx": { rawTw: 5, midDot: 4 },
   "src/components/modes/DelayLoop.tsx": { rawTw: 6 },
-  "src/components/modes/ExportPrep.tsx": { rawTw: 25, midDot: 17 },
+  "src/components/modes/ExportPrep.tsx": { rawTw: 25, midDot: 14 },
   "src/components/modes/Review.tsx": { rawTw: 5, midDot: 4 },
   "src/components/modules/ActionBar/ActionButton.tsx": { rawTw: 6 },
   "src/components/modules/ExportBar/ExportBar.tsx": { rawTw: 5 },
