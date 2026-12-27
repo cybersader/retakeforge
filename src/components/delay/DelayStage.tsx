@@ -729,7 +729,7 @@ export function DelayStage(props: {
       const io = openStageIO(host);
       setStageTransport(io);
       setHeldReader(freshStart && heldMode());
-      batch(() => { setStartedNow(false); setPressedNow(false); });
+      setStartedNow(false);
       const playback = createPublicPlayback(room.playbackPort, target, delay, io, show,
         () => !!camera().audioLabel(), heldReader() || playNowAt !== undefined ? "held" : "buffered", playNowAt);
       setPlayer(playback);
@@ -755,9 +755,10 @@ export function DelayStage(props: {
   };
   /** Start now was used for this start, so its button does not come back. */
   const [startedNow, setStartedNow] = createSignal(false);
-  const [pressedNow, setPressedNow] = createSignal(false);
+  /** The player has taken the press, and its delay is fixed. Before that, nothing is promised. */
+  const accepted = () => (player()?.delay ?? 0) < (lastDelay() ?? 0);
   /** The words over the picture that stands still. */
-  const countsDown = () => arriving() && (timing() !== "manual" || pressedNow() || elapsed() >= 40000);
+  const countsDown = () => arriving() && (timing() !== "manual" || startedNow() || accepted() || elapsed() >= 40000);
   const holdTitle = () => !arriving() ? warming().label
     : countsDown() ? `The delayed video starts in about ${seconds(left())}` : "Press Start now when you want to begin";
   const holdMore = () => !arriving() ? warming().sub
@@ -1121,7 +1122,7 @@ export function DelayStage(props: {
   createEffect(() => {
     const s = status();
     if (s === "playing") {
-      if (untrack(heldReader)) setStartedNow(untrack(pressedNow));
+      if (untrack(heldReader)) setStartedNow(untrack(accepted));
       // A start that hides its picture again returns to the plain waiting screen, not to a blurred still.
       const settled = setTimeout(() => {
         setHadFrame(true);
@@ -1252,8 +1253,9 @@ export function DelayStage(props: {
     const s = status(), on = stageKeys.selected();
     if (s === "identify") {
       const canStart = camera().canStart() && !switching();
-      const down = canStart ? " Down goes back to Start." : canReview() ? " Down goes to the saved clips." : "";
-      if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${camera().legacy() ? "" : " Up goes to the camera."}${canReview() ? " Down goes to the saved clips." : ""}`;
+      const clips = canReview() && !camera().busy();
+      const down = canStart ? " Down goes back to Start." : clips ? " Down goes to the saved clips." : "";
+      if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${camera().legacy() ? "" : " Up goes to the camera."}${clips ? " Down goes to the saved clips." : ""}`;
       if (on === "clips") return `OK opens the saved clips.${canStart ? " Up goes back to Start." : camera().legacy() ? "" : " Up goes to the camera."}`;
       if (on === "camera") return `OK opens the camera choices.${down}`;
       return "OK presses the white button. The arrows go to another one.";
@@ -1636,7 +1638,7 @@ export function DelayStage(props: {
                 <div class="rf-hold-controls">
                   <Show when={timing() !== "auto" && !startedNow()}>
                     <button type="button" data-rf-play-now="true" class="rf-cap-btn rf-cap-btn--emphasis rf-num"
-                      disabled={elapsed() < MIN_PLAY_MS || !player()?.warmup()} onClick={() => { setPressedNow(true); player()?.playNow(); }}>{
+                      disabled={elapsed() < MIN_PLAY_MS || !player()?.warmup()} onClick={() => player()?.playNow()}>{
                       !arriving() ? "Start now" : elapsed() < MIN_PLAY_MS ? `You can start in ${seconds(MIN_PLAY_MS - elapsed())}`
                         // The player fixes the delay when the press arrives there, a moment after this number was drawn.
                         : `Start now, about ${Math.round(elapsed() / 1000)} seconds late`}</button>

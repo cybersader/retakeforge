@@ -103,24 +103,25 @@ export function createCameraSetup(port: CapturePort) {
   let owned: U64 | undefined;
   let releasing: Promise<boolean> | undefined;
   let closed = false, checking = false;
-  /** The picture before the start is opening or closing. Nothing else can use the camera until that is done. */
-  let previewTurn: Promise<unknown> | undefined;
   /** False until the first search has ended. Then there is nothing to choose from yet. */
   const [searched, setSearched] = createSignal(false);
-  function takeTurn<T>(work: Promise<T>) {
-    const turn = work.finally(() => { if (previewTurn === turn) previewTurn = undefined; });
-    previewTurn = turn;
+  /** One line of work for the camera. Everything in it runs one after the other and reads the state when it runs. */
+  let line: Promise<unknown> | undefined;
+  let closing: Promise<boolean> | undefined;
+  /** Names the test that somebody still wants. */
+  let wantedTest = 0;
+  function inLine<T>(work: () => Promise<T>) {
+    const turn = (line ?? Promise.resolve()).then(work);
+    const end: Promise<unknown> = turn.catch(() => {}).then(() => { if (line === end) line = undefined; });
+    line = end;
     return turn;
   }
-  /** Takes the camera away from the picture before the start. A press waits for that and is not lost. */
-  async function free() {
-    while (!closed && (previewTurn || previewing())) {
-      if (previewTurn) await previewTurn.catch(() => {});
-      else if (!await releasePreview()) return false;
-    }
-    return !closed;
+  /** A press that needs the camera. It runs at once if nothing else uses it, and otherwise at its place in the line. */
+  async function press(work: () => unknown) {
+    const act = async () => { if (!locked()) await work(); };
+    if (!line && !closing && !previewing()) return act();
+    return inLine(async () => { if (await releasePreview()) await act(); });
   }
-  const taken = () => previewing() || !!previewTurn;
 
   const locked = () => closed || busy() || probing() || owned !== undefined || legacy();
   function chooseDevice(next?: CaptureDeviceDto) {
@@ -134,29 +135,29 @@ export function createCameraSetup(port: CapturePort) {
     setProbe(undefined);
     setMessage("");
   }
-  async function selectDevice(next?: CaptureDeviceDto) {
-    if (taken() && !await free()) return;
-    if (locked()) return;
+  /** A camera, and with it not the video from OBS. */
+  const selectDevice = (next?: CaptureDeviceDto) => press(() => {
+    // The list was read again meanwhile, and this camera belongs to the one before it.
+    if (next && !catalog()?.devices.includes(next)) return;
     clearFeedback();
+    chooseBackup(false);
     chooseDevice(next);
-  }
+  });
   /** Without a mode, the app picks the recommended one again. */
-  async function setMode(next?: CaptureModeDto) {
-    if (taken() && !await free()) return;
-    if (locked()) return;
-    clearFeedback();
+  const setMode = (next?: CaptureModeDto) => press(() => {
     const camera = device();
+    // Another camera was chosen meanwhile, and this quality belongs to the one before it.
+    if (next && !camera?.modes.includes(next)) return;
+    clearFeedback();
     batch(() => {
       setAutomatic(!next);
       chooseMode(next ?? (camera && recommended(camera)));
     });
-  }
-  async function setBackup(next: boolean) {
-    if (taken() && !await free()) return;
-    if (locked()) return;
+  });
+  const setBackup = (next: boolean) => press(() => {
     clearFeedback();
     chooseBackup(next);
-  }
+  });
   async function load() {
     setProbe(undefined);
     setCatalog(undefined);
@@ -176,9 +177,7 @@ export function createCameraSetup(port: CapturePort) {
     setCatalog(reply);
     chooseDevice(reply.devices.find(recommended) ?? reply.devices[0]);
   }
-  async function refresh() {
-    if (taken() && !await free()) return;
-    if (locked()) return;
+  const refresh = () => press(async () => {
     // In one step, so the button that was pressed is not taken away and drawn again.
     const loading = batch(() => {
       setBusy(true);
@@ -188,7 +187,7 @@ export function createCameraSetup(port: CapturePort) {
     try { await loading; }
     catch { setMessage("The cameras could not be listed. Choose “Look for cameras again”."); }
     finally { batch(() => { setSearched(true); setBusy(false); }); }
-  }
+  });
   function choice(): CaptureRequest & { op: "start" } | undefined {
     const list = catalog(), camera = device(), setting = mode();
     if (!list) return;
@@ -236,7 +235,7 @@ export function createCameraSetup(port: CapturePort) {
       : "Plug in a camera and choose “Look for cameras again”.";
   }
   /** The one line about the camera on the start screen. It only names a camera that can be started. */
-  function line(): string {
+  function cameraLine(): string {
     if (legacy()) return "Video from OBS";
     if (!catalog()) return busy() || !message() ? "Looking for cameras" : "No camera is ready";
     if (backup()) return "Video from OBS";
@@ -310,8 +309,11 @@ export function createCameraSetup(port: CapturePort) {
     });
     return releasing;
   }
-  /** Also a test that is only just starting. */
-  const stopTest = () => startingProbe ? startingProbe.then(cancelProbe) : cancelProbe();
+  /** Also a test that is only just starting, or that still waits for its turn. */
+  function stopTest() {
+    wantedTest++;
+    return startingProbe ? startingProbe.then(cancelProbe) : cancelProbe();
+  }
   async function pollProbe() {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -354,7 +356,12 @@ export function createCameraSetup(port: CapturePort) {
     probePoll = timer;
   }
   async function startProbe() {
-    if (taken() && !await free()) return false;
+    const test = ++wantedTest;
+    let started = false;
+    await press(async () => { if (test === wantedTest) started = await runProbe(); });
+    return started;
+  }
+  async function runProbe() {
     const request = choice();
     if (!canStart() || legacy() || request?.source_kind !== "direct") return false;
     setBusy(true);
@@ -391,10 +398,8 @@ export function createCameraSetup(port: CapturePort) {
       return false;
     }
   }
-  async function startPreview() {
-    if (previewing() || choice()?.source_kind !== "direct" || message()) return false;
-    return takeTurn(start(true));
-  }
+  const startPreview = () => inLine(async () =>
+    !previewing() && choice()?.source_kind === "direct" && !message() && start(true));
   // A preview is an owned capture, not a second device lease. Only an explicit
   // handoff may keep that run alive when setup leaves the screen.
   function takePreview() {
@@ -402,9 +407,10 @@ export function createCameraSetup(port: CapturePort) {
     setPreviewing(false);
     return true;
   }
-  async function releasePreview(lost = false) {
-    if (!previewing() && !(stopFailed() && owned !== undefined)) return releasing ?? true;
-    return takeTurn(closePreview(lost));
+  function releasePreview(lost = false): Promise<boolean> {
+    if (!previewing() && !(stopFailed() && owned !== undefined)) return closing ?? releasing ?? Promise.resolve(true);
+    closing = closePreview(lost).finally(() => { closing = undefined; });
+    return closing;
   }
   async function closePreview(lost: boolean) {
     batch(() => { setBusy(true); setPreviewing(false); });
@@ -490,7 +496,7 @@ export function createCameraSetup(port: CapturePort) {
     setRunning(false);
     return release();
   }
-  return { catalog, legacy, device, selectDevice, mode, setMode, automatic, line, searchHelps, searched, searching, stopAgain, backup, setBackup, busy, message,
+  return { catalog, legacy, device, selectDevice, mode, setMode, automatic, line: cameraLine, searchHelps, searched, searching, stopAgain, backup, setBackup, busy, message,
     canStart, emptyMessage, audioLabel, refresh, start, check, stop, reconnecting, stopFailed, running,
     showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, startPreview, takePreview, releasePreview, previewing };
 }
@@ -738,8 +744,7 @@ export function CameraChoices(props: { setup: Setup }) {
   function pickSource(index: number) {
     // Without a camera, the first entry says so. Otherwise a list with only OBS in it could not be chosen from.
     if (index >= Math.max(1, devices().length)) return void setup.setBackup(true);
-    if (setup.backup()) void setup.setBackup(false).then(() => setup.selectDevice(devices()[index]));
-    else void setup.selectDevice(devices()[index]);
+    void setup.selectDevice(devices()[index]);
   }
   const result = () => {
     const probe = setup.showProbe() ? setup.probe() : undefined;
