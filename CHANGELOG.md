@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Changed
-- **The window frame on Linux comes from your desktop:** With the .deb and .rpm on Wayland, desktops such as KDE Plasma now draw the title bar themselves, as they do for other windows. Until now the app drew its own. Its light or dark color follows the desktop setting. The AppImage still draws its window the way it did.
+- **The window frame on Linux comes from your desktop:** With the .deb and .rpm on Wayland, desktops such as KDE Plasma now draw the title bar themselves, as they do for other windows. Until now the app drew its own. The AppImage still draws its window the way it did.
 - **Newer app framework:** RetakeForge now uses Tauri 2.13. Building it yourself needs Rust 1.94 or newer.
 
 ### Fixed

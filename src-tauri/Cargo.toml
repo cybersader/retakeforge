@@ -25,7 +25,15 @@ sha2 = "0.10"
 
 [dependencies]
 # Tauri framework
-tauri = { version = "2.13", features = [] }
+# These are Tauri's default features without "dbus". With it, Tauri asks the desktop portal for the light or
+# dark setting on the main thread and waits up to 5 seconds, so a portal that hangs would hold up the window.
+tauri = { version = "2.13", default-features = false, features = [
+  "wry",
+  "compression",
+  "common-controls-v6",
+  "dynamic-acl",
+  "x11",
+] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"

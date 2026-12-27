@@ -795,6 +795,11 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
     };
     window.create = false;
     window.fullscreen = delay::should_start_fullscreen();
+    if window.fullscreen {
+        // Tauri turns "center" into a place on the primary screen, and since 2.11 full screen goes there too.
+        // Without it, the desktop picks the screen.
+        window.center = false;
+    }
     window.resizable = true;
     let config = window.clone();
     let dvr_source = match std::env::var("RETAKEFORGE_DVR_SOURCE").as_deref() {
@@ -802,6 +807,9 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
         Ok("obs") | Err(std::env::VarError::NotPresent) => None,
         _ => return Err("Unknown DVR source".into()),
     };
+    // The window may load its page once, so nothing in the page can move it somewhere else.
+    let may_load = Arc::new(AtomicBool::new(true));
+    let load_once = may_load.clone();
     let builder = tauri::Builder::default()
         .plugin(launcher::single_instance_plugin(
             launcher::LauncherProfile::Replay,
@@ -902,11 +910,11 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
             #[cfg(feature = "remote-share-iroh")]
             remote_share_ipc::start_configured_listener(app.handle());
 
-            let first = AtomicBool::new(true);
             tauri::WebviewWindowBuilder::from_config(app, &config)?
                 .incognito(true)
                 .on_navigation(move |url| {
-                    delay::playhead::trusted_document(url) && first.swap(false, Ordering::SeqCst)
+                    delay::playhead::trusted_document(url)
+                        && load_once.swap(false, Ordering::SeqCst)
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                 .build()?;
@@ -952,6 +960,17 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
             });
             Ok(())
         });
+    // macOS ends the page's process when memory runs out, which leaves the window blank. That page is gone, so
+    // allow exactly one more load of the same address.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(move |webview| {
+        may_load.store(true, Ordering::SeqCst);
+        if let Err(error) = webview.reload() {
+            eprintln!("The page could not be loaded again: {error}");
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    drop(may_load);
     #[cfg(not(feature = "remote-share-iroh"))]
     builder.run(context)?;
     #[cfg(feature = "remote-share-iroh")]

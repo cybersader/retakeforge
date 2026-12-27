@@ -15,7 +15,12 @@ function windowHandleProblem(lock: string): string | null {
   }
   const version = /\nversion = "([^"]+)"\n/.exec(locked[0])?.[1] ?? "";
   const [, major, minor] = /^(\d+)\.(\d+)\.\d+$/.exec(version) ?? [];
-  if (major === "2" && Number(minor) >= 13) return null;
+  if (major === "2" && Number(minor) >= 13) {
+    // Cargo only lists this optional crate when the feature is on, wherever it was turned on.
+    return /\n "tracing[ "]/.test(locked[0])
+      ? "Tauri's \"tracing\" feature is on. It puts a counter that threads cannot share back into the window handle."
+      : null;
+  }
   return `tauri-runtime-wry ${version} can end the app with a memory error, or was never checked for it. ` +
     "Check that Context::main_thread does not own an EventLoopWindowTarget, then change this test.";
 }
@@ -34,5 +39,11 @@ test("versions with the unsafe counter are refused", () => {
   }
   for (const version of ["2.13.0", "2.14.0"]) expect(windowHandleProblem(entry(version))).toBeNull();
   expect(windowHandleProblem(entry("2.14.0", ""))).toContain("crates.io");
+  expect(windowHandleProblem(entry("2.14.0") + 'dependencies = [\n "tao",\n "tracing",\n "url",\n]\n')).toContain("tracing");
   expect(windowHandleProblem(entry("2.10.0") + entry("2.14.0"))).toContain("found 2");
+});
+
+// Tauri's "dbus" feature asks the desktop portal on the main thread and waits up to 5 seconds for an answer.
+test("no hanging desktop portal can hold up the window", () => {
+  expect(read("Cargo.lock")).not.toContain('\nname = "libdbus-sys"\n');
 });

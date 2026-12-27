@@ -9,22 +9,22 @@ are copied verbatim from
 upstream files on disk. Regenerate with: node scripts/generate-third-party-notices.mjs
 
 INPUT FINGERPRINTS (SHA-256)
-src-tauri/Cargo.lock: 7cbbb3b0ff664a9bdcd73fd8bbd210dc92bde499f1c6143fc9e1030dbd135190
-src-tauri/Cargo.toml: af3326d49a672df3528861e6d8c208ac5723310502e876a9c16c837519fb9750
-package-lock.json: 95e45fc88f4553f0026ddf8afeafd009fe5756bc602bdff065f7c2729c807d56
+src-tauri/Cargo.lock: 3aa1b67d59ea920e5da024a764bb97b76e9bacc785230febb3a958bf938ecd8a
+src-tauri/Cargo.toml: 497b75c8a574e67e48f0e0130ff10915ffe176433f5bed211f7901816f92a086
+package-lock.json: 555a5c4368415e73a9d00c1f7c620130852ed1a4d7ab8d419a5cc8459581b1a1
 package.json: b9ab8790f4581900ae09481e7c19643c8223eef43984483c001543c2b83cc132
 src/assets/fonts/OFL.txt: ffa25a3d27042fe5177c835212b9b23e081ccc39d7b23ba36df606d3b76e42a3
 
 COVERAGE SUMMARY
-Total components inspected: 511
+Total components inspected: 509
   Bundled assets (fonts): 1
   Production npm packages: 7
-  Cargo runtime crates (default features): 503
-Components with license/notice text on disk: 485
+  Cargo runtime crates (default features): 501
+Components with license/notice text on disk: 483
 Components without a license file in local package directory: 26
 Components with SPDX metadata (.spdx) only in local package directory: 1
-Distinct verbatim license/notice texts included: 286
-Cargo release targets resolved offline: x86_64-unknown-linux-gnu (447 crates), x86_64-pc-windows-msvc (385 crates), aarch64-apple-darwin (386 crates)
+Distinct verbatim license/notice texts included: 284
+Cargo release targets resolved offline: x86_64-unknown-linux-gnu (445 crates), x86_64-pc-windows-msvc (385 crates), aarch64-apple-darwin (386 crates)
 
 ================================================================================
 MPL-2.0 SOURCE CODE AVAILABILITY (UNMODIFIED DEPENDENCIES)
@@ -89,7 +89,7 @@ VERBATIM THIRD-PARTY LICENSE AND NOTICE TEXTS
 ================================================================================
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 1 OF 286
+NOTICE GROUP 1 OF 284
   - [asset] Inter Variable Font (src/assets/fonts/inter-variable.woff2)@4.001 (OFL-1.1) [OFL.txt]
     Note: Bundled font asset referenced by src/styles.css.
 --------------------------------------------------------------------------------
@@ -189,7 +189,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 2 OF 286
+NOTICE GROUP 2 OF 284
   - [npm] csstype@3.2.3 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -214,8 +214,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 3 OF 286
-  - [npm] lucide-solid@1.31.0 (ISC) [LICENSE]
+NOTICE GROUP 3 OF 284
+  - [npm] lucide-solid@1.17.0 (ISC) [LICENSE]
     Note: Covers both the lucide-solid npm dependency and Lucide SVG icon paths copied into src/components/library/LibraryIcons.tsx.
 --------------------------------------------------------------------------------
 
@@ -264,7 +264,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 4 OF 286
+NOTICE GROUP 4 OF 284
   - [npm] seroval-plugins@1.5.0 (MIT) [LICENSE]
   - [npm] seroval@1.5.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
@@ -278,7 +278,7 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 5 OF 286
+NOTICE GROUP 5 OF 284
   - [npm] solid-js@1.9.11 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -305,7 +305,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 6 OF 286
+NOTICE GROUP 6 OF 284
   - [cargo] adler2@2.0.1 (0BSD OR MIT OR Apache-2.0) [LICENSE-0BSD]
 --------------------------------------------------------------------------------
 
@@ -323,7 +323,7 @@ AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 7 OF 286
+NOTICE GROUP 7 OF 284
   - [cargo] adler2@2.0.1 (0BSD OR MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] cargo-platform@0.3.3 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] proc-macro-crate@3.5.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
@@ -532,7 +532,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 8 OF 286
+NOTICE GROUP 8 OF 284
   - [cargo] adler2@2.0.1 (0BSD OR MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] anyhow@1.0.100 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] async-channel@2.5.0 (Apache-2.0 OR MIT) [LICENSE-MIT]
@@ -627,7 +627,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 9 OF 286
+NOTICE GROUP 9 OF 284
   - [cargo] aead@0.5.2 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] base64ct@1.8.3 (Apache-2.0 OR MIT) [LICENSE-APACHE]
   - [cargo] block-buffer@0.10.4 (MIT OR Apache-2.0) [LICENSE-APACHE]
@@ -867,7 +867,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 10 OF 286
+NOTICE GROUP 10 OF 284
   - [cargo] aead@0.5.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -899,7 +899,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 11 OF 286
+NOTICE GROUP 11 OF 284
   - [cargo] aho-corasick@1.1.4 (Unlicense OR MIT) [COPYING]
   - [cargo] byteorder@1.5.0 (Unlicense OR MIT) [COPYING]
   - [cargo] memchr@2.8.4 (Unlicense OR MIT) [COPYING]
@@ -913,7 +913,7 @@ This project is dual-licensed under the Unlicense and MIT licenses.
 You may use this code under the terms of either license.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 12 OF 286
+NOTICE GROUP 12 OF 284
   - [cargo] aho-corasick@1.1.4 (Unlicense OR MIT) [LICENSE-MIT]
   - [cargo] byteorder@1.5.0 (Unlicense OR MIT) [LICENSE-MIT]
   - [cargo] memchr@2.8.4 (Unlicense OR MIT) [LICENSE-MIT]
@@ -943,7 +943,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 13 OF 286
+NOTICE GROUP 13 OF 284
   - [cargo] aho-corasick@1.1.4 (Unlicense OR MIT) [UNLICENSE]
   - [cargo] byteorder@1.5.0 (Unlicense OR MIT) [UNLICENSE]
   - [cargo] memchr@2.8.4 (Unlicense OR MIT) [UNLICENSE]
@@ -978,7 +978,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 14 OF 286
+NOTICE GROUP 14 OF 284
   - [cargo] aligned-vec@0.6.4 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -1005,7 +1005,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 15 OF 286
+NOTICE GROUP 15 OF 284
   - [cargo] aligned@0.4.3 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] arrayvec@0.7.9 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] as-slice@0.2.1 (MIT OR Apache-2.0) [LICENSE-APACHE]
@@ -1321,7 +1321,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 16 OF 286
+NOTICE GROUP 16 OF 284
   - [cargo] aligned@0.4.3 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -1352,7 +1352,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 17 OF 286
+NOTICE GROUP 17 OF 284
   - [cargo] alloc-no-stdlib@3.0.0 (BSD-3-Clause) [LICENSE]
   - [cargo] brotli-decompressor@6.4.2 (BSD-3-Clause/MIT) [LICENSE]
   - [cargo] brotli@9.1.5 (BSD-3-Clause AND MIT) [LICENSE.BSD-3-Clause]
@@ -1372,7 +1372,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 18 OF 286
+NOTICE GROUP 18 OF 284
   - [cargo] anstream@0.6.21 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] anstyle-parse@0.2.7 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] anstyle-query@1.1.5 (MIT OR Apache-2.0) [LICENSE-APACHE]
@@ -1607,7 +1607,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 19 OF 286
+NOTICE GROUP 19 OF 284
   - [cargo] anstream@0.6.21 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] anstyle-parse@0.2.7 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] anstyle-query@1.1.5 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -1650,7 +1650,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 20 OF 286
+NOTICE GROUP 20 OF 284
   - [cargo] anyhow@1.0.100 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] async-trait@0.1.89 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] dtoa@1.0.11 (MIT OR Apache-2.0) [LICENSE-APACHE]
@@ -1863,7 +1863,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 21 OF 286
+NOTICE GROUP 21 OF 284
   - [cargo] arg_enum_proc_macro@0.3.4 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -1890,7 +1890,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 22 OF 286
+NOTICE GROUP 22 OF 284
   - [cargo] arrayvec@0.7.9 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -1921,7 +1921,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 23 OF 286
+NOTICE GROUP 23 OF 284
   - [cargo] as-slice@0.2.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -1952,7 +1952,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 24 OF 286
+NOTICE GROUP 24 OF 284
   - [cargo] ashpd@0.13.13 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -1979,7 +1979,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 25 OF 286
+NOTICE GROUP 25 OF 284
   - [cargo] async-broadcast@0.7.2 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -2175,7 +2175,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 26 OF 286
+NOTICE GROUP 26 OF 284
   - [cargo] async-broadcast@0.7.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -2202,7 +2202,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 27 OF 286
+NOTICE GROUP 27 OF 284
   - [cargo] async-stream-impl@0.3.6 (MIT) [LICENSE]
   - [cargo] async-stream@0.3.6 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
@@ -2260,7 +2260,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 28 OF 286
+NOTICE GROUP 28 OF 284
   - [cargo] atk-sys@0.19.0 (MIT) [LICENSE]
   - [cargo] atk@0.19.0 (MIT) [LICENSE]
   - [cargo] cairo-rs@0.22.11 (MIT) [LICENSE]
@@ -2304,7 +2304,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 29 OF 286
+NOTICE GROUP 29 OF 284
   - [cargo] atk@0.19.0 (MIT) [COPYRIGHT]
   - [cargo] cairo-rs@0.22.11 (MIT) [COPYRIGHT]
   - [cargo] gdk-pixbuf@0.22.11 (MIT) [COPYRIGHT]
@@ -2334,7 +2334,7 @@ LGPL or other licenses. For more information check the license of each GNOME
 library.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 30 OF 286
+NOTICE GROUP 30 OF 284
   - [cargo] atomic-waker@1.1.2 (Apache-2.0 OR MIT) [LICENSE-THIRD-PARTY]
   - [cargo] futures-lite@2.6.1 (Apache-2.0 OR MIT) [LICENSE-THIRD-PARTY]
 --------------------------------------------------------------------------------
@@ -2386,7 +2386,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 31 OF 286
+NOTICE GROUP 31 OF 284
   - [cargo] av-scenechange@0.14.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -2413,7 +2413,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 32 OF 286
+NOTICE GROUP 32 OF 284
   - [cargo] av1-grain@0.2.5 (BSD-2-Clause) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -2444,7 +2444,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 33 OF 286
+NOTICE GROUP 33 OF 284
   - [cargo] base64@0.21.7 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] base64@0.22.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -2472,7 +2472,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 34 OF 286
+NOTICE GROUP 34 OF 284
   - [cargo] base64@0.23.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -2499,7 +2499,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 35 OF 286
+NOTICE GROUP 35 OF 284
   - [cargo] base64ct@1.8.3 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -2531,7 +2531,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 36 OF 286
+NOTICE GROUP 36 OF 284
   - [cargo] bit-set@0.11.1 (Apache-2.0 OR MIT) [LICENSE-APACHE]
   - [cargo] bit-vec@0.10.2 (Apache-2.0 OR MIT) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
@@ -2739,7 +2739,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 37 OF 286
+NOTICE GROUP 37 OF 284
   - [cargo] bit-set@0.11.1 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] bit-vec@0.10.2 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -2771,7 +2771,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 38 OF 286
+NOTICE GROUP 38 OF 284
   - [cargo] bitflags@2.13.2 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] glob@0.3.3 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] log@0.4.29 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -2812,7 +2812,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 39 OF 286
+NOTICE GROUP 39 OF 284
   - [cargo] bitstream-io@4.10.0 (MIT/Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -2843,7 +2843,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 40 OF 286
+NOTICE GROUP 40 OF 284
   - [cargo] block-buffer@0.10.4 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] block-buffer@0.9.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -2875,7 +2875,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 41 OF 286
+NOTICE GROUP 41 OF 284
   - [cargo] block-buffer@0.12.3 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -2906,7 +2906,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 42 OF 286
+NOTICE GROUP 42 OF 284
   - [cargo] brotli@9.1.5 (BSD-3-Clause AND MIT) [LICENSE.MIT]
 --------------------------------------------------------------------------------
 
@@ -2931,7 +2931,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 43 OF 286
+NOTICE GROUP 43 OF 284
   - [cargo] bytes@1.11.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -2962,7 +2962,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 44 OF 286
+NOTICE GROUP 44 OF 284
   - [cargo] cfb@0.14.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -2989,7 +2989,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 45 OF 286
+NOTICE GROUP 45 OF 284
   - [cargo] cfg-if@1.0.4 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] openssl-probe@0.2.2 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] openssl-sys@0.9.119 (MIT) [LICENSE-MIT]
@@ -3023,7 +3023,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 46 OF 286
+NOTICE GROUP 46 OF 284
   - [cargo] chacha20@0.9.1 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -3054,7 +3054,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 47 OF 286
+NOTICE GROUP 47 OF 284
   - [cargo] chacha20poly1305@0.10.1 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -3085,7 +3085,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 48 OF 286
+NOTICE GROUP 48 OF 284
   - [cargo] chrono@0.4.43 (MIT OR Apache-2.0) [LICENSE.txt]
 --------------------------------------------------------------------------------
 
@@ -3330,7 +3330,7 @@ limitations under the License.
 ~~~~
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 49 OF 286
+NOTICE GROUP 49 OF 284
   - [cargo] cipher@0.4.4 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -3361,7 +3361,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 50 OF 286
+NOTICE GROUP 50 OF 284
   - [cargo] const-oid@0.10.3 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] cpufeatures@0.3.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -3393,7 +3393,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 51 OF 286
+NOTICE GROUP 51 OF 284
   - [cargo] const-oid@0.9.6 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -3424,7 +3424,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 52 OF 286
+NOTICE GROUP 52 OF 284
   - [cargo] cookie@0.18.1 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -3632,7 +3632,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 53 OF 286
+NOTICE GROUP 53 OF 284
   - [cargo] cookie@0.18.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -3664,7 +3664,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 54 OF 286
+NOTICE GROUP 54 OF 284
   - [cargo] core-foundation-sys@0.8.7 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] core-foundation@0.10.1 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] core-graphics-types@0.2.0 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -3699,7 +3699,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 55 OF 286
+NOTICE GROUP 55 OF 284
   - [cargo] core-graphics@0.25.0 (MIT OR Apache-2.0) [COPYRIGHT]
 --------------------------------------------------------------------------------
 
@@ -3710,7 +3710,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 56 OF 286
+NOTICE GROUP 56 OF 284
   - [cargo] cpufeatures@0.2.17 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -3741,7 +3741,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 57 OF 286
+NOTICE GROUP 57 OF 284
   - [cargo] craft-audio@0.1.0 (MIT OR Apache-2.0) [LICENSE-APACHE (workspace root)]
   - [cargo] craft-media@0.1.0 (MIT OR Apache-2.0) [LICENSE-APACHE (workspace root)]
   - [cargo] craft-video@0.1.0 (MIT OR Apache-2.0) [LICENSE-APACHE (workspace root)]
@@ -3947,7 +3947,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 58 OF 286
+NOTICE GROUP 58 OF 284
   - [cargo] craft-audio@0.1.0 (MIT OR Apache-2.0) [LICENSE-MIT (workspace root)]
   - [cargo] craft-media@0.1.0 (MIT OR Apache-2.0) [LICENSE-MIT (workspace root)]
   - [cargo] craft-video@0.1.0 (MIT OR Apache-2.0) [LICENSE-MIT (workspace root)]
@@ -3976,7 +3976,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 59 OF 286
+NOTICE GROUP 59 OF 284
   - [cargo] craft-audio@0.1.0 (MIT OR Apache-2.0) [NOTICE (workspace root)]
   - [cargo] craft-media@0.1.0 (MIT OR Apache-2.0) [NOTICE (workspace root)]
   - [cargo] craft-video@0.1.0 (MIT OR Apache-2.0) [NOTICE (workspace root)]
@@ -4480,7 +4480,7 @@ the copy of it in crates/raster3d/tests/it/reference/ are moved from:
   Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 60 OF 286
+NOTICE GROUP 60 OF 284
   - [cargo] crc32fast@1.5.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -4507,7 +4507,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 61 OF 286
+NOTICE GROUP 61 OF 284
   - [cargo] crossbeam-channel@0.5.15 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] crossbeam-deque@0.8.6 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] crossbeam-epoch@0.9.18 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -4545,7 +4545,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 62 OF 286
+NOTICE GROUP 62 OF 284
   - [cargo] crossbeam-channel@0.5.15 (MIT OR Apache-2.0) [LICENSE-THIRD-PARTY]
 --------------------------------------------------------------------------------
 
@@ -5144,7 +5144,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 63 OF 286
+NOTICE GROUP 63 OF 284
   - [cargo] crossbeam@0.8.4 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -5351,7 +5351,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 64 OF 286
+NOTICE GROUP 64 OF 284
   - [cargo] crypto-common@0.1.7 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -5382,7 +5382,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 65 OF 286
+NOTICE GROUP 65 OF 284
   - [cargo] crypto-common@0.2.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -5413,7 +5413,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 66 OF 286
+NOTICE GROUP 66 OF 284
   - [cargo] crypto-mac@0.10.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] digest@0.10.7 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] digest@0.9.0 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -5448,7 +5448,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 67 OF 286
+NOTICE GROUP 67 OF 284
   - [cargo] cssparser-macros@0.7.1 (MPL-2.0) [LICENSE]
   - [cargo] cssparser@0.38.0 (MPL-2.0) [LICENSE]
 --------------------------------------------------------------------------------
@@ -5828,7 +5828,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 68 OF 286
+NOTICE GROUP 68 OF 284
   - [cargo] ctor@1.0.14 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -5839,7 +5839,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 69 OF 286
+NOTICE GROUP 69 OF 284
   - [cargo] curve25519-dalek@4.1.3 (BSD-3-Clause) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -5910,7 +5910,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 70 OF 286
+NOTICE GROUP 70 OF 284
   - [cargo] darling_core@0.21.3 (MIT) [LICENSE]
   - [cargo] darling_macro@0.21.3 (MIT) [LICENSE]
   - [cargo] darling@0.21.3 (MIT) [LICENSE]
@@ -5939,7 +5939,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 71 OF 286
+NOTICE GROUP 71 OF 284
   - [cargo] data-encoding@2.11.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -5967,241 +5967,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 72 OF 286
-  - [cargo] dbus@0.9.12 (Apache-2.0/MIT) [LICENSE-APACHE]
-  - [cargo] libdbus-sys@0.2.7 (Apache-2.0/MIT) [LICENSE-APACHE]
---------------------------------------------------------------------------------
-
-Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "{}"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-
---------------------------------------------------------------------------------
-NOTICE GROUP 73 OF 286
-  - [cargo] dbus@0.9.12 (Apache-2.0/MIT) [LICENSE-MIT]
-  - [cargo] libdbus-sys@0.2.7 (Apache-2.0/MIT) [LICENSE-MIT]
---------------------------------------------------------------------------------
-
-Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
---------------------------------------------------------------------------------
-NOTICE GROUP 74 OF 286
+NOTICE GROUP 72 OF 284
   - [cargo] der@0.7.10 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] pkcs8@0.10.2 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -6233,7 +5999,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 75 OF 286
+NOTICE GROUP 73 OF 284
   - [cargo] deranged@0.5.9 (MIT OR Apache-2.0) [LICENSE-Apache]
 --------------------------------------------------------------------------------
 
@@ -6440,7 +6206,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 76 OF 286
+NOTICE GROUP 74 OF 284
   - [cargo] deranged@0.5.9 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -6465,7 +6231,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 77 OF 286
+NOTICE GROUP 75 OF 284
   - [cargo] derive_more-impl@2.1.1 (MIT) [LICENSE]
   - [cargo] derive_more@2.1.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
@@ -6493,7 +6259,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 78 OF 286
+NOTICE GROUP 76 OF 284
   - [cargo] digest@0.11.3 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -6525,7 +6291,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 79 OF 286
+NOTICE GROUP 77 OF 284
   - [cargo] dirs-sys@0.5.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] dirs@7.0.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
@@ -6706,7 +6472,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 80 OF 286
+NOTICE GROUP 78 OF 284
   - [cargo] dirs-sys@0.5.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] dirs@7.0.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -6732,7 +6498,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 81 OF 286
+NOTICE GROUP 79 OF 284
   - [cargo] dom_query@0.30.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -6765,7 +6531,7 @@ derived from the "nipper" project (https://github.com/importcjj/nipper),
 developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 82 OF 286
+NOTICE GROUP 80 OF 284
   - [cargo] dpi@0.1.2 (Apache-2.0 AND MIT) [LICENSE-LIBM-MIT]
 --------------------------------------------------------------------------------
 
@@ -6822,7 +6588,7 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 83 OF 286
+NOTICE GROUP 81 OF 284
   - [cargo] dtoa-short@0.3.5 (MPL-2.0) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -7201,7 +6967,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 84 OF 286
+NOTICE GROUP 82 OF 284
   - [cargo] dunce@1.0.5 (CC0-1.0 OR MIT-0 OR Apache-2.0) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -7328,7 +7094,7 @@ express Statement of Purpose.
     this CC0 or use of the Work.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 85 OF 286
+NOTICE GROUP 83 OF 284
   - [cargo] ed25519-dalek@2.2.0 (BSD-3-Clause) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -7362,7 +7128,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 86 OF 286
+NOTICE GROUP 84 OF 284
   - [cargo] ed25519@2.2.3 (Apache-2.0 OR MIT) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -7569,7 +7335,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 87 OF 286
+NOTICE GROUP 85 OF 284
   - [cargo] ed25519@2.2.3 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] signature@2.2.0 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -7601,7 +7367,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 88 OF 286
+NOTICE GROUP 86 OF 284
   - [cargo] either@1.19.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] itertools@0.14.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] serde_with_macros@3.16.1 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -7635,7 +7401,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 89 OF 286
+NOTICE GROUP 87 OF 284
   - [cargo] embed_plist@1.2.2 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] encoding_rs@0.8.35 ((Apache-2.0 OR MIT) AND BSD-3-Clause) [LICENSE-APACHE]
   - [cargo] iri-string@0.7.10 (MIT OR Apache-2.0) [LICENSE-APACHE.txt]
@@ -7851,7 +7617,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 90 OF 286
+NOTICE GROUP 88 OF 284
   - [cargo] embed_plist@1.2.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -7878,7 +7644,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 91 OF 286
+NOTICE GROUP 89 OF 284
   - [cargo] encoding_rs@0.8.35 ((Apache-2.0 OR MIT) AND BSD-3-Clause) [COPYRIGHT]
 --------------------------------------------------------------------------------
 
@@ -7901,7 +7667,7 @@ Test code within encoding_rs is dedicated to the Public Domain when so
 designated (see the individual files for PD/CC0-dedicated sections).
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 92 OF 286
+NOTICE GROUP 90 OF 284
   - [cargo] encoding_rs@0.8.35 ((Apache-2.0 OR MIT) AND BSD-3-Clause) [LICENSE-MIT]
   - [cargo] utf8_iter@1.0.4 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -7933,7 +7699,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 93 OF 286
+NOTICE GROUP 91 OF 284
   - [cargo] encoding_rs@0.8.35 ((Apache-2.0 OR MIT) AND BSD-3-Clause) [LICENSE-WHATWG]
 --------------------------------------------------------------------------------
 
@@ -7965,7 +7731,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 94 OF 286
+NOTICE GROUP 92 OF 284
   - [cargo] enumflags2_derive@0.7.12 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -8039,7 +7805,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 95 OF 286
+NOTICE GROUP 93 OF 284
   - [cargo] enumflags2_derive@0.7.12 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8070,7 +7836,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 96 OF 286
+NOTICE GROUP 94 OF 284
   - [cargo] enumflags2@0.7.12 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -8144,7 +7910,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 97 OF 286
+NOTICE GROUP 95 OF 284
   - [cargo] enumflags2@0.7.12 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8175,7 +7941,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 98 OF 286
+NOTICE GROUP 96 OF 284
   - [cargo] equator-macro@0.4.2 (MIT) [LICENSE]
   - [cargo] equator@0.4.2 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
@@ -8203,7 +7969,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 99 OF 286
+NOTICE GROUP 97 OF 284
   - [cargo] equivalent@1.0.2 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8234,7 +8000,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 100 OF 286
+NOTICE GROUP 98 OF 284
   - [cargo] errno@0.3.14 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8265,7 +8031,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 101 OF 286
+NOTICE GROUP 99 OF 284
   - [cargo] fdeflate@0.3.7 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8296,7 +8062,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 102 OF 286
+NOTICE GROUP 100 OF 284
   - [cargo] field-offset@0.3.6 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8323,7 +8089,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 103 OF 286
+NOTICE GROUP 101 OF 284
   - [cargo] flate2@1.1.8 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8354,7 +8120,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 104 OF 286
+NOTICE GROUP 102 OF 284
   - [cargo] fnv@1.0.7 (Apache-2.0 / MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8385,7 +8151,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 105 OF 286
+NOTICE GROUP 103 OF 284
   - [cargo] foldhash@0.2.0 (Zlib) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -8410,7 +8176,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 106 OF 286
+NOTICE GROUP 104 OF 284
   - [cargo] foreign-types-macros@0.2.3 (MIT/Apache-2.0) [LICENSE-MIT]
   - [cargo] foreign-types-shared@0.1.1 (MIT/Apache-2.0) [LICENSE-MIT]
   - [cargo] foreign-types-shared@0.3.1 (MIT/Apache-2.0) [LICENSE-MIT]
@@ -8439,7 +8205,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 107 OF 286
+NOTICE GROUP 105 OF 284
   - [cargo] form_urlencoded@1.2.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8470,7 +8236,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 108 OF 286
+NOTICE GROUP 106 OF 284
   - [cargo] futures-channel@0.3.31 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] futures-core@0.3.31 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] futures-executor@0.3.31 (MIT OR Apache-2.0) [LICENSE-APACHE]
@@ -8685,7 +8451,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 109 OF 286
+NOTICE GROUP 107 OF 284
   - [cargo] futures-channel@0.3.31 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] futures-core@0.3.31 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] futures-executor@0.3.31 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -8724,7 +8490,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 110 OF 286
+NOTICE GROUP 108 OF 284
   - [cargo] generic-array@0.14.7 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -8751,7 +8517,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 111 OF 286
+NOTICE GROUP 109 OF 284
   - [cargo] getrandom@0.2.17 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] getrandom@0.3.4 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] getrandom@0.4.3 (MIT OR Apache-2.0) [LICENSE-APACHE]
@@ -8961,7 +8727,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 112 OF 286
+NOTICE GROUP 110 OF 284
   - [cargo] getrandom@0.2.17 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -8993,7 +8759,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 113 OF 286
+NOTICE GROUP 111 OF 284
   - [cargo] getrandom@0.3.4 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9025,7 +8791,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 114 OF 286
+NOTICE GROUP 112 OF 284
   - [cargo] getrandom@0.4.3 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9057,7 +8823,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 115 OF 286
+NOTICE GROUP 113 OF 284
   - [cargo] global-hotkey@0.7.0 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] muda@0.22.2 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] tray-icon@0.27.0 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -9086,7 +8852,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 116 OF 286
+NOTICE GROUP 114 OF 284
   - [cargo] global-hotkey@0.7.0 (Apache-2.0 OR MIT) [LICENSE.spdx]
 --------------------------------------------------------------------------------
 
@@ -9111,7 +8877,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/global-hotkey.git
 Creator: Person: Daniel Thompson-Yvetot
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 117 OF 286
+NOTICE GROUP 115 OF 284
   - [cargo] hashbrown@0.12.3 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] hashbrown@0.17.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -9143,7 +8909,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 118 OF 286
+NOTICE GROUP 116 OF 284
   - [cargo] heck@0.5.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] unicode-segmentation@1.12.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -9175,7 +8941,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 119 OF 286
+NOTICE GROUP 117 OF 284
   - [cargo] hex@0.4.3 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9201,7 +8967,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 120 OF 286
+NOTICE GROUP 118 OF 284
   - [cargo] hkdf@0.12.4 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9233,7 +8999,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 121 OF 286
+NOTICE GROUP 119 OF 284
   - [cargo] html5ever@0.40.1 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] markup5ever@0.40.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] web_atoms@0.3.0 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -9266,7 +9032,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 122 OF 286
+NOTICE GROUP 120 OF 284
   - [cargo] http-body-util@0.1.3 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -9297,7 +9063,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 123 OF 286
+NOTICE GROUP 121 OF 284
   - [cargo] http-body@1.0.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -9328,7 +9094,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 124 OF 286
+NOTICE GROUP 122 OF 284
   - [cargo] http@1.4.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -9535,7 +9301,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 125 OF 286
+NOTICE GROUP 123 OF 284
   - [cargo] http@1.4.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9566,7 +9332,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 126 OF 286
+NOTICE GROUP 124 OF 284
   - [cargo] httparse@1.10.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9591,7 +9357,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 127 OF 286
+NOTICE GROUP 125 OF 284
   - [cargo] hybrid-array@0.4.10 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9622,7 +9388,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 128 OF 286
+NOTICE GROUP 126 OF 284
   - [cargo] hyper-tls@0.6.0 (MIT/Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9647,7 +9413,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 129 OF 286
+NOTICE GROUP 127 OF 284
   - [cargo] hyper-util@0.1.20 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -9672,7 +9438,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 130 OF 286
+NOTICE GROUP 128 OF 284
   - [cargo] hyper@1.8.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -9697,7 +9463,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 131 OF 286
+NOTICE GROUP 129 OF 284
   - [cargo] iana-time-zone@0.1.65 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -9904,7 +9670,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 132 OF 286
+NOTICE GROUP 130 OF 284
   - [cargo] iana-time-zone@0.1.65 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -9935,7 +9701,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 133 OF 286
+NOTICE GROUP 131 OF 284
   - [cargo] ico@0.6.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -9962,7 +9728,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 134 OF 286
+NOTICE GROUP 132 OF 284
   - [cargo] icu_collections@2.1.1 (Unicode-3.0) [LICENSE]
   - [cargo] icu_locale_core@2.1.1 (Unicode-3.0) [LICENSE]
   - [cargo] icu_normalizer_data@2.1.1 (Unicode-3.0) [LICENSE]
@@ -10031,7 +9797,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 135 OF 286
+NOTICE GROUP 133 OF 284
   - [cargo] ident_case@1.0.1 (MIT/Apache-2.0) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -10056,7 +9822,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 136 OF 286
+NOTICE GROUP 134 OF 284
   - [cargo] idna_adapter@1.2.1 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -10087,7 +9853,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 137 OF 286
+NOTICE GROUP 135 OF 284
   - [cargo] idna@1.1.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] percent-encoding@2.3.2 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] url@2.5.8 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -10120,7 +9886,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 138 OF 286
+NOTICE GROUP 136 OF 284
   - [cargo] indexmap@1.9.3 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] indexmap@2.15.0 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -10152,7 +9918,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 139 OF 286
+NOTICE GROUP 137 OF 284
   - [cargo] infer@0.22.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -10179,7 +9945,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 140 OF 286
+NOTICE GROUP 138 OF 284
   - [cargo] inout@0.1.4 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -10211,7 +9977,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 141 OF 286
+NOTICE GROUP 139 OF 284
   - [cargo] ipnet@2.12.3 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -10418,7 +10184,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 142 OF 286
+NOTICE GROUP 140 OF 284
   - [cargo] ipnet@2.12.3 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -10431,7 +10197,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 143 OF 286
+NOTICE GROUP 141 OF 284
   - [cargo] iri-string@0.7.10 (MIT OR Apache-2.0) [LICENSE-MIT.txt]
 --------------------------------------------------------------------------------
 
@@ -10462,7 +10228,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 144 OF 286
+NOTICE GROUP 142 OF 284
   - [cargo] is-docker@0.2.0 (MIT) [LICENSE]
   - [cargo] is-wsl@0.4.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
@@ -10490,7 +10256,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 145 OF 286
+NOTICE GROUP 143 OF 284
   - [cargo] javascriptcore-rs-sys@2.1.0 (MIT) [LICENSE]
   - [cargo] soup3-sys@0.9.0 (MIT) [LICENSE]
   - [cargo] soup3@0.9.0 (MIT) [LICENSE]
@@ -10519,7 +10285,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 146 OF 286
+NOTICE GROUP 144 OF 284
   - [cargo] javascriptcore-rs@2.1.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -10547,7 +10313,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 147 OF 286
+NOTICE GROUP 145 OF 284
   - [cargo] jpeg-encoder@0.7.1 ((MIT OR Apache-2.0) AND IJG) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -10754,7 +10520,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 148 OF 286
+NOTICE GROUP 146 OF 284
   - [cargo] jpeg-encoder@0.7.1 ((MIT OR Apache-2.0) AND IJG) [LICENSE-IJG]
 --------------------------------------------------------------------------------
 
@@ -10829,7 +10595,7 @@ commercial products, provided that all warranty or liability claims are
 assumed by the product vendor.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 149 OF 286
+NOTICE GROUP 147 OF 284
   - [cargo] jpeg-encoder@0.7.1 ((MIT OR Apache-2.0) AND IJG) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -10860,7 +10626,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 150 OF 286
+NOTICE GROUP 148 OF 284
   - [cargo] json-patch@5.0.0 (MIT/Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -10887,7 +10653,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 151 OF 286
+NOTICE GROUP 149 OF 284
   - [cargo] jsonptr@0.8.2 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -11094,7 +10860,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 152 OF 286
+NOTICE GROUP 150 OF 284
   - [cargo] jsonptr@0.8.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -11121,7 +10887,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 153 OF 286
+NOTICE GROUP 151 OF 284
   - [cargo] keyboard-types@0.7.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] keyboard-types@0.8.3 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -11147,7 +10913,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 154 OF 286
+NOTICE GROUP 152 OF 284
   - [cargo] lazy_static@1.5.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] rayon-core@1.13.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] rayon@1.12.0 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -11180,7 +10946,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 155 OF 286
+NOTICE GROUP 153 OF 284
   - [cargo] libappindicator@0.10.0 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -11208,7 +10974,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 156 OF 286
+NOTICE GROUP 154 OF 284
   - [cargo] libc@0.2.180 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -11239,7 +11005,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 157 OF 286
+NOTICE GROUP 155 OF 284
   - [cargo] libloading@0.9.1 (ISC) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11257,7 +11023,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 THIS SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 158 OF 286
+NOTICE GROUP 156 OF 284
   - [cargo] linux-raw-sys@0.11.0 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [COPYRIGHT]
 --------------------------------------------------------------------------------
 
@@ -11292,7 +11058,7 @@ is licensed under:
 at your option.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 159 OF 286
+NOTICE GROUP 157 OF 284
   - [cargo] linux-raw-sys@0.11.0 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [LICENSE-Apache-2.0_WITH_LLVM-exception]
   - [cargo] rustix@1.1.3 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [LICENSE-Apache-2.0_WITH_LLVM-exception]
 --------------------------------------------------------------------------------
@@ -11517,7 +11283,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 160 OF 286
+NOTICE GROUP 158 OF 284
   - [cargo] lock_api@0.4.14 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] parking_lot_core@0.9.12 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] parking_lot@0.12.5 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -11551,7 +11317,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 161 OF 286
+NOTICE GROUP 159 OF 284
   - [cargo] matchers@0.2.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11576,7 +11342,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 162 OF 286
+NOTICE GROUP 160 OF 284
   - [cargo] maybe-rayon@0.1.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11603,7 +11369,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 163 OF 286
+NOTICE GROUP 161 OF 284
   - [cargo] memoffset@0.9.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11628,7 +11394,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 164 OF 286
+NOTICE GROUP 162 OF 284
   - [cargo] mime@0.3.17 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -11653,7 +11419,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 165 OF 286
+NOTICE GROUP 163 OF 284
   - [cargo] minisign-verify@0.2.5 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11718,7 +11484,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 166 OF 286
+NOTICE GROUP 164 OF 284
   - [cargo] miniz_oxide@0.8.9 (MIT OR Zlib OR Apache-2.0) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11749,7 +11515,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 167 OF 286
+NOTICE GROUP 165 OF 284
   - [cargo] miniz_oxide@0.8.9 (MIT OR Zlib OR Apache-2.0) [LICENSE-MIT.md]
 --------------------------------------------------------------------------------
 
@@ -11779,7 +11545,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 168 OF 286
+NOTICE GROUP 166 OF 284
   - [cargo] miniz_oxide@0.8.9 (MIT OR Zlib OR Apache-2.0) [LICENSE-ZLIB.md]
 --------------------------------------------------------------------------------
 
@@ -11799,7 +11565,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 169 OF 286
+NOTICE GROUP 167 OF 284
   - [cargo] mio@1.1.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11824,7 +11590,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 170 OF 286
+NOTICE GROUP 168 OF 284
   - [cargo] muda@0.22.2 (Apache-2.0 OR MIT) [LICENSE.spdx]
 --------------------------------------------------------------------------------
 
@@ -11849,7 +11615,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/muda.git
 Creator: Person: Daniel Thompson-Yvetot
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 171 OF 286
+NOTICE GROUP 169 OF 284
   - [cargo] native-tls@0.2.18 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -11874,7 +11640,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 172 OF 286
+NOTICE GROUP 170 OF 284
   - [cargo] new_debug_unreachable@1.0.6 (MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -11905,7 +11671,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 173 OF 286
+NOTICE GROUP 171 OF 284
   - [cargo] no_std_io2@0.9.4 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -11930,7 +11696,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 174 OF 286
+NOTICE GROUP 172 OF 284
   - [cargo] nom@8.0.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11956,7 +11722,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 175 OF 286
+NOTICE GROUP 173 OF 284
   - [cargo] noop_proc_macro@0.3.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -11983,7 +11749,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 176 OF 286
+NOTICE GROUP 174 OF 284
   - [cargo] nu-ansi-term@0.50.3 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -12011,7 +11777,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 177 OF 286
+NOTICE GROUP 175 OF 284
   - [cargo] num-conv@0.2.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -12036,7 +11802,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 178 OF 286
+NOTICE GROUP 176 OF 284
   - [cargo] obws@0.12.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -12061,7 +11827,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 179 OF 286
+NOTICE GROUP 177 OF 284
   - [cargo] opaque-debug@0.3.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -12092,7 +11858,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 180 OF 286
+NOTICE GROUP 178 OF 284
   - [cargo] open@5.3.3 (MIT) [LICENSE.md]
 --------------------------------------------------------------------------------
 
@@ -12123,7 +11889,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 181 OF 286
+NOTICE GROUP 179 OF 284
   - [cargo] openssl-macros@0.1.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -12148,7 +11914,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 182 OF 286
+NOTICE GROUP 180 OF 284
   - [cargo] openssl@0.10.83 (Apache-2.0) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -12169,7 +11935,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 183 OF 286
+NOTICE GROUP 181 OF 284
   - [cargo] option-ext@0.2.0 (MPL-2.0) [LICENSE.txt]
 --------------------------------------------------------------------------------
 
@@ -12548,7 +12314,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 184 OF 286
+NOTICE GROUP 182 OF 284
   - [cargo] os_pipe@1.2.3 (MIT) [LICENSE]
   - [cargo] shared_child@1.1.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
@@ -12574,7 +12340,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 185 OF 286
+NOTICE GROUP 183 OF 284
   - [cargo] parking@2.2.1 (Apache-2.0 OR MIT) [LICENSE-THIRD-PARTY]
 --------------------------------------------------------------------------------
 
@@ -12589,7 +12355,7 @@ option. All files in the project carrying such notice may not be
 copied, modified, or distributed except according to those terms.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 186 OF 286
+NOTICE GROUP 184 OF 284
   - [cargo] pathdiff@0.2.3 (MIT/Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -12796,7 +12562,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 187 OF 286
+NOTICE GROUP 185 OF 284
   - [cargo] phf_generator@0.14.0 (MIT) [LICENSE]
   - [cargo] phf_macros@0.14.0 (MIT) [LICENSE]
   - [cargo] phf_shared@0.14.0 (MIT) [LICENSE]
@@ -12825,7 +12591,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 188 OF 286
+NOTICE GROUP 186 OF 284
   - [cargo] pin-utils@0.1.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -13032,7 +12798,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 189 OF 286
+NOTICE GROUP 187 OF 284
   - [cargo] pin-utils@0.1.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -13063,7 +12829,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 190 OF 286
+NOTICE GROUP 188 OF 284
   - [cargo] plist@1.11.0 (MIT) [LICENCE]
 --------------------------------------------------------------------------------
 
@@ -13088,7 +12854,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 191 OF 286
+NOTICE GROUP 189 OF 284
   - [cargo] png@0.18.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -13119,7 +12885,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 192 OF 286
+NOTICE GROUP 190 OF 284
   - [cargo] poly1305@0.8.0 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -13150,7 +12916,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 193 OF 286
+NOTICE GROUP 191 OF 284
   - [cargo] powerfmt@0.2.0 (MIT OR Apache-2.0) [LICENSE-Apache]
 --------------------------------------------------------------------------------
 
@@ -13357,7 +13123,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 194 OF 286
+NOTICE GROUP 192 OF 284
   - [cargo] powerfmt@0.2.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -13382,7 +13148,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 195 OF 286
+NOTICE GROUP 193 OF 284
   - [cargo] ppv-lite86@0.2.21 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -13589,7 +13355,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 196 OF 286
+NOTICE GROUP 194 OF 284
   - [cargo] ppv-lite86@0.2.21 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -13620,7 +13386,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 197 OF 286
+NOTICE GROUP 195 OF 284
   - [cargo] precomputed-hash@0.1.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -13647,7 +13413,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 198 OF 286
+NOTICE GROUP 196 OF 284
   - [cargo] quick-xml@0.42.0 (MIT) [LICENSE-MIT.md]
 --------------------------------------------------------------------------------
 
@@ -13676,7 +13442,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 199 OF 286
+NOTICE GROUP 197 OF 284
   - [cargo] rand_chacha@0.3.1 (MIT OR Apache-2.0) [COPYRIGHT]
   - [cargo] rand_core@0.6.4 (MIT OR Apache-2.0) [COPYRIGHT]
   - [cargo] rand@0.8.5 (MIT OR Apache-2.0) [COPYRIGHT]
@@ -13696,7 +13462,7 @@ The Rand project includes code from the Rust project
 published under these same licenses.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 200 OF 286
+NOTICE GROUP 198 OF 284
   - [cargo] rand_chacha@0.3.1 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] rand_core@0.6.4 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] rand@0.8.5 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -13730,7 +13496,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 201 OF 286
+NOTICE GROUP 199 OF 284
   - [cargo] rand_core@0.6.4 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -13923,7 +13689,7 @@ APPENDIX: How to apply the Apache License to your work.
    identification within third-party archives.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 202 OF 286
+NOTICE GROUP 200 OF 284
   - [cargo] rand@0.8.5 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -14105,7 +13871,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 203 OF 286
+NOTICE GROUP 201 OF 284
   - [cargo] rav1e@0.8.1 (BSD-2-Clause) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -14136,7 +13902,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 204 OF 286
+NOTICE GROUP 202 OF 284
   - [cargo] raw-window-handle@0.6.2 (MIT OR Apache-2.0 OR Zlib) [LICENSE-MIT.md]
 --------------------------------------------------------------------------------
 
@@ -14163,7 +13929,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 205 OF 286
+NOTICE GROUP 203 OF 284
   - [cargo] raw-window-handle@0.6.2 (MIT OR Apache-2.0 OR Zlib) [LICENSE-ZLIB.md]
 --------------------------------------------------------------------------------
 
@@ -14180,7 +13946,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 206 OF 286
+NOTICE GROUP 204 OF 284
   - [cargo] reqwest@0.13.1 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -14387,7 +14153,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 207 OF 286
+NOTICE GROUP 205 OF 284
   - [cargo] reqwest@0.13.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -14412,7 +14178,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 208 OF 286
+NOTICE GROUP 206 OF 284
   - [cargo] rfd@0.18.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -14439,7 +14205,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 209 OF 286
+NOTICE GROUP 207 OF 284
   - [cargo] rgb@0.8.52 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -14466,7 +14232,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 210 OF 286
+NOTICE GROUP 208 OF 284
   - [cargo] rustix@1.1.3 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) [COPYRIGHT]
 --------------------------------------------------------------------------------
 
@@ -14501,7 +14267,7 @@ is licensed under:
 at your option.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 211 OF 286
+NOTICE GROUP 209 OF 284
   - [cargo] rustls-pki-types@1.16.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -14708,7 +14474,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 212 OF 286
+NOTICE GROUP 210 OF 284
   - [cargo] rustls-pki-types@1.16.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -14739,7 +14505,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 213 OF 286
+NOTICE GROUP 211 OF 284
   - [cargo] same-file@1.0.6 (Unlicense/MIT) [LICENSE-MIT]
   - [cargo] winapi-util@0.1.11 (Unlicense OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -14767,7 +14533,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 214 OF 286
+NOTICE GROUP 212 OF 284
   - [cargo] schannel@0.1.31 (MIT) [LICENSE.md]
 --------------------------------------------------------------------------------
 
@@ -14781,7 +14547,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 215 OF 286
+NOTICE GROUP 213 OF 284
   - [cargo] schemars_derive@0.8.22 (MIT) [LICENSE]
   - [cargo] schemars@0.8.22 (MIT) [LICENSE]
   - [cargo] schemars@0.9.0 (MIT) [LICENSE]
@@ -14811,7 +14577,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 216 OF 286
+NOTICE GROUP 214 OF 284
   - [cargo] scopeguard@1.2.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -14842,7 +14608,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 217 OF 286
+NOTICE GROUP 215 OF 284
   - [cargo] security-framework-sys@2.17.0 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] security-framework@3.7.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -14869,7 +14635,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 218 OF 286
+NOTICE GROUP 216 OF 284
   - [cargo] serde_spanned@1.1.3 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] toml_datetime@1.1.3+spec-1.1.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
   - [cargo] toml_edit@0.25.21+spec-1.1.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
@@ -15080,7 +14846,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 219 OF 286
+NOTICE GROUP 217 OF 284
   - [cargo] serialize-to-javascript-impl@0.1.2 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] serialize-to-javascript@0.1.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -15108,7 +14874,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 220 OF 286
+NOTICE GROUP 218 OF 284
   - [cargo] sha1@0.10.6 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] sha2@0.10.9 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] sha2@0.9.9 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -15143,7 +14909,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 221 OF 286
+NOTICE GROUP 219 OF 284
   - [cargo] sha2@0.11.3 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -15177,7 +14943,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 222 OF 286
+NOTICE GROUP 220 OF 284
   - [cargo] sharded-slab@0.1.7 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -15202,7 +14968,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 223 OF 286
+NOTICE GROUP 221 OF 284
   - [cargo] signal-hook-registry@1.4.8 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] signal-hook@0.3.18 (Apache-2.0/MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -15234,7 +15000,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 224 OF 286
+NOTICE GROUP 222 OF 284
   - [cargo] simd_helpers@0.1.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -15278,7 +15044,7 @@ with no additional terms or restrictions, including for commercial use and
 redistribution in downstream crates and applications.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 225 OF 286
+NOTICE GROUP 223 OF 284
   - [cargo] simd-adler32@0.3.8 (MIT) [LICENSE.md]
 --------------------------------------------------------------------------------
 
@@ -15305,7 +15071,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 226 OF 286
+NOTICE GROUP 224 OF 284
   - [cargo] siphasher@1.0.2 (MIT/Apache-2.0) [COPYING]
 --------------------------------------------------------------------------------
 
@@ -15318,7 +15084,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 227 OF 286
+NOTICE GROUP 225 OF 284
   - [cargo] slab@0.4.12 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -15349,7 +15115,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 228 OF 286
+NOTICE GROUP 226 OF 284
   - [cargo] smallvec@1.15.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -15380,7 +15146,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 229 OF 286
+NOTICE GROUP 227 OF 284
   - [cargo] spki@0.7.3 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -15411,7 +15177,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 230 OF 286
+NOTICE GROUP 228 OF 284
   - [cargo] stable_deref_trait@1.2.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -15442,7 +15208,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 231 OF 286
+NOTICE GROUP 229 OF 284
   - [cargo] strsim@0.11.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -15471,7 +15237,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 232 OF 286
+NOTICE GROUP 230 OF 284
   - [cargo] subtle@2.6.1 (BSD-3-Clause) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -15506,7 +15272,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 233 OF 286
+NOTICE GROUP 231 OF 284
   - [cargo] swift-rs@1.0.9 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -15713,7 +15479,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 234 OF 286
+NOTICE GROUP 232 OF 284
   - [cargo] swift-rs@1.0.9 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -15738,7 +15504,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 235 OF 286
+NOTICE GROUP 233 OF 284
   - [cargo] synstructure@0.13.2 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -15751,7 +15517,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 236 OF 286
+NOTICE GROUP 234 OF 284
   - [cargo] tao@0.38.0 (Apache-2.0) [LICENSE.spdx]
 --------------------------------------------------------------------------------
 
@@ -15775,7 +15541,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 237 OF 286
+NOTICE GROUP 235 OF 284
   - [cargo] tauri-codegen@2.8.1 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] tauri-macros@2.8.1 (Apache-2.0 OR MIT) [LICENSE-MIT]
   - [cargo] tauri-plugin-dialog@2.9.0 (Apache-2.0 OR MIT) [LICENSE_MIT]
@@ -15812,7 +15578,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 238 OF 286
+NOTICE GROUP 236 OF 284
   - [cargo] tauri-plugin-dialog@2.9.0 (Apache-2.0 OR MIT) [LICENSE.spdx]
   - [cargo] tauri-plugin-fs@2.8.0 (Apache-2.0 OR MIT) [LICENSE.spdx]
   - [cargo] tauri-plugin-global-shortcut@2.3.1 (Apache-2.0 OR MIT) [LICENSE.spdx]
@@ -15843,7 +15609,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
 Creator: Person: Daniel Thompson-Yvetot
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 239 OF 286
+NOTICE GROUP 237 OF 284
   - [cargo] tauri-plugin-single-instance@2.4.2 (Apache-2.0 OR MIT) [LICENSE_MIT]
 --------------------------------------------------------------------------------
 
@@ -15870,7 +15636,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 240 OF 286
+NOTICE GROUP 238 OF 284
   - [cargo] tempfile@3.25.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -15901,7 +15667,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 241 OF 286
+NOTICE GROUP 239 OF 284
   - [cargo] tendril@0.5.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -15932,7 +15698,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 242 OF 286
+NOTICE GROUP 240 OF 284
   - [cargo] time-core@0.1.9 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] time-macros@0.2.32 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] time@0.3.55 (MIT OR Apache-2.0) [LICENSE-MIT]
@@ -15959,7 +15725,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 243 OF 286
+NOTICE GROUP 241 OF 284
   - [cargo] tokio-macros@2.6.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -15987,7 +15753,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 244 OF 286
+NOTICE GROUP 242 OF 284
   - [cargo] tokio-native-tls@0.3.1 (MIT) [LICENSE]
   - [cargo] tracing-appender@0.2.4 (MIT) [LICENSE]
   - [cargo] tracing-attributes@0.1.31 (MIT) [LICENSE]
@@ -16024,7 +15790,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 245 OF 286
+NOTICE GROUP 243 OF 284
   - [cargo] tokio-tungstenite@0.21.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -16050,7 +15816,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 246 OF 286
+NOTICE GROUP 244 OF 284
   - [cargo] tokio-util@0.7.18 (MIT) [LICENSE]
   - [cargo] tokio@1.49.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
@@ -16078,7 +15844,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 247 OF 286
+NOTICE GROUP 245 OF 284
   - [cargo] tower-http@0.6.8 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -16109,7 +15875,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 248 OF 286
+NOTICE GROUP 246 OF 284
   - [cargo] tower-layer@0.3.3 (MIT) [LICENSE]
   - [cargo] tower-service@0.3.3 (MIT) [LICENSE]
   - [cargo] tower@0.5.3 (MIT) [LICENSE]
@@ -16142,7 +15908,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 249 OF 286
+NOTICE GROUP 247 OF 284
   - [cargo] tray-icon@0.27.0 (MIT OR Apache-2.0) [LICENSE.spdx]
 --------------------------------------------------------------------------------
 
@@ -16167,7 +15933,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 250 OF 286
+NOTICE GROUP 248 OF 284
   - [cargo] try-lock@0.2.5 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -16193,7 +15959,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 251 OF 286
+NOTICE GROUP 249 OF 284
   - [cargo] tungstenite@0.21.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -16219,14 +15985,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 252 OF 286
+NOTICE GROUP 250 OF 284
   - [cargo] typenum@1.19.0 (MIT OR Apache-2.0) [LICENSE]
 --------------------------------------------------------------------------------
 
 MIT OR Apache-2.0
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 253 OF 286
+NOTICE GROUP 251 OF 284
   - [cargo] typenum@1.19.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -16433,7 +16199,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 254 OF 286
+NOTICE GROUP 252 OF 284
   - [cargo] typenum@1.19.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -16460,7 +16226,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 255 OF 286
+NOTICE GROUP 253 OF 284
   - [cargo] unicode-ident@1.0.22 ((MIT OR Apache-2.0) AND Unicode-3.0) [LICENSE-UNICODE]
 --------------------------------------------------------------------------------
 
@@ -16505,7 +16271,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 256 OF 286
+NOTICE GROUP 254 OF 284
   - [cargo] unicode-segmentation@1.12.0 (MIT OR Apache-2.0) [COPYRIGHT]
 --------------------------------------------------------------------------------
 
@@ -16518,7 +16284,7 @@ notice may not be copied, modified, or distributed except
 according to those terms.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 257 OF 286
+NOTICE GROUP 255 OF 284
   - [cargo] universal-hash@0.5.1 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -16549,7 +16315,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 258 OF 286
+NOTICE GROUP 256 OF 284
   - [cargo] urlpattern@0.6.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -16576,7 +16342,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 259 OF 286
+NOTICE GROUP 257 OF 284
   - [cargo] utf8_iter@1.0.4 (Apache-2.0 OR MIT) [COPYRIGHT]
 --------------------------------------------------------------------------------
 
@@ -16624,7 +16390,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 260 OF 286
+NOTICE GROUP 258 OF 284
   - [cargo] utf8parse@0.2.2 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -16655,7 +16421,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 261 OF 286
+NOTICE GROUP 259 OF 284
   - [cargo] uuid@1.20.0 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -16687,7 +16453,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 262 OF 286
+NOTICE GROUP 260 OF 284
   - [cargo] v_frame@0.3.9 (BSD-2-Clause) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -16718,7 +16484,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 263 OF 286
+NOTICE GROUP 261 OF 284
   - [cargo] want@0.3.1 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -16743,7 +16509,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 264 OF 286
+NOTICE GROUP 262 OF 284
   - [cargo] web-time@1.1.0 (MIT OR Apache-2.0) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -16950,7 +16716,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 265 OF 286
+NOTICE GROUP 263 OF 284
   - [cargo] web-time@1.1.0 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -16977,7 +16743,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 266 OF 286
+NOTICE GROUP 264 OF 284
   - [cargo] webkit2gtk-sys@3.1.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -17001,7 +16767,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 267 OF 286
+NOTICE GROUP 265 OF 284
   - [cargo] webkit2gtk@3.1.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -17027,7 +16793,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 268 OF 286
+NOTICE GROUP 266 OF 284
   - [cargo] window-vibrancy@0.8.1 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -17054,7 +16820,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 269 OF 286
+NOTICE GROUP 267 OF 284
   - [cargo] window-vibrancy@0.8.1 (Apache-2.0 OR MIT) [LICENSE.spdx]
 --------------------------------------------------------------------------------
 
@@ -17079,7 +16845,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 270 OF 286
+NOTICE GROUP 268 OF 284
   - [cargo] windows_x86_64_msvc@0.42.2 (MIT OR Apache-2.0) [license-apache-2.0]
   - [cargo] windows_x86_64_msvc@0.52.6 (MIT OR Apache-2.0) [license-apache-2.0]
   - [cargo] windows_x86_64_msvc@0.53.1 (MIT OR Apache-2.0) [license-apache-2.0]
@@ -17308,7 +17074,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 271 OF 286
+NOTICE GROUP 269 OF 284
   - [cargo] windows_x86_64_msvc@0.42.2 (MIT OR Apache-2.0) [license-mit]
   - [cargo] windows_x86_64_msvc@0.52.6 (MIT OR Apache-2.0) [license-mit]
   - [cargo] windows_x86_64_msvc@0.53.1 (MIT OR Apache-2.0) [license-mit]
@@ -17357,7 +17123,7 @@ MIT License
     SOFTWARE
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 272 OF 286
+NOTICE GROUP 270 OF 284
   - [cargo] winnow@0.7.14 (MIT) [LICENSE-MIT]
   - [cargo] winnow@1.0.3 (MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -17382,7 +17148,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 273 OF 286
+NOTICE GROUP 271 OF 284
   - [cargo] wry@0.58.2 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -17409,7 +17175,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 274 OF 286
+NOTICE GROUP 272 OF 284
   - [cargo] wry@0.58.2 (Apache-2.0 OR MIT) [LICENSE.spdx]
 --------------------------------------------------------------------------------
 
@@ -17435,7 +17201,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 275 OF 286
+NOTICE GROUP 273 OF 284
   - [cargo] x11rb-protocol@0.13.2 (MIT OR Apache-2.0) [LICENSE-MIT]
   - [cargo] x11rb@0.13.2 (MIT OR Apache-2.0) [LICENSE-MIT]
 --------------------------------------------------------------------------------
@@ -17467,7 +17233,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 276 OF 286
+NOTICE GROUP 274 OF 284
   - [cargo] x25519-dalek@2.0.1 (BSD-3-Clause) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -17502,7 +17268,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 277 OF 286
+NOTICE GROUP 275 OF 284
   - [cargo] xkeysym@0.2.1 (MIT OR Apache-2.0 OR Zlib) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -17709,7 +17475,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 278 OF 286
+NOTICE GROUP 276 OF 284
   - [cargo] xkeysym@0.2.1 (MIT OR Apache-2.0 OR Zlib) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -17734,7 +17500,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 279 OF 286
+NOTICE GROUP 277 OF 284
   - [cargo] xkeysym@0.2.1 (MIT OR Apache-2.0 OR Zlib) [LICENSE-ZLIB]
 --------------------------------------------------------------------------------
 
@@ -17751,7 +17517,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 280 OF 286
+NOTICE GROUP 278 OF 284
   - [cargo] y4m@0.8.0 (MIT) [LICENSE]
 --------------------------------------------------------------------------------
 
@@ -17779,7 +17545,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 281 OF 286
+NOTICE GROUP 279 OF 284
   - [cargo] zbus_macros@5.16.0 (MIT) [LICENSE]
   - [cargo] zbus_names@4.3.2 (MIT) [LICENSE]
   - [cargo] zbus@5.16.0 (MIT) [LICENSE]
@@ -17814,7 +17580,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 282 OF 286
+NOTICE GROUP 280 OF 284
   - [cargo] zerocopy@0.8.37 (BSD-2-Clause OR Apache-2.0 OR MIT) [LICENSE-APACHE]
 --------------------------------------------------------------------------------
 
@@ -18021,7 +17787,7 @@ Apache License
    limitations under the License.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 283 OF 286
+NOTICE GROUP 281 OF 284
   - [cargo] zerocopy@0.8.37 (BSD-2-Clause OR Apache-2.0 OR MIT) [LICENSE-BSD]
 --------------------------------------------------------------------------------
 
@@ -18051,7 +17817,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 284 OF 286
+NOTICE GROUP 282 OF 284
   - [cargo] zerocopy@0.8.37 (BSD-2-Clause OR Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -18082,7 +17848,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 285 OF 286
+NOTICE GROUP 283 OF 284
   - [cargo] zeroize_derive@1.5.0 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
@@ -18113,7 +17879,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-NOTICE GROUP 286 OF 286
+NOTICE GROUP 284 OF 284
   - [cargo] zeroize@1.9.2 (Apache-2.0 OR MIT) [LICENSE-MIT]
 --------------------------------------------------------------------------------
 
