@@ -8,7 +8,7 @@
 <style nonce="__RF_CSP_NONCE__">
 :root{
   --bg:#0a0a10;--text:#ffffff;--text2:rgba(255,255,255,.78);--text3:rgba(255,255,255,.58);
-  --ctrl:rgba(255,255,255,.09);--ctrl-h:rgba(255,255,255,.16);--ctrl-a:rgba(255,255,255,.22);
+  --ctrl:rgba(255,255,255,.09);--ctrl-a:rgba(255,255,255,.22);
   --emph:#ffffff;--emph-t:#0a0a10;--live:#22c55e;--lb:#fbbf24;--act:#f97316;--act-t:#0a0a10;
   --alert:#ef4444;--line:rgba(255,255,255,.12);
   --font:-apple-system,"SF Pro Text","Inter",system-ui,sans-serif;
@@ -99,7 +99,7 @@ button[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
 <script nonce="__RF_CSP_NONCE__">
 (function(){
 "use strict";
-// SHA-256, because a page without https has no crypto.subtle. Its constants are the fractions of the square and cube roots of the first primes.
+// SHA-256, because without https there is no crypto.subtle. H and K are fractions of roots of the first primes.
 const K=[],H=[];
 for(let n=2;K.length<64;n++){
   let d=2;while(n%d)d++;
@@ -124,7 +124,7 @@ function sha256(text){
 }
 const $=id=>document.getElementById(id);
 const SAVE_KEY="rf_remote_pending_save",NOT_SURE="The station did not confirm this clip. Look for it in the saved clips.",GONE="Nothing was saved. That video is gone.";
-let csrf="",state=null,seen=0,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,note="",queue=[],askUntil=0,sent=false,lastEnd=0,tap=0;
+let csrf="",state=null,seen=0,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,note="",queue=[],askUntil=0,sent=false,lastEnd=0,tap=0,flipped=0;
 let retryTimer=0,quietTimer=0,clearTimer=0,askTimer=0,noteTimer=0;
 try{const p=JSON.parse(sessionStorage.getItem(SAVE_KEY));if(p.until){pendingSave=p.save;askUntil=p.until;sent=p.sent;receipt=waiting();}}catch{}
 
@@ -202,7 +202,7 @@ function handleRevoked(){
   if(pendingSave){$("lastSave").textContent=sent?NOT_SURE:"Nothing was saved, because this phone was disconnected.";fail("");receipt=null;}
   render();
 }
-/** Nothing here waits longer than 5 seconds. The station itself answers within 2.5. */
+// The station answers within 2.5 seconds.
 async function call(path,body){
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),5000);
   const init={credentials:"same-origin",cache:"no-store",signal:stop.signal};
@@ -227,17 +227,18 @@ async function sendSave(intent){
   if(end&&end===lastEnd)lastEnd=1;
   if(!pendingSave||pendingSave.operation_id!==intent.operation_id)return;
   if(res&&res.status===429){
-    // Two clips soon after each other. The station has not looked at this one yet.
+    // Two clips soon after each other.
     clearTimeout(askTimer);askTimer=setTimeout(askAgain,1500);
   }else if(res&&res.data.save_status)applySaveOutcome(res.data.save_status);
   else setReceipt({kind:"unconfirmed"});
 }
 function take(next){
+  if(state&&state.paused!==next.paused)flipped=Date.now();
   state=next;seen=Date.now();conn="connected";
   clearTimeout(quietTimer);quietTimer=setTimeout(lookAgain,10000,0); // The station says something every 4 seconds.
   render();
 }
-/** The connection ended or went quiet. A page that nobody sees waits until someone looks at it. */
+// A page that nobody sees waits until someone looks at it.
 function lookAgain(wait){
   if(revoked||!csrf)return;
   closeEvents();
@@ -288,7 +289,7 @@ $("pairBtn").onclick=()=>{
 };
 $("codeIn").onkeydown=e=>{if(e.key==="Enter")$("pairBtn").click();};
 $("pairAgainBtn").onclick=()=>{revoked=false;$("codeIn").value=$("pairErr").textContent=$("lastSave").textContent="";render();};
-/** One press after the other, so that they reach the TV in their order. Behind a lost one the rest is dropped, not late. */
+// One press at a time keeps their order. Behind a lost one the rest is dropped, not late.
 async function act(action){
   tap=0;
   if(queue.push(action)>1)return;
@@ -302,7 +303,8 @@ async function act(action){
   queue=[];clearTimeout(slow);say(bad);
 }
 $("btnRew").onclick=()=>act({op:"rewind_10s"});
-$("btnPlay").onclick=()=>act({op:"set_paused",paused:!state.paused});
+// Another phone can turn Pause into Play just before the finger lands.
+$("btnPlay").onclick=()=>act({op:"set_paused",paused:Date.now()-flipped<500?state.paused:!state.paused});
 $("btnLive").onclick=()=>act({op:"return_live"});
 document.querySelectorAll("[data-spd]").forEach(b=>{
   b.onclick=()=>act({op:"set_speed",speed:Number(b.getAttribute("data-spd"))});
@@ -314,7 +316,7 @@ $("btnSave").onclick=()=>{
   if(receipt&&receipt.kind==="failed")tap=0;
   if(now-tap<700)return;
   tap=now;
-  // After a lock or without a connection this page is behind, but Live on the TV went on. Whole seconds keep the length.
+  // After a lock this page is behind, but Live on the TV went on. Whole seconds keep the length.
   const late=sw.source_mode==="live_delay"&&!state.signal_lost?Math.max(0,Math.floor((now-seen)/1000)*1000):0;
   const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
   const {station_id,session_id,source_id,run,source_mode}=sw,start_ms=sw.start_ms+late,end_ms=sw.end_ms+late;

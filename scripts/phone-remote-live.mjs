@@ -73,6 +73,7 @@ export async function walkPhone(page, address, code, report, picture = async () 
   await step("Save again", save);
   await step("Back 10 seconds", () => press("#btnRew", "Look-Back", lookBack));
   await step("Pause", () => press("#btnPlay", "a Play button", s => s.buttons.includes("Play")));
+  await sleep(600); // The button keeps its old meaning for half a second.
   await step("Play", () => press("#btnPlay", "a Pause button", s => s.buttons.includes("Pause")));
   await step("Half speed", () => press('[data-spd="0.5"]', "0.5x on", s => s.buttons.includes("0.5x (on)")));
   await step("Quarter speed", () => press('[data-spd="0.25"]', "0.25x on", s => s.buttons.includes("0.25x (on)")));

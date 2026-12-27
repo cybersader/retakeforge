@@ -248,6 +248,11 @@ describe("the phone page", () => {
     expect(p.posts.map(b => b.op)).toEqual(["rewind_10s", "set_paused", "set_paused", "return_live"]);
     expect(p.posts.map(b => b.paused)).toEqual([undefined, true, true, undefined]);
     expect(p.receipt()).toBe("");
+    // Another phone pauses just before this finger lands on Pause. A moment later the button is Play.
+    await p.send("state", { ...state, paused: true }); await p.wait(200); await p.press("btnPlay");
+    expect(p.posts.at(-1)!.paused).toBe(true); open.at(-1)!({ accepted: true });
+    await p.wait(400); await p.press("btnPlay");
+    expect(p.posts.at(-1)!.paused).toBe(false);
   });
   test("a press without an answer says that it waits, and then that no answer came", async () => {
     let reply: Reply = "silent";

@@ -14,6 +14,11 @@ const saved = s => s.receipt === "Saved clip";
 const controls = s => s.view === "controls" && !s.off;
 const live = s => s.mode === "Live Delay" && s.time !== "Off" && !s.off && !s.saveOff;
 
+/** Name some sections in PHONE_ONLY to run only those. */
+function sections(page, title) {
+  const { results, run } = createSectionRunner(page, title), only = process.env.PHONE_ONLY?.split(",");
+  return { results, run: async (name, fn) => { if (!only || only.includes(name)) await run(name, fn); } };
+}
 async function check(value, what) { if (!value) throw new Error(what); }
 
 /** One TV and any number of phones. Everything is closed at the end, also after an error. */
@@ -56,7 +61,7 @@ async function room(tv, base, run) {
 
 /** The same walk as with the installed app, so that script cannot break unnoticed. */
 export async function phoneWalkTest(page, base) {
-  const { results, run } = createSectionRunner(page, "phone-walk");
+  const { results, run } = sections(page, "phone-walk");
   await run("theWalkForTheInstalledApp", () => room(page, base, async ({ phone, station, code, clips, snap }) => {
     const lines = [], hand = await phone({ paired: false });
     const failed = await walkPhone(hand, station.url, await code(), line => lines.push(line), name => snap(hand, `walk-${name}`));
@@ -67,7 +72,7 @@ export async function phoneWalkTest(page, base) {
 }
 
 export async function phoneMomentsTest(page, base) {
-  const { results, run } = createSectionRunner(page, "phone-moments");
+  const { results, run } = sections(page, "phone-moments");
   await run("aSaveFromBeforeACameraRestartKeepsNothing", () => room(page, base, async ({ phone, world, clips, snap }) => {
     const hand = await phone();
     await hand.setOfflineMode(true); await hand.click("#btnSave");
@@ -123,7 +128,7 @@ export async function phoneMomentsTest(page, base) {
 }
 
 export async function phoneStationTest(page, base) {
-  const { results, run } = createSectionRunner(page, "phone-station");
+  const { results, run } = sections(page, "phone-station");
   await run("pairingAWrongCodeASecondPhoneAndRemoval", () => room(page, base, async ({ phone, station, code, tv, snap }) => {
     const first = await phone({ paired: false });
     await first.goto(station.url); await phoneShows(first, "the question for a code", s => s.view === "pair");
@@ -147,7 +152,10 @@ export async function phoneStationTest(page, base) {
     await both("#btnPlay");
     for (const p of [a, b]) await phoneShows(p, "a pause on both phones", s => s.mode === "Look-Back" && s.buttons.includes("Play"));
     await sleep(600);
-    for (const p of [a, b]) await check((await readPhone(p)).buttons.includes("Play"), "one press undid the other");
+    for (const p of [a, b]) {
+      const now = await readPhone(p);
+      await check(now.buttons.includes("Play"), `one press undid the other: ${describePhone(now)}`);
+    }
     await Promise.all([a.click("#btnRew"), b.click('[data-spd="0.5"]')]);
     await phoneShows(b, "Look-Back that can be used", s => s.mode === "Look-Back" && !s.off);
     await both("#btnLive");
