@@ -258,14 +258,14 @@ export function RemoteFixture(props: { params: URLSearchParams }) {
         world.setSurface("desk");
         setSurfaceSignal("desk");
       }
-      const savedBtn = findTvButton(text => text === "Saved clips" || text.startsWith("Review saved clips"));
+      const savedBtn = findTvButton(text => text === "Saved clips" || text.startsWith("Saved clips ("));
       if (savedBtn) {
         savedBtn.click();
         return;
       }
       remountStage();
       const reviewBtn = await waitForCondition(
-        () => findTvButton(text => text.startsWith("Review saved clips")),
+        () => findTvButton(text => text.startsWith("Saved clips (")),
         seq,
         4000,
       );

@@ -154,7 +154,7 @@ test('HDMI traps, Direct Capture cadence and experimental OS warnings are condit
   expect(notes({ camera: 'hdmi_sdi' })).toContain('power bank');
   expect(notes({ camera: 'usb' })).toContain('30 or 29.97 fps');
   expect(notes({ camera: 'usb' })).not.toMatch(/MS2109|HDR-CX405/);
-  expect(notes({ camera: 'obs', node: 'mini' })).not.toMatch(/MS2109|HDR-CX405|Check camera/);
+  expect(notes({ camera: 'obs', node: 'mini' })).not.toMatch(/MS2109|HDR-CX405|Test the camera/);
   for (const node of ['mac', 'laptop']) {
     expect(notes({ node })).toMatch(/Windows and macOS.*experimental.*display-mirror checks.*physical hardware.*30 or 29\.97 fps/);
   }
@@ -165,7 +165,7 @@ test('focused keys, opt-in global shortcuts, Bluetooth, CEC and private phone pa
     expect(notes({ remotes })).toContain('Room TV window in focus');
   }
   for (const remotes of ['ir', 'wired_button', 'pedal']) {
-    expect(notes({ remotes })).toMatch(/while unfocused.*Stage 2A-1.*F13 to F16/);
+    expect(notes({ remotes })).toMatch(/while another window is in front.*Stage 2A-1.*F13 to F16/);
   }
   expect(notes({ remotes: 'ir' })).toMatch(/Flirc.*clear pouch/);
   expect(notes({ remotes: 'clicker' })).toMatch(/splash-resistant.*Bluetooth wake lag/);

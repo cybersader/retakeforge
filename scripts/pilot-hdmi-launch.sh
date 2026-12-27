@@ -49,12 +49,12 @@ printf 'Persistent clip library: %s\n' "$library_dir"
 
 if [[ $source == direct ]]; then
   printf '%s\n' \
-    'Direct Camera Pilot: Confirm Display 1 on the TV.' \
-    'Pick your USB webcam or HDMI capture card. Run "Check camera (60s)" to verify stability, or choose OBS backup if needed.'
-  printf 'Live Delay: select "Start %s-second delay" (12 or 45 seconds).\n' "$delay"
+    'Direct Camera Pilot: Confirm that you see the start screen on the TV.' \
+    'Pick your USB webcam or HDMI capture card under "Change camera". Run "Test the camera" there, or choose the video from OBS if needed.'
+  printf 'Live Delay: pick "%s seconds late" (12 or 45), then select "Start Live Delay".\n' "$delay"
   printf 'Test Look-Back with -10s, 0.25x or 0.5x and Frames. Select Live to return to Live Delay.\n'
 else
-  printf 'Live Delay target: %s seconds. Confirm Display 1 on the TV, then select "Start %s-second delay".\n' "$delay" "$delay"
+  printf 'Live Delay target: %s seconds. Confirm that you see the start screen on the TV, pick "%s seconds late", then select "Start Live Delay".\n' "$delay" "$delay"
 fi
 if [[ $delay == 45 ]]; then
   printf 'Use a separate cold run after the 12-second pilot and a buffer capacity check.\n'
@@ -86,14 +86,14 @@ fi
 # Inspect listeners without connecting to an existing receiver. Include wildcard binds.
 if ! listeners=$(ss -H -ltn 'sport = :1935 and ( src 127.0.0.1 or src 0.0.0.0 or src [::] or src [::ffff:127.0.0.1] )'); then
   if [[ $source == direct ]]; then
-    printf 'Advisory: Cannot check TCP port 1935 for optional OBS backup. Direct Camera does not need it.\n' >&2
+    printf 'Advisory: Cannot check TCP port 1935 for optional video from OBS. Direct Camera does not need it.\n' >&2
   else
     printf 'Cannot check TCP port 1935. Ensure the Linux ss tool (iproute2) is available.\n' >&2
     failed=1
   fi
 elif [[ -n $listeners ]]; then
   if [[ $source == direct ]]; then
-    printf 'Advisory: TCP port 1935 is busy. Direct Camera can continue without OBS backup.\n' >&2
+    printf 'Advisory: TCP port 1935 is busy. Direct Camera can continue without the video from OBS.\n' >&2
   else
     printf 'Warning: TCP port 1935 is busy or reserved by a wildcard listener. Check the receiver before retrying.\n' >&2
     failed=1
@@ -127,10 +127,10 @@ if [[ $source == direct ]]; then
   done
   if ! $have_other; then
     if $have_obs; then printf 'Only OBS Virtual Camera is visible.\n'; fi
-    printf 'Advisory: No physical camera detected. Plug in a USB camera or use OBS backup.\n'
+    printf 'Advisory: No physical camera detected. Plug in a USB camera or use the video from OBS.\n'
   fi
   if [[ -r /dev/dri/renderD128 && -w /dev/dri/renderD128 ]]; then
-    printf 'Hardware video: /dev/dri/renderD128 is accessible. Check camera to verify encoding.\n'
+    printf 'Hardware video: /dev/dri/renderD128 is accessible. Run "Test the camera" to verify encoding.\n'
   else
     printf 'Advisory: /dev/dri/renderD128 is missing or inaccessible. Hardware encoding may be unavailable.\n'
   fi

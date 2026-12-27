@@ -1589,7 +1589,7 @@ export async function assertRoomTvPrivacyIsolation(page, opts = {}) {
       .replace(/\(\d+(?:\.\d+)?\s*fps\)/gi, "");
 
     const privateControlMatch = text.match(
-      /\b(?:Review saved clips|Saved clips|Back to camera|Confirm export|Start view|Start delay settings|Play now|Live corner|Hide live|Show live|Packs)\b/i,
+      /\b(?:Saved clips|Back to camera|Confirm export|While the delayed video gets ready|Show the camera picture|Use a phone as the remote|Share clips|Report a problem|Start now|Hide live|Show live|Packs)\b/i,
     );
     const divingMatch = text.match(/\b105B\b|Diving Forge|By dive|dryland|Appliance Setup/i);
     const privateCountMatch = strippedForCounts.match(/\(\d+\)/);

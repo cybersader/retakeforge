@@ -10,37 +10,37 @@ type Rejection = Extract<CaptureReply, { kind: "rejected" }>;
 const rejection: Record<Rejection["reason"], string> = {
   denied: "Camera access was denied. Check your permissions.",
   stale_catalog: "The camera list changed. Check your choice and start again.",
-  stale_run: "The video source changed. Restart the app to check it.",
-  device_unavailable: "The camera is unavailable. Check the connection and refresh.",
-  unsupported_mode: "Choose another video setting.",
+  stale_run: "The camera or its connection changed. Close Replay and open it again.",
+  device_unavailable: "The camera does not answer. Check its cable, then choose “Look for cameras again”.",
+  unsupported_mode: "Live Delay cannot use this picture quality. Choose another one under “Change camera”.",
   unsupported_platform: "Camera capture is not available on this computer.",
   busy: "The camera is in use. Close the other app and try again.",
   unavailable: "Could not connect to the video source. Try again.",
 };
 
-const timing = "Camera keyframe timing did not match Live Delay. Try another setting or camera.";
+const timing = "Live Delay cannot use this picture quality with your camera. Choose another quality or another camera.";
 const advice: Record<ProbeIssue, string> = {
-  frame_rate_drop: "Frame rate dropped during the check. Try brighter lighting or another camera.",
+  frame_rate_drop: "The picture was not smooth during the test. Try brighter lighting or another camera.",
   gop_too_short: timing,
   gop_too_long: timing,
-  stream_interrupted: "Camera disconnected during the check. Check the USB cable.",
-  incompatible_stream: "Camera video format was incompatible. Try another setting or OBS backup.",
-  encoder_unavailable: "No working video encoder was found on this computer.",
-  hdmi_not_mirrored: "Using a TV? Mirror the room TV and go fullscreen to verify it.",
+  stream_interrupted: "The camera disconnected during the test. Check its cable at both ends.",
+  incompatible_stream: "Live Delay cannot use this kind of picture. Choose another picture quality, or use the video from OBS.",
+  encoder_unavailable: "This computer cannot process the camera picture. Use the video from OBS instead.",
+  hdmi_not_mirrored: "If you use a TV, set it to show the same picture as this computer and choose Fullscreen.",
 };
 
 // Never surface raw driver diagnostics, attempt reasons or the report as user-facing copy.
 export function probeText(result: ProbeReply) {
-  if (result.state === "running") return `Checking camera (${result.elapsed_secs} of ${result.target_secs} seconds)`;
+  if (result.state === "running") return `Testing the camera, ${result.elapsed_secs} of ${result.target_secs} seconds.`;
   if (result.state === "failed") {
     const issue = result.issues.find(code => code !== "hdmi_not_mirrored") ?? result.issues[0];
-    return issue ? advice[issue] : "Camera check failed. Try another setting or camera.";
+    return issue ? advice[issue] : "The camera test did not succeed. Choose another picture quality or another camera.";
   }
   if (result.state !== "passed" && result.state !== "fallback") return "";
-  const verdict = result.state === "passed" ? "Camera ready" : "Camera works with backup software video";
-  const fps = result.measured_fps_x100 === null ? "" : ` (${(result.measured_fps_x100 / 100).toFixed(1)} fps)`;
+  const fps = result.measured_fps_x100 === null ? "" : ` at ${(result.measured_fps_x100 / 100).toFixed(1)} fps`;
+  const verdict = `The camera works${fps}.` + (result.state === "passed" ? "" : " This computer has to work harder for it, so close programs that you do not need.");
   const mirror = result.hdmi_mirror_ready === false || result.issues.includes("hdmi_not_mirrored");
-  return verdict + fps + (mirror ? `. ${advice.hdmi_not_mirrored}` : "");
+  return verdict + (mirror ? ` ${advice.hdmi_not_mirrored}` : "");
 }
 
 // Device descriptions and diagnostics may contain driver names or local paths.
@@ -67,8 +67,8 @@ export function modeName(mode: CaptureModeDto, modes: readonly CaptureModeDto[] 
   const similar = modes.filter(m => m.height === mode.height && m.fps_num * mode.fps_den === mode.fps_num * m.fps_den);
   const size = similar.some(m => m.width !== mode.width) ? `${mode.width} x ${mode.height}` : `${mode.height}p`;
   const format = similar.length > 1 ? ` (${formatName(mode, similar.indexOf(mode))})` : "";
-  const trial = mode.pixel_format === "auto" ? " (try with Check camera)" : "";
-  return `${size} ${fps} fps${format}${trial}${mode.supported ? "" : " not supported yet"}`;
+  const trial = mode.pixel_format === "auto" ? " (test it first)" : "";
+  return `${size} at ${fps} fps${format}${trial}${mode.supported ? "" : ", not supported yet"}`;
 }
 function active(reply: Status) {
   return reply.state === "opening" || reply.state === "warming" || reply.state === "streaming" || reply.state === "lost";
@@ -80,6 +80,8 @@ export function createCameraSetup(port: CapturePort) {
   const [legacy, setLegacy] = createSignal(false);
   const [device, setDevice] = createSignal<CaptureDeviceDto>();
   const [mode, chooseMode] = createSignal<CaptureModeDto>();
+  /** True until a person picks a picture quality. Then the recommended one is used. */
+  const [automatic, setAutomatic] = createSignal(true);
   const [backup, chooseBackup] = createSignal(false);
   const [probe, setProbe] = createSignal<ProbeReply>();
   const probing = () => probe()?.state === "running";
@@ -98,8 +100,11 @@ export function createCameraSetup(port: CapturePort) {
 
   const locked = () => closed || busy() || probing() || owned !== undefined || legacy();
   function chooseDevice(next?: CaptureDeviceDto) {
-    setDevice(next);
-    chooseMode(next && recommended(next));
+    batch(() => {
+      setDevice(next);
+      chooseMode(next && recommended(next));
+      setAutomatic(true);
+    });
   }
   function clearFeedback() {
     setProbe(undefined);
@@ -111,11 +116,16 @@ export function createCameraSetup(port: CapturePort) {
     clearFeedback();
     chooseDevice(next);
   }
+  /** Without a mode, the app picks the recommended one again. */
   async function setMode(next?: CaptureModeDto) {
     if (previewing() && !await releasePreview()) return;
     if (locked()) return;
     clearFeedback();
-    chooseMode(next);
+    const camera = device();
+    batch(() => {
+      setAutomatic(!next);
+      chooseMode(next ?? (camera && recommended(camera)));
+    });
   }
   async function setBackup(next: boolean) {
     if (previewing() && !await releasePreview()) return;
@@ -148,7 +158,7 @@ export function createCameraSetup(port: CapturePort) {
     setBusy(true);
     setMessage("");
     try { await load(); }
-    catch { setMessage("Could not check for cameras. Refresh to try again."); }
+    catch { setMessage("The cameras could not be listed. Choose “Look for cameras again”."); }
     finally { setBusy(false); }
   }
   function choice(): CaptureRequest & { op: "start" } | undefined {
@@ -194,9 +204,21 @@ export function createCameraSetup(port: CapturePort) {
     const list = catalog();
     if (!list || list.devices.length || backup()) return "";
     return list.obs_backup_available
-      ? "No USB camera found. Plug in a webcam or capture card, refresh, or use OBS backup."
-      : "No USB camera found. Plug in a webcam or capture card and refresh.";
+      ? "Plug in a camera and choose “Look for cameras again”, or choose the video from OBS under “Change camera”."
+      : "Plug in a camera and choose “Look for cameras again”.";
   }
+  /** The one line about the camera on the start screen. It only names a camera that can be started. */
+  function line(): string {
+    if (legacy()) return "Video from OBS";
+    if (!catalog()) return busy() || !message() ? "Looking for cameras" : "No camera is ready";
+    if (backup()) return "Video from OBS";
+    const camera = device();
+    if (!camera) return "No camera was found";
+    const name = cameraName(camera, catalog()!.devices.indexOf(camera));
+    return choice() ? `${name}, without sound` : `Live Delay cannot use ${name}`;
+  }
+  /** Someone has to act before a camera can start. */
+  const searchHelps = () => !legacy() && !backup() && !busy() && (!!message() || (!!catalog() && !choice()));
   function audioLabel() {
     const audio = status()?.audio_provenance ?? choice()?.audio_mode;
     return audio === "silent_synthetic" ? "No camera audio" : "";
@@ -226,7 +248,7 @@ export function createCameraSetup(port: CapturePort) {
       } catch { /* Retry only the ID returned by our own start. */ }
     }
     setStopFailed(true);
-    setMessage(request.op === "probe_cancel" ? "Could not confirm the check stopped. Try cancelling again."
+    setMessage(request.op === "probe_cancel" ? "It is not certain that the camera test stopped. Try to stop it again."
       : "Could not confirm that the camera stopped. Try stopping it again.");
     return false;
   }
@@ -254,6 +276,8 @@ export function createCameraSetup(port: CapturePort) {
     });
     return releasing;
   }
+  /** Also a test that is only just starting. */
+  const stopTest = () => startingProbe ? startingProbe.then(cancelProbe) : cancelProbe();
   async function pollProbe() {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -277,7 +301,7 @@ export function createCameraSetup(port: CapturePort) {
         stopPolling();
         setProbe(undefined);
         if (reply.kind === "disabled") setLegacy(true);
-        else setMessage("Camera check ended without a result. Try again.");
+        else setMessage("The camera test ended without a result. Try again.");
         return;
       }
       if (reply?.kind === "probe" && reply.probe_id === id) {
@@ -290,7 +314,7 @@ export function createCameraSetup(port: CapturePort) {
         missed = true;
         return;
       }
-      setMessage("Could not confirm the camera check. Try again.");
+      setMessage("The camera test could not be confirmed. Try again.");
       await cancelProbe();
     }, 1000);
     probePoll = timer;
@@ -351,7 +375,7 @@ export function createCameraSetup(port: CapturePort) {
     batch(() => {
       if (released) {
         setStatus(undefined);
-        if (lost) setMessage("Camera stopped");
+        if (lost) setMessage("The camera stopped. Check its cable at both ends, then choose “Look for cameras again”.");
       }
       setBusy(false);
     });
@@ -429,19 +453,19 @@ export function createCameraSetup(port: CapturePort) {
     setRunning(false);
     return release();
   }
-  return { catalog, legacy, device, selectDevice, mode, setMode, backup, setBackup, busy, message,
+  return { catalog, legacy, device, selectDevice, mode, setMode, automatic, line, searchHelps, backup, setBackup, busy, message,
     canStart, emptyMessage, audioLabel, refresh, start, check, stop, reconnecting, stopFailed, running,
-    showProbe, probe, probing, startProbe, cancelProbe, choice, identity, restore, startPreview, takePreview, releasePreview, previewing };
+    showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, startPreview, takePreview, releasePreview, previewing };
 }
 
 const failure: Record<ProbeIssue, readonly [label: string, fix: string]> = {
-  frame_rate_drop: ["Frame rate dropped", "Try brighter lighting or another camera."],
-  gop_too_short: ["Timing mismatch", "Try another setting or camera."],
-  gop_too_long: ["Timing mismatch", "Try another setting or camera."],
-  stream_interrupted: ["Camera disconnected", "Check the USB cable."],
-  incompatible_stream: ["Format not supported", "Try another setting or OBS backup."],
-  encoder_unavailable: ["No video encoder", "This computer cannot encode video."],
-  hdmi_not_mirrored: ["Check failed, retry", "Try another setting or camera."],
+  frame_rate_drop: ["The picture was not smooth", "Try brighter lighting or another camera."],
+  gop_too_short: ["This picture quality does not work", "Choose another quality or another camera."],
+  gop_too_long: ["This picture quality does not work", "Choose another quality or another camera."],
+  stream_interrupted: ["The camera disconnected", "Check its cable at both ends."],
+  incompatible_stream: ["This kind of picture does not work", "Choose another picture quality, or use the video from OBS."],
+  encoder_unavailable: ["This computer cannot use the camera", "Use the video from OBS instead."],
+  hdmi_not_mirrored: ["The test did not succeed", "Choose another quality or another camera."],
 };
 
 function CopyDetails(props: { report: string }) {
@@ -488,13 +512,12 @@ export function AudioMutedGlyph() {
   );
 }
 
-function StreamGlyph() {
+function CameraGlyph() {
   return (
-    <svg class="rf-cap-obs-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"
+    <svg class="rf-cap-camera-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="10" cy="10" r="1.6" fill="currentColor" stroke="none" />
-      <path d="M6.8 6.8a4.5 4.5 0 0 0 0 6.4M13.2 6.8a4.5 4.5 0 0 1 0 6.4" />
-      <path d="M4.2 4.2a8.2 8.2 0 0 0 0 11.6M15.8 4.2a8.2 8.2 0 0 1 0 11.6" />
+      <rect x="1.8" y="4.4" width="8.8" height="7.2" rx="1.4" />
+      <path d="M10.6 7.2l3.6-2v5.6l-3.6-2" />
     </svg>
   );
 }
@@ -523,17 +546,17 @@ function CheckCamera(props: {
   const label = () => {
     const result = setup.probe();
     switch (view()) {
-      case "starting": return "Starting check";
-      case "running": return `Checking ${result!.elapsed_secs} / ${result!.target_secs}s`;
-      case "stopping": return "Stopping";
+      case "starting": return "Starting the test";
+      case "running": return `Testing, ${result!.elapsed_secs} of ${result!.target_secs} seconds`;
+      case "stopping": return "Stopping the test";
       case "ready": return result!.measured_fps_x100 === null
-        ? "Camera ready"
-        : `Camera ready (${(result!.measured_fps_x100 / 100).toFixed(1)} fps)`;
+        ? "The camera works"
+        : `The camera works (${(result!.measured_fps_x100 / 100).toFixed(1)} fps)`;
       case "failed": {
         const issue = probeFailureIssue(result);
-        return issue ? failure[issue][0] : "Check failed, retry";
+        return issue ? failure[issue][0] : "The test did not succeed";
       }
-      default: return "Check camera (60s)";
+      default: return "Test the camera";
     }
   };
 
@@ -573,9 +596,9 @@ function CheckCamera(props: {
       style={{ "--p": fill() }}
       onClick={press}
       aria-label={view() === "running"
-        ? `Cancel camera check, ${label()}`
+        ? `Stop the camera test. ${label()}`
         : view() === "ready" || view() === "failed"
-          ? `${spoken()} Check again`
+          ? `${spoken()} Test again`
           : undefined}
     >
       <span class="rf-cap-check-lead" aria-hidden="true">
@@ -598,7 +621,7 @@ function CheckCamera(props: {
       <span
         class="sr-only"
         role="progressbar"
-        aria-label="Camera check progress"
+        aria-label="Camera test progress"
         aria-valuemin={0}
         aria-valuemax={setup.probe()?.target_secs ?? 60}
         aria-valuenow={setup.probe()?.elapsed_secs ?? 0}
@@ -617,138 +640,134 @@ function SelectChevron() {
   );
 }
 
-export function CameraSetup(props: { setup: ReturnType<typeof createCameraSetup> }) {
+type Setup = ReturnType<typeof createCameraSetup>;
+
+/** The camera on the start screen: what Start will use, and the way to change it. */
+export function CameraLine(props: { setup: Setup; open: () => void; windowOpen: boolean }) {
+  const setup = props.setup;
+  const help = () => setup.backup() && setup.catalog()
+    ? "Press Start Live Delay, then press Start Streaming in OBS. Sound from OBS is included."
+    : setup.message() ? "" : setup.emptyMessage();
+  return (
+    <div class="rf-cap-camera" data-rf-camera="true">
+      <div class="rf-cap-camera-row">
+        <span class="rf-cap-camera-name">
+          <CameraGlyph />
+          <span data-rf-camera-line="true">{setup.line()}</span>
+        </span>
+        <Show when={setup.searchHelps()}>
+          <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-camera-search="true" onClick={setup.refresh}>Look for cameras again</button>
+        </Show>
+        <Show when={!setup.legacy()}>
+          <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-change-camera="true"
+            disabled={setup.busy() && !setup.catalog()} onClick={() => props.open()}>Change camera</button>
+        </Show>
+      </div>
+      <Show when={help()}><p class="rf-cap-camera-help" data-rf-camera-help="true">{help()}</p></Show>
+      <Show when={!props.windowOpen}><CameraTrouble setup={setup} /></Show>
+    </div>
+  );
+}
+
+function CameraTrouble(props: { setup: Setup }) {
+  return <>
+    <Show when={props.setup.message()}>
+      <p class="rf-cap-alert text-sm" role="alert">
+        <span class="rf-cap-alert-dot" aria-hidden="true" />
+        <span>{props.setup.message()}</span>
+      </p>
+    </Show>
+    <Show when={props.setup.stopFailed() && !props.setup.probing()}>
+      <button type="button" class="rf-cap-btn rf-cap-camera-btn" onClick={() => props.setup.releasePreview()}>Retry stop</button>
+    </Show>
+  </>;
+}
+
+/**
+ * Everything about the camera that nobody needs before starting. The buttons stay switched on while the camera
+ * is busy, and ignore a press then, so a remote never loses its place.
+ */
+export function CameraChoices(props: { setup: Setup }) {
   const setup = props.setup;
   const [probePending, setProbePending] = createSignal<"starting" | "stopping">();
+  const devices = () => setup.catalog()?.devices ?? [];
   const suggested = createMemo(() => {
     const camera = setup.device();
     return camera && recommended(camera);
   });
-  return (
-    <Show when={!setup.legacy()}>
-      <fieldset disabled={setup.busy()} class="grid w-full max-w-xl min-w-0 gap-4 border-0 p-0 text-left text-base">
-        <div class="flex items-center justify-between gap-2">
-          <Show
-            when={setup.catalog()?.obs_backup_available}
-            fallback={<h2 class="text-base font-semibold text-media-text">Pick a camera</h2>}
-          >
-            <div class="rf-cap-seg" role="group" aria-label="Video source">
-              <button
-                type="button"
-                disabled={setup.probing()}
-                aria-pressed={!setup.backup()}
-                onClick={() => setup.setBackup(false)}
-              >
-                Camera
-              </button>
-              <button
-                type="button"
-                disabled={setup.probing()}
-                aria-pressed={setup.backup()}
-                data-rf-obs-stream="true"
-                onClick={() => setup.setBackup(true)}
-              >
-                OBS stream
-              </button>
-            </div>
-          </Show>
-          <Show when={!setup.backup()}>
-            <button type="button" class="rf-cap-btn rf-cap-btn--quiet rf-cap-refresh" disabled={setup.probing()} onClick={setup.refresh}>
-              {setup.busy() && !setup.probing() && !probePending() ? (setup.catalog() ? "Connecting…" : "Checking…") : "Refresh"}
-            </button>
-          </Show>
-        </div>
-        <Show when={setup.catalog()}>{list => (
-          <div class="rf-cap-source-slot">
-            <Show when={!setup.backup()} fallback={
-              <div class="rf-cap-obs-panel" data-rf-obs-panel="true">
-                <StreamGlyph />
-                <div class="grid gap-1 text-left">
-                  <p class="text-base font-medium text-media-text">OBS Studio stream</p>
-                  <p class="text-sm text-media-text-secondary">
-                    Start the delay below, then start streaming in OBS. Camera audio from OBS is included.
-                  </p>
-                </div>
-              </div>
-            }>
-              <Show when={setup.device()} fallback={
-                <div class="rf-cap-obs-panel">
-                  <p class="text-sm text-media-text-secondary">{setup.emptyMessage()}</p>
-                </div>
-              }>{camera => (
-                <div class="grid min-w-0 gap-3">
-                  <div class="grid min-w-0 gap-3 sm:grid-cols-2">
-                    <div class="rf-cap-select-wrap">
-                      <select class="rf-cap-select" disabled={setup.probing()} aria-label="Camera"
-                        onChange={event => setup.selectDevice(list().devices[event.currentTarget.selectedIndex])}>
-                        <For each={list().devices}>{(item, i) => <option selected={item === camera()}>{cameraName(item, i())}</option>}</For>
-                      </select>
-                      <SelectChevron />
-                    </div>
-                    <Show when={suggested()}>
-                      <div class="rf-cap-select-wrap">
-                        <select class="rf-cap-select" disabled={setup.probing()} aria-label="Video setting"
-                          onChange={event => setup.setMode(camera().modes[event.currentTarget.selectedIndex])}>
-                          <For each={camera().modes}>{item =>
-                            <option disabled={!item.supported} selected={item === setup.mode()}>
-                              {modeName(item, camera().modes)}{item === suggested() && item.pixel_format !== "auto" ? " (recommended)" : ""}
-                            </option>}
-                          </For>
-                        </select>
-                        <SelectChevron />
-                      </div>
-                    </Show>
-                  </div>
-                  <div class="grid min-w-0 items-center gap-3 sm:grid-cols-2">
-                    <div class="rf-cap-status">
-                      {(() => {
-                        const result = setup.showProbe() ? setup.probe() : undefined;
-                        if (result?.state === "failed") {
-                          const issue = probeFailureIssue(result);
-                          const fix = issue ? failure[issue][1] : "Try another setting or camera.";
-                          return <>
-                            <span>{fix}</span>
-                            <Show when={result.report_json !== null}>
-                              <CopyDetails report={result.report_json!} />
-                            </Show>
-                          </>;
-                        }
-                        if (result && (result.state === "passed" || result.state === "fallback")) {
-                          const mirrorWarn = result.hdmi_mirror_ready === false || result.issues.includes("hdmi_not_mirrored");
-                          if (mirrorWarn) return <span>Using a TV? Mirror it and go fullscreen.</span>;
-                          if (result.state === "fallback") return <span>Software video in use</span>;
-                        }
-                        if (!suggested()) {
-                          return <span>{camera().modes.length ? modeName(camera().modes[0]) : "No video settings found"}. Choose another camera or refresh.</span>;
-                        }
-                        const audio = setup.audioLabel();
-                        return audio ? (
-                          <span class="rf-cap-audio-chip">
-                            <AudioMutedGlyph />
-                            <span>{audio}</span>
-                          </span>
-                        ) : null;
-                      })()}
-                    </div>
-                    <Show when={setup.showProbe()}>
-                      <CheckCamera setup={setup} pending={probePending} setPending={setProbePending} />
-                    </Show>
-                  </div>
-                </div>
-              )}</Show>
+  const locked = () => setup.busy() || setup.probing();
+  function pickSource(index: number) {
+    // Without a camera, the first entry says so. Otherwise a list with only OBS in it could not be chosen from.
+    if (index >= Math.max(1, devices().length)) return void setup.setBackup(true);
+    if (setup.backup()) void setup.setBackup(false).then(() => setup.selectDevice(devices()[index]));
+    else void setup.selectDevice(devices()[index]);
+  }
+  const result = () => {
+    const probe = setup.showProbe() ? setup.probe() : undefined;
+    if (probe?.state === "failed") {
+      const issue = probeFailureIssue(probe);
+      return issue ? failure[issue][1] : "Choose another picture quality or another camera.";
+    }
+    if (probe?.state !== "passed" && probe?.state !== "fallback") return "";
+    if (probe.hdmi_mirror_ready === false || probe.issues.includes("hdmi_not_mirrored")) return advice.hdmi_not_mirrored;
+    return probe.state === "fallback" ? "This computer has to work harder for this camera, so close programs that you do not need." : "";
+  };
+  return <>
+    <section>
+      <h3 id="rf-camera-source">Where the picture comes from</h3>
+      <Show when={devices().length || setup.catalog()?.obs_backup_available} fallback={
+        <p class="rf-window-note">{setup.catalog() ? "No camera was found." : setup.busy() ? "Looking for cameras" : "No camera is ready."}</p>
+      }>
+        <div class="rf-cap-select-wrap">
+          <select class="rf-cap-select" disabled={locked()} aria-labelledby="rf-camera-source" data-rf-camera-source="true"
+            onChange={event => pickSource(event.currentTarget.selectedIndex)}>
+            <For each={devices()}>{(item, i) =>
+              <option selected={!setup.backup() && item === setup.device()}>{cameraName(item, i())}</option>}
+            </For>
+            <Show when={!devices().length}><option selected={!setup.backup()}>No camera was found</option></Show>
+            <Show when={setup.catalog()?.obs_backup_available}>
+              <option selected={setup.backup()} data-rf-obs-stream="true">Video from OBS</option>
             </Show>
-          </div>
-        )}</Show>
-        <Show when={setup.stopFailed() && !setup.probing()}>
-          <button type="button" class="rf-cap-btn" onClick={() => setup.releasePreview()}>Retry stop</button>
+          </select>
+          <SelectChevron />
+        </div>
+        <Show when={setup.backup()}>
+          <p class="rf-window-note">Press Start Live Delay, then press Start Streaming in OBS. Sound from OBS is included.</p>
         </Show>
-        <Show when={setup.message()}>
-          <p class="rf-cap-alert justify-start text-left text-sm" role="alert">
-            <span class="rf-cap-alert-dot" aria-hidden="true" />
-            <span>{setup.message()}</span>
-          </p>
+      </Show>
+      <Show when={!devices().length && setup.catalog()}>
+        <p class="rf-window-note">Plug in a camera and choose “Look for cameras again”.</p>
+      </Show>
+    </section>
+    <Show when={!setup.backup() && setup.device()}>{camera =>
+      <section>
+        <h3 id="rf-camera-quality">Picture quality</h3>
+        <Show when={suggested()} fallback={<p class="rf-window-note">Live Delay cannot use this camera. Choose another one.</p>}>{auto =>
+          <div class="rf-cap-select-wrap">
+            <select class="rf-cap-select" disabled={locked()} aria-labelledby="rf-camera-quality" data-rf-camera-quality="true"
+              onChange={event => void setup.setMode(camera().modes[event.currentTarget.selectedIndex - 1])}>
+              <option selected={setup.automatic()}>Automatic, now {modeName(auto(), camera().modes)}</option>
+              <For each={camera().modes}>{item =>
+                <option disabled={!item.supported} selected={!setup.automatic() && item === setup.mode()}>{modeName(item, camera().modes)}</option>}
+              </For>
+            </select>
+            <SelectChevron />
+          </div>}
         </Show>
-      </fieldset>
+      </section>}
     </Show>
-  );
+    <section>
+      <Show when={setup.showProbe()}>
+        <h3>Test this camera</h3>
+        <p class="rf-window-note">The test takes one minute and shows whether the picture stays smooth. You can start without it. Closing this window stops the test.</p>
+        <CheckCamera setup={setup} pending={probePending} setPending={setProbePending} />
+        <Show when={result()}><p class="rf-window-note" data-rf-camera-result="true">{result()}</p></Show>
+        <Show when={setup.probe()?.state === "failed" && setup.probe()?.report_json}>{report => <CopyDetails report={report()} />}</Show>
+      </Show>
+      <button type="button" class="rf-cap-btn rf-window-wide" data-rf-camera-search="true" onClick={setup.refresh}>
+        {setup.busy() && !setup.catalog() ? "Looking for cameras" : "Look for cameras again"}
+      </button>
+      <CameraTrouble setup={setup} />
+    </section>
+  </>;
 }

@@ -151,9 +151,9 @@ describe("Identify camera selection and ownership", () => {
     const { camera, calls } = setup(catalog, running, idle);
     await camera.refresh();
     expect(camera.mode()).toBe(mode);
-    expect(modeName(mode)).toBe("1080p 30 fps");
-    expect(modeName({ ...mode, pixel_format: "auto" })).toBe("1080p 30 fps (try with Check camera)");
-    expect(modeName(unsupported)).toBe("1080p 29.97 fps not supported yet");
+    expect(modeName(mode)).toBe("1080p at 30 fps");
+    expect(modeName({ ...mode, pixel_format: "auto" })).toBe("1080p at 30 fps (test it first)");
+    expect(modeName(unsupported)).toBe("1080p at 29.97 fps, not supported yet");
     expect(cameraName(device, 0)).toBe("Front camera");
     for (const name of ["/dev/video3", "Camera (/dev/video0)", "Station 1", "V4L2", "FFmpeg camera", "FLV", ""]) {
       expect(cameraName({ ...device, name }, 1)).toBe("Camera 2");
@@ -164,16 +164,53 @@ describe("Identify camera selection and ownership", () => {
     await camera.stop();
     expect(calls).toEqual([list, direct, stop]);
   });
+  test("the start line only names a camera that can start, and says what else is true", async () => {
+    let finish!: (reply: CaptureReply) => void;
+    const slow = setup(new Promise(resolve => { finish = resolve; }));
+    const looking = slow.camera.refresh();
+    expect(slow.camera.line()).toBe("Looking for cameras");
+    expect(slow.camera.searchHelps()).toBe(false);
+    finish(catalog); await looking;
+    expect(slow.camera.line()).toBe("Front camera, without sound");
+    expect(slow.camera.searchHelps()).toBe(false);
+    const other = setup({ ...catalog, devices: [{ ...device, modes: [unsupported] }] }).camera;
+    await other.refresh();
+    expect(other.line()).toBe("Live Delay cannot use Front camera");
+    expect(other.searchHelps()).toBe(true);
+    const broken = setup(new Error("no answer")).camera;
+    await broken.refresh();
+    expect(broken.line()).toBe("No camera is ready");
+    expect(broken.searchHelps()).toBe(true);
+    const legacy = setup(disabled).camera;
+    await legacy.refresh();
+    expect(legacy.line()).toBe("Video from OBS");
+  });
+  test("the picture quality is automatic until a person picks one, and for every other camera", async () => {
+    const other = { ...device, device_id: "d2" };
+    const { camera, calls } = setup({ ...catalog, devices: [device, other] }, running, idle);
+    await camera.refresh();
+    expect(camera.automatic()).toBe(true);
+    await camera.setMode(device.modes[1]);
+    expect([camera.automatic(), camera.mode()]).toEqual([false, device.modes[1]]);
+    await camera.setMode();
+    expect([camera.automatic(), camera.mode()]).toEqual([true, mode]);
+    await camera.setMode(device.modes[1]);
+    await camera.selectDevice(other);
+    expect([camera.automatic(), camera.mode()]).toEqual([true, mode]);
+    expect(await camera.start()).toBe(true);
+    await camera.stop();
+    expect(calls).toEqual([list, { ...direct, device_id: "d2" }, stop]);
+  });
   test("only ambiguous camera modes need friendly format names", () => {
     const h264 = { ...mode, mode_id: "a", pixel_format: "h264" };
     const mjpeg = { ...mode, mode_id: "b", pixel_format: "mjpeg", fps_num: 60, fps_den: 2 };
     const unknown = { ...mode, mode_id: "c", pixel_format: "/dev/video0" };
     const modes = [h264, mjpeg, unknown, unsupported];
-    expect(modeName(h264, modes)).toBe("1080p 30 fps (H.264)");
-    expect(modeName(mjpeg, modes)).toBe("1080p 30 fps (MJPEG)");
-    expect(modeName(unknown, modes)).toBe("1080p 30 fps (Format 3)");
-    expect(modeName(unsupported, modes)).toBe("1080p 29.97 fps not supported yet");
-    expect(modeName(h264, [h264, { ...h264, width: 1440 }])).toBe("1920 x 1080 30 fps (H.264)");
+    expect(modeName(h264, modes)).toBe("1080p at 30 fps (H.264)");
+    expect(modeName(mjpeg, modes)).toBe("1080p at 30 fps (MJPEG)");
+    expect(modeName(unknown, modes)).toBe("1080p at 30 fps (Format 3)");
+    expect(modeName(unsupported, modes)).toBe("1080p at 29.97 fps, not supported yet");
+    expect(modeName(h264, [h264, { ...h264, width: 1440 }])).toBe("1920 x 1080 at 30 fps (H.264)");
   });
   test("selects only supported modes for the current device", async () => {
     const other = { ...device, device_id: "d2", modes: [unsupported] };
@@ -207,10 +244,12 @@ describe("Identify camera selection and ownership", () => {
     const { camera, calls } = setup({ ...catalog, devices: [] },
       { ...running, source_kind: "obs_backup", audio_provenance: "real_paired" }, idle);
     await camera.refresh();
-    expect(camera.emptyMessage()).toBe("No USB camera found. Plug in a webcam or capture card, refresh, or use OBS backup.");
+    expect(camera.line()).toBe("No camera was found");
+    expect(camera.emptyMessage()).toBe("Plug in a camera and choose “Look for cameras again”, or choose the video from OBS under “Change camera”.");
     expect(await camera.start()).toBe(false);
     camera.setBackup(true);
     expect(camera.emptyMessage()).toBe("");
+    expect(camera.line()).toBe("Video from OBS");
     expect(await camera.start()).toBe(true);
     expect(camera.audioLabel()).toBe("");
     await camera.stop();
@@ -417,7 +456,7 @@ describe("Identify camera check", () => {
     await camera.startProbe();
     expect(camera.probe()?.state).toBe("passed");
     expect(await camera.start()).toBe(false);
-    expect(camera.message()).toContain("unavailable");
+    expect(camera.message()).toContain("does not answer");
     expect(camera.probe()).toBeUndefined();
   });
   test("probe errors do not follow a new camera, setting, OBS backup or refresh", async () => {
@@ -436,9 +475,9 @@ describe("Identify camera check", () => {
   });
   test("progress, verdicts and every issue give plain advice without raw diagnostics", () => {
     const hints: Record<ProbeIssue, string> = {
-      frame_rate_drop: "brighter lighting", gop_too_short: "keyframe timing", gop_too_long: "keyframe timing",
-      stream_interrupted: "USB cable", incompatible_stream: "another setting or OBS backup",
-      encoder_unavailable: "No working video encoder", hdmi_not_mirrored: "Mirror the room TV",
+      frame_rate_drop: "brighter lighting", gop_too_short: "cannot use this picture quality", gop_too_long: "cannot use this picture quality",
+      stream_interrupted: "cable at both ends", incompatible_stream: "another picture quality, or use the video from OBS",
+      encoder_unavailable: "cannot process the camera picture", hdmi_not_mirrored: "same picture as this computer",
     };
     const noisy = "V4L2 FLV FFmpeg Station \xB7\u2022\u2219";
     const text = (reply: ProbeReply) => {
@@ -452,12 +491,12 @@ describe("Identify camera check", () => {
       expect(parseCaptureReply(result)).toBe(result);
       expect(text(result)).toContain(hint);
     }
-    expect(text(fixture("running"))).toBe("Checking camera (18 of 60 seconds)");
-    expect(text(fixture("passed"))).toBe("Camera ready (30.0 fps)");
-    expect(text({ ...fixture("passed"), hdmi_mirror_ready: false })).toContain("Mirror the room TV");
-    expect(text({ ...fixture("passed"), measured_fps_x100: null })).toBe("Camera ready");
-    expect(text(fixture("fallback"))).toContain("Camera works with backup software video (30.0 fps)");
-    expect(text({ ...fixture("failed"), issues: [] })).toContain("Try another setting");
+    expect(text(fixture("running"))).toBe("Testing the camera, 18 of 60 seconds.");
+    expect(text(fixture("passed"))).toBe("The camera works at 30.0 fps.");
+    expect(text({ ...fixture("passed"), hdmi_mirror_ready: false })).toContain("same picture as this computer");
+    expect(text({ ...fixture("passed"), measured_fps_x100: null })).toBe("The camera works.");
+    expect(text(fixture("fallback"))).toStartWith("The camera works at 30.0 fps. This computer has to work harder for it, so close programs that you do not need.");
+    expect(text({ ...fixture("failed"), issues: [] })).toContain("Choose another picture quality");
   });
 });
 
@@ -650,7 +689,7 @@ describe("in-place Live Delay camera recovery", () => {
       const source = await Bun.file(new URL("../src/components/delay/DelayStage.tsx", import.meta.url)).text();
       expect(source).not.toContain("location.reload");
       expect(source).toContain("<Show when={canSwitch()}>");
-      expect(source).toContain("onClick={switchCamera}>Switch camera</button>");
+      expect(source).toContain("onClick={switchCamera}>Change camera</button>");
     } finally { s.stop(); }
   });
 

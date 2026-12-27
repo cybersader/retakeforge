@@ -1250,7 +1250,7 @@ test("preview-to-Start handover reuses the camera run", async () => {
   } finally { session.stop(); }
 });
 
-test("preview loss stays in identify with Camera stopped", async () => {
+test("preview loss stays in identify and says what to do", async () => {
   const { session, capture } = previewSession();
   try {
     await session.camera().refresh();
@@ -1258,7 +1258,7 @@ test("preview loss stays in identify with Camera stopped", async () => {
     capture.setSignalLost(true);
     await session.checkCamera();
     expect(session.status()).toBe("identify");
-    expect(session.camera().message()).toBe("Camera stopped");
+    expect(session.camera().message()).toContain("The camera stopped. Check its cable at both ends");
     expect(session.camera().canStart()).toBeTrue();
     expect(capture.getActiveRun()).toBeUndefined();
   } finally { session.stop(); }

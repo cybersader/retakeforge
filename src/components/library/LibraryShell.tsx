@@ -740,7 +740,7 @@ export function LibraryShell(props: LibraryShellProps) {
                 }}
                 class="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-text-primary hover:bg-surface-hover"
               >
-                <span>Report last 60s issue</span>
+                <span>Report a problem</span>
                 <span class="text-[10px] text-text-secondary">Ctrl+Shift+I</span>
               </button>
             </div>

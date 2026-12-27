@@ -25,17 +25,17 @@ export async function tvClipsTest(page, base) {
     .catch(() => { throw new Error(`Did not happen within ${ms} ms: ${what}`); });
   const shown = (selector, ms) => until(`${selector} is shown`, s => !!document.querySelector(s), ms, selector);
   const gone = (selector, ms) => until(`${selector} is gone`, s => !document.querySelector(s), ms, selector);
-  const reviewShown = () => until("Review saved clips is offered", () =>
-    [...document.querySelectorAll("button")].some(b => !b.disabled && /^Review saved clips/.test(b.textContent.trim())));
+  const reviewShown = () => until("Saved clips is offered", () =>
+    [...document.querySelectorAll("button")].some(b => !b.disabled && /^Saved clips \(/.test(b.textContent.trim())));
   const openReview = async () => {
     await reviewShown();
-    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => /^Review saved clips/.test(b.textContent.trim())).click());
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => /^Saved clips \(/.test(b.textContent.trim())).click());
     await shown(LIBRARY);
   };
   /** Anything that belongs to a clip, or counts them. */
   const leaks = () => page.evaluate(library => {
     const text = document.body.innerText;
-    return { clips: document.querySelectorAll(library).length, review: text.includes("Review saved clips"), count: /\(\d+\)|\d+ clips?/.test(text),
+    return { clips: document.querySelectorAll(library).length, review: /Saved clips \(/.test(text), count: /\(\d+\)|\d+ clips?/.test(text),
       images: document.querySelectorAll("img").length };
   }, LIBRARY);
   const clean = l => l.clips === 0 && !l.review && !l.count && l.images === 0;
@@ -156,7 +156,7 @@ export async function tvClipsTest(page, base) {
     await reviewShown();
     // The button stays while the screen is asked again and again, so a remote does not lose its place.
     await page.evaluate(() => {
-      const button = [...document.querySelectorAll("button")].find(b => /^Review saved clips/.test(b.textContent.trim()));
+      const button = [...document.querySelectorAll("button")].find(b => /^Saved clips \(/.test(b.textContent.trim()));
       button.focus();
       window.__button = button;
     });
@@ -226,7 +226,7 @@ export async function tvClipsTest(page, base) {
     await shown("[data-rf-pair-phone-trigger]");
     const items = await page.evaluate(() => [...document.querySelectorAll(".rf-cap-more-item")].map(b => b.innerText.split("\n")[0].trim()));
     await snap("08-more-menu");
-    const wanted = ["Start delay settings", "Pair phone", "Report last 60s issue", "Remote sharing", "Updates"];
+    const wanted = ["Settings", "Use a phone as the remote", "Report a problem", "Share clips", "Updates"];
     return { PASS: wanted.every(w => items.includes(w)), items };
   });
 

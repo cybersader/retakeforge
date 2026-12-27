@@ -197,7 +197,7 @@ export function plan(params: URLSearchParams) {
     notes.push('For budget capture, verify MS2130 USB 3.0. Avoid MS2109 USB 2.0 sticks that compress 1080p video.');
   }
   if (camera.id !== 'obs') {
-    notes.push('Direct Capture accepts 30 or 29.97 fps, not 60 fps. Run Check camera with the actual USB device before relying on it.');
+    notes.push('Direct Capture accepts 30 or 29.97 fps, not 60 fps. Choose “Change camera” on the start screen and run “Test the camera” with the actual USB device before relying on it.');
   } else if (node.id === 'mac' || node.id === 'laptop') {
     notes.push('If you switch from OBS to Direct Capture, choose a camera mode with 30 or 29.97 fps.');
   }
@@ -220,7 +220,7 @@ export function plan(params: URLSearchParams) {
     notes.push('By default, keep the Room TV window in focus. Otherwise keys may go to another app. Test each button before practice.');
   }
   if (programmable) {
-    notes.push('For dual screens, enable “Control Room TV while unfocused” (Stage 2A-1). Map F13 to F16 to Save, play/pause, rewind 10 seconds and cycle speed, respectively. Verify shortcut registration on your OS.');
+    notes.push('For dual screens, turn on “Use the remote while another window is in front” in the settings (Stage 2A-1). Map F13 to F16 to Save, play/pause, rewind 10 seconds and cycle speed, respectively. Verify shortcut registration on your OS.');
   }
   if (has('ir')) notes.push('Give Flirc a clear line of sight. Sunlight can reduce IR range. A clear pouch helps with splashes but does not waterproof the remote.');
   if (has('clicker')) notes.push('Check the water rating: splash-resistant is not waterproof. Bluetooth wake lag can cost the first press after sleep. Test Save after an idle period.');

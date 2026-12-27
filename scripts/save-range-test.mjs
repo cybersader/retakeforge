@@ -694,9 +694,9 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
       await waitFor(page, sel => !!document.querySelector(sel), 10_000, button); await page.click(button);
     }
     await waitFor(page, () => !!document.querySelector("[data-rf-start-settings]"), 6000);
-    await page.evaluate(() => [...document.querySelectorAll('[aria-label="Let people adjust clips on the TV"] button')][1].scrollIntoView({ block: "center" }));
-    const before = await page.evaluate(() => document.querySelector('[aria-label="Let people adjust clips on the TV"] [aria-pressed="true"]').textContent);
-    await page.evaluate(() => [...document.querySelectorAll('[aria-label="Let people adjust clips on the TV"] button')][1].click());
+    await page.evaluate(() => [...document.querySelectorAll('[aria-label="Saving a clip on the TV"] button')][1].scrollIntoView({ block: "center" }));
+    const before = await page.evaluate(() => document.querySelector('[aria-label="Saving a clip on the TV"] [aria-pressed="true"]').textContent);
+    await page.evaluate(() => [...document.querySelectorAll('[aria-label="Saving a clip on the TV"] button')][1].click());
     await snap("16-setting-1920x1080");
     try {
       await navigate(page, `${base}/?fixture=capture&chrome=0&state=live&history=55&${TV}`);

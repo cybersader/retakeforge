@@ -987,13 +987,8 @@ label[for] {
 }
 .rf-capture-slate[data-preview="true"] h1 + p { display: none; }
 .rf-capture-slate[data-preview="true"] .rf-cap-corner {
-  top: calc(var(--edge) + 30px);
+  position: static;
   font-size: 15px;
-}
-.rf-capture .rf-cap-refresh {
-  min-height: 36px;
-  padding: 0 10px;
-  font-size: 14px;
 }
 @media (max-width: 640px) {
   .rf-capture-slate {
@@ -1025,20 +1020,11 @@ label[for] {
     display: none;
   }
   .rf-capture-slate:not([data-held="true"]) .rf-cap-corner {
-    top: calc(var(--edge) + 28px);
+    position: static;
     font-size: 13px;
   }
   .rf-capture-slate:not([data-held="true"]) .rf-cap-setup {
-    gap: 10px;
-  }
-  .rf-capture-slate:not([data-held="true"]) fieldset {
-    gap: 10px;
-  }
-  .rf-capture-slate:not([data-held="true"]) .rf-cap-source-slot {
-    min-height: 0;
-  }
-  .rf-capture-slate:not([data-held="true"]) .rf-cap-obs-panel {
-    padding: 12px 14px;
+    gap: 16px;
   }
   .rf-capture-slate:not([data-held="true"]) .rf-cap-btn--emphasis {
     min-height: 44px;
@@ -1067,47 +1053,131 @@ label[for] {
     left: 112px;
   }
 }
-.rf-start-settings {
+/* The settings and the camera. The text grows with the screen, because a TV can be the only one. */
+.rf-window {
   margin: auto;
-  width: min(370px, 94vw);
+  width: min(27em, 94vw);
   max-height: 94dvh;
   overflow: auto;
   border: none;
-  padding: 18px 22px;
+  border-radius: 14px;
+  padding: 1.2em 1.4em;
   background: var(--token-media-stage);
+  box-shadow: inset 0 0 0 1px var(--token-media-dock-border);
   color: var(--token-media-text);
   text-align: left;
-  font-size: 15px;
+  font-size: clamp(15px, min(1.25vw, 2.1vh), 44px);
+  line-height: 1.35;
 }
-.rf-start-settings::backdrop { background: var(--token-media-scrim); }
-.rf-start-settings header, .rf-capture .rf-start-settings button {
+.rf-window::backdrop { background: var(--token-media-scrim); }
+.rf-window header { display: flex; justify-content: space-between; align-items: center; gap: 1em; }
+.rf-window h2 { font-size: 1.2em; font-weight: 600; }
+.rf-window h3 { font-weight: 600; }
+.rf-window section { padding-top: 0.8em; margin-top: 0.8em; border-top: 1px solid var(--token-media-dock-border); }
+.rf-window small, .rf-window-note {
+  display: block;
+  color: var(--token-media-text-secondary);
+  font-size: 0.88em;
+}
+.rf-window-note:empty { display: none; }
+.rf-window section > * + .rf-window-note, .rf-window section > .rf-cap-select-wrap { margin-top: 0.5em; }
+.rf-window-inner {
+  margin: 0.4em 0 0 1.8em;
+  padding: 0.7em 0.9em;
+  border-radius: 10px;
+  background: var(--token-media-control);
+}
+.rf-window-inner section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.rf-capture .rf-window header button,
+.rf-capture .rf-window button:is([aria-pressed], [role="switch"]) {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
+  gap: 0.7em;
   min-height: 36px;
+  padding: 0.4em 0.3em;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
 }
-.rf-start-settings h2 { font-size: 18px; font-weight: 600; }
-.rf-start-settings h3 { color: var(--token-media-text-secondary); font-size: 13px; }
-.rf-start-settings section { padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--token-media-dock-border); }
-.rf-capture .rf-start-settings button { border: none; border-radius: 0; background: transparent; color: inherit; }
-.rf-capture .rf-start-settings section button { width: 100%; }
-.rf-capture .rf-start-settings button:hover { background: var(--token-media-control-hover); }
-.rf-holding { display: grid; gap: 10px; justify-items: center; }
-.rf-hold-time { font-size: 20px; }
-.rf-hold-time span { display: inline-block; width: 5.5ch; text-align: right; }
-.rf-hold-controls { display: flex; align-items: center; gap: 12px; }
-.rf-hold-hints {
-  width: 146px;
-  height: 44px;
+.rf-capture .rf-window header button { align-items: center; padding: 0 0.6em; }
+.rf-capture .rf-window button:is([aria-pressed], [role="switch"]) { width: 100%; }
+.rf-capture .rf-window :is(header button, button[aria-pressed], button[role="switch"]):hover { background: var(--token-media-control-hover); }
+.rf-window button[aria-pressed]::before {
+  content: "";
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+  margin-top: 0.12em;
+  border: 0.11em solid var(--token-media-text-secondary);
+  border-radius: 9999px;
+}
+.rf-window button[aria-pressed="true"]::before { border: 0.34em solid var(--token-media-text); }
+.rf-window button[role="switch"] { justify-content: space-between; }
+.rf-window button[role="switch"]:disabled { opacity: 0.48; }
+.rf-window-switch {
+  flex: none;
+  width: 2.5em;
+  height: 1.4em;
+  padding: 0.2em;
+  border-radius: 9999px;
+  background: var(--token-media-control-active);
+}
+.rf-window-switch::before {
+  content: "";
+  display: block;
+  width: 1em;
+  height: 1em;
+  border-radius: 9999px;
+  background: var(--token-media-text);
+}
+[aria-checked="true"] > .rf-window-switch { background: var(--token-media-action); }
+[aria-checked="true"] > .rf-window-switch::before { margin-left: auto; }
+.rf-window .rf-cap-select { height: 2.9em; font-size: inherit; }
+.rf-capture .rf-window .rf-cap-btn { min-height: 44px; padding: 0.4em 1em; font-size: inherit; }
+.rf-capture .rf-window :is(.rf-window-wide, .rf-cap-check) { width: 100%; margin-top: 0.7em; }
+.rf-window .rf-cap-alert { justify-content: flex-start; margin-top: 0.7em; font-size: 0.95em; }
+
+/* One line says which camera Start will use. */
+.rf-cap-title {
+  max-width: 100%;
+  color: var(--token-media-text);
+  font-size: clamp(1.75rem, 3.5vw, 4.25rem);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.rf-cap-lead {
+  color: var(--token-media-text-secondary);
+  font-size: clamp(1rem, 1.8vw, 2.2rem);
+  line-height: 1.35;
+  text-wrap: balance;
+}
+.rf-cap-camera {
   display: grid;
   align-content: center;
-  font-size: 14px;
-  color: var(--token-media-text-secondary);
+  justify-items: center;
+  gap: 10px;
+  max-width: 100%;
+  font-size: clamp(16px, 1.7vw, 32px);
 }
-@media (max-width: 440px) {
-  .rf-hold-controls { display: grid; grid-template-columns: auto auto; }
-  .rf-hold-hints { grid-column: 1 / -1; grid-row: 1; justify-self: center; }
-}
+.rf-capture-slate[data-preview="true"] .rf-cap-camera { font-size: 16px; }
+/* The TV can be the only screen, so this has to be readable from there. */
+.rf-cap-note { color: var(--token-media-text-secondary); font-size: clamp(16px, 1.5vw, 30px); line-height: 1.35; text-wrap: balance; }
+.rf-cap-camera-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5em 0.8em; }
+.rf-cap-camera-name { display: inline-flex; align-items: center; gap: 0.5em; min-inline-size: 0; overflow-wrap: anywhere; }
+.rf-cap-camera-icon { flex: none; width: 1.1em; height: 1.1em; color: var(--token-media-text-secondary); }
+.rf-capture .rf-cap-camera .rf-cap-camera-btn { min-height: 44px; padding: 0.35em 0.9em; font-size: inherit; }
+.rf-cap-camera-help { max-width: 40em; color: var(--token-media-text-secondary); font-size: 0.85em; line-height: 1.35; text-wrap: balance; }
+.rf-cap-camera .rf-cap-alert { font-size: 0.85em; }
+.rf-holding { display: grid; gap: 10px; justify-items: center; }
+.rf-hold-title { font-size: clamp(1.35rem, 2.8vw, 3.2rem); font-weight: 600; line-height: 1.15; text-wrap: balance; }
+.rf-hold-more { color: var(--token-media-text-secondary); font-size: clamp(1rem, 1.55vw, 2rem); line-height: 1.35; text-wrap: balance; }
+.rf-hold-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
+/* The number changes every second, and the button keeps its place. */
+.rf-hold-controls [data-rf-play-now] { min-width: min(20.5em, 86vw); }
 
 .rf-live-inset {
   position: absolute;
@@ -1313,6 +1383,14 @@ label[for] {
   color: var(--token-media-text-secondary);
   font-size: clamp(14px, 1.6vw, 26px);
   line-height: 1.3;
+  text-align: left;
+}
+/* The buttons in the other corner need their place. */
+.rf-cap-corner { max-width: calc(100vw - 2 * var(--edge) - 21em); font-size: clamp(14px, 1.6vw, 26px); }
+/* A narrow screen has no room beside the buttons, so the headline and this line stand above the camera. */
+@media (max-width: 640px) {
+  .rf-cap-corner { position: static; z-index: auto; max-width: none; text-align: center; }
+  .rf-capture-slate[data-preview="true"] .rf-cap-header { position: static; z-index: auto; justify-items: center; }
 }
 .rf-cap-keys {
   position: absolute;
@@ -1344,6 +1422,8 @@ label[for] {
     max-width: min(1500px, 92vw);
     gap: clamp(20px, 3.4vh, 40px);
   }
+  /* As high as the camera controls that stood here before, so Start keeps its place. */
+  .rf-capture-slate:not([data-preview="true"]) .rf-cap-camera { min-height: 156px; }
   .rf-capture-slate:not([data-preview="true"]) .rf-cap-start {
     flex-direction: column;
     gap: clamp(14px, 2.4vh, 28px);
@@ -1359,7 +1439,7 @@ label[for] {
     border-radius: 18px;
     font-size: clamp(22px, 2.5vw, 46px);
   }
-  .rf-capture-slate:not([data-preview="true"]) .rf-cap-btn--quiet:not(.rf-cap-refresh) {
+  .rf-capture-slate:not([data-preview="true"]) .rf-cap-btn--quiet {
     min-height: clamp(48px, 7vh, 76px);
     padding: 0 1.2em;
     border-radius: 16px;
@@ -1484,17 +1564,6 @@ label[for] {
   flex: none;
 }
 
-.rf-cap-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 10px;
-  min-height: 44px;
-  min-inline-size: 0;
-  color: var(--token-media-text-tertiary);
-  font-size: 14px;
-  line-height: 1.4;
-}
 .rf-cap-audio-chip {
   display: inline-flex;
   align-items: center;
@@ -1536,26 +1605,6 @@ label[for] {
   background: var(--token-media-control-active);
   color: var(--token-media-text);
 }
-.rf-cap-source-slot {
-  min-height: 102px;
-  display: grid;
-  align-content: start;
-}
-.rf-cap-obs-panel {
-  min-height: 102px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 16px 18px;
-  border-radius: 12px;
-  background: var(--token-media-control);
-}
-.rf-cap-obs-icon {
-  width: 22px;
-  height: 22px;
-  flex: none;
-  color: var(--token-media-text-secondary);
-}
 .rf-capture .rf-cap-top-actions {
   position: fixed;
   top: var(--edge);
@@ -1564,18 +1613,19 @@ label[for] {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  font-size: clamp(13px, 1.25vw, 28px);
 }
 .rf-capture .rf-cap-fullscreen {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  min-height: 36px;
-  padding: 0 12px;
+  min-height: max(36px, 2.3em);
+  padding: 0 0.95em;
   border: 0;
   border-radius: 9999px;
   background: var(--token-media-control);
   color: var(--token-media-text-secondary);
-  font-size: 13px;
+  font-size: inherit;
   font-weight: 540;
   transition: background 140ms var(--token-ease), color 140ms var(--token-ease);
 }
@@ -1584,8 +1634,8 @@ label[for] {
   color: var(--token-media-text);
 }
 .rf-cap-fullscreen-icon {
-  width: 14px;
-  height: 14px;
+  width: 1.1em;
+  height: 1.1em;
   flex: none;
 }
 .rf-capture .rf-cap-more {
@@ -1595,8 +1645,8 @@ label[for] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: max(36px, 2.3em);
+  height: max(36px, 2.3em);
   padding: 0;
   border: 0;
   border-radius: 9999px;
@@ -1610,14 +1660,14 @@ label[for] {
   color: var(--token-media-text);
 }
 .rf-cap-more-icon {
-  width: 15px;
-  height: 15px;
+  width: 1.15em;
+  height: 1.15em;
 }
 .rf-capture .rf-cap-more-popover {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  min-width: 224px;
+  min-width: max(224px, 17.5em);
   padding: 6px;
   border-radius: 12px;
   background: var(--token-media-dock-bg);
@@ -1636,7 +1686,7 @@ label[for] {
   border-radius: 8px;
   background: transparent;
   color: var(--token-media-text);
-  font-size: 13px;
+  font-size: inherit;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
@@ -1645,7 +1695,7 @@ label[for] {
   background: var(--token-media-control-hover);
 }
 .rf-capture .rf-cap-more-shortcut {
-  font-size: 11px;
+  font-size: 0.85em;
   color: var(--token-media-text-secondary);
 }
 .rf-cap-link {

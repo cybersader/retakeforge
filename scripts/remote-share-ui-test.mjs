@@ -610,8 +610,8 @@ export async function remoteShareUiTest(page, base) {
 
     // 2. Room TV live privacy revocation immediately closes an open RemoteShareSheet
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=setup`);
-    await waitFor(page, () => document.body.innerText.includes("Review saved clips (4)"), 10_000);
-    await clickButtonByText(page, "Review saved clips (4)");
+    await waitFor(page, () => document.body.innerText.includes("Saved clips (4)"), 10_000);
+    await clickButtonByText(page, "Saved clips (4)");
     await openLibraryClipExportTab(page, "44444444444444444444444444444444");
     await page.click('[data-rf-library-share-remote="true"]');
     await waitFor(

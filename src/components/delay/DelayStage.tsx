@@ -1,4 +1,4 @@
-import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, untrack, Show, Switch } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, untrack, Show, Switch, type JSX } from "solid-js";
 import { reviewPortLive, type ReviewPort } from "../../ipc/review";
 import { createPrivateReview } from "../../lib/privateReview";
 import { createScreenCheck } from "../../lib/screenCheck";
@@ -26,7 +26,7 @@ import { tvClipsPortLive, type TvClipsPort } from "../../ipc/tvClips";
 import { createTvClips, TvClipsNote, TvClipsRows } from "./TvClipsSetting";
 import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
-import { AudioMutedGlyph, CameraSetup, createCameraSetup } from "./CameraSetup";
+import { AudioMutedGlyph, CameraChoices, CameraLine, createCameraSetup } from "./CameraSetup";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
 import { createMenuPress, LiveMenu } from "./LiveMenu";
 import { createStageKeys } from "./stageKeys";
@@ -69,16 +69,39 @@ export function readLiveCornerLifetime() { return setting<LiveCornerLifetime>(LI
 export function writeLiveCornerLifetime(mode: LiveCornerLifetime) { saveSetting(LIVE_CORNER_STORAGE_KEY, mode); }
 
 function SettingRows<T extends string>(props: {
-  label: string; choices: [T, string][]; value: T; change: (value: T) => void;
+  label: string; choices: [value: T, label: string, more?: string][]; value: T; change: (value: T) => void;
 }) {
   return <section role="group" aria-label={props.label}>
     <h3>{props.label}</h3>
-    <For each={props.choices}>{([value, label]) =>
+    <For each={props.choices}>{([value, label, more]) =>
       <button type="button" aria-pressed={props.value === value} onClick={() => props.change(value)}>
-        {label}<span aria-hidden="true">{props.value === value ? "✓" : ""}</span>
+        <span>{label}<Show when={more}><small>{more}</small></Show></span>
       </button>}
     </For>
   </section>;
+}
+
+function SettingSwitch(props: { label: string; more?: string; on: boolean; disabled?: boolean; change: () => void }) {
+  return <button type="button" role="switch" aria-checked={props.on} disabled={props.disabled} onClick={() => props.change()}>
+    <span>{props.label}<Show when={props.more}><small>{props.more}</small></Show></span>
+    <i class="rf-window-switch" aria-hidden="true" />
+  </button>;
+}
+
+/** A window over the start screen. Escape and Back close it, and it keeps the arrows of a remote inside. */
+function StageWindow(props: { label: string; close: () => void; opened?: (dialog: HTMLDialogElement) => void; children: JSX.Element;
+  name: "settings" | "camera" }) {
+  return <dialog class="rf-window" data-rf-start-settings={props.name === "settings" ? "true" : undefined}
+    data-rf-camera-window={props.name === "camera" ? "true" : undefined} data-overlay="true"
+    aria-label={props.label} onCancel={e => { e.preventDefault(); props.close(); }}
+    ref={dialog => queueMicrotask(() => {
+      if (!dialog.isConnected) return;
+      dialog.showModal();
+      props.opened?.(dialog);
+    })}>
+    <header><h2>{props.label}</h2><button type="button" onClick={() => props.close()}>Done</button></header>
+    {props.children}
+  </dialog>;
 }
 
 export interface DelayHost {
@@ -656,6 +679,7 @@ export function DelayStage(props: {
   const mayAdjust = () => props.adjustClips ?? ((deskPrivate() && !onlyTv()) || adjustOnTv() === "on");
   const [duration, setDuration] = createSignal<StageDelay>(12000);
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [cameraOpen, setCameraOpen] = createSignal(false);
   const [visible, setVisible] = createSignal(!document.hidden);
   let moreTrigger: HTMLButtonElement | undefined;
   const [localStartView, setLocalStartView] = createSignal<StartViewMode>(readStartView());
@@ -714,13 +738,22 @@ export function DelayStage(props: {
   const timing = () => heldMode() ? startMode() : "auto";
   const previewEligible = () => status() === "identify" && previewSetting() === "desk" && heldMode() &&
     !camera().legacy() && camera().choice()?.source_kind === "direct" && !camera().probing() &&
-    !switching() && !reviewing() && visible() && !liveStillUnsupported();
+    !switching() && !reviewing() && visible() && !liveStillUnsupported() && !cameraOpen();
   const previewActive = () => previewEligible() && camera().previewing();
   const elapsed = () => {
     const progress = player()?.warmup();
     return typeof progress === "object" ? progress.bufferedMs : progress === "waiting" ? 0 : player()?.delay ?? 0;
   };
-  const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+  const seconds = (ms: number) => { const n = Math.max(1, Math.ceil(ms / 1000)); return `${n} ${n === 1 ? "second" : "seconds"}`; };
+  const maxDelay = () => lastDelay() ?? 12000;
+  /** Only then is there a picture to wait for. */
+  const arriving = () => typeof player()?.warmup() === "object";
+  /** The words over the picture that stands still. */
+  const holdTitle = () => !arriving() ? warming().label
+    : timing() === "manual" && elapsed() < 40000 ? "Press Start now when you want to begin"
+    : `The delayed video starts in about ${seconds(maxDelay() - elapsed())}`;
+  const holdMore = () => !arriving() ? warming().sub
+    : heldStill() ? "This is the first picture. It starts to move when the delayed video begins." : "";
   function beginDelay() {
     if (!camera().canStart() || switching() || document.hidden) return;
     batch(() => {
@@ -750,6 +783,18 @@ export function DelayStage(props: {
     settingsFromNote = false;
     (back ?? moreTrigger)?.focus();
   }
+  let cameraButton: HTMLElement | null | undefined;
+  function openCamera() {
+    cameraButton = host.parentElement?.querySelector<HTMLElement>("[data-rf-change-camera]");
+    setCameraOpen(true);
+  }
+  /** A test that goes on without its window would lock Start without saying why. */
+  function closeCamera() {
+    setCameraOpen(false);
+    void camera().stopTest();
+    cameraButton?.focus();
+  }
+  createEffect(() => { if (cameraOpen() && (status() !== "identify" || reviewing())) setCameraOpen(false); });
   const [fullscreen, setFullscreen] = createSignal<boolean>();
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
   const [issueSheetOpen, setIssueSheetOpen] = createSignal(false);
@@ -802,7 +847,7 @@ export function DelayStage(props: {
     screen: createMemo(() => {
       if (reviewing() && idle()) return "clips";
       if (moreMenuOpen()) return "more";
-      if (settingsOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || shareSheetOpen()) return "window";
+      if (settingsOpen() || cameraOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || shareSheetOpen()) return "window";
       if (menuOpen()) return "menu";
       const now = status();
       return now === "waking" ? "warming" : now === "unsupported" ? "stopped" : now;
@@ -824,7 +869,7 @@ export function DelayStage(props: {
     setJustStopped(status() === "stopped");
   }
   const canUsePhysicalInput = () => canControlPublicStage(status(), player(), reviewing(),
-    settingsOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || moreMenuOpen() || shareSheetOpen() ||
+    settingsOpen() || cameraOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || moreMenuOpen() || shareSheetOpen() ||
     Boolean(document.querySelector("[data-overlay], dialog[open]")));
   const physicalHost = !props.host && hasPhysicalRemoteHost();
   const [remoteRequest, setRemoteRequest] = createSignal<PhysicalRemoteGlobalRequest>();
@@ -846,7 +891,7 @@ export function DelayStage(props: {
     setRemoteRequest({ enabled });
     // Off must persist even if the listener was still starting or failed to connect.
     if (!enabled) void setPhysicalRemoteGlobalBindings({ enabled: false }).catch(() => {
-      if (!globalRemote()) setShortcutNotice("Could not release remote keys. Quit Replay to release them.");
+      if (!globalRemote()) setShortcutNotice("The media keys still belong to Replay. Close Replay to use them in other programs.");
     });
   }
   createEffect(() => {
@@ -854,7 +899,7 @@ export function DelayStage(props: {
     if (!request?.enabled) return;
     let disposed = false, requested = false;
     let stop: (() => void) | undefined;
-    setShortcutNotice("Waiting for desktop shortcuts...");
+    setShortcutNotice("Waiting for the computer to give Replay the buttons.");
     function update(results: GlobalBindResult[]) {
       if (disposed) return;
       setBindings(results);
@@ -871,7 +916,7 @@ export function DelayStage(props: {
       update(reply.results);
     }
     void connect(request).catch(() => {
-      if (!disposed) setShortcutNotice("Could not bind remote keys. Turn off and try again.");
+      if (!disposed) setShortcutNotice("The remote buttons could not be set up. Turn this off and on again.");
     });
     onCleanup(() => {
       disposed = true;
@@ -991,7 +1036,8 @@ export function DelayStage(props: {
   });
   function triggerIssueCapture() {
     if (deskPrivate()) {
-      setSettingsOpen(false); // The settings lie above every other window and would lock it.
+      setSettingsOpen(false); // These two lie above every other window and would lock it.
+      if (cameraOpen()) closeCamera();
       setIssueSheetOpen(true);
       return;
     }
@@ -1193,12 +1239,12 @@ export function DelayStage(props: {
   });
   /** What the next press does, for someone with keys or a remote. */
   const keyHint = () => {
-    if (!stageKeys.keys() || moreMenuOpen() || settingsOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || issueSheetOpen()) return "";
+    if (!stageKeys.keys() || moreMenuOpen() || settingsOpen() || cameraOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || issueSheetOpen()) return "";
     const s = status(), on = stageKeys.selected();
     if (s === "identify") {
-      if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${canReview() ? " Down goes to the saved clips." : ""}`;
+      if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${camera().legacy() ? "" : " Up goes to the camera."}${canReview() ? " Down goes to the saved clips." : ""}`;
       if (on === "clips") return "OK opens the saved clips. Up goes back to Start.";
-      if (on === "choice") return "OK changes the choice. The arrows go on.";
+      if (on === "camera") return "OK opens the camera choices. Down goes back to Start.";
       return "OK presses the white button. The arrows go to another one.";
     }
     if ((s === "warming" || s === "waking") && on === "stop") return "You do not need to press anything. OK stops Live Delay.";
@@ -1257,6 +1303,10 @@ export function DelayStage(props: {
           }
           if (settingsOpen()) {
             closeSettings();
+            return true;
+          }
+          if (cameraOpen()) {
+            closeCamera();
             return true;
           }
           if (pairingSheetOpen()) {
@@ -1463,7 +1513,7 @@ export function DelayStage(props: {
                     <div class="rf-cap-more-popover" role="menu">
                       <Show when={status() === "identify"}>
                         <button type="button" role="menuitem" class="rf-cap-more-item" data-rf-start-settings-trigger="true"
-                          onClick={() => { setMoreMenuOpen(false); setSettingsOpen(true); }}>Start delay settings</button>
+                          onClick={() => { setMoreMenuOpen(false); setSettingsOpen(true); }}>Settings</button>
                       </Show>
                       <button
                         type="button"
@@ -1475,7 +1525,7 @@ export function DelayStage(props: {
                           if (deskPrivate()) setPairingSheetOpen(true);
                         }}
                       >
-                        <span>Pair phone</span>
+                        <span>Use a phone as the remote</span>
                         <Show when={connectedRemotes() > 0}>
                           <span class="rf-cap-more-shortcut rf-num">{connectedRemotes()}</span>
                         </Show>
@@ -1490,7 +1540,7 @@ export function DelayStage(props: {
                           triggerIssueCapture();
                         }}
                       >
-                        <span>Report last 60s issue</span>
+                        <span>Report a problem</span>
                         <span class="rf-cap-more-shortcut">Ctrl+Shift+I</span>
                       </button>
                       <button
@@ -1503,7 +1553,7 @@ export function DelayStage(props: {
                           if (deskPrivate()) setShareSheetOpen(true);
                         }}
                       >
-                        <span>Remote sharing</span>
+                        <span>Share clips</span>
                       </button>
                       <button
                         type="button"
@@ -1528,19 +1578,17 @@ export function DelayStage(props: {
           <Switch>
             <Match when={status() === "identify"}>
               <div class="rf-cap-header grid justify-items-center gap-2.5">
-                <h1 class="text-[clamp(2.25rem,4.7vw,4.25rem)] font-semibold leading-none tracking-tight text-media-text">Watch what you just did</h1>
-                <p class="text-[clamp(1rem,1.5vw,1.75rem)] leading-snug text-media-text-secondary">
-                  This screen shows the camera {timing() === "manual" ? "with a delay" : `${duration() / 1000} seconds late`}. Do something, then look up and see it.
-                </p>
+                <h1 class="rf-cap-title">This screen shows the camera {timing() === "manual" ? "with a delay" : `${duration() / 1000} seconds late`}</h1>
+                <p class="rf-cap-lead">Do something in front of the camera, then look at the screen to see it.</p>
+                <p class="rf-cap-corner" data-rf-corner="true">If you can read this on the TV, the TV is connected.{justStopped() ? " Live Delay is stopped." : ""}</p>
               </div>
-              <p class="rf-cap-corner" data-rf-corner="true">This is Display 1.{justStopped() ? " Live Delay is stopped." : ""}</p>
               <Show when={heldMode() && previewSetting() === "desk" && !camera().legacy() && !camera().backup()}>
                 <div class="rf-live-preview-frame" data-rf-preview-frame="true">
                   <Show
                     when={previewActive() && liveStill()}
                     fallback={
                       <span class="rf-preview-placeholder">
-                        {camera().probing() ? "Checking camera…" : "Connecting to camera…"}
+                        {!camera().choice() ? camera().line() : camera().message() ? "No picture is coming from the camera" : "Connecting to the camera"}
                       </span>
                     }
                   >{still => (
@@ -1555,13 +1603,13 @@ export function DelayStage(props: {
                   )}</Show>
                 </div>
               </Show>
-              <Show when={camera()} keyed>{setup => <CameraSetup setup={setup} />}</Show>
+              <Show when={camera()} keyed>{setup => <CameraLine setup={setup} open={openCamera} windowOpen={cameraOpen()} />}</Show>
               <div class="rf-cap-start flex flex-wrap items-center justify-center gap-3">
                 <Show when={timing() !== "manual"}>
-                  <div class="rf-cap-seg" role="group" aria-label="Delay duration" data-rf-duration="true">
+                  <div class="rf-cap-seg" role="group" aria-label="How late the picture is" data-rf-duration="true">
                     <For each={[12000, 45000] as const}>{ms =>
                       <button type="button" data-rf-delay-ms={ms} aria-pressed={duration() === ms}
-                        onClick={() => setDuration(ms)}>{ms / 1000} seconds</button>}
+                        onClick={() => setDuration(ms)}>{ms / 1000} seconds late</button>}
                     </For>
                   </div>
                 </Show>
@@ -1571,17 +1619,16 @@ export function DelayStage(props: {
             </Match>
             <Match when={holding() && heldMode() && (!!heldStill() || timing() !== "auto")}>
               <div class="rf-holding" data-rf-holding="true">
-                <div class="rf-hold-time">{heldStill() ? "Held frame" : "Buffering"} <span class="rf-num" data-rf-elapsed="true">{seconds(elapsed())}</span></div>
+                <p class="rf-hold-title rf-num" data-rf-elapsed={Math.round(elapsed())}>{holdTitle()}</p>
+                <Show when={holdMore()}><p class="rf-hold-more">{holdMore()}</p></Show>
                 <div class="rf-hold-controls">
-                  <Show when={timing() !== "auto"}>
-                    <button type="button" data-rf-play-now="true" class="rf-cap-btn rf-cap-btn--emphasis"
-                      disabled={elapsed() < MIN_PLAY_MS || !player()?.warmup()} onClick={() => player()?.playNow()}>Play now</button>
+                  <Show when={timing() !== "auto" && arriving()}>
+                    <button type="button" data-rf-play-now="true" class="rf-cap-btn rf-cap-btn--emphasis rf-num"
+                      disabled={elapsed() < MIN_PLAY_MS || !player()?.warmup()} onClick={() => player()?.playNow()}>{
+                      elapsed() < MIN_PLAY_MS ? `You can start in ${seconds(MIN_PLAY_MS - elapsed())}`
+                        // The player fixes the delay when the press arrives there, a moment after this number was drawn.
+                        : `Start now, about ${Math.round(elapsed() / 1000)} seconds late`}</button>
                   </Show>
-                  <div class="rf-hold-hints rf-num">
-                    <Show when={timing() !== "manual"}><span>Starts in {seconds((lastDelay() ?? 12000) - elapsed())}</span></Show>
-                    <Show when={timing() !== "auto" && elapsed() < MIN_PLAY_MS}><span>Available in {seconds(MIN_PLAY_MS - elapsed())}</span></Show>
-                    <Show when={timing() === "manual" && elapsed() >= 40000}><span>Starts at 45s</span></Show>
-                  </div>
                   <button type="button" data-rf-hold-stop="true" data-rf-stop="true" data-rf-first="true" class="rf-cap-btn rf-cap-btn--quiet" onClick={stop}>Stop</button>
                 </div>
               </div>
@@ -1675,7 +1722,7 @@ export function DelayStage(props: {
           </Show>
           <Show when={canReview()}>
             <button class="rf-cap-btn rf-cap-btn--quiet rf-num" data-rf-review-clips="true" disabled={camera().busy()} onClick={openReview}>
-              Review saved clips ({review.savedCount()})
+              Saved clips ({review.savedCount()})
             </button>
           </Show>
           <Show when={deskPrivate() && idle() && review.closedOnTv()}><TvClipsNote open={openTvClipsSetting} /></Show>
@@ -1691,7 +1738,7 @@ export function DelayStage(props: {
           </Show>
           <Show when={canSwitch()}>
             <Show when={ended()} fallback={
-              <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Switch camera</button>
+              <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Change camera</button>
             }>
               <div class="grid justify-items-center gap-3">
                 <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-again="true" data-rf-first="true" disabled={switching()} onClick={switchCamera}>Start again</button>
@@ -1752,47 +1799,53 @@ export function DelayStage(props: {
         </aside>
       )}</Show>
       <Show when={deskPrivate() && settingsOpen()}>
-        <dialog class="rf-start-settings" data-rf-start-settings="true" data-overlay="true"
-          aria-label="Start delay settings" onCancel={e => { e.preventDefault(); closeSettings(); }}
-          ref={dialog => queueMicrotask(() => {
-            if (!dialog.isConnected) return;
-            dialog.showModal();
-            // On the choice that is already set, so an OK too many changes nothing.
-            if (settingsFromNote) dialog.querySelector<HTMLElement>('[data-rf-tv-clips] [aria-pressed="true"]')?.focus();
-          })}>
-          <header><h2>Start delay settings</h2><button type="button" onClick={closeSettings}>Done</button></header>
-          <SettingRows<StartViewMode> label="Start view" value={activeStartView()} change={updateStartView}
-            choices={[["ring", "Ring"], ["held_frame", "Held frame"]]} />
-          <SettingRows<StartMode> label="Playback starts" value={startMode()}
-            change={value => { setStartMode(value); if (!props.startMode) saveSetting("rf.delay.startMode", value); }}
-            choices={[["auto", "Auto"], ["manual", "Press Play when ready"], ["early_play", "Auto with early Play"]]} />
-          <SettingRows<PreviewSetting> label="Live preview before Start" value={previewSetting()}
-            change={value => { setPreviewSetting(value); if (!props.previewBeforeStart) saveSetting("rf.delay.previewBeforeStart", value); }}
-            choices={[["off", "Off"], ["desk", "Desk only"]]} />
-          <SettingRows<LiveCornerLifetime> label="Live corner" value={liveCornerLifetime()} change={updateLiveCornerLifetime}
-            choices={[["buffering_only", "Buffering only"], ["hide_10s", "Hide after 10s"], ["stay_up", "Stay up"]]} />
-          <SettingRows<AdjustSetting> label="Let people adjust clips on the TV" value={adjustOnTv()}
+        <StageWindow name="settings" label="Settings" close={closeSettings} opened={dialog => {
+          // On the choice that is already set, so an OK too many changes nothing.
+          if (settingsFromNote) dialog.querySelector<HTMLElement>('[data-rf-tv-clips] [aria-pressed="true"]')?.focus();
+        }}>
+          <SettingRows<StartViewMode> label="While the delayed video gets ready" value={activeStartView()} change={updateStartView}
+            choices={[["ring", "Show a countdown"],
+              ["held_frame", "Show the camera picture", "The first picture stands still, and the live camera is in the corner."]]} />
+          {/* These three do nothing with the countdown. What was chosen stays stored and works again with the picture. */}
+          <Show when={activeStartView() === "held_frame"}>
+            <div class="rf-window-inner" data-rf-picture-settings="true">
+              <SettingRows<StartMode> label="When does the delayed video start?" value={startMode()}
+                change={value => { setStartMode(value); if (!props.startMode) saveSetting("rf.delay.startMode", value); }}
+                choices={[["auto", "By itself"], ["early_play", "By itself, or earlier when I press Start now"],
+                  ["manual", "When I press Start now", "The time you wait becomes the delay. It starts after 45 seconds at the latest."]]} />
+              <SettingRows<LiveCornerLifetime> label="How long does the live picture stay in the corner?" value={liveCornerLifetime()} change={updateLiveCornerLifetime}
+                choices={[["buffering_only", "Until the delayed video starts"], ["hide_10s", "10 seconds longer"], ["stay_up", "Until I hide it"]]} />
+              <section>
+                <SettingSwitch label="Show the live camera before the start" on={previewSetting() === "desk"} change={() => {
+                  const value = previewSetting() === "desk" ? "off" : "desk";
+                  setPreviewSetting(value);
+                  if (!props.previewBeforeStart) saveSetting("rf.delay.previewBeforeStart", value);
+                }} />
+              </section>
+            </div>
+          </Show>
+          <SettingRows<AdjustSetting> label="Saving a clip on the TV" value={adjustOnTv()}
             change={value => { setAdjustOnTv(value); saveSetting("rf.delay.adjustOnTv", value); }}
-            choices={[["on", "On"], ["off", "Off, Save keeps the last 6 seconds"]]} />
+            choices={[["on", "People can choose which part to save"], ["off", "Save always keeps the last 6 seconds"]]} />
           <Show when={tvClips.available()}><TvClipsRows setting={tvClips} /></Show>
           <Show when={physicalHost}>
-            <section aria-label="Physical remote">
-              <h3>Physical remote</h3>
-              <button type="button" disabled={!remoteRequest()} aria-pressed={globalRemote()} onClick={toggleGlobalRemote}>
-                Control Room TV while unfocused<span aria-hidden="true">{globalRemote() ? "On" : "Off"}</span>
-              </button>
-              <p role="status" class="text-sm text-media-text-secondary">
-                {shortcutNotice() || (globalRemote()
-                  ? `${suppressedCodes().size} of ${bindings().length} global remote keys bound`
-                  : "Turn on to reserve media keys and F13 to F16 across apps.")}
+            <section aria-label="Remote">
+              <SettingSwitch label="Use the remote while another window is in front"
+                more="Replay then keeps the media keys and F13 to F16 for itself, so other programs do not get them."
+                on={globalRemote()} disabled={!remoteRequest()} change={toggleGlobalRemote} />
+              <p role="status" class="rf-window-note">
+                {shortcutNotice() || (globalRemote() ? `${suppressedCodes().size} of ${bindings().length} remote buttons are ready.` : "")}
               </p>
               <Show when={bindings().some(result => result.configurable)}>
-                <button type="button" onClick={() => void configurePhysicalRemoteGlobalShortcuts().catch(() =>
-                  setShortcutNotice("Could not open desktop shortcut settings."))}>Configure shortcuts</button>
+                <button type="button" class="rf-cap-btn rf-window-wide" onClick={() => void configurePhysicalRemoteGlobalShortcuts().catch(() =>
+                  setShortcutNotice("The shortcut settings of the computer could not be opened."))}>Open the computer's shortcut settings</button>
               </Show>
             </section>
           </Show>
-        </dialog>
+        </StageWindow>
+      </Show>
+      <Show when={status() === "identify" && cameraOpen() && camera()} keyed>{setup =>
+        <StageWindow name="camera" label="Camera" close={closeCamera}><CameraChoices setup={setup} /></StageWindow>}
       </Show>
       <Show when={deskPrivate() && pairingSheetOpen()}>
         <RemotePairingSheet

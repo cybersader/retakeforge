@@ -131,7 +131,7 @@ export async function diagFlightRecorderTest(page, base) {
       sheetAbsent: !document.querySelector('[data-rf-issue-sheet="true"]'),
       moreMenuAbsent: !document.querySelector('[data-rf-more-trigger="true"]'),
       triggerAbsent: !document.querySelector('[data-rf-report-issue-trigger="true"]'),
-      noReportCopy: !document.body.innerText.includes("Report last 60s issue"),
+      noReportCopy: !document.body.innerText.includes("Report a problem"),
     }));
 
     return {
