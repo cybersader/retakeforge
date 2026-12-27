@@ -1,0 +1,89 @@
+#!/usr/bin/env bun
+// Texts that state a fact have to be true: the address for OBS, the figures on the export page, the button and
+// the system that a banner names, and who can receive a shared clip.
+import { clickText, createSectionRunner, navigate, openPicker, openProject, standalone, waitFor, withBase } from "./lib/browser.mjs";
+import { obsLocalTargetCopy } from "../src/lib/obsPresentation.ts";
+
+export async function trueTextsTest(page, base) {
+  const { results, run } = createSectionRunner(page, "oneoff-true-texts");
+  page.setDefaultTimeout(8_000);
+  const stats = values => page.evaluate(v => { window.__RF_SIM_STATS__ = v; }, values);
+  const guide = '[data-rf-name="First-run welcome"]';
+  const read = selector => page.evaluate(s => ({
+    text: [...document.querySelectorAll(s)].map(el => el.innerText).join(" ").replace(/\s+/g, " "),
+    copies: [...document.querySelectorAll(`${s} [aria-label^="Copy rtmp"]`)].map(b => b.getAttribute("aria-label")),
+  }), selector);
+  const until = (selector, text) => waitFor(page, (s, t) => [...document.querySelectorAll(s)].some(el => el.innerText.includes(t)), 5_000, selector, text);
+
+  await run("theWelcomeWindowShowsTheRealPort", async () => {
+    await page.setViewport({ width: 1280, height: 800 });
+    await openPicker(page, base);
+    await clickText(page, /setup guide/i);
+    await until(guide, "rtmp://localhost:1935/live");
+    // The port changes while the window is open.
+    await stats({ rtmp_port: 1937 });
+    await until(guide, "rtmp://localhost:1937/live");
+    const moved = await read(guide);
+    await stats({ rtmp_port: 1935, rtmp_bind_failed: true });
+    await until(guide, "OBS cannot connect yet");
+    const failed = await read(guide);
+    await stats({ rtmp_port: 1936, rtmp_bind_failed: false });
+    await until(guide, "rtmp://localhost:1936/live");
+    return { PASS: !moved.text.includes(":1935") && moved.copies.join() === "Copy rtmp://localhost:1937/live" &&
+      !failed.text.includes("rtmp://") && failed.copies.length === 0, moved, failed };
+  });
+
+  await run("theObsMenuNamesNoAddressWithoutAPort", async () => {
+    await openProject(page, base);
+    await stats({ is_streaming: false, rtmp_port: 1937 });
+    await page.click('[title="OBS control"]');
+    await clickText(page, /^idle/i);
+    await until('[role="menu"]', "rtmp://localhost:1937/live");
+    await stats({ is_streaming: false, rtmp_bind_failed: true });
+    await until('[role="menu"]', "OBS cannot connect yet");
+    const menu = await read('[role="menu"]');
+    return { PASS: !menu.text.includes("rtmp://") && !menu.text.includes("1935"), menu };
+  });
+
+  // The project of the section before stays open. The app returns to it, also after a reload.
+  await run("theBannersNameWhatExists", async () => {
+    const all = () => page.evaluate(() => document.body.innerText.replace(/\s+/g, " "));
+    await stats({ is_streaming: false, rtmp_port: 1937 });
+    await until("body", "(1935 was busy)");
+    const port = await all(), button = obsLocalTargetCopy(1937).label;
+    await stats({ is_streaming: false, rtmp_bind_failed: true });
+    await until("body", "RTMP ports 1935-1940 are all busy");
+    const busy = await all();
+    return { PASS: port.includes(`"${button}"`) && !port.includes('"Point OBS here"') && !/windows itself/i.test(busy) && /restart the computer/i.test(busy),
+      button, port: port.slice(0, 600), busy: busy.slice(0, 600) };
+  });
+
+  await run("theExportPageInventsNoFigures", async () => {
+    await stats({});
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Export").click());
+    await until("body", "MP4");
+    const text = await page.evaluate(() => document.body.innerText);
+    return { PASS: !/272|\bMB\b|1080p|30\s?fps/i.test(text), found: text.match(/.*(?:272|\bMB\b|1080p|30\s?fps).*/gi) };
+  });
+
+  await run("onlyAComputerCanReceive", async () => {
+    await navigate(page, `${base}/?fixture=capture&chrome=0&startView=ring`);
+    await page.waitForSelector("[data-rf-more-trigger]");
+    await page.click("[data-rf-more-trigger]");
+    await page.click("[data-rf-remote-share-trigger]");
+    const key = '[data-rf-remote-share-panel] input[placeholder*="public key"]';
+    await page.waitForSelector(key);
+    await page.type(key, "b".repeat(43) + "=");
+    await clickText(page, /^start pairing$/i);
+    await page.waitForSelector('[data-rf-remote-share-panel] input[placeholder^="Device label"]');
+    const examples = await page.evaluate(() => [...document.querySelectorAll("[data-rf-remote-share-panel] [placeholder]")].map(i => i.placeholder));
+    return { PASS: examples.length > 3 && !examples.some(text => /phone|tablet/i.test(text)), examples };
+  });
+
+  return { PASS: Object.values(results).every(r => r?.PASS), results };
+}
+
+if (import.meta.main) await withBase(async base => {
+  process.env.BASE = base;
+  await standalone(trueTextsTest);
+});

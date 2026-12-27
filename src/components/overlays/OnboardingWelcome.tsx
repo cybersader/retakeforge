@@ -4,13 +4,17 @@
  * Shows OBS connection target and key shortcuts, dismissed via "Get Started".
  */
 
-import type { JSX } from "solid-js";
+import { Show, type JSX } from "solid-js";
+import { useAppState } from "../../context/AppStateProvider";
+import { noObsPort, obsServer } from "../../lib/obsAddress";
 
 interface Props {
   onDismiss: () => void;
 }
 
 export function OnboardingWelcome(props: Props): JSX.Element {
+  const app = useAppState();
+  const server = () => obsServer(app.stats());
   function handleBackdropClick(e: MouseEvent) {
     if (e.target === e.currentTarget) {
       props.onDismiss();
@@ -18,7 +22,7 @@ export function OnboardingWelcome(props: Props): JSX.Element {
   }
 
   function copyRtmpUrl() {
-    navigator.clipboard.writeText("rtmp://localhost:1935/live").catch(() => {});
+    navigator.clipboard.writeText(server() ?? "").catch(() => {});
   }
 
   return (
@@ -37,9 +41,10 @@ export function OnboardingWelcome(props: Props): JSX.Element {
         {/* OBS connection info */}
         <div class="bg-surface-inset rounded-lg p-3 mb-3">
           <div class="text-[10px] text-text-secondary mb-1">Point OBS to:</div>
+          <Show when={server()} fallback={<p class="text-xs text-text-primary">{noObsPort}</p>}>
           <div class="flex items-center justify-center gap-2">
             <code class="text-sm font-mono text-accent">
-              rtmp://localhost:1935/live
+              {server()}
             </code>
             <button
               class="px-1.5 py-0.5 text-[10px] rounded border border-border text-text-secondary hover:text-text-primary hover:bg-surface-raised transition-colors"
@@ -49,6 +54,7 @@ export function OnboardingWelcome(props: Props): JSX.Element {
               Copy
             </button>
           </div>
+          </Show>
         </div>
 
         {/* Shortcuts */}

@@ -1051,7 +1051,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
                             type="text"
                             value={displayLabelInput()}
                             onInput={(e) => setDisplayLabelInput(e.currentTarget.value)}
-                            placeholder="Device label (e.g. Maya Parent Phone)"
+                            placeholder="Device label (e.g. Maya Parent Laptop)"
                             class="rounded border border-border bg-surface px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-secondary"
                           />
                         </div>

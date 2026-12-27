@@ -71,6 +71,13 @@ const SIM =
   (import.meta.env.VITE_DATA as string | undefined) === "sim" ||
   (typeof location !== "undefined" && new URLSearchParams(location.search).get("data") === "sim");
 
+declare global {
+  interface Window {
+    /** Browser tests only, together with `data=sim`: replaces single values from the next second on. */
+    __RF_SIM_STATS__?: Partial<StreamStats>;
+  }
+}
+
 export function useStreamStats(intervalMs = 300): () => StreamStats {
   const [stats, setStats] = createSignal<StreamStats>(IDLE);
 
@@ -99,6 +106,7 @@ export function useStreamStats(intervalMs = 300): () => StreamStats {
           last_buffer_push_us: 250,
           last_mux_us: 3_200,
           last_gop_arrival_epoch_us: Date.now() * 1000,
+          ...window.__RF_SIM_STATS__,
         });
       }, 1000);
       onCleanup(() => clearInterval(t));

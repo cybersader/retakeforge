@@ -80,6 +80,8 @@ export interface StreamStats {
   /** P0 fMP4 segment-cache counters (optional: older backends omit them). */
   fmp4_cache_hits?: number;
   fmp4_cache_misses?: number;
+  rtmp_bind_failed?: boolean;
+  rtmp_port?: number;
 }
 
 // --- Markers ---

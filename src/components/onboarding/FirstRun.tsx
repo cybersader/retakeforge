@@ -1,4 +1,6 @@
-import { createSignal, For, type JSX } from "solid-js";
+import { createSignal, For, Show, type JSX } from "solid-js";
+import { noObsPort, obsServer } from "../../lib/obsAddress";
+import { useStreamStats } from "../../lib/useStreamStats";
 import { Icon } from "../shared/Icon";
 import { BrandMark } from "../shared/BrandMark";
 
@@ -63,6 +65,8 @@ export function FirstRun(props: {
   onCreateProject: () => void;
   onDismiss: () => void;
 }) {
+  // The port can change while this window is open.
+  const stats = useStreamStats(1500);
   const finish = (andCreate: boolean) => {
     markFirstRunDone();
     if (andCreate) props.onCreateProject();
@@ -98,7 +102,10 @@ export function FirstRun(props: {
             </p>
             <div class="mt-1.5 flex flex-col gap-1">
               <div class="flex items-center gap-2">
-                <span class="w-20 shrink-0">Server</span> <CopyValue value="rtmp://localhost:1935/live" />
+                <span class="w-20 shrink-0">Server</span>
+                <Show when={obsServer(stats())} fallback={<span role="alert" class="text-text-primary">{noObsPort}</span>}>
+                  {(server) => <CopyValue value={server()} />}
+                </Show>
               </div>
               <div class="flex items-center gap-2">
                 <span class="w-20 shrink-0">Stream key</span> <CopyValue value="retake" />
