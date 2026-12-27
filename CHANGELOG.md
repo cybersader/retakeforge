@@ -7,6 +7,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Fixed
+- **A Save on the phone never keeps other video:** If the camera or OBS started its video again while the phone had no connection, a waiting Save could keep a different moment. Replay now checks that the video is still the same one. If it is not, nothing is saved, and the phone says "Nothing was saved. The video stopped or started again." A phone page from before this update cannot make new clips. Load it again.
+- **Save right after unlocking the phone keeps the right moment:** The page still knew the time from before the phone was locked, so a quick press kept old video. A press in Live Delay now keeps what the TV shows at that moment.
+- **The phone saves the part that is marked on the TV:** While a part was chosen in Look-Back, the phone kept the last 6 seconds instead. Its button now names the length of the marked part and saves exactly that.
+- **Every press on the phone gets an answer:** If the network is slow, the phone says that it waits for the TV. If no answer comes, or the TV did not take the press, it says so. Until now such a press just disappeared.
+- **Quick presses arrive in their order:** Two quick presses of "-10s" now both count, also while the picture is still changing, and "Live" is always the last word if you pressed it last. Two phones that press Pause at the same moment no longer undo each other.
+- **The phone finds its way back by itself:** After a lock, a change of network or a sleeping computer, it notices within about 10 seconds that the connection is dead, and right away when you look at it again. Old connections no longer keep it out for minutes.
+- **The phone says what the TV shows:** It no longer claims that Live Delay runs while it is stopped, while saved clips are open or while the camera is missing. An old QR code now leads to the page for the code, and a phone that was disconnected says what became of its open Save.
+
+### Fixed
 - **A double click on Save makes one clip:** A double click, a button that bounces or a key that is held down used to keep two almost identical clips. A press less than 0.7 seconds after the last one now belongs to it, also on the phone remote. If you pressed anything else in between, or if nothing was saved, the next press always counts.
 - **A Save during another Save is no longer lost:** If you jumped to another moment and pressed Save while a clip was still being written, the second press was lost without a word. It is now saved right after the first clip, and the message says how both ended. If two clips are already on their way, Replay says that the last press was not saved.
 - **A press of Save belongs to the picture you saw:** If the controls were hidden and you looked back right after pressing Save, the clip was sometimes not saved. Replay now keeps the moment of the press, also if something else is on the screen by then. If one of two presses could not be saved, the message says so, and no longer that nothing was saved.
