@@ -768,7 +768,19 @@ export function DelayStage(props: {
   }
   const canControl = () => canControlPublicStage(status(), player(), reviewing());
   /** A jump covers the picture for a moment. The phone keeps its buttons, and a press then waits for the picture. */
-  const settling = () => status() === "playing" && !!player() && !reviewing();
+  const settling = () => (status() === "playing" || backToLive()) && !!player() && !reviewing();
+  /** After Look-Back the live picture starts again, which takes a moment. If it takes longer, or the camera is
+   * gone, the phone says so. */
+  const [leftLookBack, setLeftLookBack] = createSignal(false);
+  let forgetLookBack: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(forgetLookBack));
+  createEffect(() => {
+    if (player()?.mode() !== "returning") return;
+    clearTimeout(forgetLookBack);
+    setLeftLookBack(true);
+    forgetLookBack = setTimeout(() => setLeftLookBack(false), 1000);
+  });
+  const backToLive = () => status() === "warming" && leftLookBack() && !camera().reconnecting() && !retryText();
   const [menuWanted, setMenuWanted] = createSignal(false);
   const [menuRefused, setMenuRefused] = createSignal(false);
   /** Set after Stop in the menu, so the start screen can say what happened. */
@@ -908,7 +920,7 @@ export function DelayStage(props: {
     const saveSt = room.state();
     const reconnecting = camera().reconnecting();
     const mode: RemotePlaybackMode =
-      s === "playing" && p
+      (s === "playing" || backToLive()) && p
         ? (p.mode() === "replay" || p.mode() === "entering" ? "look_back" : "live_delay")
         : s === "warming" || s === "waking"
           ? "warming"
