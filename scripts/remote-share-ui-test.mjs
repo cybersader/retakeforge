@@ -83,6 +83,15 @@ async function selectRecipientDevice(page, labelFragment) {
   if (!checked) throw new Error(`Could not select recipient device matching: ${labelFragment}`);
 }
 
+/** "Allow download" of the first person in the list. Nothing is stored for them, so it is off at first. */
+const downloadBox = '[data-rf-remote-share-compose="true"] label:last-child > input[type="checkbox"]';
+const downloadIsOn = page => page.$eval(downloadBox, box => box.checked);
+async function allowDownload(page) {
+  if (await downloadIsOn(page)) throw new Error("Allow download was already on");
+  await page.click(downloadBox);
+  if (!await downloadIsOn(page)) throw new Error("Allow download did not turn on");
+}
+
 async function selectTransportRadio(page, labelText) {
   const selected = await page.evaluate(text => {
     const section = document.querySelector('[data-rf-remote-share-transport="true"]');
@@ -328,6 +337,7 @@ export async function remoteShareUiTest(page, base) {
     await page.waitForSelector("#rf-remote-share-consent-basis");
     const opened = await state();
     await selectRecipientDevice(page, "Coach Jordan Phone");
+    await allowDownload(page);
     await review();
     await waitFor(page, () => document.body.innerText.includes("Choose who agreed that you share this clip."), 4_000);
     const refused = await state();
@@ -335,21 +345,24 @@ export async function remoteShareUiTest(page, base) {
     await page.select("#rf-remote-share-consent-basis", "adult_subject"); await review(); await shown();
     const asked = await state();
     await clickButtonByText(page, "Cancel", '[data-rf-remote-share-preview="true"] button');
-    const cancelled = await state();
+    const cancelled = await state(), kept = await downloadIsOn(page);
     // Another clip, and the next share of the same clip, ask again.
     await setInputValue(page, "#rf-remote-share-take-id", second);
-    const otherClip = await state();
+    const otherClip = await state(), otherDownload = await downloadIsOn(page);
+    await allowDownload(page);
     await page.select("#rf-remote-share-consent-basis", "self_subject"); await review(); await shown();
     await page.click('[data-rf-remote-share-preview="true"] input[type="checkbox"]');
     await clickButtonByText(page, "Confirm and share clip", '[data-rf-remote-share-preview="true"] button');
     await waitFor(page, () => !document.querySelector('[data-rf-remote-share-preview="true"]') &&
       document.querySelector('[data-rf-remote-share-panel="true"]')?.textContent.includes("Remote Releases (1)"), 6_000);
-    const afterShare = await state();
+    const afterShare = await state(), nextDownload = await downloadIsOn(page);
     return { PASS: opened.value === "" && !opened.oldWords && opened.shown === "Please choose" && opened.label === "Who agreed that you share it?" &&
       opened.choices.slice(1).join("|") === "I am the person in it|A parent or guardian agreed|The adult in it agreed" &&
       opened.help.startsWith("The other person can only see the clip if they may save a copy") &&
       !refused.preview && refused.asked === null && refused.focused && asked.asked === "adult_subject" &&
-      cancelled.value === "adult_subject" && otherClip.value === "" && afterShare.value === "",
+      cancelled.value === "adult_subject" && otherClip.value === "" && afterShare.value === "" &&
+      kept && !otherDownload && !nextDownload,
+      download: { kept, otherDownload, nextDownload },
       opened, refused, asked, cancelled, otherClip, afterShare };
   });
 
@@ -542,6 +555,7 @@ export async function remoteShareUiTest(page, base) {
 
     await page.evaluate(() => window.__RF_REMOTE_SHARE_FIXTURE__?.setFailNextMailboxPublish(true));
     await selectRecipientDevice(page, "Coach Jordan Phone");
+    await allowDownload(page);
     await page.select("#rf-remote-share-consent-basis", "guardian");
     await clickButtonByText(page, "Review release details", '[data-rf-remote-share-sheet="true"] button');
     await waitFor(
@@ -564,10 +578,10 @@ export async function remoteShareUiTest(page, base) {
       8_000,
     );
     // The share is stored, although its delivery failed. Whatever comes next is another share.
-    const form = () => page.evaluate(() => ({
+    const form = async () => ({ download: await downloadIsOn(page), ...await page.evaluate(() => ({
       reason: document.querySelector("#rf-remote-share-consent-basis")?.value,
       people: document.querySelectorAll('[data-rf-remote-share-compose="true"] label input[type="checkbox"]:checked:not(:disabled)').length,
-    }));
+    })) });
     const afterFailure = await form();
 
     await clickButtonByText(page, "Retry upload", '[data-rf-remote-share-panel="true"] button');
@@ -624,7 +638,7 @@ export async function remoteShareUiTest(page, base) {
         !stagedDirectButtons.hasGenericCopyHandoff &&
         publishedDirectButtons.hasCopyDirectHandoff &&
         !publishedDirectButtons.hasGenericCopyHandoff &&
-        [afterFailure, afterRetry].every(f => f.reason === "" && f.people === 0) &&
+        [afterFailure, afterRetry].every(f => f.reason === "" && f.people === 0 && !f.download) &&
         browserErrors.PASS,
       afterFailure,
       afterRetry,

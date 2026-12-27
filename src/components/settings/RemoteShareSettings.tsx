@@ -134,7 +134,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
       () => [props.initialTakeId, props.initialTrimRevision] as const,
       ([incomingTakeId, incomingTrimRevision]) => {
         if (incomingTakeId !== undefined) {
-          if (incomingTakeId !== shareTakeId()) setShareConsentBasis(undefined);
+          if (incomingTakeId !== shareTakeId()) forgetChoices();
           setShareTakeId(incomingTakeId);
           setShareTrimRevision(incomingTrimRevision ?? null);
           setSharePreview(null);
@@ -376,6 +376,12 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
     }
   }
 
+  /** A reason and a permission belong to one share of one clip. Each person is back to what is stored for them. */
+  function forgetChoices() {
+    setShareConsentBasis(undefined);
+    setDownloadOverrides({});
+  }
+
   function isDeviceSelected(deviceId: string): boolean {
     return Boolean(selectedDeviceIds()[deviceId]);
   }
@@ -468,7 +474,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
       setSharePreview(null);
       setShareConfirmed(false);
       setSelectedDeviceIds({});
-      setShareConsentBasis(undefined);
+      forgetChoices();
       setFeedback({ tone: "ok", text: res.summary });
       await refresh(false);
     } catch (err) {
@@ -476,7 +482,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
       setSharePreview(null);
       setShareConfirmed(false);
       setSelectedDeviceIds({});
-      setShareConsentBasis(undefined);
+      forgetChoices();
       setFeedback({ tone: "error", text: String(err) });
       await refresh(false);
     } finally {
@@ -1177,7 +1183,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
                           value={shareTakeId()}
                           onInput={(e) => {
                             const next = e.currentTarget.value;
-                            if (next.trim() !== shareTakeId().trim()) setShareConsentBasis(undefined);
+                            if (next.trim() !== shareTakeId().trim()) forgetChoices();
                             setShareTrimRevision(
                               nextTrimRevisionAfterTakeIdEdit(shareTakeId(), next, shareTrimRevision()),
                             );
