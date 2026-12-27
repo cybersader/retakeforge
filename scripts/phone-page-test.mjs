@@ -203,7 +203,21 @@ export async function phoneStationTest(page, base) {
     // Stopped, and started again with the other delay.
     await sleep(1200); await tv.keyboard.press("Escape"); await button("[data-rf-menu-stop]");
     await note("stopped", await phoneShows(hand, "that Live Delay is off", s => s.time === "Off" && s.context === "Live Delay is not on the TV now.", 8000));
+    await tv.waitForSelector("[data-rf-start-delay]:not(:disabled)", { timeout: 8000 });
+    await tv.evaluate(() => [...document.querySelectorAll('[data-rf-remote-tv] button')].find(b => /^45\b/.test(b.textContent.trim())).click());
+    await button("[data-rf-start-delay]:not(:disabled)");
+    await note("starts-with-45", await phoneShows(hand, "45 seconds and that video is collected", s => s.time === "45s" && s.context === "Buffering delayed video" && s.off && s.saveOff, 15_000));
     return { PASS: true, said };
+  }));
+  await run("theComputerSleptWithASaveOnThePhone", () => room(page, base, async ({ phone, world, clips, snap }) => {
+    const hand = await phone();
+    await hand.setOfflineMode(true); await hand.click("#btnSave");
+    await phoneShows(hand, "that the Save waits", s => s.saveOff && s.receipt !== "", 6500);
+    await world("sleep", 3_600_000); await hand.setOfflineMode(false);
+    const s = await phoneShows(hand, "that Live Delay starts again", s => s.connection === "Connected" && s.context === "Buffering delayed video", 20_000);
+    await snap(hand, "after-sleep");
+    const end = await phoneShows(hand, "what became of the Save", s => s.receipt.startsWith("Nothing was saved."), 40_000);
+    return { PASS: (await clips()).length === 0, said: describePhone(s), end: describePhone(end) };
   }));
   return { PASS: Object.values(results).every(r => r.PASS), results };
 }
