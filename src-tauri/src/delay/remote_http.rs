@@ -139,6 +139,11 @@ impl RemoteServerCore {
         }
     }
 
+    #[cfg(test)]
+    pub fn open_streams(&self) -> usize {
+        MAX_SSE_STREAMS - self.sse_sem.available_permits()
+    }
+
     pub fn attach_tv_satellite(&self, handler: Option<Arc<super::tv_satellite::TvHttpHandler>>) {
         if let Ok(mut slot) = self.tv_handler.lock() {
             *slot = handler;

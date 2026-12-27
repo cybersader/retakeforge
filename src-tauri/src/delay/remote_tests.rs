@@ -765,3 +765,75 @@ async fn sse_40_stream_cap_and_slow_reader_does_not_block_publishers() {
     drop(streams);
     svc.shutdown();
 }
+
+/// One phone that opens streams without end and reads none of them.
+#[tokio::test]
+async fn one_phone_never_holds_more_than_its_two_streams() {
+    let svc = Arc::new(Service::new());
+    let core = svc.core();
+    let addr = svc
+        .start_with_sink(Some("127.0.0.1:0"), Arc::new(|_| {}))
+        .await
+        .unwrap();
+    let paired = core.auth.lock().unwrap().pairing_snapshot(Instant::now());
+    let token = paired.unwrap().qr_token;
+    let (cookie, _) = pair_client(addr, &token).await;
+    let open = |cookie: String| async move {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        let mut s = socket.connect(addr).await.unwrap();
+        s.write_all(
+            format!("GET /api/remote/v1/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\n\r\n", addr.port())
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut head = [0u8; 15];
+        let read = tokio::time::timeout(Duration::from_secs(2), s.read_exact(&mut head)).await;
+        assert!(matches!(read, Ok(Ok(_))), "no answer to a new stream");
+        assert_eq!(&head, b"HTTP/1.1 200 OK");
+        s
+    };
+    let settles_at = |wanted: usize, within: Duration| {
+        let core = Arc::clone(&core);
+        async move {
+            let until = Instant::now() + within;
+            while core.open_streams() != wanted {
+                let now = core.open_streams();
+                assert!(Instant::now() < until, "{now} streams, not {wanted}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    let flood = || async {
+        for seq in 0..6000u64 {
+            let mut state = PublicRemoteState::initial(1);
+            state.state_seq = seq;
+            svc.publish_state(state).unwrap();
+            if seq % 50 == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    };
+
+    // Far more than all the streams there are.
+    let mut kept = Vec::new();
+    for _ in 0..(MAX_SSE_STREAMS + 10) {
+        kept.push(open(cookie.clone()).await);
+    }
+    settles_at(2, Duration::from_secs(1)).await;
+    let (other, _) = pair_client(addr, &token).await;
+    kept.push(open(other).await);
+    settles_at(3, Duration::from_secs(1)).await;
+
+    // The writes to all three now hang, and new streams still replace the old ones at once.
+    flood().await;
+    for _ in 0..2 {
+        kept.push(open(cookie.clone()).await);
+    }
+    settles_at(3, Duration::from_secs(1)).await;
+    // Proof that the flood does make writes hang: only their time limit ends these streams.
+    flood().await;
+    settles_at(0, Duration::from_secs(4)).await;
+    svc.shutdown();
+}
