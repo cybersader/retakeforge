@@ -33,7 +33,7 @@ interface LegacyBudget {
 }
 
 const LEGACY_VIOLATION_BUDGETS: Record<string, LegacyBudget> = {
-  "src/components/AppFrame.tsx": { midDot: 9 },
+  "src/components/AppFrame.tsx": { midDot: 8 },
   "src/components/BufferBar.tsx": { midDot: 2 },
   "src/components/ControlBar.tsx": { rawTw: 2 },
   "src/components/ForgeSettings.tsx": { rawTw: 1, midDot: 23 },

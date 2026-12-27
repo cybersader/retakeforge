@@ -64,7 +64,7 @@ pub struct StreamStats {
     pub rtmp_bind_failed: AtomicBool,
     /// The port the RTMP server actually bound. Usually the configured 1935, but if that was busy
     /// the server falls back to the next free port (1936…) and stores it here so the OBS panel can
-    /// tell the user where to point the stream. Defaults to 1935 for display before the first bind.
+    /// tell the user where to point the stream. It is 0 until the first bind, so nobody shows a guess.
     pub rtmp_port: AtomicU16,
 
     // Pipeline latency tracking (microseconds for precision)
@@ -101,7 +101,7 @@ impl StreamStats {
             first_timestamp_ms: AtomicU64::new(u64::MAX),
             is_streaming: AtomicBool::new(false),
             rtmp_bind_failed: AtomicBool::new(false),
-            rtmp_port: AtomicU16::new(1935),
+            rtmp_port: AtomicU16::new(0),
             last_gop_assembly_us: AtomicU64::new(0),
             last_buffer_push_us: AtomicU64::new(0),
             last_mux_us: AtomicU64::new(0),

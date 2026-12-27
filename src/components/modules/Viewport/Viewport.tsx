@@ -5,7 +5,7 @@
  * Falls back to camera icon placeholder when idle.
  */
 
-import { noObsPort, obsServer } from "../../../lib/obsAddress";
+import { obsServer, obsWaiting } from "../../../lib/obsAddress";
 import { Switch, Match, Show, createSignal, createEffect } from "solid-js";
 import type { JSX } from "solid-js";
 import { useAppState } from "../../../context/AppStateProvider";
@@ -90,7 +90,7 @@ export function Viewport(): JSX.Element {
                       <circle cx="12" cy="13" r="4" />
                     </svg>
                     <span class="text-sm font-medium">Waiting for OBS stream</span>
-                    <span class="text-xs opacity-60 font-mono">{obsServer(app.stats()) ?? noObsPort}</span>
+                    <span class="text-xs opacity-60 font-mono">{obsServer(app.stats()) ?? obsWaiting(app.stats())}</span>
                   </div>
                 }
               >

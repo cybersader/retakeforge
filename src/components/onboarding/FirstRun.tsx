@@ -1,5 +1,5 @@
 import { createSignal, For, Show, type JSX } from "solid-js";
-import { noObsPort, obsServer } from "../../lib/obsAddress";
+import { obsServer, obsWaiting } from "../../lib/obsAddress";
 import { useStreamStats } from "../../lib/useStreamStats";
 import { Icon } from "../shared/Icon";
 import { BrandMark } from "../shared/BrandMark";
@@ -103,7 +103,7 @@ export function FirstRun(props: {
             <div class="mt-1.5 flex flex-col gap-1">
               <div class="flex items-center gap-2">
                 <span class="w-20 shrink-0">Server</span>
-                <Show when={obsServer(stats())} fallback={<span role="alert" class="text-text-primary">{noObsPort}</span>}>
+                <Show when={obsServer(stats())} fallback={<span role="status" class="text-text-primary">{obsWaiting(stats())}</span>}>
                   {(server) => <CopyValue value={server()} />}
                 </Show>
               </div>

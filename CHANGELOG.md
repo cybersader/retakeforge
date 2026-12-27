@@ -11,9 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Newer app framework:** RetakeForge now uses Tauri 2.13. Building it yourself needs Rust 1.94 or newer.
 
 ### Fixed
-- **The address for OBS is always the real one:** The welcome window showed port 1935 even if that port was busy and RetakeForge used another one. It now shows the port that is really open, also if it changes while the window is open. If no port could be opened, the welcome window and the OBS menu say so instead of showing an address that cannot work.
+- **The address for OBS is always the real one:** The welcome window showed port 1935 even if that port was busy and RetakeForge used another one. Every window now shows the port that is really open, also if it changes while the window is open. Until RetakeForge knows the port, it says that it is getting ready for OBS. If no port can be opened, it says that other programs use the ports, and it connects by itself once one is free.
 - **No invented figures on the export page:** It said "1080p", "30fps" and "~272 MB estimated" for every project. These figures were never measured, so they are gone.
-- **Warnings name what exists:** The warning about another port now names the button in the OBS menu by its real name, and says that OBS has to be connected for it. The warning about busy ports asks you to restart the computer, and no longer to restart Windows on a Linux computer or a Mac.
+- **Warnings name what exists:** The warning about another port now names the button in the OBS menu by its real name, and says that OBS has to be connected for it. The part of the menu with that button is then already open. The warning about busy ports no longer asks you to close another RetakeForge window, to quit or to restart Windows, because none of that was needed.
 - **The example in the sharing window is a computer:** It named a phone, but only a computer with RetakeForge can receive a clip.
 - **Replay comes back by itself on a Mac:** If macOS ends the page of Replay, for example because memory runs out, the window used to stay blank until you closed it. It now loads its page again.
 

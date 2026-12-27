@@ -6,7 +6,7 @@
 
 import { Show, type JSX } from "solid-js";
 import { useAppState } from "../../context/AppStateProvider";
-import { noObsPort, obsServer } from "../../lib/obsAddress";
+import { obsServer, obsWaiting } from "../../lib/obsAddress";
 
 interface Props {
   onDismiss: () => void;
@@ -41,7 +41,7 @@ export function OnboardingWelcome(props: Props): JSX.Element {
         {/* OBS connection info */}
         <div class="bg-surface-inset rounded-lg p-3 mb-3">
           <div class="text-[10px] text-text-secondary mb-1">Point OBS to:</div>
-          <Show when={server()} fallback={<p class="text-xs text-text-primary">{noObsPort}</p>}>
+          <Show when={server()} fallback={<p class="text-xs text-text-primary">{obsWaiting(app.stats())}</p>}>
           <div class="flex items-center justify-center gap-2">
             <code class="text-sm font-mono text-accent">
               {server()}

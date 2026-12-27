@@ -7,7 +7,7 @@ import { log } from "../logger";
 import { CommandRegistryProvider, useCommands, useModuleLabels, fmtKeys } from "../lib/commands";
 import { useGlobalShortcuts } from "../lib/useGlobalShortcuts";
 import { shellUtilityCommands } from "../lib/shellCommands";
-import { obsServer } from "../lib/obsAddress";
+import { noObsPort, obsServer } from "../lib/obsAddress";
 import { obsLocalTargetCopy } from "../lib/obsPresentation";
 import { useStreamStats } from "../lib/useStreamStats";
 import { createKeyframeResolveTracker, keyframeIntervalAdvice } from "../lib/keyframeAdvice";
@@ -129,11 +129,11 @@ function Shell(props: { onHome?: () => void }) {
   const [portNagDismissed, setPortNagDismissed] = createSignal(false);
   const [portNagResolved, setPortNagResolved] = createSignal(false);
   createEffect(() => {
-    if ((liveStats().rtmp_port ?? 1935) !== 1935 && liveStats().is_streaming) setPortNagResolved(true);
+    if ((liveStats().rtmp_port || 1935) !== 1935 && liveStats().is_streaming) setPortNagResolved(true);
   });
   const showPortNag = () =>
     !liveStats().rtmp_bind_failed &&
-    (liveStats().rtmp_port ?? 1935) !== 1935 &&
+    (liveStats().rtmp_port || 1935) !== 1935 &&
     !portNagDismissed() &&
     !portNagResolved();
 
@@ -347,10 +347,7 @@ function Shell(props: { onHome?: () => void }) {
         <div data-fr="studio-banner" class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs">
           <span class="shrink-0 text-danger">⚠</span>
           <span class="flex-1 text-text-primary">
-            <b>Can't receive your stream · RTMP ports 1935-1940 are all busy.</b> Something is holding them,
-            so OBS's stream isn't reaching this window. Close any other RetakeForge window, then quit and
-            relaunch. Still stuck with nothing else open? Then restart the
-            computer to free them.
+            {noObsPort}
           </span>
           <button
             type="button"

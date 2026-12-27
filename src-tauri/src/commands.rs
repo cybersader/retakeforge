@@ -724,7 +724,8 @@ pub struct StreamStatsInfo {
     pub rtmp_bind_failed: bool,
     /// The port the RTMP server actually bound (usually 1935; higher if 1935 was busy and it fell
     /// back). The OBS panel shows `rtmp://localhost:<this>/live` so the user points OBS correctly.
-    #[serde(default = "default_rtmp_port")]
+    /// It is 0 until the first bind.
+    #[serde(default)]
     pub rtmp_port: u16,
     /// fMP4 segment-cache hits since launch.
     #[serde(default)]
@@ -736,10 +737,6 @@ pub struct StreamStatsInfo {
     /// used by Delay Loop drift measurement (`measured_delay_ms = newest_ingest_pts_ms - displayed_pts_ms`).
     #[serde(default)]
     pub latest_gop_pts_ms: u64,
-}
-
-fn default_rtmp_port() -> u16 {
-    1935
 }
 
 /// Get real-time streaming statistics

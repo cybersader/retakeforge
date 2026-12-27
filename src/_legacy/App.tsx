@@ -1,4 +1,4 @@
-import { noObsPort, obsServer } from "../lib/obsAddress";
+import { obsServer, obsWaiting } from "../lib/obsAddress";
 import { createSignal, onMount, onCleanup, Show } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -518,7 +518,7 @@ export default function App() {
               <p class="text-sm text-text-secondary mb-4">
                 {stats().is_streaming
                   ? "Stream connected! Segments will appear here as you record."
-                  : obsServer(stats()) ? `Point OBS to ${obsServer(stats())} and start streaming.` : noObsPort}
+                  : obsServer(stats()) ? `Point OBS to ${obsServer(stats())} and start streaming.` : obsWaiting(stats())}
               </p>
               <Show when={!stats().is_streaming}>
                 <div class="space-y-2 text-xs text-text-secondary">
