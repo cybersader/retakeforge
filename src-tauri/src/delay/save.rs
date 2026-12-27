@@ -267,7 +267,12 @@ impl Pilot {
                 media: &self.media,
             };
             let axis = &plan.dto.range.axis;
+            // The plan can be newer than the press. The same times on another run are other footage.
             if axis.fence.source_id.to_hex() != intent.source_id
+                || intent
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| *run != axis.fence.run())
                 || h.check(axis).is_err()
                 || h.view.now >= plan.dto.expires_node_ms
             {

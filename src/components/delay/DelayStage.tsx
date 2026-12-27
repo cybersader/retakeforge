@@ -32,9 +32,9 @@ import { createMenuPress, LiveMenu } from "./LiveMenu";
 import { createStageKeys } from "./stageKeys";
 import { LookBackOverlay } from "./LookBackOverlay";
 import { RemotePairingSheet } from "./RemotePairingSheet";
-import { createRoomSave, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
+import { createRoomSave, currentSaveRange, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
 import { browserStage, retryNotice, videoFormatRejected, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
-import { saveRange, wholeRange, type SaveState, type SaveStep } from "../../lib/delaySave";
+import { streamRun, wholeRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
 import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
 import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
@@ -696,7 +696,7 @@ export function DelayStage(props: {
     clearLiveStill();
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
-    () => status() === "stopped" || status() === "unsupported" || status() === "identify");
+    () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked");
   const { onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips } = createDelaySession(
@@ -767,6 +767,8 @@ export function DelayStage(props: {
     setRemoteEpoch(reply.revocation_epoch);
   }
   const canControl = () => canControlPublicStage(status(), player(), reviewing());
+  /** A jump covers the picture for a moment. The phone keeps its buttons, and a press then waits for the picture. */
+  const settling = () => status() === "playing" && !!player() && !reviewing();
   const [menuWanted, setMenuWanted] = createSignal(false);
   const [menuRefused, setMenuRefused] = createSignal(false);
   /** Set after Stop in the menu, so the start screen can say what happened. */
@@ -874,7 +876,11 @@ export function DelayStage(props: {
     port: remotePort,
     stage: {
       canControl,
+      // On the way back to Live the picture starts again for a moment.
+      settling: () => settling() || (status() === "warming" && !!player() && !reviewing()),
+      entryWaits: () => !!player()?.entryWaits(),
       togglePause: () => { room.otherInput(); player()?.togglePause(); },
+      setPaused: paused => { room.otherInput(); if (player()?.paused() !== paused) player()?.togglePause(); },
       rewind10s: () => { room.otherInput(); player()?.rewind10s(); },
       setSpeed: speed => { room.otherInput(); player()?.setSpeed(speed); },
       returnLive: () => { room.otherInput(); player()?.returnLive(); },
@@ -914,20 +920,19 @@ export function DelayStage(props: {
       mode === "look_back" && p && bounds
         ? Math.max(0, Math.round(bounds.wall_ms - p.cursor()))
         : null;
-    const computedRange =
-      s === "playing" && p && src && !p.shield() &&
-      p.mode() === (src.mode === "live_delay" ? "live" : "replay")
-        ? wholeRange(src.bounds, saveRange(src, p.cursor()))
-        : undefined;
-    const saveWindow: SaveWindow | null = computedRange
+    // The same part as the Save button on this screen: the chosen one, or else the last 6 seconds.
+    const computedRange = s === "playing" && p && src ? wholeRange(src.bounds, currentSaveRange(room, p)) : undefined;
+    const saveWindow: SaveWindow | null = computedRange && src
       ? {
           station_id: computedRange.station_id,
           session_id: computedRange.session_id,
           source_id: computedRange.source_id,
+          run: streamRun(src.plan.range.axis.fence),
           source_mode: computedRange.source_mode,
           start_ms: computedRange.start_ms,
           end_ms: computedRange.end_ms,
           available_ms: computedRange.end_ms - computedRange.start_ms,
+          revision: computedRange.revision,
         }
       : null;
     const nextState: PublicRemoteState = {
@@ -937,11 +942,12 @@ export function DelayStage(props: {
       lookback_offset_ms: lookbackOffsetMs,
       paused: p?.paused() ?? false,
       speed: p?.speed() ?? 1,
-      can_control: canControl(),
+      can_control: settling(),
       can_save: saveSt.kind !== "hidden" && Boolean(saveWindow) && !reviewing(),
       save_window: saveWindow,
       active_save_op: activeRemoteSaveOp(),
-      signal_lost: reconnecting,
+      // Also when nothing arrives yet, or only video that cannot be played.
+      signal_lost: reconnecting || (mode === "warming" && (p?.warmup() === "waiting" || !!retryText())),
       revocation_epoch: remoteEpoch(),
       state_seq: "0",
     };

@@ -4,7 +4,10 @@ export type SaveRange = {
   station_id: "local-program"; session_id: Hex; source_id: Hex; start_ms: Ms; end_ms: Ms;
   source_mode: "live_delay" | "look_back"; revision: U64; plan_id: Hex;
 };
-export type SaveIntent = Readonly<SaveRange & { op: "save"; operation_id: Digest; nonce: Hex }>;
+/** `run` is set for a Save from a phone, see `streamRun`. The station then refuses it on any other run. */
+export type SaveIntent = Readonly<SaveRange & { op: "save"; operation_id: Digest; nonce: Hex; run?: string }>;
+/** `ContinuityFence::run` in Rust. */
+export const isStreamRun = (v: unknown) => typeof v === "string" && v.split(":").length === 3 && v.split(":").every(isU64);
 export type SaveRequest = { op: "describe" } | SaveIntent | { op: "status"; operation_id: Digest };
 /** Why the clip library is unavailable. Save, review, thumbnails, notes and packs share this list. */
 export const libraryReasons = ["not_pilot", "library_unconfigured", "library_invalid", "library_temporary",
@@ -39,9 +42,11 @@ const nullableMs: Check = v => v === null || count(v);
 const bool: Check = v => typeof v === "boolean";
 const describe = exact<Extract<SaveRequest, { op: "describe" }>>({ op: oneOf("describe") });
 const status = exact<Extract<SaveRequest, { op: "status" }>>({ op: oneOf("status"), operation_id: isDigest });
-const save = exact<SaveIntent>({ op: oneOf("save"), operation_id: isDigest, nonce: id, station_id: oneOf("local-program"),
+const saveFields: Record<Exclude<keyof SaveIntent, "run">, Check> = { op: oneOf("save"), operation_id: isDigest, nonce: id, station_id: oneOf("local-program"),
   session_id: nonzeroId, source_id: nonzeroId, start_ms: count, end_ms: count, source_mode: oneOf("live_delay", "look_back"),
-  revision: isU64, plan_id: nonzeroId });
+  revision: isU64, plan_id: nonzeroId };
+const plainSave = exact<SaveIntent>(saveFields as Record<keyof SaveIntent, Check>), phoneSave = exact<SaveIntent>({ ...saveFields, run: isStreamRun });
+const save = (v: unknown): v is SaveIntent => plainSave(v) || phoneSave(v);
 
 export function parseSaveRequest(v: unknown): SaveRequest {
   if (describe(v) || status(v) || (save(v) && v.end_ms - v.start_ms >= 1000 && v.end_ms - v.start_ms <= 12000)) return v;

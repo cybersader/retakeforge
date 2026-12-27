@@ -3,7 +3,9 @@ use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 pub const QR_TOKEN_TTL: Duration = Duration::from_secs(15 * 60);
 pub const MANUAL_CODE_TTL: Duration = Duration::from_secs(10 * 60);
@@ -127,7 +129,8 @@ pub struct SessionRecord {
     pub csrf_token: String,
     pub revocation_epoch: u64,
     pub expires_at: Instant,
-    pub active_sse: usize,
+    /// The open event streams of this phone, oldest first.
+    streams: VecDeque<Arc<Notify>>,
     transport_bucket: TokenBucket,
     new_save_bucket: TokenBucket,
     retry_save_bucket: TokenBucket,
@@ -414,7 +417,7 @@ impl RemoteAuthState {
             csrf_token: csrf_token.clone(),
             revocation_epoch: self.revocation_epoch,
             expires_at: now + SESSION_TTL,
-            active_sse: 0,
+            streams: VecDeque::new(),
             transport_bucket: TokenBucket::new(8.0, 4.0, now),
             new_save_bucket: TokenBucket::new(1.0, 0.5, now),
             retry_save_bucket: TokenBucket::new(2.0, 2.0, now),
@@ -456,22 +459,38 @@ impl RemoteAuthState {
         Some((s.id_hash, s.csrf_token.clone(), s.revocation_epoch))
     }
 
-    pub fn try_acquire_sse(&mut self, cookie_token: &str, now: Instant) -> Option<([u8; 32], u64)> {
+    /// The newest stream always gets in and ends the oldest one at once. A phone that changed its network
+    /// leaves connections behind that look open for minutes, and they must not lock it out.
+    /// The caller drops everything of its stream as soon as it is notified.
+    pub fn acquire_sse(
+        &mut self,
+        cookie_token: &str,
+        now: Instant,
+    ) -> Option<([u8; 32], Arc<Notify>)> {
         self.prune_expired(now);
         let idx = self.find_session_idx(cookie_token, now)?;
         let s = &mut self.sessions[idx];
-        if s.active_sse >= MAX_SSE_PER_SESSION {
-            return None;
+        if s.streams.len() >= MAX_SSE_PER_SESSION {
+            if let Some(oldest) = s.streams.pop_front() {
+                oldest.notify_one();
+            }
         }
-        s.active_sse += 1;
-        Some((s.id_hash, s.revocation_epoch))
+        let replaced = Arc::new(Notify::new());
+        s.streams.push_back(Arc::clone(&replaced));
+        Some((s.id_hash, replaced))
     }
 
-    pub fn release_sse(&mut self, session_hash: [u8; 32]) {
+    /// False once the phone was removed or its pairing has expired.
+    pub fn is_paired(&self, session_hash: &[u8; 32], now: Instant) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| ct_eq(&s.id_hash, session_hash) && s.expires_at > now)
+    }
+
+    pub fn release_sse(&mut self, session_hash: &[u8; 32], stream: &Arc<Notify>) {
         for s in &mut self.sessions {
-            if ct_eq(&s.id_hash, &session_hash) {
-                s.active_sse = s.active_sse.saturating_sub(1);
-                break;
+            if ct_eq(&s.id_hash, session_hash) {
+                s.streams.retain(|open| !Arc::ptr_eq(open, stream));
             }
         }
     }

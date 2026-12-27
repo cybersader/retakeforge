@@ -32,6 +32,8 @@ on:
       - "scripts/save-range-test.mjs"
       - "scripts/coach-habits-test.mjs"
       - "scripts/remote-control-test.mjs"
+      - "scripts/phone-*.mjs"
+      - "src-tauri/src/delay/remote_ui.html"
       - "scripts/remote-share-ui-test.mjs"
       - "scripts/diag-flight-recorder-test.mjs"
       - "scripts/tv-satellite-test.mjs"

@@ -59,6 +59,17 @@ pub mod decimal {
         s.collect_str(value)
     }
 }
+/// For a field that may be missing but is never null.
+pub mod some_decimal {
+    use super::*;
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+        decimal::deserialize(d).map(Some)
+    }
+    pub fn serialize<S: Serializer>(n: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+        n.map(|v| v.to_string()).serialize(s)
+    }
+}
+
 mod nullable_decimal {
     use super::*;
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<U64>, D::Error> {

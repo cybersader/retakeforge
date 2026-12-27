@@ -179,6 +179,7 @@ mod tests {
             station_id: "local-program".into(),
             session_id: "2".repeat(32),
             source_id: "3".repeat(32),
+            run: None,
             start_ms: rows[0].0.video_ms[0],
             end_ms: rows.last().unwrap().0.next_video_ms,
             source_mode: save_wire::SourceMode::LiveDelay,

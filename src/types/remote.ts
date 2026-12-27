@@ -1,5 +1,5 @@
 import { isDigest, isU64, type Digest, type Hex, type Ms, type ReplayRate, type U64 } from "./delayLoop";
-import type { SaveRange } from "./save";
+import { isStreamRun, type SaveRange } from "./save";
 
 export type RemotePlaybackMode = "idle" | "warming" | "live_delay" | "look_back" | "stopped";
 
@@ -7,10 +7,14 @@ export type SaveWindow = {
   station_id: "local-program";
   session_id: Hex;
   source_id: Hex;
+  /** Which run of the stream these times belong to, see `streamRun`. After a restart they mean other footage. */
+  run: string;
   source_mode: SaveRange["source_mode"];
   start_ms: Ms;
   end_ms: Ms;
   available_ms: Ms;
+  /** Which reader the TV follows. It changes with Look-Back, with Live and with the delay. */
+  revision: U64;
 };
 
 export type PublicRemoteState = {
@@ -51,9 +55,13 @@ export type RemoteSaveAction = {
   station_id: "local-program";
   session_id: Hex;
   source_id: Hex;
+  /** Missing from a page that is older than this version. Nothing new is recorded for such a page. */
+  run?: string;
   start_ms: Ms;
   end_ms: Ms;
   source_mode: SaveRange["source_mode"];
+  /** Set when the phone could not ask what the TV shows and took this for granted. Refused if the TV has changed since. */
+  revision?: U64;
 };
 
 export type RemoteAction =
@@ -61,6 +69,7 @@ export type RemoteAction =
   | { op: "rewind_10s" }
   | { op: "set_speed"; speed: ReplayRate }
   | { op: "return_live" }
+  | { op: "set_paused"; paused: boolean }
   | RemoteSaveAction;
 
 export type RemoteAckReject = "unavailable" | "stale_state" | "busy" | "invalid" | "revoked";
@@ -146,10 +155,12 @@ const saveWindowCheck = exact<SaveWindow>({
   station_id: oneOf("local-program"),
   session_id: isNonzeroHex32,
   source_id: isNonzeroHex32,
+  run: isStreamRun,
   source_mode: oneOf("live_delay", "look_back"),
   start_ms: isMs,
   end_ms: isMs,
   available_ms: isMs,
+  revision: isU64,
 });
 
 export function isSaveWindow(v: unknown): v is SaveWindow {
@@ -219,9 +230,10 @@ const actionChecks: readonly Check[] = [
   exact<Extract<RemoteAction, { op: "rewind_10s" }>>({ op: oneOf("rewind_10s") }),
   exact<Extract<RemoteAction, { op: "set_speed" }>>({ op: oneOf("set_speed"), speed: isSpeed }),
   exact<Extract<RemoteAction, { op: "return_live" }>>({ op: oneOf("return_live") }),
+  exact<Extract<RemoteAction, { op: "set_paused" }>>({ op: oneOf("set_paused"), paused: isBool }),
 ];
 
-const saveActionCheck = exact<RemoteSaveAction>({
+const saveActionFields: Record<Exclude<keyof RemoteSaveAction, "run" | "revision">, Check> = {
   op: oneOf("save_6s"),
   operation_id: isDigest,
   nonce: isHex32,
@@ -231,7 +243,11 @@ const saveActionCheck = exact<RemoteSaveAction>({
   start_ms: isMs,
   end_ms: isMs,
   source_mode: oneOf("live_delay", "look_back"),
-});
+};
+const oldSaveAction = exact<RemoteSaveAction>(saveActionFields as Record<keyof RemoteSaveAction, Check>);
+const newSaveAction = exact<RemoteSaveAction>({ ...saveActionFields, run: isStreamRun } as Record<keyof RemoteSaveAction, Check>);
+const assumingSaveAction = exact<RemoteSaveAction>({ ...saveActionFields, run: isStreamRun, revision: isU64 });
+const saveActionCheck = (v: unknown): v is RemoteSaveAction => oldSaveAction(v) || newSaveAction(v) || assumingSaveAction(v);
 
 export function isRemoteAction(v: unknown): v is RemoteAction {
   if (actionChecks.some(c => c(v))) return true;

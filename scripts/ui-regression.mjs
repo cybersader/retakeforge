@@ -19,6 +19,7 @@ import { remoteAroundLiveDelayTest, remoteEdgesTest, remoteOnePressTest, remoteW
 import { saveRangeControlsTest, saveRangeHandoverTest } from "./save-range-test.mjs";
 import { coachKeysTest, coachPanelTest, coachSaveTest, coachTrimTest } from "./coach-habits-test.mjs";
 import { remoteControlTest } from "./remote-control-test.mjs";
+import { phoneMomentsTest, phoneStationTest, phoneWalkTest } from "./phone-page-test.mjs";
 import { diagFlightRecorderTest } from "./diag-flight-recorder-test.mjs";
 import { tvSatelliteTest } from "./tv-satellite-test.mjs";
 import { responsiveLayoutOraclesTest } from "./responsive-layout-oracles-test.mjs";
@@ -53,6 +54,9 @@ const scenarios = [
   { name: "coach-panel", file: "coach-habits-test", run: coachPanelTest, heavy: false },
   { name: "coach-trim", file: "coach-habits-test", run: coachTrimTest, heavy: false },
   { name: "remote-control-test", run: remoteControlTest, heavy: false },
+  { name: "phone-walk", file: "phone-page-test", run: phoneWalkTest, heavy: false },
+  { name: "phone-moments", file: "phone-page-test", run: phoneMomentsTest, heavy: false },
+  { name: "phone-station", file: "phone-page-test", run: phoneStationTest, heavy: false },
   { name: "diag-flight-recorder-test", run: diagFlightRecorderTest, heavy: false },
   { name: "tv-satellite-test", run: tvSatelliteTest, heavy: false },
   { name: "responsive-layout-oracles-test", run: responsiveLayoutOraclesTest, heavy: false },

@@ -16,6 +16,7 @@ import {
   type RemoteControlReply,
   type RemoteControlRequest,
   type RemotePairingInfo,
+  type RemoteSaveAction,
   type RemoteSaveStatus,
   type SessionPayload,
 } from "../types/remote";
@@ -309,10 +310,30 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
     async action(csrfToken: string, rawAction: RemoteAction) {
       await waitJitter();
       if (!enabled || networkDropped) return { ok: false, status: 0 };
-      if (!activeSession || activeSession.epoch !== revocationEpoch || !sessions.has(activeSession.id)) {
+      return actionFrom(activeSession, csrfToken, rawAction);
+    },
+
+    subscribe(handlers: RemoteEventHandlers) {
+      eventSubscribers.add(handlers);
+      if (enabled && !networkDropped && activeSession && activeSession.epoch === revocationEpoch) {
+        queueMicrotask(() => {
+          if (eventSubscribers.has(handlers) && !networkDropped) {
+            handlers.onState(currentState);
+          }
+        });
+      }
+      return () => {
+        eventSubscribers.delete(handlers);
+      };
+    },
+  };
+
+  async function actionFrom(session: SimSession | null, csrfToken: string, rawAction: unknown):
+    Promise<{ ok: true; ack: RemoteAck } | { ok: false; status: number }> {
+      if (!session || session.epoch !== revocationEpoch || !sessions.has(session.id)) {
         return { ok: false, status: 401 };
       }
-      if (csrfToken !== activeSession.csrf) {
+      if (csrfToken !== session.csrf) {
         return { ok: false, status: 403 };
       }
       let action: RemoteAction;
@@ -327,6 +348,7 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
           station_id: action.station_id,
           session_id: action.session_id,
           source_id: action.source_id,
+          run: action.run,
           start_ms: action.start_ms,
           end_ms: action.end_ms,
         });
@@ -351,7 +373,7 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
       const cmdId = String(nextCmdId++);
       const env: RemoteCommandEnvelope = {
         command_id: cmdId,
-        session_epoch: String(activeSession.epoch),
+        session_epoch: String(session.epoch),
         action,
       };
       if (commandHandlers.size === 0) {
@@ -374,20 +396,44 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
       for (const h of commandHandlers) h(env);
       const ack = await ackPromise;
       return { ok: true, ack };
-    },
+  }
 
-    subscribe(handlers: RemoteEventHandlers) {
-      eventSubscribers.add(handlers);
-      if (enabled && !networkDropped && activeSession && activeSession.epoch === revocationEpoch) {
-        queueMicrotask(() => {
-          if (eventSubscribers.has(handlers) && !networkDropped) {
-            handlers.onState(currentState);
-          }
-        });
+  /** What the page in src-tauri/src/delay/remote_ui.html reaches over HTTP. scripts/lib/phone-station.mjs is the
+   * network in between. Every phone has its own cookie here. */
+  /** Like `authorize_action` in remote_auth.rs: one new Save every 2 seconds, and questions about a known one twice a second. */
+  const buckets = new Map<string, { fresh: number; known: number; at: number }>();
+  function mayAsk(session: SimSession, op: string) {
+    const t = now(), b = buckets.get(session.id) ?? { fresh: 1, known: 2, at: t };
+    b.fresh = Math.min(1, b.fresh + (t - b.at) / 2000); b.known = Math.min(2, b.known + (t - b.at) / 500); b.at = t;
+    buckets.set(session.id, b);
+    const kind = ledger.has(op) ? "known" : "fresh";
+    if (b[kind] < 1) return false;
+    b[kind]--;
+    return true;
+  }
+  const station = {
+    async request(path: string, cookie: string, csrf: string, body: unknown): Promise<{ status: number; data: unknown; cookie?: string }> {
+      const refuse = (status: number) => ({ status, data: { error: "refused" } });
+      if (!enabled) return refuse(503);
+      if (path === "pair") {
+        const res = pairInternal(body as PairRequest);
+        return res.ok ? { status: 200, data: res.payload, cookie: activeSession!.id } : refuse(res.status);
       }
-      return () => {
-        eventSubscribers.delete(handlers);
-      };
+      const session = sessions.get(cookie);
+      if (!session) return refuse(401);
+      if (path === "session") return { status: 200, data: makeSessionPayload(session) };
+      const op = (body as Partial<RemoteSaveAction>).operation_id;
+      if (op && !mayAsk(session, op)) return refuse(429);
+      const res = await actionFrom(session, csrf, body);
+      return res.ok ? { status: 200, data: res.ack } : refuse(res.status);
+    },
+    state: () => currentState,
+    saves: ledgerSnapshot,
+    listen(tell: (name: "state" | "save_status" | "revoked", data: unknown) => void) {
+      const handlers: RemoteEventHandlers = { onState: s => tell("state", s), onSaveStatus: s => tell("save_status", s),
+        onRevoked: () => tell("revoked", {}), onDisconnect() {}, onReconnect() {} };
+      eventSubscribers.add(handlers);
+      return () => { eventSubscribers.delete(handlers); };
     },
   };
 
@@ -408,6 +454,7 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
   return {
     hostPort,
     clientTransport,
+    station,
     pairWithIp: (req: PairRequest, ip: string) => pairInternal(req, ip),
     setNetworkDropped,
     isNetworkDropped: () => networkDropped,

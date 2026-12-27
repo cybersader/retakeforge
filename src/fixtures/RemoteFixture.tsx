@@ -30,6 +30,9 @@ export interface RemoteFixtureHandle {
   setNetworkDropped(dropped: boolean): void;
   setSaveMode(mode: SaveOutcomeMode): void;
   revokeAll(): void;
+  /** For the real page of the phone, see scripts/lib/phone-station.mjs. */
+  station: ReturnType<typeof createRemoteSim>["station"];
+  world: Pick<ReturnType<typeof createCaptureWorld>, "getLog" | "resetRing" | "setSignalLost" | "setSaveDelay" | "sleep">;
   pairPhone(): Promise<boolean>;
   openPairingSheet(): Promise<boolean>;
   advance(ms: number): void;
@@ -310,6 +313,8 @@ export function RemoteFixture(props: { params: URLSearchParams }) {
       setNetworkDropped: dropped => remoteSim.setNetworkDropped(dropped),
       setSaveMode: mode => world.setSaveMode(mode),
       revokeAll: () => remoteSim.revokeAll(),
+      station: remoteSim.station,
+      world,
       pairPhone,
       openPairingSheet,
       advance: ms => world.advance(ms),

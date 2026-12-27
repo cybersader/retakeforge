@@ -19,7 +19,8 @@ pub const MAX_BODY_BYTES: usize = 2048;
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 pub const BODY_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SSE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-pub const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// The page looks for a new connection when it hears nothing for 10 seconds.
+pub const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(4);
 pub const ACTION_ACK_TIMEOUT: Duration = Duration::from_millis(2500);
 pub const EMBEDDED_UI_HTML: &str = include_str!("remote_ui.html");
 #[cfg(test)]
@@ -136,6 +137,11 @@ impl RemoteServerCore {
             override_host: Mutex::new(None),
             tv_handler: Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    pub fn open_streams(&self) -> usize {
+        MAX_SSE_STREAMS - self.sse_sem.available_permits()
     }
 
     pub fn attach_tv_satellite(&self, handler: Option<Arc<super::tv_satellite::TvHttpHandler>>) {
@@ -845,98 +851,22 @@ async fn handle_connection(
                     .await;
                     return;
                 };
-                auth.try_acquire_sse(&cookie, Instant::now())
-                    .map(|(hash, epoch)| (hash, epoch, auth.ledger.snapshot()))
+                auth.acquire_sse(&cookie, Instant::now())
+                    .map(|(hash, id)| (hash, id, auth.ledger.snapshot()))
             };
-            let Some((session_hash, session_epoch, initial_saves)) = acquired else {
+            let Some((session_hash, replaced, initial_saves)) = acquired else {
                 drop(sse_permit);
-                write_error(
-                    &mut stream,
-                    401,
-                    "Unauthorized",
-                    "invalid or saturated session",
-                )
-                .await;
+                write_error(&mut stream, 401, "Unauthorized", "invalid session").await;
                 return;
             };
-            let mut rx = core.events_tx.subscribe();
-            let initial_state = core.current_state();
-            let sse_head = "HTTP/1.1 200 OK\r\n\
-                 Content-Type: text/event-stream; charset=utf-8\r\n\
-                 Cache-Control: no-store\r\n\
-                 X-Content-Type-Options: nosniff\r\n\
-                 X-Frame-Options: DENY\r\n\
-                 Referrer-Policy: no-referrer\r\n\
-                 Connection: keep-alive\r\n\r\n";
-
-            let write_ok = sse_write(&mut stream, sse_head.as_bytes()).await
-                && sse_event(&mut stream, "state", &initial_state).await
-                && sse_event(&mut stream, "saves", &initial_saves).await;
-
-            if write_ok {
-                let mut keepalive = tokio::time::interval(SSE_KEEPALIVE_INTERVAL);
-                keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                keepalive.tick().await;
-                loop {
-                    tokio::select! {
-                        changed = shutdown_rx.changed() => {
-                            if changed.is_err() || *shutdown_rx.borrow() {
-                                break;
-                            }
-                        }
-                        _ = keepalive.tick() => {
-                            let still_valid = core
-                                .auth
-                                .lock()
-                                .ok()
-                                .is_some_and(|a| a.revocation_epoch() == session_epoch);
-                            if !still_valid {
-                                let _ = sse_raw_event(
-                                    &mut stream,
-                                    "revoked",
-                                    &serde_json::json!({ "revocation_epoch": session_epoch.to_string() }).to_string(),
-                                ).await;
-                                break;
-                            }
-                            if !sse_write(&mut stream, b": keepalive\n\n").await {
-                                break;
-                            }
-                        }
-                        evt = rx.recv() => {
-                            match evt {
-                                Ok(BroadcastEvent::State(st)) => {
-                                    if !sse_event(&mut stream, "state", &st).await {
-                                        break;
-                                    }
-                                }
-                                Ok(BroadcastEvent::SaveStatus(st)) => {
-                                    if !sse_event(&mut stream, "save_status", &st).await {
-                                        break;
-                                    }
-                                }
-                                Ok(BroadcastEvent::Revoked { revocation_epoch }) => {
-                                    let _ = sse_raw_event(
-                                        &mut stream,
-                                        "revoked",
-                                        &serde_json::json!({ "revocation_epoch": revocation_epoch.to_string() }).to_string(),
-                                    ).await;
-                                    break;
-                                }
-                                Err(broadcast::error::RecvError::Lagged(_)) => {
-                                    let latest = core.current_state();
-                                    if !sse_event(&mut stream, "state", &latest).await {
-                                        break;
-                                    }
-                                }
-                                Err(broadcast::error::RecvError::Closed) => break,
-                            }
-                        }
-                    }
-                }
+            // A replaced stream ends here at once, also in the middle of a write that hangs.
+            tokio::select! {
+                _ = replaced.notified() => {}
+                _ = serve_events(&mut stream, &core, &session_hash, &initial_saves, &mut shutdown_rx) => {}
             }
 
             if let Ok(mut auth) = core.auth.lock() {
-                auth.release_sse(session_hash);
+                auth.release_sse(&session_hash, &replaced);
             }
             drop(sse_permit);
         }
@@ -1088,6 +1018,87 @@ async fn handle_connection(
     }
 }
 
+/// Everything that one phone hears, until either side ends it.
+async fn serve_events(
+    stream: &mut TcpStream,
+    core: &RemoteServerCore,
+    session_hash: &[u8; 32],
+    initial_saves: &[RemoteSaveStatus],
+    shutdown_rx: &mut watch::Receiver<bool>,
+) {
+    let mut rx = core.events_tx.subscribe();
+    let initial_state = core.current_state();
+    let sse_head = "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/event-stream; charset=utf-8\r\n\
+         Cache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\n\
+         Referrer-Policy: no-referrer\r\n\
+         Connection: keep-alive\r\n\r\n";
+
+    let write_ok = sse_write(stream, sse_head.as_bytes()).await
+        && sse_event(stream, "state", &initial_state).await
+        && sse_event(stream, "saves", initial_saves).await;
+
+    if write_ok {
+        let mut keepalive = tokio::time::interval(SSE_KEEPALIVE_INTERVAL);
+        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        keepalive.tick().await;
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = keepalive.tick() => {
+                    let paired = core
+                        .auth
+                        .lock()
+                        .is_ok_and(|auth| auth.is_paired(session_hash, Instant::now()));
+                    if !paired {
+                        let _ = sse_raw_event(stream, "revoked", "{}").await;
+                        break;
+                    }
+                    // An event and not a comment, because a page cannot see comments.
+                    if !sse_event(stream, "state", &core.current_state()).await {
+                        break;
+                    }
+                }
+                evt = rx.recv() => {
+                    match evt {
+                        Ok(BroadcastEvent::State(st)) => {
+                            if !sse_event(stream, "state", &st).await {
+                                break;
+                            }
+                        }
+                        Ok(BroadcastEvent::SaveStatus(st)) => {
+                            if !sse_event(stream, "save_status", &st).await {
+                                break;
+                            }
+                        }
+                        Ok(BroadcastEvent::Revoked { revocation_epoch }) => {
+                            let _ = sse_raw_event(
+                                stream,
+                                "revoked",
+                                &serde_json::json!({ "revocation_epoch": revocation_epoch.to_string() }).to_string(),
+                            ).await;
+                            break;
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let latest = core.current_state();
+                            if !sse_event(stream, "state", &latest).await {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    }
+}
+
 async fn sse_write(stream: &mut TcpStream, bytes: &[u8]) -> bool {
     tokio::time::timeout(SSE_WRITE_TIMEOUT, async {
         stream.write_all(bytes).await?;
@@ -1097,7 +1108,11 @@ async fn sse_write(stream: &mut TcpStream, bytes: &[u8]) -> bool {
     .is_ok_and(|res| res.is_ok())
 }
 
-async fn sse_event<T: serde::Serialize>(stream: &mut TcpStream, event: &str, payload: &T) -> bool {
+async fn sse_event<T: serde::Serialize + ?Sized>(
+    stream: &mut TcpStream,
+    event: &str,
+    payload: &T,
+) -> bool {
     let Ok(json) = serde_json::to_string(payload) else {
         return false;
     };

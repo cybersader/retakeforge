@@ -1,7 +1,7 @@
 use super::remote::Service;
 use super::remote_auth::{
     PairError, RemoteAuthState, RemoteSaveLedger, CODE_GLOBAL_ROTATE_FAILURES,
-    CODE_MAX_FAILURES_PER_IP, SAVE_LEDGER_CAPACITY,
+    CODE_MAX_FAILURES_PER_IP, SAVE_LEDGER_CAPACITY, SESSION_TTL,
 };
 use super::remote_http::{
     is_allowed_peer_ip, validate_host_header, BroadcastEvent, EMBEDDED_UI_HTML,
@@ -20,6 +20,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+/// SHA-256 of the version 2 recipe with nonce ab.., session 22.., source 33.., run 2:5:1, 16000 to 22000.
+const V2_ID: &str = "e9c807263de38918d624e7bb468f2473179590b588f03da29221b6883a23ed11";
 
 async fn raw_http(addr: SocketAddr, req: &str) -> (u16, Vec<(String, String)>, String) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -124,10 +127,12 @@ fn public_state_never_serializes_private_or_undelayed_fields() {
             station_id: "local-program".into(),
             session_id: "22".repeat(16),
             source_id: "33".repeat(16),
+            run: "2:5:1".into(),
             source_mode: SourceMode::LiveDelay,
             start_ms: 16_000,
             end_ms: 22_000,
             available_ms: 6_000,
+            revision: 7,
         }),
         active_save_op: None,
         signal_lost: false,
@@ -230,6 +235,7 @@ fn canonical_save_id_matches_save_wire_intent() {
         station_id: "local-program".into(),
         session_id: session_id.clone(),
         source_id: source_id.clone(),
+        run: None,
         start_ms: 16_000,
         end_ms: 22_000,
         source_mode: SourceMode::LiveDelay,
@@ -245,11 +251,38 @@ fn canonical_save_id_matches_save_wire_intent() {
         station_id: "local-program".into(),
         session_id,
         source_id,
+        run: None,
         start_ms: 16_000,
         end_ms: 22_000,
         source_mode: SourceMode::LiveDelay,
+        revision: None,
     };
+    // A page that was open during an update still gets an answer.
     assert!(remote_action.valid());
+    let mut wire = serde_json::to_value(&remote_action).unwrap();
+    assert!(wire.get("run").is_none());
+    wire["run"] = "2:5:1".into();
+    assert!(!serde_json::from_value::<RemoteAction>(wire.clone())
+        .unwrap()
+        .valid());
+    // The same digest is checked in scripts/remote-protocol.test.ts and for the page itself.
+    wire["operation_id"] = V2_ID.into();
+    let mut wire_v2 = wire.clone();
+    assert!(serde_json::from_value::<RemoteAction>(wire)
+        .unwrap()
+        .valid());
+    // Sent only when the phone could not ask what the TV shows.
+    wire_v2["revision"] = "7".into();
+    let assumed = serde_json::from_value::<RemoteAction>(wire_v2.clone()).unwrap();
+    assert!(assumed.valid());
+    assert_eq!(serde_json::to_value(&assumed).unwrap(), wire_v2);
+    wire_v2["revision"] = 7.into();
+    assert!(serde_json::from_value::<RemoteAction>(wire_v2).is_err());
+    let hold = r#"{"op":"set_paused","paused":true}"#;
+    assert_eq!(
+        serde_json::from_str::<RemoteAction>(hold).unwrap(),
+        RemoteAction::SetPaused { paused: true }
+    );
     let rewind_json = serde_json::to_string(&RemoteAction::Rewind10s {}).unwrap();
     assert_eq!(rewind_json, r#"{"op":"rewind_10s"}"#);
     assert_eq!(
@@ -362,6 +395,39 @@ fn manual_code_brute_force_locks_ip_and_rotates_globally() {
         });
     }
     assert_eq!(auth.ledger.len(), SAVE_LEDGER_CAPACITY);
+}
+
+#[tokio::test]
+async fn a_phone_that_comes_back_is_not_locked_out_by_its_old_connections() {
+    let mut auth = RemoteAuthState::new();
+    let t0 = Instant::now();
+    let code = auth.rotate_pairing(t0).unwrap().manual_code;
+    let phone = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+    let cookie = auth.pair_with_code(&code, phone, t0).unwrap().cookie_token;
+    let other = auth.pair_with_code(&code, phone, t0).unwrap().cookie_token;
+    let mut open = vec![auth.acquire_sse(&other, t0).unwrap()];
+    for _ in 0..5 {
+        open.push(auth.acquire_sse(&cookie, t0).unwrap());
+    }
+    let ended = |stream: Arc<tokio::sync::Notify>| async move {
+        tokio::time::timeout(Duration::from_millis(20), stream.notified())
+            .await
+            .is_ok()
+    };
+    let mut all = Vec::new();
+    for (_, stream) in &open {
+        all.push(ended(Arc::clone(stream)).await);
+    }
+    assert_eq!(all, [false, true, true, true, false, false]);
+    // A late end of an old connection does not make room twice.
+    auth.release_sse(&open[1].0, &open[1].1);
+    auth.release_sse(&open[4].0, &open[4].1);
+    auth.acquire_sse(&cookie, t0).unwrap();
+    assert!(!ended(Arc::clone(&open[5].1)).await);
+    assert!(auth.is_paired(&open[5].0, t0));
+    assert!(!auth.is_paired(&open[5].0, t0 + SESSION_TTL));
+    auth.revoke_all(t0, true).unwrap();
+    assert!(!auth.is_paired(&open[5].0, t0));
 }
 
 #[tokio::test]
@@ -713,5 +779,93 @@ async fn sse_40_stream_cap_and_slow_reader_does_not_block_publishers() {
     );
 
     drop(streams);
+    svc.shutdown();
+}
+
+/// One phone that opens streams without end and reads none of them.
+#[tokio::test]
+async fn one_phone_never_holds_more_than_its_two_streams() {
+    let svc = Arc::new(Service::new());
+    let core = svc.core();
+    let addr = svc
+        .start_with_sink(Some("127.0.0.1:0"), Arc::new(|_| {}))
+        .await
+        .unwrap();
+    let paired = core.auth.lock().unwrap().pairing_snapshot(Instant::now());
+    let token = paired.unwrap().qr_token;
+    let (cookie, _) = pair_client(addr, &token).await;
+    let open = |cookie: String| async move {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(4096).unwrap();
+        let mut s = socket.connect(addr).await.unwrap();
+        s.write_all(
+            format!("GET /api/remote/v1/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {cookie}\r\n\r\n", addr.port())
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut head = [0u8; 15];
+        let read = tokio::time::timeout(Duration::from_secs(2), s.read_exact(&mut head)).await;
+        assert!(matches!(read, Ok(Ok(_))), "no answer to a new stream");
+        assert_eq!(&head, b"HTTP/1.1 200 OK");
+        s
+    };
+    let settles_at = |wanted: usize, within: Duration| {
+        let core = Arc::clone(&core);
+        async move {
+            let until = Instant::now() + within;
+            while core.open_streams() != wanted {
+                let now = core.open_streams();
+                assert!(Instant::now() < until, "{now} streams, not {wanted}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    let flood = |events: u64| {
+        let svc = Arc::clone(&svc);
+        async move {
+            for seq in 0..events {
+                let mut state = PublicRemoteState::initial(1);
+                state.state_seq = seq;
+                svc.publish_state(state).unwrap();
+                if seq % 50 == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+        }
+    };
+
+    // Far more than all the streams there are.
+    let mut kept = Vec::new();
+    for _ in 0..(MAX_SSE_STREAMS + 10) {
+        kept.push(open(cookie.clone()).await);
+    }
+    settles_at(2, Duration::from_secs(1)).await;
+    let (other, _) = pair_client(addr, &token).await;
+    kept.push(open(other).await);
+    settles_at(3, Duration::from_secs(1)).await;
+
+    drop(kept);
+
+    // How much does it take until the writes hang? Then their time limit of two seconds ends the streams.
+    let unread = [open(cookie.clone()).await, open(cookie.clone()).await];
+    let mut events = 4_000;
+    loop {
+        flood(events).await;
+        tokio::time::sleep(Duration::from_millis(2_400)).await;
+        if core.open_streams() == 0 {
+            break;
+        }
+        events *= 2;
+        assert!(events < 100_000, "the writes never hang");
+    }
+    drop(unread);
+    // The last flood came on top of the earlier ones, so twice as much is always enough.
+    let unread = [open(cookie.clone()).await, open(cookie.clone()).await];
+    flood(events * 2).await;
+    assert_eq!(core.open_streams(), 2);
+    let newer = [open(cookie.clone()).await, open(cookie.clone()).await];
+    settles_at(2, Duration::from_millis(500)).await;
+    drop((unread, newer));
     svc.shutdown();
 }
