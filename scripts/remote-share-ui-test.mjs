@@ -315,6 +315,7 @@ export async function remoteShareUiTest(page, base) {
         label: document.querySelector('label[for="rf-remote-share-consent-basis"]')?.textContent?.trim(),
         preview: !!document.querySelector('[data-rf-remote-share-preview="true"]'), focused: document.activeElement === select,
         said: document.querySelector('[data-rf-remote-share-feedback="true"]')?.textContent ?? "",
+        oldWords: /consent basis/i.test(document.querySelector('[data-rf-remote-share-compose="true"]')?.textContent ?? ""),
         help: document.querySelector('[data-rf-remote-share-copy-help="true"]')?.textContent?.trim(),
         asked: window.__RF_REMOTE_SHARE_FIXTURE__?.getState().lastPrepareInput?.consentBasis ?? null };
     });
@@ -344,7 +345,7 @@ export async function remoteShareUiTest(page, base) {
     await waitFor(page, () => !document.querySelector('[data-rf-remote-share-preview="true"]') &&
       document.querySelector('[data-rf-remote-share-panel="true"]')?.textContent.includes("Remote Releases (1)"), 6_000);
     const afterShare = await state();
-    return { PASS: opened.value === "" && opened.shown === "Please choose" && opened.label === "Who agreed that you share it?" &&
+    return { PASS: opened.value === "" && !opened.oldWords && opened.shown === "Please choose" && opened.label === "Who agreed that you share it?" &&
       opened.choices.slice(1).join("|") === "I am the person in it|A parent or guardian agreed|The adult in it agreed" &&
       opened.help.startsWith("The other person can only see the clip if they may save a copy") &&
       !refused.preview && refused.asked === null && refused.focused && asked.asked === "adult_subject" &&
@@ -562,6 +563,12 @@ export async function remoteShareUiTest(page, base) {
       },
       8_000,
     );
+    // The share is stored, although its delivery failed. Whatever comes next is another share.
+    const form = () => page.evaluate(() => ({
+      reason: document.querySelector("#rf-remote-share-consent-basis")?.value,
+      people: document.querySelectorAll('[data-rf-remote-share-compose="true"] label input[type="checkbox"]:checked:not(:disabled)').length,
+    }));
+    const afterFailure = await form();
 
     await clickButtonByText(page, "Retry upload", '[data-rf-remote-share-panel="true"] button');
     await waitFor(
@@ -572,6 +579,7 @@ export async function remoteShareUiTest(page, base) {
       },
       8_000,
     );
+    const afterRetry = await form();
 
     await clickButtonByText(page, "Revoke release", '[data-rf-remote-share-panel="true"] button');
     await waitFor(
@@ -616,7 +624,10 @@ export async function remoteShareUiTest(page, base) {
         !stagedDirectButtons.hasGenericCopyHandoff &&
         publishedDirectButtons.hasCopyDirectHandoff &&
         !publishedDirectButtons.hasGenericCopyHandoff &&
+        [afterFailure, afterRetry].every(f => f.reason === "" && f.people === 0) &&
         browserErrors.PASS,
+      afterFailure,
+      afterRetry,
       inactiveListenerNotice,
       stagedDirectButtons,
       publishedDirectButtons,

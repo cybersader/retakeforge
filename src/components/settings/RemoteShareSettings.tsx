@@ -472,8 +472,11 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
       setFeedback({ tone: "ok", text: res.summary });
       await refresh(false);
     } catch (err) {
+      // The share can be stored even though its delivery failed, so the next one starts empty here too.
       setSharePreview(null);
       setShareConfirmed(false);
+      setSelectedDeviceIds({});
+      setShareConsentBasis(undefined);
       setFeedback({ tone: "error", text: String(err) });
       await refresh(false);
     } finally {
@@ -1161,7 +1164,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
                     }
                   >
                     <p class="text-xs text-text-secondary">
-                      Choose a saved clip, consent basis, expiry window, and recipient permissions, then review the sealed release summary before sharing.
+                      Choose a saved clip, who agreed that you share it, an expiry window, and recipient permissions, then review the sealed release summary before sharing.
                     </p>
                     <div class="grid gap-2.5 sm:grid-cols-3">
                       <div class="flex flex-col gap-1 sm:col-span-1">
