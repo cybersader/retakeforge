@@ -613,9 +613,12 @@ async function windowsAndForms(page, base, title, wanted) {
     }, 6000);
     await fixture("advance", 2000); await sleep(600);
     const later = await page.evaluate(() => ({ title: document.querySelector("[data-rf-elapsed]")?.textContent ?? "", again: !!document.querySelector("[data-rf-play-now]") }));
-    await fixture("advance", 5300); await badge("Live Delay 7.3s");
+    // The new picture begins a little later, so go on in small steps until the delay from before is reached again.
+    const back = () => page.evaluate(() => document.querySelector(".lb-badge")?.textContent.match(/Live Delay ([\d.]+)s/)?.[1]);
+    for (let i = 0; i < 70 && !await back(); i++) { await fixture("advance", 100); await sleep(110); }
+    const delay = Number(await back());
     const counted = [after.title, later.title].map(t => Number(t.match(/about (\d+) second/)?.[1] ?? 0));
-    return { PASS: !after.again && !later.again && counted.every(n => n <= 8), after, later };
+    return { PASS: !after.again && !later.again && counted.every(n => n <= 8) && Math.abs(delay - 7.3) <= 0.5, after, later, delay };
   });
 
   await run("theSelectionThatMovesByItselfIsGuarded", async () => {
