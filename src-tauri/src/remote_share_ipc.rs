@@ -1858,6 +1858,30 @@ mod release_tests {
     }
 
     #[test]
+    fn a_release_needs_a_known_reason() {
+        let with = |basis: Option<serde_json::Value>| {
+            let mut input = json!({ "takeId": "take-1", "recipients": [] });
+            if let Some(basis) = basis {
+                input["consentBasis"] = basis;
+            }
+            serde_json::from_value::<PrepareShareInput>(input)
+        };
+        for known in ["self_subject", "guardian", "adult_subject"] {
+            assert!(with(Some(json!(known))).is_ok());
+        }
+        assert!(with(None).is_err());
+        for refused in [
+            json!(null),
+            json!(""),
+            json!("self"),
+            json!("Guardian"),
+            json!(0),
+        ] {
+            assert!(with(Some(refused)).is_err());
+        }
+    }
+
+    #[test]
     fn view_only_bundle_opens_but_never_writes_a_copy() {
         let (f, input) = staged_bundle(false);
         let parsed: OpenLocalBundleInput = serde_json::from_value(input.clone()).unwrap();

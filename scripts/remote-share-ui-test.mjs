@@ -83,6 +83,15 @@ async function selectRecipientDevice(page, labelFragment) {
   if (!checked) throw new Error(`Could not select recipient device matching: ${labelFragment}`);
 }
 
+/** "Allow download" of the first person in the list. Nothing is stored for them, so it is off at first. */
+const downloadBox = '[data-rf-remote-share-compose="true"] label:last-child > input[type="checkbox"]';
+const downloadIsOn = page => page.$eval(downloadBox, box => box.checked);
+async function allowDownload(page) {
+  if (await downloadIsOn(page)) throw new Error("Allow download was already on");
+  await page.click(downloadBox);
+  if (!await downloadIsOn(page)) throw new Error("Allow download did not turn on");
+}
+
 async function selectTransportRadio(page, labelText) {
   const selected = await page.evaluate(text => {
     const section = document.querySelector('[data-rf-remote-share-transport="true"]');
@@ -222,6 +231,7 @@ export async function remoteShareUiTest(page, base) {
     );
 
     await selectRecipientDevice(page, "Coach Jordan Phone");
+    await page.select("#rf-remote-share-consent-basis", "guardian");
     await clickButtonByText(page, "Review release details", '[data-rf-remote-share-sheet="true"] button');
     await waitFor(
       page,
@@ -306,6 +316,56 @@ export async function remoteShareUiTest(page, base) {
     };
   });
 
+  await run("theReasonIsChosenForEveryShare", async () => {
+    const [first, second] = ["55555555555555555555555555555555", "44444444444444444444444444444444"];
+    const state = () => page.evaluate(() => {
+      const select = document.querySelector("#rf-remote-share-consent-basis");
+      return { value: select?.value, shown: select?.selectedOptions[0]?.textContent, choices: [...(select?.options ?? [])].map(o => o.textContent),
+        label: document.querySelector('label[for="rf-remote-share-consent-basis"]')?.textContent?.trim(),
+        preview: !!document.querySelector('[data-rf-remote-share-preview="true"]'), focused: document.activeElement === select,
+        said: document.querySelector('[data-rf-remote-share-feedback="true"]')?.textContent ?? "",
+        oldWords: /consent basis/i.test(document.querySelector('[data-rf-remote-share-compose="true"]')?.textContent ?? ""),
+        help: document.querySelector('[data-rf-remote-share-copy-help="true"]')?.textContent?.trim(),
+        asked: window.__RF_REMOTE_SHARE_FIXTURE__?.getState().lastPrepareInput?.consentBasis ?? null };
+    });
+    const review = () => clickButtonByText(page, "Review release details", '[data-rf-remote-share-sheet="true"] button');
+    const shown = () => waitFor(page, () => !!document.querySelector('[data-rf-remote-share-preview="true"]'), 6_000);
+    await page.setViewport({ width: 1280, height: 800 });
+    await navigate(page, `${base}/?fixture=library`);
+    await openLibraryClipExportTab(page, first);
+    await page.click('[data-rf-library-share-remote="true"]');
+    await page.waitForSelector("#rf-remote-share-consent-basis");
+    const opened = await state();
+    await selectRecipientDevice(page, "Coach Jordan Phone");
+    await allowDownload(page);
+    await review();
+    await waitFor(page, () => document.body.innerText.includes("Choose who agreed that you share this clip."), 4_000);
+    const refused = await state();
+    // Going back from the summary is still the same share.
+    await page.select("#rf-remote-share-consent-basis", "adult_subject"); await review(); await shown();
+    const asked = await state();
+    await clickButtonByText(page, "Cancel", '[data-rf-remote-share-preview="true"] button');
+    const cancelled = await state(), kept = await downloadIsOn(page);
+    // Another clip, and the next share of the same clip, ask again.
+    await setInputValue(page, "#rf-remote-share-take-id", second);
+    const otherClip = await state(), otherDownload = await downloadIsOn(page);
+    await allowDownload(page);
+    await page.select("#rf-remote-share-consent-basis", "self_subject"); await review(); await shown();
+    await page.click('[data-rf-remote-share-preview="true"] input[type="checkbox"]');
+    await clickButtonByText(page, "Confirm and share clip", '[data-rf-remote-share-preview="true"] button');
+    await waitFor(page, () => !document.querySelector('[data-rf-remote-share-preview="true"]') &&
+      document.querySelector('[data-rf-remote-share-panel="true"]')?.textContent.includes("Remote Releases (1)"), 6_000);
+    const afterShare = await state(), nextDownload = await downloadIsOn(page);
+    return { PASS: opened.value === "" && !opened.oldWords && opened.shown === "Please choose" && opened.label === "Who agreed that you share it?" &&
+      opened.choices.slice(1).join("|") === "I am the person in it|A parent or guardian agreed|The adult in it agreed" &&
+      opened.help.startsWith("The other person can only see the clip if they may save a copy") &&
+      !refused.preview && refused.asked === null && refused.focused && asked.asked === "adult_subject" &&
+      cancelled.value === "adult_subject" && otherClip.value === "" && afterShare.value === "" &&
+      kept && !otherDownload && !nextDownload,
+      download: { kept, otherDownload, nextDownload },
+      opened, refused, asked, cancelled, otherClip, afterShare };
+  });
+
   await run("unsavedTrimGuard", async () => {
     const firstTakeId = "44444444444444444444444444444444";
     await page.setViewport({ width: 1280, height: 800 });
@@ -365,6 +425,7 @@ export async function remoteShareUiTest(page, base) {
       8_000,
     );
     await selectRecipientDevice(page, "Coach Jordan Phone");
+    await page.select("#rf-remote-share-consent-basis", "guardian");
     await clickButtonByText(page, "Review release details", '[data-rf-remote-share-sheet="true"] button');
     await waitFor(
       page,
@@ -422,6 +483,7 @@ export async function remoteShareUiTest(page, base) {
 
     // Confirm a direct peer release while listener is down -> staged E2EE + Retry publish
     await selectRecipientDevice(page, "Coach Jordan Phone");
+    await page.select("#rf-remote-share-consent-basis", "guardian");
     await clickButtonByText(page, "Review release details", '[data-rf-remote-share-sheet="true"] button');
     await waitFor(
       page,
@@ -493,6 +555,8 @@ export async function remoteShareUiTest(page, base) {
 
     await page.evaluate(() => window.__RF_REMOTE_SHARE_FIXTURE__?.setFailNextMailboxPublish(true));
     await selectRecipientDevice(page, "Coach Jordan Phone");
+    await allowDownload(page);
+    await page.select("#rf-remote-share-consent-basis", "guardian");
     await clickButtonByText(page, "Review release details", '[data-rf-remote-share-sheet="true"] button');
     await waitFor(
       page,
@@ -513,6 +577,12 @@ export async function remoteShareUiTest(page, base) {
       },
       8_000,
     );
+    // The share is stored, although its delivery failed. Whatever comes next is another share.
+    const form = async () => ({ download: await downloadIsOn(page), ...await page.evaluate(() => ({
+      reason: document.querySelector("#rf-remote-share-consent-basis")?.value,
+      people: document.querySelectorAll('[data-rf-remote-share-compose="true"] label input[type="checkbox"]:checked:not(:disabled)').length,
+    })) });
+    const afterFailure = await form();
 
     await clickButtonByText(page, "Retry upload", '[data-rf-remote-share-panel="true"] button');
     await waitFor(
@@ -523,6 +593,7 @@ export async function remoteShareUiTest(page, base) {
       },
       8_000,
     );
+    const afterRetry = await form();
 
     await clickButtonByText(page, "Revoke release", '[data-rf-remote-share-panel="true"] button');
     await waitFor(
@@ -567,7 +638,10 @@ export async function remoteShareUiTest(page, base) {
         !stagedDirectButtons.hasGenericCopyHandoff &&
         publishedDirectButtons.hasCopyDirectHandoff &&
         !publishedDirectButtons.hasGenericCopyHandoff &&
+        [afterFailure, afterRetry].every(f => f.reason === "" && f.people === 0 && !f.download) &&
         browserErrors.PASS,
+      afterFailure,
+      afterRetry,
       inactiveListenerNotice,
       stagedDirectButtons,
       publishedDirectButtons,
@@ -674,6 +748,7 @@ export async function remoteShareUiTest(page, base) {
 
     // Open two-step confirmation preview so all sections of RemoteShareSheet are laid out
     await selectRecipientDevice(page, "Coach Jordan Phone");
+    await page.select("#rf-remote-share-consent-basis", "guardian");
     await clickButtonByText(page, "Review release details", '[data-rf-remote-share-sheet="true"] button');
     await waitFor(
       page,
@@ -1007,6 +1082,7 @@ export async function remoteShareUiTest(page, base) {
     );
 
     await selectRecipientDevice(page, "Coach Jordan Phone");
+    await page.select("#rf-remote-share-consent-basis", "guardian");
     await clickButtonByText(page, "Review release details", '[data-rf-remote-share-sheet="true"] button');
     await waitFor(
       page,

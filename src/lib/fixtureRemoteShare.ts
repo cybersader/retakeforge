@@ -508,6 +508,9 @@ export function createFixtureRemoteShare(
       if (input.recipients.length === 0) {
         throw new Error("Select at least one enrolled recipient device before preparing a remote release.");
       }
+      if (!["self_subject", "guardian", "adult_subject"].includes(input.consentBasis)) {
+        throw new Error("Unknown consent basis."); // The native side refuses it too.
+      }
       const resolvedRecipients: ReleaseRecipientEntryDto[] = input.recipients.map((req) => {
         const dev = devices.find((item) => item.deviceId === req.deviceId && !item.revokedAtUtc);
         if (!dev) {

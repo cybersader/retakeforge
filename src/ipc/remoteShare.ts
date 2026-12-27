@@ -367,11 +367,11 @@ export function canCopyDirectHandoff(
 export function consentBasisLabel(basis: ConsentBasis): string {
   switch (basis) {
     case "self_subject":
-      return "Self (my own footage)";
+      return "I am the person in it";
     case "guardian":
-      return "Guardian consent";
+      return "A parent or guardian agreed";
     case "adult_subject":
-      return "Adult subject consent";
+      return "The adult in it agreed";
   }
 }
 

@@ -178,9 +178,9 @@ describe("remote share IPC helpers", () => {
 
   test("consentBasisLabel returns plain spoken labels and all helpers omit middle dots and em dashes", () => {
     const bases: ConsentBasis[] = ["self_subject", "guardian", "adult_subject"];
-    expect(consentBasisLabel("self_subject")).toBe("Self (my own footage)");
-    expect(consentBasisLabel("guardian")).toBe("Guardian consent");
-    expect(consentBasisLabel("adult_subject")).toBe("Adult subject consent");
+    expect(consentBasisLabel("self_subject")).toBe("I am the person in it");
+    expect(consentBasisLabel("guardian")).toBe("A parent or guardian agreed");
+    expect(consentBasisLabel("adult_subject")).toBe("The adult in it agreed");
 
     const states: RemoteReleaseState[] = [
       "pending_intent",
