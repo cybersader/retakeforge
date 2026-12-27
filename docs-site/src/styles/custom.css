@@ -263,7 +263,9 @@ h1, h2, h3 {
   font-size: var(--rf-text-display-lg);
   font-weight: 700;
   letter-spacing: var(--rf-tracking-tight);
-  word-spacing: 0.08em;
+  line-height: 1.12;
+  /* The theme lays out every word as its own box, so a gap takes the place of the spaces. */
+  gap: 0 0.26em;
   text-wrap: balance;
 }
 
@@ -282,6 +284,13 @@ h1, h2, h3 {
   margin-top: 1.25rem;
   font-size: var(--sl-text-xs);
   color: var(--rf-text-secondary);
+}
+
+/* From this width on, the theme puts the text on the left and the logo on the right. */
+@media (min-width: 1251px) {
+  .rf-hero-chips {
+    justify-content: flex-start;
+  }
 }
 
 .rf-hero-chips span {

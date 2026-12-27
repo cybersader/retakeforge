@@ -73,6 +73,12 @@
   margin-block: 0.5rem 2.5rem;
 }
 
+@media (min-width: 1251px) {
+  .rf-cta-row:not(.rf-closing *) {
+    justify-content: flex-start;
+  }
+}
+
 .rf-cta-row .sl-link-button.primary {
   box-shadow: 0 8px 24px color-mix(in srgb, var(--sl-color-accent) 30%, transparent);
 }
