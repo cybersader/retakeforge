@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
 import {
   ChevronLeft,
   ChevronRight,
@@ -256,6 +256,11 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
       props.thumbs.ensureStrip(grant.take_id as Hex, 0);
     }
   });
+  createEffect(() => {
+    // Clips of RetakeForge itself keep any trim as it is.
+    const frames = props.source.kind === "dvr" ? props.thumbs.indexFor(grant.take_id)?.frames : undefined;
+    if (frames) untrack(() => c.setCuts(grant.take_id as Hex, frames));
+  });
 
   onMount(() => {
     if (isSynthetic()) {
@@ -385,12 +390,12 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
           event.preventDefault();
           if (!c.trimOpen()) c.toggleTrim();
           pauseMedia();
-          c.setDraftStartMs(c.currentTimeMs());
+          c.setInAtCurrent(video);
         } else if (event.key === "o" || event.key === "O") {
           event.preventDefault();
           if (!c.trimOpen()) c.toggleTrim();
           pauseMedia();
-          c.setDraftEndMs(c.currentTimeMs());
+          c.setOutAtCurrent(video);
         }
       }
     }
@@ -545,6 +550,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
             durationMs={grant.duration_ms}
             disabled={c.savingTrim() || c.exporting() || packs.summaryOpen()}
             editable={props.mode === "forge"}
+            approximate={props.source.kind === "dvr"}
             stripTiles={props.thumbs.stripTilesFor(grant.take_id)}
             markers={props.meta.bodyFor(grant.take_id).markers}
             onSelectMarker={seek}

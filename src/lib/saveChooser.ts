@@ -175,8 +175,10 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
       preview(); settle();
     },
     /** Remember which range a Save took, so the same clip is not offered twice. */
-    saveChanged(kind: string) {
-      if (kind === "saving") submitted = span();
+    saveChanged(kind: string, writing = span()) {
+      // A Save that had to wait can be about another part than the one chosen by now.
+      const s = span();
+      if (kind === "saving") submitted = s && writing && Math.abs(s.start_ms - writing.start_ms) < 200 && Math.abs(s.end_ms - writing.end_ms) < 200 ? s : undefined;
       else if (kind === "saved") { if (submitted && submitted === span()) setSaved(true); submitted = undefined; }
       else if (kind === "failed") submitted = undefined;
     },

@@ -191,7 +191,7 @@ export async function libraryShellTest(page, base) {
 
     // Switch to Forge -> Details -> Keep status, custom title, tag, note + dirty lock check
     await clickButtonByText(page, "Forge");
-    await waitFor(page, () => !!document.querySelector('button[aria-label="Move In later by half a second"]'));
+    await waitFor(page, () => !!document.querySelector('button[aria-label^="Move In later by"]'));
     await clickButtonByText(page, "Details");
     await waitFor(page, () => !!document.querySelector('input[aria-label="Clip title"]'));
     await clickButtonByText(page, "Good");
@@ -219,8 +219,8 @@ export async function libraryShellTest(page, base) {
     });
 
     // Trim -> Server-snapped save
-    await page.click('button[aria-label="Move In later by half a second"]');
-    await page.click('button[aria-label="Move In later by half a second"]');
+    await page.click('button[aria-label^="Move In later by"]');
+    await page.click('button[aria-label^="Move In later by"]');
     await clickButtonByText(page, "Save trim");
     await waitFor(page, () => document.body.innerText.includes("Trim saved."));
 
@@ -585,7 +585,7 @@ export async function libraryShellTest(page, base) {
     );
 
     await clickButtonByText(page, "Forge");
-    await waitFor(page, () => !!document.querySelector('button[aria-label="Move In later by half a second"]'));
+    await waitFor(page, () => !!document.querySelector('button[aria-label^="Move In later by"]'));
     await clickButtonByText(page, "Details");
     await waitFor(page, () => !!document.querySelector('input[aria-label="Clip title"]'));
 
@@ -819,7 +819,7 @@ export async function libraryUnsavedTest(page, base) {
 
   await run("leavingWithoutSavingDropsOnlyTheChange", async () => {
     await edit();
-    await page.click('button[aria-label="Move In later by half a second"]');
+    await page.click('button[aria-label^="Move In later by"]');
     await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Save trim"));
     await clickButtonByText(page, "Back to camera");
     await asked();
@@ -834,7 +834,7 @@ export async function libraryUnsavedTest(page, base) {
     const text = await page.evaluate(() => document.body.innerText);
     await clickButtonByText(page, "Next");
     await waitFor(page, () => document.body.innerText.includes("2 of 4"));
-    await page.click('button[aria-label="Move In later by half a second"]');
+    await page.click('button[aria-label^="Move In later by"]');
     await clickButtonByText(page, "Trim");
     await asked();
     await clickButtonByText(page, "Leave without saving");
@@ -894,7 +894,7 @@ export async function libraryUnsavedTest(page, base) {
     await asked();
     await clickButtonByText(page, "Save and leave");
     await waitFor(page, () => document.body.innerText.includes("2 of 4"));
-    await page.click('button[aria-label="Move In later by half a second"]');
+    await page.click('button[aria-label^="Move In later by"]');
     await clickButtonByText(page, "Previous");
     await asked();
     const before = await position();
@@ -1015,7 +1015,7 @@ export async function libraryUnsavedTest(page, base) {
     if (text) await page.type(selector, text);
   };
   const codeValue = () => page.evaluate(sel => document.querySelector(sel)?.value, codeField);
-  const later = '[aria-label="Move In later by half a second"]';
+  const later = '[aria-label^="Move In later by"]';
   const problem = text => waitFor(page, t => document.querySelector("dialog")?.innerText.includes(t), 3_000, text);
   const library = (port, request) => page.evaluate((port, request) => window.__RF_LIBRARY_FIXTURE__.library[port].step(request), port, request);
   const noteElsewhere = () => library("packPort", { op: "set_annotation", pack_id: "diving-forge", take_id: first, expected_revision: "1",

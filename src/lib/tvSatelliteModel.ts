@@ -1,4 +1,5 @@
 import { askAgainAfter, askingTime, KEEP_ASKING_MS } from "./delaySave";
+import { createPressGuard } from "./onePress";
 import { canonicalSaveOperationId } from "./sha256";
 import type { ReplayRate } from "../types/delayLoop";
 
@@ -477,7 +478,9 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
     }
   }
 
+  const guard = createPressGuard();
   function dispatchAction(action: TvSatelliteKeyAction, triggerSaveCb?: () => void) {
+    if (action.kind !== "save_clip" && !(action.kind === "activate_focused" && TV_ACTION_ROW_ITEMS[state.focusedIndex] === "save_clip")) guard.clear();
     if (state.connection !== "connected") return;
 
     switch (action.kind) {
@@ -618,6 +621,8 @@ export function createTvSatelliteController(options: TvSatelliteControllerOption
   ): Promise<TvSatelliteSaveReceipt> {
     // One press makes one clip. A new Save must not push out one that is still open.
     if (state.pendingSave) return state.saveReceipt;
+    if (state.saveReceipt.kind === "rejected" || state.saveReceipt.kind === "expired") guard.clear();
+    if (guard.press()) return state.saveReceipt;
     if (state.connection !== "connected") {
       const receipt: TvSatelliteSaveReceipt = { kind: "rejected", message: "TV not connected." };
       state = { ...state, saveReceipt: receipt };

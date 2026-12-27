@@ -316,7 +316,7 @@ export async function remoteShareUiTest(page, base) {
       () => Boolean(document.querySelector('[data-rf-library-share-remote="true"]')?.disabled),
     );
 
-    await page.click('button[aria-label="Move In later by half a second"]');
+    await page.click('button[aria-label^="Move In later by"]');
     await waitFor(
       page,
       () =>
@@ -343,7 +343,7 @@ export async function remoteShareUiTest(page, base) {
     );
 
     // Saving a trim increments trim revision and allows remote share with the saved revision
-    await page.click('button[aria-label="Move In later by half a second"]');
+    await page.click('button[aria-label^="Move In later by"]');
     await waitFor(
       page,
       () => Boolean(document.querySelector('[data-rf-library-share-remote="true"]')?.disabled),

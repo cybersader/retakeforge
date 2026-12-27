@@ -5,6 +5,8 @@ import { closedOnTv, confirmsPrivateDisplay, type ExportPrepared, type ReviewRep
 import type { LibraryProblem } from "../types/save";
 import type { MetaBody } from "../types/takeMeta";
 import { libraryProblem } from "./clipLibrary";
+import type { Span } from "./saveSpan";
+import { dragTrim, keepStep, nudgeTrim, savedTrim, trimAt, type Cuts, type TrimEdge, type TrimLimits } from "./trimCuts";
 
 type ExportReceipt = { filename: string; exportedDurationMs: number; trimmed: boolean; exportLocation: string };
 
@@ -80,6 +82,14 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   const [draftEndMs, setEnd] = createSignal(0);
   const activeStartMs = () => trimOpen() ? draftStartMs() : selectedTake()?.trim_start_ms ?? 0;
   const activeEndMs = () => trimOpen() ? draftEndMs() : selectedTake()?.trim_end_ms ?? 0;
+  /** Where the open clip can be cut. Unknown until the library has read the file. */
+  const [cuts, setKnownCuts] = createSignal<{ take_id: Hex; cuts: Cuts }>();
+  const trimLimits = () => {
+    const take = selectedTake(), known = cuts();
+    return take && known?.take_id === take.take_id && known.cuts.length
+      ? { cuts: known.cuts, durationMs: take.duration_ms, minMs: minTrimMs() } : undefined;
+  };
+  const draft = (): Span => ({ start_ms: draftStartMs(), end_ms: draftEndMs() });
   const hasUnsavedTrim = () => {
     const take = selectedTake();
     return !!take && (draftStartMs() !== take.trim_start_ms || draftEndMs() !== take.trim_end_ms);
@@ -163,6 +173,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       }
       setKeptWork(undefined);
     });
+    fitDraft();
     return work;
   }
   function clear(state: Availability, message = "", onTv = false) {
@@ -504,18 +515,60 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       setTrimOpen(false);
     });
   }
-  function setDraftStartMs(value: number) {
+  function showDraft(next: Span) {
+    batch(() => { setStart(next.start_ms); setEnd(next.end_ms); });
+  }
+  const savedSpan = (): Span => ({ start_ms: selectedTake()?.trim_start_ms ?? 0, end_ms: selectedTake()?.trim_end_ms ?? 0 });
+  /** A trim that keeps the same pictures as the saved one is the saved one. An old one can end a little earlier,
+   * without the sound after the last picture, and nobody asked to change that. */
+  function orSaved(limits: TrimLimits, next: Span): Span {
+    const now = savedTrim(limits, savedSpan());
+    return now.start_ms === next.start_ms && now.end_ms === next.end_ms ? savedSpan() : next;
+  }
+  /** A trim from before the possible places were known moves to them, and stays a change. */
+  function fitDraft() {
+    const limits = trimLimits(), wanted = draft();
+    if (!limits || !hasUnsavedTrim() || savingTrim()) return;
+    const saved = savedSpan();
+    let next = saved;
+    if (wanted.start_ms !== saved.start_ms) next = keepStep(limits, next, "start", wanted.start_ms);
+    if (wanted.end_ms !== saved.end_ms) next = keepStep(limits, next, "end", wanted.end_ms);
+    showDraft(orSaved(limits, next));
+  }
+  function setCuts(takeId: Hex, next: Cuts) {
+    if (cuts()?.take_id === takeId && cuts()?.cuts === next) return;
+    setKnownCuts({ take_id: takeId, cuts: next });
+    fitDraft();
+  }
+  /** Where this edge may go. While the possible places are unknown, only the length of the clip limits it. */
+  function anywhere(edge: TrimEdge, value: number): Span {
+    const now = draft(), at = Math.round(value);
+    return edge === "start" ? { ...now, start_ms: Math.max(0, Math.min(at, now.end_ms - minTrimMs())) }
+      : { ...now, end_ms: Math.min(selectedTake()!.duration_ms, Math.max(at, now.start_ms + minTrimMs())) };
+  }
+  /** `value` is a place or a distance. Without a usable number nothing changes. */
+  function editTrim(value: number, next: () => Span) {
     if (!selectedTake() || savingTrim() || exporting() || !Number.isFinite(value)) return;
     void cancelExport();
-    setStart(Math.max(0, Math.min(Math.round(value), draftEndMs() - minTrimMs())));
+    showDraft(next());
     setTrimNotice("");
   }
-  function setDraftEndMs(value: number) {
-    const take = selectedTake();
-    if (!take || savingTrim() || exporting() || !Number.isFinite(value)) return;
-    void cancelExport();
-    setEnd(Math.min(take.duration_ms, Math.max(Math.round(value), draftStartMs() + minTrimMs())));
-    setTrimNotice("");
+  function moveTrim(edge: TrimEdge, value: number, move: typeof dragTrim) {
+    const limits = trimLimits();
+    editTrim(value, () => limits ? orSaved(limits, move(limits, draft(), edge, value)) : anywhere(edge, value));
+  }
+  const setDraftStartMs = (value: number) => moveTrim("start", value, dragTrim);
+  const setDraftEndMs = (value: number) => moveTrim("end", value, dragTrim);
+  function nudged(edge: TrimEdge, delta: number) {
+    const limits = trimLimits(), now = draft();
+    if (!selectedTake()) return now;
+    return limits ? orSaved(limits, nudgeTrim(limits, now, edge, delta)) : anywhere(edge, (edge === "start" ? now.start_ms : now.end_ms) + delta);
+  }
+  const nudge = (edge: TrimEdge, delta: number) => editTrim(delta, () => nudged(edge, delta));
+  /** How far one press would really move this edge. 0 when it cannot go further. */
+  function nudgeStep(edge: TrimEdge, delta: number) {
+    const now = draft(), next = nudged(edge, delta);
+    return Math.abs(edge === "start" ? next.start_ms - now.start_ms : next.end_ms - now.end_ms);
   }
   /** True only after the library confirmed the trim. */
   async function persistTrim(reset: boolean): Promise<boolean> {
@@ -523,6 +576,8 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     if (!take || savingTrim() || exporting() || !mediaGrant() || availability() !== "ready") return false;
     void cancelExport();
     if (!reset && draftEndMs() - draftStartMs() < minTrimMs()) return false;
+    // Only a reset keeps the sound after the last picture, so the whole clip is never saved as a trim.
+    reset ||= draftStartMs() === 0 && draftEndMs() === take.duration_ms;
     const id = openSeq;
     setSavingTrim(true);
     setError("");
@@ -571,10 +626,12 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     hasNext, hasPrev, navigationDisabled, nextTake, prevTake, playbackEnded, autoAdvance, setAutoAdvance, speed, setSpeed,
     playing, setPlaying, currentTimeMs, setCurrentTimeMs, activeStartMs, activeEndMs,
     trimOpen, toggleTrim, discardTrim, savingTrim, trimNotice, draftStartMs, draftEndMs, setDraftStartMs, setDraftEndMs,
-    nudgeStart: (delta: number) => setDraftStartMs(draftStartMs() + delta),
-    nudgeEnd: (delta: number) => setDraftEndMs(draftEndMs() + delta),
-    setInAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => setDraftStartMs(video ? Math.round(video.currentTime * 1000) : currentTimeMs()),
-    setOutAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => setDraftEndMs(video ? Math.round(video.currentTime * 1000) : currentTimeMs()),
+    /** The places where a clip can be cut are known, so the trim on screen is the trim that saving gives. */
+    setCuts, trimIsExact: () => !!trimLimits(), nudgeStep,
+    nudgeStart: (delta: number) => nudge("start", delta),
+    nudgeEnd: (delta: number) => nudge("end", delta),
+    setInAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => moveTrim("start", video ? Math.round(video.currentTime * 1000) : currentTimeMs(), trimAt),
+    setOutAtCurrent: (video?: Pick<HTMLVideoElement, "currentTime">) => moveTrim("end", video ? Math.round(video.currentTime * 1000) : currentTimeMs(), trimAt),
     saveTrim: () => persistTrim(false), resetTrim: () => persistTrim(true), hasUnsavedTrim,
     detailsDraft, setDetailsDraft, setNoteDraft, keptWork, forgetKeptWork: () => setKeptWork(undefined), resumeWork,
     preparedExport, consentChecked, setConsentChecked, preparingExport, exporting, exportReceipt, exportError,

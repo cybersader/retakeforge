@@ -652,8 +652,8 @@ for (const speed of [.25, .5] as const) {
   });
 }
 
-test("a superseding seek retries a transient 503 once, after 50 ms", async () => {
-  for (const failures of [1, 2]) {
+test("a superseding seek asks a busy node again every 50 ms, but only while its grant lasts", async () => {
+  for (const failures of [1, 6, Infinity]) {
     const b = bench(); await b.start(); b.player.togglePause(); await settle();
     const fetch = b.io.fetch; let tries = 0;
     b.io.fetch = async (url, init) => {
@@ -661,8 +661,11 @@ test("a superseding seek retries a transient 503 once, after 50 ms", async () =>
       return fetch(url, init);
     };
     b.player.scrubTo(5000); await settle(); b.advance(49); await settle(); expect(tries).toBe(1);
-    b.advance(1); await settle(); expect(tries).toBe(2); expect(b.count("return_live")).toBe(failures - 1);
-    if (failures === 1) { b.videos[1].present(); expect(b.player.cursor()).toBe(5000); }
+    b.advance(1); await settle(); expect(tries).toBe(2); expect(b.count("return_live")).toBe(0);
+    for (let i = 0; i < 20 && tries <= failures; i++) { b.advance(50); await settle(); if (i % 5 === 4) { await b.player.tick(); await settle(); } }
+    expect(b.count("return_live")).toBe(failures === Infinity ? 1 : 0);
+    if (failures === Infinity) expect(tries).toBeLessThanOrEqual(20);
+    else { expect(tries).toBe(failures + 1); b.videos[1].present(); expect(b.player.cursor()).toBe(5000); }
     await b.player.stop();
   }
 });

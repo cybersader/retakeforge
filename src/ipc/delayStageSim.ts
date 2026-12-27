@@ -355,6 +355,10 @@ export interface CaptureWorld {
   getSaveMode(): SaveOutcomeMode;
   /** Make every thumbnail arrive this late. */
   setThumbDelay(ms: number): void;
+  /** Serve one piece of video at a time, each for this long. As on the node, a dropped request still takes its time. */
+  setMediaTime(ms: number): void;
+  /** How long one Save takes to write. */
+  setSaveDelay(ms: number): void;
   /** Stop delivering the first frame after a seek, as a hung reload would. */
   setSeekStall(stalled: boolean): void;
   /** Keep the next reply to one kind of request back, as a busy computer would, until it is let go. */
@@ -417,7 +421,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   let saveMode: SaveOutcomeMode = options.saveMode ?? "ok";
   let signalLost = options.signalLost ?? false;
   let prewarmMs = Math.max(0, Math.min(80_000, Math.round(options.prewarmMs ?? 28_000)));
-  const saveDelayMs = Math.max(0, Math.round(options.saveDelayMs ?? 450));
+  let saveDelayMs = Math.max(0, Math.round(options.saveDelayMs ?? 450));
   let fullscreenState = surface === "room_tv";
 
   const logs: FixtureLogEntry[] = [];
@@ -473,7 +477,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   let edgeArrivalMs = nodeNowMs();
 
   const plansById = new Map<string, StoredPlan>();
-  let thumbRequests = 0, thumbDelayMs = 0, seekStall = false;
+  let thumbRequests = 0, thumbDelayMs = 0, mediaMs = 0, mediaBusy = false, seekStall = false;
   let heldOp: Request["op"] | undefined, letGo: (() => void) | undefined, refusals = 0;
   const thumbCache = new Map<string, Uint8Array>();
   let liveStillRequests = 0;
@@ -588,6 +592,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
   });
 
   const reviewSim = createReviewSim("dvr", {
+    gopMs: GOP_MS,
     renderFrame(takeId, _gop, startMs, _durationMs, width, height) {
       const base = savedStartByTakeId.get(takeId);
       if (base !== undefined) {
@@ -1529,6 +1534,12 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
         const delayIdx = url.indexOf("/delay/v1/");
         if (delayIdx >= 0) {
+          if (mediaBusy) return new Response(null, { status: 503, headers: protoHeaders });
+          if (mediaMs) {
+            mediaBusy = true;
+            await new Promise(resolve => setTimeout(resolve, mediaMs));
+            mediaBusy = false;
+          }
           const parts = url.slice(delayIdx + "/delay/v1/".length).split("/");
           const [reader, rev, planId, kind, track, seq] = parts;
           const stored = plansById.get(planId);
@@ -1689,6 +1700,8 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     },
     getSaveMode: () => saveMode,
     setThumbDelay(ms) { thumbDelayMs = Math.max(0, ms); },
+    setMediaTime(ms) { mediaMs = Math.max(0, ms); },
+    setSaveDelay(ms) { saveDelayMs = Math.max(0, ms); },
     setSeekStall(stalled) { seekStall = stalled; },
     holdReply(op) { heldOp = op; },
     releaseReply() { heldOp = undefined; letGo?.(); letGo = undefined; },

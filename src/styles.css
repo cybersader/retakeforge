@@ -2081,23 +2081,18 @@ label[for] {
   font-size: 13px;
   line-height: 1.25;
 }
-.rf-capture .lb .lb-save,
-.rf-capture .lb .lb-save-ghost {
+.rf-capture .lb .lb-save {
   width: 100%;
   padding: 0;
   background: var(--token-media-action);
   color: var(--token-media-action-text);
   font-weight: 660;
 }
-.rf-capture .lb .lb-save-ghost {
-  opacity: 0.48;
-  cursor: default;
-}
 .rf-capture .lb .lb-save:hover:not(:disabled) {
   background: var(--token-media-action-hover);
   color: var(--token-media-action-text);
 }
-.rf-capture .lb .lb-save:disabled {
+.rf-capture .lb .lb-save:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.48;
   cursor: default;
 }
@@ -2135,6 +2130,12 @@ label[for] {
 .lb-tray--range .lb-panel[data-hidden] {
   visibility: hidden;
   opacity: 0;
+}
+.lb-panel[data-hidden="unseen"] {
+  opacity: 0;
+}
+.lb-tray--range .lb-panel[data-hidden="unseen"] {
+  visibility: visible;
 }
 .lb-tray--range .lb-panel [inert] {
   transform: none;
@@ -2420,8 +2421,7 @@ label[for] {
     width: 92px;
     margin-left: 2px;
   }
-  .rf-capture .lb .lb-save,
-  .rf-capture .lb .lb-save-ghost {
+  .rf-capture .lb .lb-save {
     font-size: 12px;
   }
 }

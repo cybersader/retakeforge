@@ -19,6 +19,7 @@ import {
 import { createRemoteSim } from "../src/ipc/remoteSim";
 import { createRemoteClient, type RemoteClientSnapshot, type RemoteClientTransport, type RemoteEventHandlers } from "../src/lib/remoteClient";
 import { createRemoteBridge } from "../src/lib/remoteBridge";
+import { ONE_PRESS_MS } from "../src/lib/onePress";
 import { saveFrozenIntent } from "../src/lib/delaySave";
 import type { SaveIntent, SaveRequest } from "../src/types/save";
 
@@ -287,6 +288,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
 
     // Never confirmed: it stops, says so, and the next press works.
     free = false;
+    await Bun.sleep(ONE_PRESS_MS + 50); // A new press, not the second click of the one before.
     await client.save6s();
     await new Promise(resolve => setTimeout(resolve, 350));
     expect(latest.receipt).toMatchObject({ kind: "failed", message: "The station did not confirm this clip. Look for it in the saved clips." });
@@ -296,6 +298,26 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     free = true;
     await client.save6s();
     expect(latest.receipt.kind).toBe("saved");
+    client.close(); bridge.close();
+  });
+
+  test("a double tap on the phone makes one clip, and a later tap makes another", async () => {
+    const window: SaveWindow = { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16),
+      source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 };
+    const sim = createRemoteSim({ startEnabled: true }), saved: string[] = [];
+    const bridge = createRemoteBridge({ port: sim.hostPort, stage: {
+      canControl: () => true, togglePause: () => {}, rewind10s: () => {}, setSpeed: () => {}, returnLive: () => {},
+      async saveFrozenIntent({ operation_id }) { saved.push(operation_id); return { kind: "saved", operation_id, duration_ms: 6000, reused: false }; } } });
+    await bridge.start();
+    bridge.pushState({ ...initialPublicRemoteState("Display 1", "1"), mode: "live_delay", can_control: true, can_save: true, save_window: window });
+    const client = createRemoteClient({ transport: sim.clientTransport, onUpdate: () => {} });
+    await client.pairWithToken(sim.getCredentials().qrToken);
+    await client.save6s(); await client.save6s();
+    expect(saved).toHaveLength(1);
+    await client.rewind10s(); await client.save6s();
+    expect(saved).toHaveLength(2);
+    await Bun.sleep(ONE_PRESS_MS + 50); await client.save6s();
+    expect(saved).toHaveLength(3);
     client.close(); bridge.close();
   });
 

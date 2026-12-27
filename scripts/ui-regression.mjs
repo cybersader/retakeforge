@@ -17,6 +17,7 @@ import { libraryRemoteGridTest, libraryRemoteLayersTest, libraryRemoteSafetyTest
 import { backAndStartAgainTest, captureComingBackTest, captureScreensTest } from "./capture-stage-test.mjs";
 import { remoteAroundLiveDelayTest, remoteEdgesTest, remoteOnePressTest, remoteWindowsTest } from "./remote-only-test.mjs";
 import { saveRangeControlsTest, saveRangeHandoverTest } from "./save-range-test.mjs";
+import { coachKeysTest, coachPanelTest, coachSaveTest, coachTrimTest } from "./coach-habits-test.mjs";
 import { remoteControlTest } from "./remote-control-test.mjs";
 import { diagFlightRecorderTest } from "./diag-flight-recorder-test.mjs";
 import { tvSatelliteTest } from "./tv-satellite-test.mjs";
@@ -47,6 +48,10 @@ const scenarios = [
   { name: "capture-coming-back", file: "capture-stage-test", run: captureComingBackTest, heavy: true },
   { name: "save-range-controls", file: "save-range-test", run: saveRangeControlsTest, heavy: true },
   { name: "save-range-handover", file: "save-range-test", run: saveRangeHandoverTest, heavy: true },
+  { name: "coach-save", file: "coach-habits-test", run: coachSaveTest, heavy: false },
+  { name: "coach-keys", file: "coach-habits-test", run: coachKeysTest, heavy: false },
+  { name: "coach-panel", file: "coach-habits-test", run: coachPanelTest, heavy: false },
+  { name: "coach-trim", file: "coach-habits-test", run: coachTrimTest, heavy: false },
   { name: "remote-control-test", run: remoteControlTest, heavy: false },
   { name: "diag-flight-recorder-test", run: diagFlightRecorderTest, heavy: false },
   { name: "tv-satellite-test", run: tvSatelliteTest, heavy: false },

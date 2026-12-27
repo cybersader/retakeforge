@@ -7,6 +7,8 @@ type Grant = { plan: ReplayPlan; wall: number; safeEnd: number; until: number };
 type Track = "v" | "a";
 const tracks = ["v", "a"] as const;
 const MiB = 1024 * 1024;
+/** How long to wait before asking a busy node again. */
+const BUSY_MS = 50;
 /** How long a speed change may disturb the player. */
 const FLUSH_MS = 1000;
 /** The player's buffers are not in the state they must be in. WebKit does this after a few quick seeks. */
@@ -184,13 +186,15 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
       const deadline = covering(seq).until;
       return bounded(io, signal, Math.min(1000, deadline - io.now()), async s => {
         const fetch = () => stageBytes(io, s, target, covering(seq).plan, track, seq, reservation);
-        try { return await fetch(); }
-        catch (error) {
-          // The cancelled seek's GET can briefly retain the single media permit.
-          if (!(error instanceof StageHttpError) || error.status !== 503 || io.now() + 50 >= deadline) throw error;
-          await new Promise<void>(resolve => io.timer(50, resolve));
-          check(!s.aborted && io.now() < deadline);
-          return fetch();
+        for (;;) {
+          try { return await fetch(); }
+          catch (error) {
+            // The node serves one piece at a time, and finishes the one that a seek has just dropped. On a busy
+            // computer that takes a while, so ask again for as long as this grant lasts.
+            if (!(error instanceof StageHttpError) || error.status !== 503 || io.now() + BUSY_MS >= deadline) throw error;
+            await new Promise<void>(resolve => io.timer(BUSY_MS, resolve));
+            if (s.aborted || io.now() >= deadline) throw error; // The player is fine, so do not make a new one.
+          }
         }
       });
     }

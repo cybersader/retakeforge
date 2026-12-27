@@ -769,6 +769,26 @@ describe("non-destructive trim", () => {
     video.currentTime = 4.8253; c.setOutAtCurrent(video);
     expect([c.draftStartMs(), c.draftEndMs()]).toEqual([1110, 4825]);
   });
+  test("once the possible places are known, only they are offered, and a step made before is kept", async () => {
+    const { c, open, calls } = fixture(); await open(); c.toggleTrim();
+    c.nudgeStart(500);
+    expect([c.trimIsExact(), c.draftStartMs(), c.nudgeStep("start", 500)]).toEqual([false, 1500, 500]);
+    c.setCuts(a, Array.from({ length: 6 }, (_, i) => ({ start_ms: i * 1000, end_ms: (i + 1) * 1000 })));
+    expect([c.trimIsExact(), c.draftStartMs(), c.draftEndMs(), c.nudgeStep("start", 500)]).toEqual([true, 2000, 5000, 1000]);
+    expect(c.hasUnsavedTrim()).toBe(true);
+    c.setDraftEndMs(4400);
+    expect([c.draftStartMs(), c.draftEndMs()]).toEqual([2000, 4000]);
+    // The whole clip is a reset, because a trim would lose the sound after the last picture.
+    c.setDraftStartMs(0); c.setDraftEndMs(6000); await c.saveTrim();
+    expect(calls.at(-1)).toMatchObject({ op: "reset_trim", take_id: a });
+  });
+  test("an old trim that only lacks the sound at the end is left alone", async () => {
+    const { c, open, clips } = fixture(); clips[1] = { ...newer, trim_start_ms: 0, trim_end_ms: 5980 }; await open(); c.toggleTrim();
+    c.setCuts(a, Array.from({ length: 6 }, (_, i) => ({ start_ms: i * 1000, end_ms: Math.min(5980, (i + 1) * 1000) })));
+    expect([c.nudgeStep("end", 500), c.nudgeStep("start", -500), c.hasUnsavedTrim()]).toEqual([0, 0, false]);
+    c.nudgeStart(500); expect([c.draftStartMs(), c.draftEndMs()]).toEqual([1000, 5980]);
+    c.nudgeStart(-500); expect([c.draftStartMs(), c.draftEndMs(), c.hasUnsavedTrim()]).toEqual([0, 5980, false]);
+  });
   test("clamps to the original and minimum, supports playhead edits, and cancels without writing", async () => {
     const { c, open, calls } = fixture(); await open();
     c.toggleTrim();

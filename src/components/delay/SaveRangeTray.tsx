@@ -3,7 +3,7 @@ import type { PublicPlayback } from "../../lib/publicPlayback";
 import type { SaveChooser } from "../../lib/saveChooser";
 import { seconds, selectableFrom, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
 import { saveText } from "../../lib/delaySave";
-import { currentSaveRange, type RoomSave } from "./SaveControl";
+import { currentSaveRange, saveNews, type RoomSave } from "./SaveControl";
 
 const parts: readonly SpanPart[] = ["whole", "start", "end"];
 const partLabel: Record<SpanPart, string> = {
@@ -147,7 +147,7 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
     const timer = setInterval(update, FILM_MS);
     onCleanup(() => clearInterval(timer));
   });
-  createEffect(() => c.saveChanged(kind()));
+  createEffect(() => c.saveChanged(kind(), room.writing()));
 
   const ago = (ms: number) => {
     const v = c.shownView();
@@ -220,13 +220,12 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     }
   };
   const tip = () => {
-    const state = room.state();
+    const state = room.state(), missed = saveNews(room)?.hint;
+    if (missed) return missed;
     if (state.kind === "retry") return state.hint;
     // Old news once another stream plays, unless that is the very thing it is about.
     if (state.kind === "failed" && (state.continuity === room.continuity() || state.hint === saveText.otherCamera.hint)) return state.hint;
     if (state.kind === "saving") return "Saving...";
-    const missed = room.missed();
-    if (missed) return missed.hint;
     if (c.saved() && props.byKeys) return "Saved. OK goes back to Live. Up changes the clip.";
     if (c.saved()) return "Saved. Go back to Live, or move an edge to save another part.";
     if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";

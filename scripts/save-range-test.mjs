@@ -407,7 +407,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     const left = await press("ArrowLeft"); await snap("11-remote-left-1920x1080");
     const down = await press("ArrowDown"); await snap("12-remote-save-1920x1080");
     await page.keyboard.press("Enter"); await savedShown();
-    await sleep(100); const saved = await state();
+    await sleep(400); const saved = await state(); // Someone reads "Saved" first. A quicker OK is the second half of a double press.
     await page.keyboard.press("Enter"); await live();
     // Two presses keep the clip as shown.
     await page.mouse.move(700, 300); await page.mouse.move(900, 300); await hiddenIs(true);
@@ -472,8 +472,8 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     await open(1440, 900, TV);
     await fixture("setSaveMode", "busy");
     await page.keyboard.press("ArrowDown"); await saveReady();
-    // OK twice, 1.2 seconds apart, while Replay is busy.
-    await page.keyboard.press("Enter"); await sleep(1200); await page.keyboard.press("Enter");
+    // OK twice within one press, while Replay is busy.
+    await page.keyboard.press("Enter"); await sleep(300); await page.keyboard.press("Enter");
     await tipSays("Replay is busy and is still trying to save this clip.");
     await snap("13-busy-1440x900");
     const busy = await state();
@@ -502,12 +502,12 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     };
   });
 
-  await run("aFailedSaveGivesARemoteItsPlaceBackButNotAMouse", async () => {
+  await run("aFailedSaveIsSaidInThePanelAndSaveStaysWithinReach", async () => {
     const goes = hidden => waitFor(page, h => document.querySelector(".lb-panel")?.hasAttribute("data-hidden") === h, 14_000, hidden);
     await open(1280, 720, TV);
     await fixture("setSaveMode", "busy");
     await page.keyboard.press("ArrowDown"); await saveReady(); await page.keyboard.press("Enter");
-    await goes(true);
+    await tipSays("still trying");
     const asking = await state();
     await fixture("setSaveMode", "rolled_off");
     await tipSays("Nothing was saved"); await goes(false); await sleep(100);
@@ -521,13 +521,12 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     await page.click("[data-range-save]"); await page.mouse.move(300, 300);
     await tipSays("still trying");
     await sleep(5000); const reading = await state();
-    await goes(true);
     await fixture("setSaveMode", "rolled_off");
     await tipSays("Nothing was saved"); await goes(false); await sleep(100);
     const mouse = await state();
     return {
-      PASS: asking.focus === null && !!remote.focus?.startsWith("Save") && remote.badge.includes("Live Delay") &&
-        !changed.tip.includes("Nothing was saved") && !changed.receipt && !reading.hidden && reading.tip.includes("still trying") && mouse.focus === null,
+      PASS: asking.focus === "Saving..." && !!remote.focus?.startsWith("Save") && remote.badge.includes("Live Delay") &&
+        !changed.tip.includes("Nothing was saved") && !changed.receipt && !reading.hidden && reading.tip.includes("still trying") && !mouse.hidden,
       asking, remote, changed, reading, mouse,
     };
   });
@@ -536,13 +535,13 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     await open(1280, 720, TV);
     await fixture("setSaveMode", "busy");
     await page.keyboard.press("ArrowDown"); await saveReady(); await page.keyboard.press("Enter");
-    await tipSays("still trying"); await hiddenIs(true);
-    await sleep(4000); // More than twice the time after which the panel hides here.
+    await tipSays("still trying");
+    await sleep(4000); // More than twice the time after which the panel would hide here.
     const asking = await state();
     await fixture("setSaveMode", "rolled_off");
-    await hiddenIs(false); await sleep(100);
+    await tipSays("Nothing was saved"); await sleep(100);
     const failed = await state();
-    return { PASS: asking.hidden && asking.focus === null && !!failed.focus?.startsWith("Save") && failed.badge.includes("Live Delay"), asking, failed };
+    return { PASS: !asking.hidden && asking.focus === "Saving..." && !!failed.focus?.startsWith("Save ") && failed.badge.includes("Live Delay"), asking, failed };
   }, 10_000));
 
   await run("rollOffShortensThenReturnsToLive", async () => {

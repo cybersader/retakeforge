@@ -33,15 +33,9 @@ interface SimTakeSeed extends ReviewTakeDto {
 }
 
 const MIN_TRIM_MS = 500;
-const GOP_SNAP_MS = 500;
 
 function hexId(seed: number): Hex {
   return seed.toString(16).padStart(32, "0") as Hex;
-}
-
-function snapToGop(ms: number, durationMs: number): number {
-  const snapped = Math.round(ms / GOP_SNAP_MS) * GOP_SNAP_MS;
-  return Math.max(0, Math.min(durationMs, snapped));
 }
 
 function defaultDvrSeeds(): SimTakeSeed[] {
@@ -210,6 +204,8 @@ function stripSeed(seed: SimTakeSeed): ReviewTakeDto {
 export interface ReviewSimOptions {
   damagedTakeIds?: readonly string[];
   shortTwoGopTake?: boolean;
+  /** How far apart the places lie where a clip can be cut. */
+  gopMs?: number;
   renderFrame?: (takeId: string, gop: number, startMs: number, durationMs: number, width: number, height: number) => string;
 }
 
@@ -239,6 +235,7 @@ export function createReviewSim(kind: LibrarySourceKind = "dvr", options: Review
   const sections = new Map(seeds.map(s => [s.take_id, s.section]));
   const takes = new Map<string, ReviewTakeDto>(seeds.map(s => [s.take_id, stripSeed(s)]));
   let seq = 100;
+  const framesOf = (durationMs: number) => buildSimFrames(durationMs, options.gopMs);
   let preparedExport: ExportPrepared | undefined;
 
   const packInfo: PackInfoDto = {
@@ -379,7 +376,7 @@ export function createReviewSim(kind: LibrarySourceKind = "dvr", options: Review
           if (!take) {
             reply = { kind: "rejected", code: "not_found", message: "This Take was not found." };
           } else {
-            const frames = buildSimFrames(take.duration_ms);
+            const frames = framesOf(take.duration_ms);
             reply = {
               kind: "indexed",
               take_id: request.take_id,
@@ -395,7 +392,7 @@ export function createReviewSim(kind: LibrarySourceKind = "dvr", options: Review
           if (!take) {
             reply = { kind: "rejected", code: "not_found", message: "This Take was not found." };
           } else {
-            const frames = buildSimFrames(take.duration_ms);
+            const frames = framesOf(take.duration_ms);
             const span = frames[request.gop];
             if (!span) {
               reply = {
@@ -475,8 +472,9 @@ export function createReviewSim(kind: LibrarySourceKind = "dvr", options: Review
           } else if (take.trim_revision !== request.expected_revision) {
             reply = { kind: "rejected", code: "stale_revision", message: "This trim has changed. Reload the Take and try again." };
           } else {
-            const start = snapToGop(request.trim_start_ms, take.duration_ms);
-            const end = snapToGop(request.trim_end_ms, take.duration_ms);
+            // Like `gops::snap`: every stretch that the request touches is kept.
+            const kept = framesOf(take.duration_ms).filter(f => f.end_ms > request.trim_start_ms && f.start_ms < request.trim_end_ms);
+            const start = kept[0]?.start_ms ?? 0, end = kept[kept.length - 1]?.end_ms ?? 0;
             if (end - start < MIN_TRIM_MS || end > take.duration_ms) {
               reply = { kind: "rejected", code: "invalid_range", message: "Keep at least 500 ms within the original Take." };
             } else {

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **A double click on Save makes one clip:** A double click, a button that bounces or a key that is held down used to keep two almost identical clips. A press less than 0.7 seconds after the last one now belongs to it, also on the phone remote. If you pressed anything else in between, or if nothing was saved, the next press always counts.
+- **A Save during another Save is no longer lost:** If you jumped to another moment and pressed Save while a clip was still being written, the second press was lost without a word. It is now saved right after the first clip, and the message says how both ended. If two clips are already on their way, Replay says that the last press was not saved.
+- **A press of Save belongs to the picture you saw:** If the controls were hidden and you looked back right after pressing Save, the clip was sometimes not saved. Replay now keeps the moment of the press, also if something else is on the screen by then. If one of two presses could not be saved, the message says so, and no longer that nothing was saved.
+- **Quick arrow presses keep the part you chose:** If you pressed Up and then Left twice quickly, the screen sometimes went black with "Starting delayed video" and then back to Live, and the part was gone. Replay gave up when the computer was still busy with a piece of video from the press before. It now waits for its turn.
+- **A trim is saved exactly as it is shown:** A clip can only be cut at certain pictures, so a saved trim could be longer than the screen said. The handles, the times and the buttons now only use places where the clip can really be cut, and each button says how far it goes. The phone remote also names the length that Save really keeps.
+- **The panel no longer stays over the picture under a resting mouse:** After a few seconds without movement it goes away, as it does everywhere else, and comes back with the next movement. It stays while you change a part, while a chosen part is not saved yet and while a clip is being saved. If the mouse still lies on a button, a click presses that button as usual. With a finger, the first tap only brings the panel back. Until now it could also press the button that appeared under it.
+
 ## [0.1.0-alpha.14] - 2026-12-26
 
 ### Added

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import playback from "./fixtures/delay-lookback.json";
-import { currentSaveRange, pressSave, triggerRoomSave, type RoomSave } from "../src/components/delay/SaveControl";
+import { currentSaveRange, triggerRoomSave, type RoomSave } from "../src/components/delay/SaveControl";
 import { chosenSaveRange, createSaveClient, saveRange, type SaveSource } from "../src/lib/delaySave";
 import { canControlPublicStage } from "../src/lib/delayRemoteKeys";
 import { createSaveChooser } from "../src/lib/saveChooser";
@@ -93,7 +93,7 @@ const source = (bounds = buffer()): SaveSource => ({ mode: "look_back", target: 
 
 function room(chosen?: Span, from: SaveSource = source()) {
   const sent: Span[] = [];
-  return { sent, state: () => ({ kind: "idle" }), source: () => from, peekSource: async () => from, chosen: () => chosen,
+  return { sent, state: () => ({ kind: "idle" }), source: () => from, evidence: () => from, boundsOf: async () => from.bounds, chosen: () => chosen,
     client: { save: async (range: Span) => { sent.push(range); } } } as unknown as RoomSave & { sent: Span[] };
 }
 const player = (over = {}) => ({ shield: () => false, mode: () => "replay" as const, cursor: () => 50_300, ...over });
@@ -118,27 +118,19 @@ describe("Save with and without a chosen range", () => {
     expect(await triggerRoomSave(r, player())).toBe(false);
     expect(r.sent).toEqual([]);
   });
-  test("a press while Look-Back is still opening is kept and saves once it is open", async () => {
-    let mode: "entering" | "replay" = "entering", waits = 0;
-    const r = room(), p = player({ mode: () => mode, shield: () => mode === "entering" });
-    const wait = async () => { if (++waits === 3) mode = "replay"; };
-    const first = pressSave(r, p, wait);
-    // A second press while the first is kept must not make a second clip.
-    expect(await pressSave(r, p, wait)).toBe(true);
-    expect(await first).toBe(true);
-    expect(r.sent).toHaveLength(1);
-    expect(r.sent[0]).toMatchObject(span(44_300, 50_300));
+  test("a press while Look-Back opens or seeks takes the place that was asked for", async () => {
+    for (const mode of ["entering", "replay"] as const) {
+      const r = room();
+      expect(await triggerRoomSave(r, player({ mode: () => mode, shield: () => true }))).toBe(true);
+      expect(r.sent).toMatchObject([span(44_300, 50_300)]);
+    }
   });
-  test("a kept press never saves another picture, and says so when it cannot save", async () => {
-    let mode: "entering" | "live" = "entering";
-    const left = room();
-    expect(await pressSave(left, player({ mode: () => mode, shield: () => mode === "entering" }),
-      async () => { mode = "live"; })).toBe(false);
-    let waits = 0;
-    const covered = room();
-    expect(await pressSave(covered, player({ shield: () => true }), async () => { waits++; })).toBe(false);
-    expect(waits).toBe(30);
-    expect([...left.sent, ...covered.sent]).toEqual([]);
+  test("without a picture on the screen there is nothing to save", () => {
+    const r = room();
+    for (const over of [{ mode: () => "returning" as const }, { mode: () => "live" as const, shield: () => true }]) expect(triggerRoomSave(r, player(over))).toBe(false);
+    // The last thing that played was a Look-Back, so nothing is known about the live moment.
+    expect(triggerRoomSave(r, player({ mode: () => "live" as const }))).toBe(false);
+    expect(r.sent).toEqual([]);
   });
   test("a retry repeats the frozen range and identity after the choice has changed", async () => {
     const calls: SaveRequest[] = [];

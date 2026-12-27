@@ -267,13 +267,15 @@ export async function tvSatelliteTest(page, base) {
       ],
       contain: '[data-rf-tvsat-sat-pane="true"]',
     });
+    await page.keyboard.press("KeyS"); // The second half of a double press makes no other clip.
+    const anotherPress = () => new Promise(resolve => setTimeout(resolve, 800));
     const afterFirstSaveOps = await page.evaluate(
       () => window.__RF_TV_SATELLITE_FIXTURE__?.getState().committedOps.length ?? 0,
     );
 
     // 5. Unconfirmed reply -> checked again by itself, with the same operationId and no second clip
     await page.evaluate(() => window.__RF_TV_SATELLITE_FIXTURE__?.setSaveMode("unconfirmed_once"));
-    await page.keyboard.press("KeyS");
+    await anotherPress(); await page.keyboard.press("KeyS");
     await waitFor(
       page,
       () => document.querySelector('[data-rf-tvsat-receipt="true"]')?.textContent?.includes("verified"),
@@ -285,7 +287,7 @@ export async function tvSatelliteTest(page, base) {
 
     // 6. Rolled-off footage -> Expired receipt (never substitutes)
     await page.evaluate(() => window.__RF_TV_SATELLITE_FIXTURE__?.setSaveMode("rolled_off"));
-    await page.keyboard.press("KeyS");
+    await anotherPress(); await page.keyboard.press("KeyS");
     await waitFor(
       page,
       () => document.querySelector('[data-rf-tvsat-receipt="true"]')?.textContent?.includes("Nothing was saved. That video is gone."),
@@ -300,7 +302,7 @@ export async function tvSatelliteTest(page, base) {
       window.__RF_TV_SATELLITE_FIXTURE__?.setSaveMode("ok");
       window.__RF_TV_SATELLITE_FIXTURE__?.setAllowSave(false);
     });
-    await page.keyboard.press("KeyS");
+    await anotherPress(); await page.keyboard.press("KeyS");
     await waitFor(
       page,
       () => window.__RF_TV_SATELLITE_FIXTURE__?.getState().satellite.saveReceipt.kind === "rejected",

@@ -395,9 +395,6 @@ describe("on-demand blind Save while HUD is tucked", () => {
           showHud: () => { hudWoken = true; },
         });
         expect(started).toBe(true);
-        // Immediate double-press while on-demand peek is in flight is ignored.
-        expect(triggerRoomSave(room, player)).toBe(false);
-
         await settle();
         await settle();
         expect(boundsPeeks).toBe(1);
@@ -405,8 +402,10 @@ describe("on-demand blind Save while HUD is tucked", () => {
         expect(room.state().kind).toBe("saving");
         expect(receiptMessage(room.state(), room.continuity())).toBe("Saving clip...");
 
-        // Duplicate press while saving cannot trigger a second save.
-        expect(triggerRoomSave(room, player)).toBe(false);
+        // The same part again while it is being saved cannot make a second clip.
+        await triggerRoomSave(room, player);
+        await settle();
+        expect(saveRequests.filter(r => r.op === "save")).toHaveLength(1);
 
         const saveCall = saveRequests.find(r => r.op === "save");
         expect(saveCall).toBeDefined();
@@ -429,7 +428,7 @@ describe("on-demand blind Save while HUD is tucked", () => {
         const secondSave = triggerRoomSave(room, player);
         expect(secondSave).toBeInstanceOf(Promise);
         expect(await secondSave).toBe(true);
-        expect(boundsPeeks).toBe(2);
+        expect(boundsPeeks).toBe(3); // One for each press.
         await settle();
         const secondCall = saveRequests.filter(r => r.op === "save")[1];
         resolveSave({
@@ -444,9 +443,8 @@ describe("on-demand blind Save while HUD is tucked", () => {
         await settle();
         expect(room.state().kind).toBe("saved");
 
-        // During entering/returning or shielded playback, blind Save returns false and wakes the HUD.
+        // While Live Delay returns or is covered, blind Save returns false and wakes the HUD.
         for (const blocked of [
-          () => { mode = "entering"; shielded = false; },
           () => { mode = "returning"; shielded = false; },
           () => { mode = "live"; shielded = true; },
         ]) {
@@ -469,7 +467,7 @@ describe("on-demand blind Save while HUD is tucked", () => {
     }
   });
 
-  test("tucked Look-Back blind Save uses cached replay bounds (0 extra RPCs) and wakes HUD on Retry", async () => {
+  test("tucked Look-Back blind Save uses cached replay bounds (0 extra RPCs)", async () => {
     let dispose!: () => void;
     let boundsPeeks = 0;
     const room = createRoot(d => {
@@ -520,17 +518,9 @@ describe("on-demand blind Save while HUD is tucked", () => {
       expect(room.state().kind).toBe("retry");
       expect(receiptMessage(room.state(), room.continuity())).toBe("Checking if the clip was saved");
 
-      let hudWoken = false;
-      const retryBlocked = executeDelayRemoteAction({ kind: "save" }, {
-        player,
-        move: () => {},
-        backToLive: () => {},
-        back: () => {},
-        triggerSave: () => triggerRoomSave(room, player),
-        showHud: () => { hudWoken = true; },
-      });
-      expect(retryBlocked).toBe(false);
-      expect(hudWoken).toBe(true);
+      // The same part again, while Replay is still asking about it, is the same Save.
+      expect(await triggerRoomSave(room, player)).toBe(true);
+      expect(room.state().kind).toBe("retry"); expect(room.missed()).toBeUndefined();
     } finally {
       dispose();
     }
