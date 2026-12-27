@@ -712,7 +712,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
       // A private Desk screen has no audience, so the TV setting leaves it alone.
       await open(1920, 1080);
       const desk = await plain();
-      return { PASS: before.startsWith("On") && !tv.strip && !tv.handles && tv.buttons.includes("Frames") && !keys.strip && !keys.handles &&
+      return { PASS: before === "People can choose which part to save" && !tv.strip && !tv.handles && tv.buttons.includes("Frames") && !keys.strip && !keys.handles &&
         stillLive.includes("Live Delay") && saved.commits.length === 1 && desk.strip, before, tv, keys, saved, desk };
     } finally { await page.evaluate(() => localStorage.removeItem("rf.delay.adjustOnTv")); }
   });
