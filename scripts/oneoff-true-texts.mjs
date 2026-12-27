@@ -4,6 +4,9 @@
 import { clickText, createSectionRunner, navigate, openPicker, openProject, standalone, waitFor, withBase } from "./lib/browser.mjs";
 import { obsLocalTargetCopy } from "../src/lib/obsPresentation.ts";
 
+const GETTING_READY = "RetakeForge is getting ready for OBS.";
+const NO_PORT = "Close such a program, and RetakeForge connects by itself.";
+
 export async function trueTextsTest(page, base) {
   const { results, run } = createSectionRunner(page, "oneoff-true-texts");
   page.setDefaultTimeout(8_000);
@@ -20,41 +23,51 @@ export async function trueTextsTest(page, base) {
     await openPicker(page, base);
     await clickText(page, /setup guide/i);
     await until(guide, "rtmp://localhost:1935/live");
+    // Nobody has reported a port yet, so there is nothing to show or to copy.
+    await stats({ rtmp_port: 0 });
+    await until(guide, GETTING_READY);
+    const early = await read(guide);
     // The port changes while the window is open.
     await stats({ rtmp_port: 1937 });
     await until(guide, "rtmp://localhost:1937/live");
     const moved = await read(guide);
     await stats({ rtmp_port: 1935, rtmp_bind_failed: true });
-    await until(guide, "OBS cannot connect yet");
+    await until(guide, NO_PORT);
     const failed = await read(guide);
     await stats({ rtmp_port: 1936, rtmp_bind_failed: false });
     await until(guide, "rtmp://localhost:1936/live");
     return { PASS: !moved.text.includes(":1935") && moved.copies.join() === "Copy rtmp://localhost:1937/live" &&
-      !failed.text.includes("rtmp://") && failed.copies.length === 0, moved, failed };
+      [early, failed].every(w => !/rtmp:|1935\/live/.test(w.text) && w.copies.length === 0), early, moved, failed };
   });
 
   await run("theObsMenuNamesNoAddressWithoutAPort", async () => {
     await openProject(page, base);
     await stats({ is_streaming: false, rtmp_port: 1937 });
     await page.click('[title="OBS control"]');
-    await clickText(page, /^idle/i);
+    // The note about the other port sends people to this row, so it is open.
     await until('[role="menu"]', "rtmp://localhost:1937/live");
+    await stats({ is_streaming: false, rtmp_port: 0 });
+    await until('[role="menu"]', GETTING_READY);
+    const early = await read('[role="menu"]');
     await stats({ is_streaming: false, rtmp_bind_failed: true });
-    await until('[role="menu"]', "OBS cannot connect yet");
+    await until('[role="menu"]', NO_PORT);
     const menu = await read('[role="menu"]');
-    return { PASS: !menu.text.includes("rtmp://") && !menu.text.includes("1935"), menu };
+    return { PASS: [early, menu].every(m => !m.text.includes("rtmp://")) && !early.text.includes("1935"), early, menu };
   });
 
   // The project of the section before stays open. The app returns to it, also after a reload.
   await run("theBannersNameWhatExists", async () => {
     const all = () => page.evaluate(() => document.body.innerText.replace(/\s+/g, " "));
+    await stats({ is_streaming: false, rtmp_port: 0 });
+    await new Promise(done => setTimeout(done, 2_600));
+    const early = await all();
     await stats({ is_streaming: false, rtmp_port: 1937 });
     await until("body", "(1935 was busy)");
     const port = await all(), button = obsLocalTargetCopy(1937).label;
     await stats({ is_streaming: false, rtmp_bind_failed: true });
-    await until("body", "RTMP ports 1935-1940 are all busy");
+    await until("body", NO_PORT);
     const busy = await all();
-    return { PASS: port.includes(`"${button}"`) && !port.includes('"Point OBS here"') && !/windows itself/i.test(busy) && /restart the computer/i.test(busy),
+    return { PASS: port.includes(`"${button}"`) && !port.includes('"Point OBS here"') && !/restart|RetakeForge window|quit/i.test(busy) && !/was busy|are all busy/.test(early),
       button, port: port.slice(0, 600), busy: busy.slice(0, 600) };
   });
 
