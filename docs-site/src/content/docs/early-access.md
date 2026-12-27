@@ -58,7 +58,7 @@ These update signatures are separate from Windows Authenticode and Apple Develop
 
 Remote Clip Sharing is optional, and Replay works completely offline without it. Saving a clip never shares it. The default setting is **Local only**, which opens no remote sharing connections.
 
-- **Two-step release approval:** Choose the saved clip, enrolled devices, download permission, and expiry, then review and confirm the summary. A link alone never grants access.
+- **Two-step release approval:** Choose the saved clip, who agreed that you share it, enrolled devices, download permission, and expiry, then review and confirm the summary. The other person can only see the clip if they may save a copy, because this version cannot play a received clip. A link alone never grants access.
 - **End-to-end encryption:** Clips are encrypted before leaving your computer so only the enrolled devices you selected can decrypt them. If encryption fails, nothing is sent.
 - **Choose the delivery path:** Use an encrypted remote mailbox on a server you control, local encrypted bundles (offline), or direct peer transfer when compiled with the opt-in `remote-share-iroh` feature (not included in standard published installers).
 - **Revocation:** You can revoke access for future pulls and stop in-flight mailbox uploads, though revocation cannot recall files already downloaded.

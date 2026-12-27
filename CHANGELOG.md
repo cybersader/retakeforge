@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 - **The window frame on Linux comes from your desktop:** With the .deb and .rpm on Wayland, desktops such as KDE Plasma now draw the title bar themselves, as they do for other windows. Until now the app drew its own. RetakeForge and RetakeForge Replay are now two separate programs for the desktop, each with its own name and icon. The AppImage still draws its window the way it did.
+- **Sharing asks who agreed, every time:** When you share a clip, nothing is filled in anymore. You choose one of three answers for each share: "I am the person in it", "A parent or guardian agreed" or "The adult in it agreed". Until now "my own footage" was already chosen, so a wrong reason could be sent by not looking. Another clip and the next share ask again.
+- **Sharing says when the other person can see the clip:** The window now says that the other person can only see a clip if they may save a copy, because this version cannot play a received clip.
 - **Newer app framework:** RetakeForge now uses Tauri 2.13. Building it yourself needs Rust 1.94 or newer.
 
 ### Fixed

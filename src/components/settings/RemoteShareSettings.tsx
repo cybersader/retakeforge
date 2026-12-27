@@ -98,7 +98,8 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
   const [shareTrimRevision, setShareTrimRevision] = createSignal<number | null>(
     props.initialTrimRevision ?? null,
   );
-  const [shareConsentBasis, setShareConsentBasis] = createSignal<ConsentBasis>("self_subject");
+  const [shareConsentBasis, setShareConsentBasis] = createSignal<ConsentBasis>();
+  let consentSelect: HTMLSelectElement | undefined;
   const [shareExpiryWindow, setShareExpiryWindow] = createSignal<ShareExpiryWindow>("7d");
   const [selectedDeviceIds, setSelectedDeviceIds] = createSignal<Record<string, boolean>>({});
   const [downloadOverrides, setDownloadOverrides] = createSignal<Record<string, boolean>>({});
@@ -133,6 +134,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
       () => [props.initialTakeId, props.initialTrimRevision] as const,
       ([incomingTakeId, incomingTrimRevision]) => {
         if (incomingTakeId !== undefined) {
+          if (incomingTakeId !== shareTakeId()) setShareConsentBasis(undefined);
           setShareTakeId(incomingTakeId);
           setShareTrimRevision(incomingTrimRevision ?? null);
           setSharePreview(null);
@@ -415,6 +417,13 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
       });
       return;
     }
+    // Nothing is filled in, because a wrong reason would be shared by not looking.
+    const consentBasis = shareConsentBasis();
+    if (!consentBasis) {
+      setFeedback({ tone: "warn", text: "Choose who agreed that you share this clip." });
+      consentSelect?.focus();
+      return;
+    }
     const notAfterUtc = computeExpiryUtc(shareExpiryWindow());
     const expectedTrimRevision = shareTrimRevision();
     setBusy("Preparing encrypted release preview...");
@@ -423,7 +432,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
       const preview = await port.prepareRelease({
         takeId,
         expectedTrimRevision,
-        consentBasis: shareConsentBasis(),
+        consentBasis,
         subjectIds: [],
         recipients: recipients.map((dev) => ({
           deviceId: dev.deviceId,
@@ -459,6 +468,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
       setSharePreview(null);
       setShareConfirmed(false);
       setSelectedDeviceIds({});
+      setShareConsentBasis(undefined);
       setFeedback({ tone: "ok", text: res.summary });
       await refresh(false);
     } catch (err) {
@@ -1164,6 +1174,7 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
                           value={shareTakeId()}
                           onInput={(e) => {
                             const next = e.currentTarget.value;
+                            if (next.trim() !== shareTakeId().trim()) setShareConsentBasis(undefined);
                             setShareTrimRevision(
                               nextTrimRevisionAfterTakeIdEdit(shareTakeId(), next, shareTrimRevision()),
                             );
@@ -1176,15 +1187,18 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
                       </div>
                       <div class="flex flex-col gap-1">
                         <label class="text-xs font-medium text-text-primary" for="rf-remote-share-consent-basis">
-                          Consent basis
+                          Who agreed that you share it?
                         </label>
                         <select
                           id="rf-remote-share-consent-basis"
-                          value={shareConsentBasis()}
-                          onChange={(e) => setShareConsentBasis(e.currentTarget.value as ConsentBasis)}
+                          ref={consentSelect}
+                          required
+                          value={shareConsentBasis() ?? ""}
+                          onChange={(e) => setShareConsentBasis(CONSENT_BASES.find((basis) => basis === e.currentTarget.value))}
                           disabled={Boolean(busy()) || Boolean(sharePreview())}
                           class="w-full rounded border border-border bg-surface-inset px-2.5 py-1.5 text-xs text-text-primary disabled:opacity-60"
                         >
+                          <option value="">Please choose</option>
                           <For each={CONSENT_BASES}>
                             {(basis) => <option value={basis}>{consentBasisLabel(basis)}</option>}
                           </For>
@@ -1247,6 +1261,9 @@ export function RemoteShareSettings(props: RemoteShareSettingsProps) {
                           }}
                         </For>
                       </div>
+                      <p class="text-xs text-text-secondary" data-rf-remote-share-copy-help="true">
+                        The other person can only see the clip if they may save a copy, so turn on “Allow download” for that. This version of RetakeForge cannot play a received clip.
+                      </p>
                     </div>
 
                     <Show when={!sharePreview()}>
