@@ -55,11 +55,20 @@ def rest(): x("mousemove", 1439, 899); time.sleep(.3)
 if not until(still_live, 60): print("NOT LIVE AT THE START")
 
 """-10s, -10s, Pause from Live Delay with the keyboard. Does Look-Back stay?"""
+def until2(test, limit):
+    end = time.time() + limit
+    while time.time() < end:
+        if test(): return True
+    return False
 KEYS = sys.argv[1].split(","); lost = other = 0; ALL = 45
 key("Escape", wait=1.5); key("Escape", wait=1.5) if menu() else None
 for n in range(ALL):
     if menu(): key("Escape", wait=1)
     if not steady(): other += 1; key("Escape", wait=1.5); continue
+    x("key", "j"); time.sleep(3 + n % 3)  # Look-Back, then Live, then at once back again
+    x("key", "Escape")
+    if not until2(lambda: lamp() == "live", 8): other += 1; continue
+    time.sleep((0, .1, .3, .6)[n % 4])
     t0 = time.time(); x(*[a for k in KEYS for a in ("key", k, "sleep", (.05, .12, .3)[n % 3])]); seen = []
     while time.time() - t0 < 6: seen.append((round(time.time() - t0, 1), lamp())); time.sleep(.25); (len(seen) == 4 and n % 10 == 0) and shot(f"quick-{n}")
     if seen[-1][1] == "live" or lamp() == "live":

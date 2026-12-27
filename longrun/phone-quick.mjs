@@ -104,7 +104,10 @@ await withBrowser(async browser => {
   one.on("response", async r => { if (r.url().endsWith("/action")) log.push(`${at()} < ${r.status()} ${(await r.text().catch(() => "?")).slice(0, 120)}`); });
   let lost = 0; const all = 50;
   for (let i = 1; i <= all; i++) {
-    await part("live", live2); log = []; t0 = Date.now(); let last = "", was;
+    // From Look-Back to Live and at once back again, as in the walk.
+    if ((await readPhone(one)).mode !== "Look-Back") { await part("live", live2); await one.click("#btnRew"); await phoneShows(one, "Look-Back", s => s.mode === "Look-Back" && !s.off, 8000).catch(() => {}); }
+    await sleep(1500 + (i % 4) * 500); log = []; t0 = Date.now(); let last = "", was;
+    await one.click("#btnLive"); await phoneShows(one, "Live Delay", s => s.mode === "Live Delay" && !s.off, 8000).catch(() => {}); await sleep([0, 40, 120, 300][i % 4]); log.push(`${at()} live again`); t0 = Date.now();
     await one.click("#btnRew"); await one.click("#btnRew"); await one.click("#btnPlay");
     while (Date.now() - t0 < 6000) { was = await readPhone(one); const now = `${was.mode} ${was.time.slice(0, 4)} ${was.off ? "off" : ""} ${was.context} ${was.buttons[1]} ${was.receipt}`; if (now.replace(/\d+/g, "") !== last) { log.push(`${at()} = ${now}`); last = now.replace(/\d+/g, ""); } if (was.mode === "Live Delay" && Date.now() - t0 > 1500 && !log.done) { log.done = 1; shot(`lost-${i}`); } await sleep(60); }
     if (was.mode !== "Look-Back") { lost++; console.log(`   lost ${i}:\n      ${log.join("\n      ")}`); }
