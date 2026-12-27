@@ -117,7 +117,7 @@ fn avfoundation_keeps_video_indices_only_and_rejects_ambiguous_devices() {
         .dto
         .modes
         .iter()
-        .all(|m| m.label.contains("try") && !m.copy_eligible));
+        .all(|m| m.label.ends_with("(test it first)") && !m.copy_eligible));
     assert!(parse_avfoundation_devices(&AV.replace("[10]", "[0]")).is_empty());
     assert!(
         parse_avfoundation_devices(&AV.replace("Cam Link 4K", "FaceTime HD Camera")).is_empty()
