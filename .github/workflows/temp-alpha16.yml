@@ -1,0 +1,69 @@
+name: Alpha 16 rehearsal (temporary)
+on:
+  push:
+    branches: [test/alpha16]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/build-release-target
+        with: { target: linux-x86_64, bundles: "appimage,deb,rpm", release-build: "false", bun-version: "1.3.14" }
+  run:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: save-1, run: "presses.py 90" }
+          - { name: save-2, run: "presses.py 90" }
+          - { name: save-3, run: "presses.py 90" }
+          - { name: save-4, run: "presses.py 90" }
+          - { name: save-5, run: "presses.py 90" }
+          - { name: save-6, run: "presses.py 90" }
+          - { name: live-1, run: "backs.py 'Live Delay' 4" }
+          - { name: live-2, run: "backs.py 'Live Delay' 4" }
+          - { name: lookback-1, run: "backs.py Look-Back 3" }
+          - { name: lookback-2, run: "backs.py Look-Back 3" }
+          - { name: filling-1, run: "backs.py filling 2" }
+          - { name: filling-2, run: "backs.py filling 2" }
+          - { name: remote-1, run: "remote.py" }
+          - { name: remote-2, run: "remote.py" }
+          - { name: pairs-1, run: "coach.py during new" }
+          - { name: pairs-2, run: "coach.py during new" }
+          - { name: phone-all-1, run: "phone.mjs" }
+          - { name: phone-all-2, run: "phone.mjs" }
+          - { name: phone-wake-1, run: "phone-wake.mjs" }
+          - { name: phone-wake-2, run: "phone-wake.mjs" }
+          - { name: phone-offline-1, run: "phone-locked.mjs" }
+          - { name: phone-offline-2, run: "phone-locked.mjs" }
+          - { name: clicks, run: "coach.py save new" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: release-assets-linux-x86_64, path: files }
+      - run: |
+          set -euo pipefail
+          chmod 755 longrun/*; mkdir -p out
+          RFID=rep KEEP=1 PLAYBACK_CONTAINER_ARGS="--cap-add SYS_ADMIN --security-opt apparmor=unconfined" longrun/pair.sh files/*.rpm fedora out | tail -3
+          if [[ "${{ matrix.run }}" == *.mjs ]]; then
+            npm ci --ignore-scripts --no-audit --no-fund > /dev/null
+            sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr zbar-tools imagemagick > /dev/null
+            pid=$(docker inspect -f '{{.State.Pid}}' rep-tools)
+            sudo nsenter -t "$pid" -n sudo -u runner env HOME="$HOME" PATH="$PATH" timeout 3000 node longrun/${{ matrix.run }} | tee out/result.txt
+          else
+            timeout 3300 python3 longrun/${{ matrix.run }} | tee out/result.txt
+          fi
+      - if: ${{ !cancelled() }}
+        run: docker exec rep-tools sh -c 'cd /rf && tar cf - r-* press-* back-* 2>/dev/null' | tar xf - -C out || true
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: "a16-${{ matrix.name }}", path: out/ }
