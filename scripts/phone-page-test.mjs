@@ -48,6 +48,7 @@ async function room(tv, base, run) {
         if (!shots) return;
         for (const [width, height] of [[390, 844], [360, 640]]) {
           await page.setViewport({ width, height, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+          await sleep(300); // The new size has to be painted, and the buttons fade for a moment.
           await page.screenshot({ path: join(shots, `${name}-${width}x${height}.png`) });
         }
       },
