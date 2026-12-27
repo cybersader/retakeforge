@@ -601,11 +601,11 @@ describe("a Save from a phone is followed to its end by the station", () => {
     const changed = await ask(assumed, [missing, saved], { ...live, revision: "99" });
     expect(changed.outcome).toMatchObject({ kind: "rejected", reason: "stale_session" }); expect(saves(changed.calls)).toHaveLength(0);
     // 12 seconds became 45. Waiting would only end with footage that the TV had not shown at the press.
-    const early = { ...busy, code: "not_ready", earliest_ms: 1000, wall_ms: range.end_ms - 1 };
+    const early = { ...busy, code: "not_ready", earliest_ms: 1000, wall_ms: range.end_ms - 2001 };
     const ahead = await ask(action, [missing, early]);
     expect(ahead.outcome).toMatchObject({ kind: "rejected", reason: "invalid_range" }); expect(saves(ahead.calls)).toHaveLength(1);
-    // Behind the wall, only a group of pictures is not complete yet.
-    expect((await ask(action, [missing, { ...early, wall_ms: range.end_ms }, missing, saved])).outcome.kind).toBe("saved");
+    // A little ahead is only a group of pictures that is not complete, or a clock that drifted.
+    expect((await ask(action, [missing, { ...early, wall_ms: range.end_ms - 2000 }, missing, saved])).outcome.kind).toBe("saved");
   });
   test("a Save that can never be made ends soon", async () => {
     const old = { ...action, run: undefined, operation_id: canonicalSaveOperationId({ ...fields, run: undefined }) }, calls: unknown[] = [];

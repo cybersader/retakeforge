@@ -53,7 +53,7 @@ function phone(answer: (body: Body, ms: number) => Answer, hash = "") {
       if (path.endsWith("/pair")) return { ok: false, status: 401, json: async () => ({ error: "pairing expired" }) };
       const body = JSON.parse(init!.body!) as Body;
       posts.push(body);
-      const reply = await answer(body, now - began);
+      const reply = await Promise.race([answer(body, now - began), never(init?.signal)]);
       if (reply === "offline") throw new Error("offline");
       if (reply === "silent") return never(init?.signal);
       if (typeof reply === "number") return { ok: false, status: reply, json: async () => ({ error: "no" }) };
@@ -128,7 +128,7 @@ describe("the phone page", () => {
     expect(p.receipt()).toBe("Saved clip");
   });
   test("the page stays within its limit, also with Windows line endings", () => {
-    expect(html.replace(/\r?\n/g, "\r\n").length).toBeLessThanOrEqual(18_432);
+    expect(html.replace(/\r?\n/g, "\r\n").length).toBeLessThanOrEqual(18_432 - 100);
   });
   test("a reload during an open Save keeps asking about that clip and shows when it is saved", async () => {
     const p = phone(saving);
@@ -190,8 +190,8 @@ describe("the phone page", () => {
     for (const lost of [false, true]) {
       let late: ((reply: Reply) => void) | undefined;
       const p = phone(body => p.posts.length > 1 ? new Promise<Reply>(resolve => { late = resolve; }) : saving(body));
-      await p.open(); await p.press(); p.sleep(600_000); await p.wait(7000);
-      expect(p.receipt()).toBe("Saving on station"); expect(p.posts).toHaveLength(2);
+      await p.open(); await p.press(); p.sleep(600_000); await p.wait(4500);
+      expect(p.receipt()).toBe("Checking if the clip was saved"); expect(p.posts).toHaveLength(2);
       if (lost) await p.wait(13_000);
       else { late!({ accepted: true, save_status: { kind: "saved", operation_id: p.posts[0].operation_id } }); await p.wait(1000); }
       expect(p.receipt()).toBe(lost ? unsure : "Saved clip"); expect(p.saveOff()).toBe(false);
@@ -243,10 +243,12 @@ describe("the phone page", () => {
       expect(p.posts).toMatchObject([{ start_ms, end_ms }]); expect(p.posts[0].revision).toBeUndefined();
       expect(p.receipt()).toBe("Saved clip");
     }
-    // The answer took a while, and the TV played on meanwhile.
-    const p = phone(kept);
-    await p.open(); p.sleep(10_300); p.station(windowOf(27_000), 200, 1200); await p.press(); await p.wait(1300);
-    expect(p.posts).toMatchObject([{ start_ms: 26_000, end_ms: 32_000 }]);
+    // The answer took a while. The oldest video is where the window starts, so nothing may go further back.
+    for (const start_ms of [0, 27_000]) {
+      const p = phone(kept);
+      await p.open(); p.sleep(10_300); p.station(windowOf(start_ms), 200, 1200); await p.press(); await p.wait(1300);
+      expect(p.posts).toMatchObject([{ start_ms, end_ms: start_ms + 6000 }]);
+    }
     // Saved clips are open on the TV by now.
     const q = phone(kept);
     await q.open(); q.sleep(10_300); q.station({ ...state, mode: "idle", can_save: false, save_window: null }); await q.press();
@@ -382,6 +384,29 @@ describe("the phone page", () => {
     let turn = 0; reply = body => turn++ > 1 ? kept(body) : 429;
     p.sleep(600_000); await p.wait(0); expect(turn).toBeGreaterThan(0); expect(p.receipt()).not.toContain("Look for it");
     await p.wait(1600); expect(p.receipt()).toBe("Saved clip");
+  });
+  test("a Save that the station refused unseen says that nothing was saved, and one it may have does not", async () => {
+    for (const before of [false, true]) {
+      let reply: Answer = "offline";
+      const p = phone(() => reply);
+      await p.open(); if (before) { await p.press(); reply = 401; await p.wait(6000); } else { reply = 401; await p.press(); }
+      expect(p.hidden("revokedView")).toBe(false);
+      expect(p.text("lastSave")).toBe(before ? unsure : "Nothing was saved, because this phone was disconnected.");
+    }
+    const p = phone(() => 400);
+    await p.open(); await p.press();
+    expect(p.receipt()).toBe("Nothing was saved. Press Save again."); expect(p.saveOff()).toBe(false);
+    await p.wait(9000); expect(p.posts).toHaveLength(1);
+  });
+  test("one question about a Save at a time, also when the station answers just after the limit", async () => {
+    const open: ((reply: Reply) => void)[] = [];
+    const p = phone(() => new Promise<Reply>(resolve => { open.push(resolve); }));
+    await p.open(); p.sleep(5000); p.station(windowOf(21_000), 200, 1600); await p.press();
+    await p.wait(1500); expect(p.posts).toHaveLength(1);
+    await p.wait(400); await p.send("state", state); expect(p.posts).toHaveLength(1);
+    // The station did not look at it, and then the phone is away for too long.
+    open[0](429); await p.wait(1); await p.network(false); await p.wait(95_000);
+    expect(p.receipt()).toBe("Nothing was saved. That video is gone.");
   });
   test("an error of the station is no session, and the phone keeps trying", async () => {
     for (const status of [500, 503]) {

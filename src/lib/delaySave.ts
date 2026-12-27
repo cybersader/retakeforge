@@ -293,7 +293,8 @@ export async function saveFrozenIntent(
       if (reply.code === "storage_error") return { kind: "unconfirmed", operation_id };
       if (reply.code === "busy") return { kind: "rejected", operation_id, reason: "busy" };
       // Ahead of what the TV has shown, for example after a change to a longer delay. Waiting would keep another moment.
-      if (reply.code === "not_ready" && reply.wall_ms !== null && frozen.end_ms > reply.wall_ms) {
+      // Whole groups of pictures and the clocks of phone and camera can make a right Save a little early.
+      if (reply.code === "not_ready" && reply.wall_ms !== null && frozen.end_ms > reply.wall_ms + 2000) {
         return { kind: "rejected", operation_id, reason: "invalid_range" };
       }
       if (reply.code === "not_ready") return { kind: "rejected", operation_id, reason: "not_ready" };
