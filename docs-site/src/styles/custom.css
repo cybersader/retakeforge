@@ -262,7 +262,10 @@ h1, h2, h3 {
 .hero h1 {
   font-size: var(--rf-text-display-lg);
   font-weight: 700;
-  letter-spacing: var(--rf-tracking-tighter);
+  letter-spacing: var(--rf-tracking-tight);
+  line-height: 1.12;
+  /* The theme lays out every word as its own box, so a gap takes the place of the spaces. */
+  gap: 0 0.26em;
   text-wrap: balance;
 }
 
@@ -283,6 +286,13 @@ h1, h2, h3 {
   color: var(--rf-text-secondary);
 }
 
+/* From this width on, the theme puts the text on the left and the logo on the right. */
+@media (min-width: 1251px) {
+  .rf-hero-chips {
+    justify-content: flex-start;
+  }
+}
+
 .rf-hero-chips span {
   display: inline-flex;
   align-items: center;
@@ -296,12 +306,6 @@ h1, h2, h3 {
   border-radius: 50%;
   background: var(--sl-color-accent);
   opacity: 0.7;
-}
-
-@media (min-width: 50rem) {
-  .rf-hero-chips {
-    justify-content: flex-start;
-  }
 }
 
 /* ============================================================

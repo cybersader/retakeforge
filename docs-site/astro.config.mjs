@@ -112,7 +112,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'RetakeForge',
-      tagline: 'Less post, more publish.',
+      tagline: 'A recorder for OBS that lets you record a part again after a mistake, and an instant replay system for practice.',
       ...(PUBLIC_REPO
         ? {
             social: [
