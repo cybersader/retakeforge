@@ -1608,17 +1608,18 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     for (const [delta, before, after] of [[1900, "1900", "2000"], [900, "2900", "3000"], [900, "3900", "4000"], [5400, "9400", "9500"], [1400, "10900", "11000"]]) {
       await advance(delta);
       await expectElapsed(before);
-      const says = () => page.evaluate(() => [document.querySelector("[data-rf-elapsed]").innerText.trim(), document.querySelector("[data-rf-play-now]").textContent]);
+      const says = () => page.evaluate(() => [document.querySelector("[data-rf-elapsed]").innerText.trim(), document.querySelector("[data-rf-play-now]").textContent,
+        document.querySelector("[data-rf-elapsed] > span").getBoundingClientRect().left]);
       const from = await says();
       const result = await assertNoLayoutJitter(page, {
-        targets: { line: "[data-rf-elapsed]", words: "[data-rf-elapsed] > span", play: "[data-rf-play-now]", stop: "[data-rf-hold-stop]" },
-        requireSameNode: ["line", "words", "play", "stop"], tolerancePx: 1,
+        targets: { line: "[data-rf-elapsed]", play: "[data-rf-play-now]", stop: "[data-rf-hold-stop]" },
+        requireSameNode: ["line", "play", "stop"], tolerancePx: 1,
         action: async () => { await advance(100); await expectElapsed(after); },
       });
       checks.push({ from, to: await says(), metrics: result.metrics });
     }
     const [a, b, c, d, e] = checks, digits = text => text.match(/\d+/)?.[0].length;
-    return { PASS: a.from[0] !== a.to[0] && digits(b.from[0]) === 2 && digits(b.to[0]) === 1 && c.from[1].startsWith("You can") && c.to[1].startsWith("Start now") &&
+    return { PASS: checks.every(step => Math.abs(step.from[2] - step.to[2]) <= 1) && a.from[0] !== a.to[0] && digits(b.from[0]) === 2 && digits(b.to[0]) === 1 && c.from[1].startsWith("You can") && c.to[1].startsWith("Start now") &&
       digits(d.from[1]) === 1 && digits(d.to[1]) === 2 && /seconds$/.test(e.from[0]) && /second$/.test(e.to[0]), checks };
   });
   await run("previewProbeExclusiveOwnership", async () => {

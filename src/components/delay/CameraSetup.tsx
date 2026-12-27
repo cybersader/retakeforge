@@ -179,9 +179,13 @@ export function createCameraSetup(port: CapturePort) {
   async function refresh() {
     if (taken() && !await free()) return;
     if (locked()) return;
-    setBusy(true);
-    setMessage("");
-    try { await load(); }
+    // In one step, so the button that was pressed is not taken away and drawn again.
+    const loading = batch(() => {
+      setBusy(true);
+      setMessage("");
+      return load();
+    });
+    try { await loading; }
     catch { setMessage("The cameras could not be listed. Choose “Look for cameras again”."); }
     finally { batch(() => { setSearched(true); setBusy(false); }); }
   }

@@ -613,7 +613,7 @@ async function windowsAndForms(page, base, title, wanted) {
     }, 6000);
     await fixture("advance", 2000); await sleep(600);
     const later = await page.evaluate(() => ({ title: document.querySelector("[data-rf-elapsed]")?.textContent ?? "", again: !!document.querySelector("[data-rf-play-now]") }));
-    await fixture("advance", 8000); await badge("Live Delay 7.3s");
+    await fixture("advance", 5300); await badge("Live Delay 7.3s");
     const counted = [after.title, later.title].map(t => Number(t.match(/about (\d+) second/)?.[1] ?? 0));
     return { PASS: !after.again && !later.again && counted.every(n => n <= 8), after, later };
   });
