@@ -155,6 +155,72 @@ export async function phoneMomentsTest(page, base) {
     const [clip] = await clips();
     return { PASS: clip.includes(`${part.end - part.start}ms from=${part.start}`), part, clip, phone: s.save };
   }));
+  /** Presses Live and writes down every change of the line and the buttons, as a person would see it. */
+  const pressLiveAndWatch = hand => hand.evaluate(() => {
+    const seen = window.seen = [], from = performance.now(), text = id => document.getElementById(id).textContent;
+    window.watcher?.disconnect();
+    const look = () => {
+      const now = `${text("modeLabel")}, ${text("ctxLabel")}, ${document.getElementById("btnRew").disabled ? "off" : "on"}`;
+      if (now !== seen.at(-1)?.now) seen.push({ at: Math.round(performance.now() - from), now });
+    };
+    window.watcher = new MutationObserver(look);
+    window.watcher.observe(document.getElementById("ctrlView"), { subtree: true, childList: true, characterData: true, attributes: true });
+    look();
+    document.getElementById("btnLive").click();
+  });
+  const inLookBack = async hand => {
+    await hand.click("#btnRew");
+    await phoneShows(hand, "Look-Back", s => s.mode === "Look-Back" && !s.off);
+    await sleep(700); // Until the picture has settled.
+  };
+  await run("threePressesAsSoonAsThePhoneShowsLive", () => room(page, base, async ({ phone, world }) => {
+    const hand = await phone(), wrong = [];
+    await world("setMediaTime", 8); // As on a real computer, the live picture needs 0.1 to 0.2 seconds to start again.
+    await inLookBack(hand);
+    for (let i = 0; i < 15; i++) {
+      await pressLiveAndWatch(hand);
+      const pressed = await hand.evaluate(async gap => {
+        const until = performance.now() + 5000, rew = document.getElementById("btnRew"), play = document.getElementById("btnPlay");
+        while (rew.disabled || document.getElementById("modeLabel").textContent !== "Live Delay") {
+          if (performance.now() > until) return "Live Delay did not come within 5 s";
+          await new Promise(done => setTimeout(done, 4));
+        }
+        const greyed = [];
+        for (const button of [rew, rew, play]) {
+          if (button.disabled) greyed.push(button.id);
+          button.click();
+          await new Promise(done => setTimeout(done, gap));
+        }
+        return greyed.length ? `greyed out: ${greyed}` : "";
+      }, [0, 30, 60][i % 3]);
+      if (pressed) wrong.push(pressed);
+      const s = await phoneShows(hand, "Look-Back or an answer", s => s.mode === "Look-Back" && s.buttons.includes("Play") && behind(s) > 15, 4000).catch(error => ({ error: error.message }));
+      const seen = await hand.evaluate(() => window.seen.filter(({ now }, i, all) => /off$|Buffering|Waiting/.test(now) || /off$/.test(all[i - 1]?.now)));
+      if (s.error || seen.length) wrong.push({ i, seen, error: s.error });
+      if (s.error) await inLookBack(hand);
+      await sleep(300);
+    }
+    return { PASS: wrong.length === 0, wrong };
+  }));
+  await run("lostVideoRightAfterLookBackIsStillSaid", () => room(page, base, async ({ phone, world, station }) => {
+    const hand = await phone(), said = {};
+    for (const [name, lose, back] of [
+      ["camera gone", () => world("setSignalLost", true), () => world("setSignalLost", false)],
+      ["buffer empty", () => world("resetRing", 0), () => world("resetRing", 30_000)],
+    ]) {
+      await inLookBack(hand);
+      await pressLiveAndWatch(hand);
+      await lose();
+      const s = await phoneShows(hand, `buttons off after: ${name}`, s => s.off && /Buffering|Waiting/.test(s.context), 1800);
+      said[name] = await hand.evaluate(() => window.seen);
+      await check(!(await station.state()).can_control, "the station still offers its buttons");
+      await sleep(600); await check((await readPhone(hand)).off, "the buttons came back without a picture");
+      said[name].push(s.context);
+      await back(); await phoneShows(hand, "Live Delay again", live, 30_000);
+    }
+    const lastOff = Object.values(said).map(seen => seen.filter(e => /off$/.test(e.now)).at(0).at);
+    return { PASS: lastOff.every(ms => ms <= 1400), lastOff, said };
+  }));
   return { PASS: Object.values(results).every(r => r.PASS), results };
 }
 
