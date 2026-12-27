@@ -1,7 +1,6 @@
-use super::save_wire::{SourceMode, MAX_DURATION_MS};
+use super::save_wire::{self, SourceMode, MAX_DURATION_MS};
 use super::wire::{self, Digest, Ms};
 use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
-use sha2::{Digest as ShaDigest, Sha256};
 
 pub const MAX_STATION_LABEL_BYTES: usize = 32;
 
@@ -95,6 +94,8 @@ pub struct SaveWindow {
     pub session_id: String,
     #[serde(deserialize_with = "wire::session")]
     pub source_id: String,
+    #[serde(deserialize_with = "save_wire::run")]
+    pub run: String,
     pub source_mode: SourceMode,
     #[serde(deserialize_with = "wire::ms")]
     pub start_ms: Ms,
@@ -240,10 +241,9 @@ pub fn canonical_save_operation_id(
     start_ms: u64,
     end_ms: u64,
 ) -> String {
-    let preimage = format!(
-        "retakeforge.save.v1\n{nonce}\n{station_id}\n{session_id}\n{source_id}\n{start_ms}\n{end_ms}\n"
-    );
-    format!("{:x}", Sha256::digest(preimage.as_bytes()))
+    save_wire::operation_id(
+        nonce, station_id, session_id, source_id, None, start_ms, end_ms,
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +261,10 @@ pub enum RemoteAction {
         speed: RemoteSpeed,
     },
     ReturnLive {},
+    /// What the button said. Two phones, or two quick presses, then never undo each other.
+    SetPaused {
+        paused: bool,
+    },
     #[serde(rename = "save_6s")]
     Save6s {
         #[serde(deserialize_with = "wire::digest")]
@@ -273,6 +277,14 @@ pub enum RemoteAction {
         session_id: String,
         #[serde(deserialize_with = "wire::session")]
         source_id: String,
+        /// Missing from a page that is older than this version. The app then only looks for a finished
+        /// clip, and never makes one.
+        #[serde(
+            default,
+            deserialize_with = "save_wire::some_run",
+            skip_serializing_if = "Option::is_none"
+        )]
+        run: Option<String>,
         #[serde(deserialize_with = "wire::ms")]
         start_ms: Ms,
         #[serde(deserialize_with = "wire::ms")]
@@ -288,13 +300,15 @@ impl RemoteAction {
             Self::TogglePause {}
             | Self::Rewind10s {}
             | Self::SetSpeed { .. }
-            | Self::ReturnLive {} => true,
+            | Self::ReturnLive {}
+            | Self::SetPaused { .. } => true,
             Self::Save6s {
                 operation_id,
                 nonce,
                 station_id,
                 session_id,
                 source_id,
+                run,
                 start_ms,
                 end_ms,
                 ..
@@ -302,8 +316,14 @@ impl RemoteAction {
                 let span = end_ms.saturating_sub(*start_ms);
                 *end_ms > *start_ms
                     && (1_000..=MAX_DURATION_MS).contains(&span)
-                    && canonical_save_operation_id(
-                        nonce, station_id, session_id, source_id, *start_ms, *end_ms,
+                    && save_wire::operation_id(
+                        nonce,
+                        station_id,
+                        session_id,
+                        source_id,
+                        run.as_deref(),
+                        *start_ms,
+                        *end_ms,
                     ) == *operation_id
             }
         }

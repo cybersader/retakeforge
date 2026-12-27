@@ -368,6 +368,7 @@ impl TvSaveRequest {
             station_id: self.station_id.clone(),
             session_id: self.session_id.clone(),
             source_id: self.source_id.clone(),
+            run: None,
             start_ms: self.start_ms,
             end_ms: self.end_ms,
             source_mode: self.source_mode,

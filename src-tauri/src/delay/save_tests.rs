@@ -34,6 +34,7 @@ pub(super) fn intent(target: &Target, plan: u64, start: u64, end: u64) -> Intent
         session_id: target.session_id.clone(),
         nonce: "1".repeat(32),
         source_id: "3".repeat(32),
+        run: None,
         start_ms: start,
         end_ms: end,
         source_mode: SourceMode::LiveDelay,
@@ -380,6 +381,44 @@ fn retry_after_busy_renews_authority_not_operation_identity() {
         step(&r, status(&i)),
         Reply::Saved { reused: true, .. }
     ));
+    assert_eq!(entries(tmp.path(), "takes"), 1);
+}
+
+#[test]
+fn a_phone_save_from_before_a_restart_never_keeps_the_new_footage() {
+    let tmp = TempDir::new().unwrap();
+    let r = rig(tmp.path());
+    let from_phone = |t: &Target, plan: u64, run: String| {
+        let mut i = intent(t, plan, 3000, 9000);
+        i.run = Some(run);
+        i.operation_id = i.canonical_id();
+        i
+    };
+    let (src, t, p) = r.program(15);
+    let before = p.range.axis.fence.run();
+    drop(src);
+    // The same camera is back and its times start again, so 3 to 9 seconds are now other pictures.
+    r.stage_step(super::Request::Stop { target: t });
+    let (_src, t, p) = r.program(15);
+    let now = p.range.axis.fence.run();
+    assert_ne!(before, now);
+    assert_eq!(p.range.axis.fence.source_id.to_hex(), "3".repeat(32));
+    let old = from_phone(&t, p.plan_id, before.clone());
+    assert_eq!(step(&r, Request::Save(old.clone())), StaleSession.reject());
+    assert_eq!(entries(tmp.path(), "takes"), 0);
+    // The run is part of the identity, so it cannot be swapped or dropped on the way.
+    for run in [Some(now.clone()), None] {
+        let changed = Intent { run, ..old.clone() };
+        assert_eq!(step(&r, Request::Save(changed)), InvalidRange.reject());
+    }
+    let good = from_phone(&t, p.plan_id, now);
+    let wire = serde_json::to_value(Request::Save(good.clone())).unwrap();
+    for bad in [json!(null), json!("1:2"), json!("1:2:03"), json!("1:2:3:4")] {
+        let mut wire = wire.clone();
+        wire["run"] = bad;
+        assert!(serde_json::from_value::<Request>(wire).is_err());
+    }
+    assert!(matches!(step(&r, Request::Save(good)), Reply::Saved { .. }));
     assert_eq!(entries(tmp.path(), "takes"), 1);
 }
 

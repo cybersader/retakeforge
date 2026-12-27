@@ -27,6 +27,37 @@ fn hex32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(s)
 }
 
+/// `ContinuityFence::run` as text: three canonical numbers.
+pub(super) fn run<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    let canonical = |part: &str| part.parse::<u64>().is_ok_and(|n| n.to_string() == part);
+    if s.split(':').count() != 3 || !s.split(':').all(canonical) {
+        return Err(serde::de::Error::custom("invalid stream run"));
+    }
+    Ok(s)
+}
+pub(super) fn some_run<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    run(d).map(Some)
+}
+
+/// The identity of one press. A Save that names its run of the stream has its own recipe, so the run
+/// cannot be changed or left out later.
+pub(super) fn operation_id(
+    nonce: &str,
+    station_id: &str,
+    session_id: &str,
+    source_id: &str,
+    run: Option<&str>,
+    start_ms: u64,
+    end_ms: u64,
+) -> String {
+    let (version, run) = run.map_or((1, String::new()), |run| (2, format!("{run}\n")));
+    let preimage = format!(
+        "retakeforge.save.v{version}\n{nonce}\n{station_id}\n{session_id}\n{source_id}\n{run}{start_ms}\n{end_ms}\n"
+    );
+    format!("{:x}", Sha256::digest(preimage.as_bytes()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct Intent {
@@ -40,6 +71,13 @@ pub struct Intent {
     pub session_id: String,
     #[serde(deserialize_with = "wire::session")]
     pub source_id: String,
+    /// Set for a Save from a phone, which can arrive after the stream has started again.
+    #[serde(
+        default,
+        deserialize_with = "some_run",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub run: Option<String>,
     #[serde(deserialize_with = "wire::ms")]
     pub start_ms: u64,
     #[serde(deserialize_with = "wire::ms")]
@@ -54,16 +92,15 @@ wire::object_only!(Intent);
 
 impl Intent {
     pub fn canonical_id(&self) -> String {
-        let preimage = format!(
-            "retakeforge.save.v1\n{}\n{}\n{}\n{}\n{}\n{}\n",
-            self.nonce,
-            self.station_id,
-            self.session_id,
-            self.source_id,
+        operation_id(
+            &self.nonce,
+            &self.station_id,
+            &self.session_id,
+            &self.source_id,
+            self.run.as_deref(),
             self.start_ms,
-            self.end_ms
-        );
-        format!("{:x}", Sha256::digest(preimage.as_bytes()))
+            self.end_ms,
+        )
     }
     pub fn valid(&self) -> bool {
         (1_000..=MAX_DURATION_MS).contains(&self.end_ms.saturating_sub(self.start_ms))

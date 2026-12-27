@@ -25,6 +25,16 @@ pub struct ContinuityFence {
     pub codec_epoch: u64,
 }
 wire::object_only!(ContinuityFence);
+impl ContinuityFence {
+    /// Names one uninterrupted run of a source. After a restart the same times mean other footage.
+    /// The app writes it the same way, see `streamRun` in delaySave.ts.
+    pub fn run(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.ring_generation, self.publisher_epoch, self.codec_epoch
+        )
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
 pub struct StreamAxis {

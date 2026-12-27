@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+/// SHA-256 of the version 2 recipe with nonce ab.., session 22.., source 33.., run 2:5:1, 16000 to 22000.
+const V2_ID: &str = "e9c807263de38918d624e7bb468f2473179590b588f03da29221b6883a23ed11";
+
 async fn raw_http(addr: SocketAddr, req: &str) -> (u16, Vec<(String, String)>, String) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(req.as_bytes()).await.unwrap();
@@ -124,6 +127,7 @@ fn public_state_never_serializes_private_or_undelayed_fields() {
             station_id: "local-program".into(),
             session_id: "22".repeat(16),
             source_id: "33".repeat(16),
+            run: "2:5:1".into(),
             source_mode: SourceMode::LiveDelay,
             start_ms: 16_000,
             end_ms: 22_000,
@@ -230,6 +234,7 @@ fn canonical_save_id_matches_save_wire_intent() {
         station_id: "local-program".into(),
         session_id: session_id.clone(),
         source_id: source_id.clone(),
+        run: None,
         start_ms: 16_000,
         end_ms: 22_000,
         source_mode: SourceMode::LiveDelay,
@@ -245,11 +250,29 @@ fn canonical_save_id_matches_save_wire_intent() {
         station_id: "local-program".into(),
         session_id,
         source_id,
+        run: None,
         start_ms: 16_000,
         end_ms: 22_000,
         source_mode: SourceMode::LiveDelay,
     };
+    // A page that was open during an update still gets an answer.
     assert!(remote_action.valid());
+    let mut wire = serde_json::to_value(&remote_action).unwrap();
+    assert!(wire.get("run").is_none());
+    wire["run"] = "2:5:1".into();
+    assert!(!serde_json::from_value::<RemoteAction>(wire.clone())
+        .unwrap()
+        .valid());
+    // The same digest is checked in scripts/remote-protocol.test.ts and for the page itself.
+    wire["operation_id"] = V2_ID.into();
+    assert!(serde_json::from_value::<RemoteAction>(wire)
+        .unwrap()
+        .valid());
+    let hold = r#"{"op":"set_paused","paused":true}"#;
+    assert_eq!(
+        serde_json::from_str::<RemoteAction>(hold).unwrap(),
+        RemoteAction::SetPaused { paused: true }
+    );
     let rewind_json = serde_json::to_string(&RemoteAction::Rewind10s {}).unwrap();
     assert_eq!(rewind_json, r#"{"op":"rewind_10s"}"#);
     assert_eq!(
