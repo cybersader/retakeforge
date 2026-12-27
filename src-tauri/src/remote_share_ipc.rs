@@ -1870,7 +1870,13 @@ mod release_tests {
             assert!(with(Some(json!(known))).is_ok());
         }
         assert!(with(None).is_err());
-        for refused in [json!(null), json!(""), json!("self"), json!("Guardian"), json!(0)] {
+        for refused in [
+            json!(null),
+            json!(""),
+            json!("self"),
+            json!("Guardian"),
+            json!(0),
+        ] {
             assert!(with(Some(refused)).is_err());
         }
     }
