@@ -1099,7 +1099,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       });
     }
 
-    if (request.end_ms > ringEnd) {
+    if (request.end_ms > Math.min(ringEnd, bounds?.wall_ms ?? ringEnd)) {
       return parseSaveReply({
         kind: "rejected",
         code: "not_ready",

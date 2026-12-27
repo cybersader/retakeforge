@@ -696,7 +696,7 @@ export function DelayStage(props: {
     clearLiveStill();
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
-    () => status() === "stopped" || status() === "unsupported" || status() === "identify");
+    () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked");
   const { onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips } = createDelaySession(
@@ -877,6 +877,7 @@ export function DelayStage(props: {
     stage: {
       canControl,
       settling,
+      entryWaits: () => !!player()?.entryWaits(),
       togglePause: () => { room.otherInput(); player()?.togglePause(); },
       setPaused: paused => { room.otherInput(); if (player()?.paused() !== paused) player()?.togglePause(); },
       rewind10s: () => { room.otherInput(); player()?.rewind10s(); },
@@ -930,6 +931,7 @@ export function DelayStage(props: {
           start_ms: computedRange.start_ms,
           end_ms: computedRange.end_ms,
           available_ms: computedRange.end_ms - computedRange.start_ms,
+          revision: computedRange.revision,
         }
       : null;
     const nextState: PublicRemoteState = {
@@ -943,7 +945,8 @@ export function DelayStage(props: {
       can_save: saveSt.kind !== "hidden" && Boolean(saveWindow) && !reviewing(),
       save_window: saveWindow,
       active_save_op: activeRemoteSaveOp(),
-      signal_lost: reconnecting,
+      // Also when nothing arrives yet, or only video that cannot be played.
+      signal_lost: reconnecting || (mode === "warming" && (p?.warmup() === "waiting" || !!retryText())),
       revocation_epoch: remoteEpoch(),
       state_seq: "0",
     };

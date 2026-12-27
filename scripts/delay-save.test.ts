@@ -590,4 +590,37 @@ describe("a Save from a phone is followed to its end by the station", () => {
     const { calls } = await run([missing, saved]);
     expect(saves(calls)).toMatchObject([{ run: stream, operation_id }]);
   });
+  test("a Save that takes the TV picture for granted is refused once that changed, and one ahead of the TV too", async () => {
+    const assumed = { ...action, revision: range.revision };
+    const ask = (frozen: RemoteSaveAction, replies: unknown[], basis: SaveBasis = live) => {
+      const calls: SaveRequest[] = [];
+      return keepAskingFrozenIntent(async r => { calls.push(r); return replies.length > 1 ? replies.shift() : replies[0]; }, frozen, () => basis,
+        { limitMs: 60, pause: () => 5 }).then(outcome => ({ outcome, calls }));
+    };
+    expect((await ask(assumed, [missing, saved])).outcome.kind).toBe("saved");
+    const changed = await ask(assumed, [missing, saved], { ...live, revision: "99" });
+    expect(changed.outcome).toMatchObject({ kind: "rejected", reason: "stale_session" }); expect(saves(changed.calls)).toHaveLength(0);
+    // 12 seconds became 45. Waiting would only end with footage that the TV had not shown at the press.
+    const early = { ...busy, code: "not_ready", earliest_ms: 1000, wall_ms: range.end_ms - 1 };
+    const ahead = await ask(action, [missing, early]);
+    expect(ahead.outcome).toMatchObject({ kind: "rejected", reason: "invalid_range" }); expect(saves(ahead.calls)).toHaveLength(1);
+    // Behind the wall, only a group of pictures is not complete yet.
+    expect((await ask(action, [missing, { ...early, wall_ms: range.end_ms }, missing, saved])).outcome.kind).toBe("saved");
+  });
+  test("a Save that can never be made ends soon", async () => {
+    const old = { ...action, run: undefined, operation_id: canonicalSaveOperationId({ ...fields, run: undefined }) }, calls: unknown[] = [];
+    const none = { ...missing, operation_id: old.operation_id };
+    expect(await keepAskingFrozenIntent(async r => { calls.push(r); return none; }, old, () => undefined, { limitMs: 60, pause: () => 5 }))
+      .toMatchObject({ kind: "rejected", reason: "stale_session" });
+    expect(calls).toHaveLength(1);
+    // A failed question about a clip says nothing about a Save that was never sent.
+    expect((await run([storageError, missing], () => undefined)).outcome.kind).toBe("expired");
+  });
+  test("a Save from a phone ends when the saved clips are open on the TV", async () => {
+    const calls: SaveRequest[] = [];
+    const { room, dispose } = createRoot(dispose => ({ dispose, room: createRoomSave({ step: async () => { throw failure; } }, () => true,
+      async r => { calls.push(r); return missing; }, undefined, () => true) }));
+    expect(await room.saveFrozenIntent(action)).toMatchObject({ kind: "rejected", reason: "stale_session" });
+    expect(calls).toHaveLength(1); dispose();
+  });
 });

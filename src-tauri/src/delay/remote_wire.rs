@@ -103,6 +103,9 @@ pub struct SaveWindow {
     pub end_ms: Ms,
     #[serde(deserialize_with = "wire::ms")]
     pub available_ms: Ms,
+    /// Which reader the TV follows. It changes with Look-Back, with Live and with the delay.
+    #[serde(with = "wire::decimal")]
+    pub revision: u64,
 }
 wire::object_only!(SaveWindow);
 
@@ -290,6 +293,14 @@ pub enum RemoteAction {
         #[serde(deserialize_with = "wire::ms")]
         end_ms: Ms,
         source_mode: SourceMode,
+        /// Set when the phone could not ask what the TV shows and took this for granted. The Save is
+        /// refused if the TV has changed since then.
+        #[serde(
+            default,
+            with = "wire::some_decimal",
+            skip_serializing_if = "Option::is_none"
+        )]
+        revision: Option<u64>,
     },
 }
 wire::object_only!(RemoteAction);

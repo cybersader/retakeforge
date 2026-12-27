@@ -24,6 +24,8 @@ export interface RemoteStageController {
   canControl(): boolean;
   /** The TV is only changing its picture, so a press can wait for it. */
   settling?(): boolean;
+  /** A press is still on its way into Look-Back, and another one would replace it. */
+  entryWaits?(): boolean;
   togglePause(): void;
   setPaused(paused: boolean): void;
   rewind10s(): void;
@@ -181,11 +183,13 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
     let done!: () => void;
     turn = new Promise(resolve => { done = resolve; });
     await before;
-    while (!closed && !stage.canControl() && stage.settling?.() && now() < until) {
+    // Live ends an entry that waits, so it need not.
+    const ready = () => stage.canControl() && !(action.op !== "return_live" && stage.entryWaits?.());
+    while (!closed && !ready() && stage.settling?.() && now() < until) {
       await new Promise(resolve => setTimeout(resolve, 40));
     }
     if (closed) return done();
-    const allowed = stage.canControl() && now() < until + 200;
+    const allowed = ready() && now() < until + 200;
     if (allowed) press(action);
     done();
 

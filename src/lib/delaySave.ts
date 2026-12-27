@@ -292,6 +292,10 @@ export async function saveFrozenIntent(
       if (reply.code === "expired") return { kind: "expired", operation_id };
       if (reply.code === "storage_error") return { kind: "unconfirmed", operation_id };
       if (reply.code === "busy") return { kind: "rejected", operation_id, reason: "busy" };
+      // Ahead of what the TV has shown, for example after a change to a longer delay. Waiting would keep another moment.
+      if (reply.code === "not_ready" && reply.wall_ms !== null && frozen.end_ms > reply.wall_ms) {
+        return { kind: "rejected", operation_id, reason: "invalid_range" };
+      }
       if (reply.code === "not_ready") return { kind: "rejected", operation_id, reason: "not_ready" };
       if (reply.code === "invalid_range") return { kind: "rejected", operation_id, reason: "invalid_range" };
       if (reply.code === "stale_session") return { kind: "rejected", operation_id, reason: "stale_session" };
@@ -313,10 +317,12 @@ export async function keepAskingFrozenIntent(step: SaveStep, frozen: RemoteSaveA
   const time = askingTime(limitMs, timeoutMs), { operation_id } = frozen, began = session();
   let unsure = false, sent: SaveBasis | undefined;
   // The same camera can come back as a new stream, where these times mean other footage. That can also have
-  // happened before this question arrived, so the phone says which stream it was looking at.
+  // happened before this question arrived, so the phone says which stream it was looking at. An older page does
+  // not, so there is nothing to wait for.
   const replaced = () => {
     const active = current();
-    return !!active && active.continuity !== streamOf(frozen);
+    return frozen.run === undefined || (!!active && (active.continuity !== streamOf(frozen) ||
+      (frozen.revision !== undefined && active.revision !== frozen.revision)));
   };
   function plan() {
     const active = current();
@@ -330,7 +336,8 @@ export async function keepAskingFrozenIntent(step: SaveStep, frozen: RemoteSaveA
     const waiting = status.kind === "saving" || status.kind === "unconfirmed" || (status.kind === "rejected" &&
       (status.reason === "busy" || status.reason === "not_ready" || status.reason === "stale_session"));
     if (!waiting || stopped()) return status;
-    if (status.kind !== "rejected") unsure = true;
+    // Until a Save was sent, a question that failed says nothing about a clip.
+    if (status.kind !== "rejected") unsure ||= status.kind === "saving" || !!sent;
     // The station looks for a finished clip before it answers "stale", so then nothing is on the disk.
     else if ((replaced() || began === undefined || session() !== began) && (!unsure || status.reason === "stale_session")) {
       return { kind: "rejected", operation_id, reason: "stale_session" };

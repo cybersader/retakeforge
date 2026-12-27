@@ -6,48 +6,42 @@
 <meta name="color-scheme" content="dark">
 <title>RetakeForge Remote</title>
 <style nonce="__RF_CSP_NONCE__">
-:root{
-  --bg:#0a0a10;--text:#ffffff;--text2:rgba(255,255,255,.78);--text3:rgba(255,255,255,.58);
-  --ctrl:rgba(255,255,255,.09);--ctrl-a:rgba(255,255,255,.22);
-  --emph:#ffffff;--emph-t:#0a0a10;--live:#22c55e;--lb:#fbbf24;--act:#f97316;--act-t:#0a0a10;
-  --alert:#ef4444;--line:rgba(255,255,255,.12);
-  --font:-apple-system,"SF Pro Text","Inter",system-ui,sans-serif;
-}
+:root{--bg:#0a0a10;--text:#fff;--text2:rgba(255,255,255,.78);--ctrl:rgba(255,255,255,.09);--lb:#fbbf24;--alert:#ef4444;--line:rgba(255,255,255,.12);--font:-apple-system,"SF Pro Text","Inter",system-ui,sans-serif}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;background:var(--bg);color:var(--text);font-family:var(--font);font-variant-numeric:tabular-nums;user-select:none}
-.app{display:flex;flex-direction:column;height:100vh;height:100dvh;padding:env(safe-area-inset-top,0) 16px calc(16px + env(safe-area-inset-bottom,0));max-width:460px;margin:0 auto;overflow-x:hidden;overflow-y:auto}
+.app{display:flex;flex-direction:column;height:100vh;height:100dvh;padding:env(safe-area-inset-top,0) 16px calc(16px + env(safe-area-inset-bottom,0));max-width:460px;margin:auto;overflow:hidden auto}
 .top{display:flex;align-items:center;justify-content:space-between;height:52px;flex:none;border-bottom:1px solid var(--line)}
-.station{font-size:16px;font-weight:600;letter-spacing:-.01em}
+.station{font-size:16px}
 .conn{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;color:var(--text2)}
-.dot{width:8px;height:8px;border-radius:999px;background:var(--live);flex:none}
+.dot{width:8px;height:8px;border-radius:999px;background:#22c55e;flex:none}
 .dot.warn{background:var(--lb)}
 .dot.err{background:var(--alert)}
 .readout{flex:1 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:12px 0}
-.mode{font-size:15px;font-weight:600;letter-spacing:.01em;color:var(--text2)}
+.mode{font-size:15px;color:var(--text2)}
+.station,.mode,.time,h1{font-weight:600}
 .mode.lb{color:var(--lb)}
-.time{font-size:64px;font-weight:600;line-height:1;letter-spacing:-.03em}
-.ctx{font-size:14px;color:var(--text3);min-height:20px;max-width:320px}
+.time{font-size:64px;line-height:1;letter-spacing:-.03em}
+.ctx{font-size:14px;color:rgba(255,255,255,.58);min-height:20px;max-width:320px}
 .controls{flex:none;display:flex;flex-direction:column;gap:12px}
 .row3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-button{appearance:none;border:0;font:inherit;color:var(--text);background:var(--ctrl);border-radius:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;transition:background .12s,opacity .12s}
-button:active:not(:disabled){background:var(--ctrl-a)}
-button:focus-visible{outline:2px solid var(--emph);outline-offset:2px}
+button{appearance:none;border:0;font:inherit;font-weight:600;color:var(--text);background:var(--ctrl);border-radius:14px;cursor:pointer;transition:background .12s,opacity .12s}
+button:active:not(:disabled){background:rgba(255,255,255,.22)}
+button:focus-visible,.code-in:focus{outline:2px solid var(--text);outline-offset:2px}
 button:disabled{opacity:.38;cursor:default}
-.btn-p{height:72px;font-size:17px;font-weight:600}
-.btn-s{height:56px;font-size:16px;font-weight:600}
-button[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
-.btn-save{height:72px;width:100%;font-size:19px;font-weight:700;background:var(--act);color:var(--act-t)}
+.btn-p{height:72px;font-size:17px}
+.btn-s{height:56px;font-size:16px}
+button[aria-pressed="true"]{background:var(--text);color:var(--bg)}
+.btn-save{height:72px;width:100%;font-size:19px;font-weight:700;background:#f97316;color:var(--bg)}
 .btn-save:active:not(:disabled){opacity:.88}
-.receipt{height:56px;text-align:center;display:flex;align-items:center;justify-content:center;gap:12px;font-size:14px;font-weight:500;color:var(--text2)}
+.receipt{min-height:56px;white-space:pre-line;text-align:center;display:grid;align-items:center;font-size:14px;font-weight:500;color:var(--text2)}
 .gate{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}
-.gate h1{margin:0;font-size:24px;font-weight:600}
+.gate h1{margin:0;font-size:24px}
 .gate p{margin:0;font-size:15px;color:var(--text2);max-width:300px;line-height:1.45}
 .code-in{width:220px;height:56px;border-radius:14px;border:1px solid var(--line);background:var(--ctrl);color:var(--text);font:600 24px/1 var(--font);letter-spacing:.22em;text-align:center;text-transform:uppercase}
-.code-in:focus{outline:2px solid var(--emph);outline-offset:2px}
-.btn-pair{height:52px;min-width:180px;padding:0 24px;font-size:16px;font-weight:600;background:var(--emph);color:var(--emph-t)}
+.btn-pair{height:52px;min-width:180px;padding:0 24px;font-size:16px;background:var(--text);color:var(--bg)}
 .err-msg{min-height:20px;font-size:14px;color:var(--alert)}
-.ctrl-view{display:flex;flex-direction:column;flex:1 0 auto;min-height:0}
-@media(max-height:520px){.top{height:40px}.readout{flex-direction:row;flex-wrap:wrap;gap:4px 12px;padding:4px 0}.time{font-size:32px}.btn-p,.btn-s{height:48px}.btn-save{height:50px}.receipt{height:36px}}
+.ctrl-view{display:flex;flex-direction:column;flex:1 0 auto}
+@media(max-height:520px){.top{height:40px}.readout{flex-direction:row;flex-wrap:wrap;gap:4px 12px;padding:4px 0}.time{font-size:32px}.btn-p,.btn-s{height:48px}.btn-save{height:50px}.receipt{min-height:36px}}
 .hide{display:none!important}
 </style>
 </head>
@@ -99,7 +93,7 @@ button[aria-pressed="true"]{background:var(--emph);color:var(--emph-t)}
 <script nonce="__RF_CSP_NONCE__">
 (function(){
 "use strict";
-// SHA-256, because without https there is no crypto.subtle. H and K are fractions of roots of the first primes.
+// SHA-256. Without https there is no crypto.subtle.
 const K=[],H=[];
 for(let n=2;K.length<64;n++){
   let d=2;while(n%d)d++;
@@ -123,8 +117,8 @@ function sha256(text){
   return h.map(x=>(x>>>0).toString(16).padStart(8,"0")).join("");
 }
 const $=id=>document.getElementById(id);
-const SAVE_KEY="rf_remote_pending_save",NOT_SURE="The station did not confirm this clip. Look for it in the saved clips.",GONE="Nothing was saved. That video is gone.";
-let csrf="",state=null,seen=0,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,note="",queue=[],askUntil=0,sent=false,lastEnd=0,tap=0,flipped=0;
+const SAVE_KEY="rf_save",NOT_SURE="The station did not confirm this clip. Look for it in the saved clips.",NOTHING="Nothing was saved. ",GONE=NOTHING+"That video is gone.",CUT="Nothing was saved, because this phone was disconnected.";
+let csrf="",state=null,seen=0,es=null,conn="connecting",revoked=false,pendingSave=null,receipt=null,note="",queue=[],askUntil=0,sent=false,lastEnd=0,tap=0,flipped=0,own=0;
 let retryTimer=0,quietTimer=0,clearTimer=0,askTimer=0,noteTimer=0;
 try{const p=JSON.parse(sessionStorage.getItem(SAVE_KEY));if(p.until){pendingSave=p.save;askUntil=p.until;sent=p.sent;receipt=waiting();}}catch{}
 
@@ -145,7 +139,7 @@ function render(){
   $("modeLabel").textContent=isLb?"Look-Back":"Live Delay";
   $("modeLabel").className="mode"+(isLb?" lb":"");
   $("timeLabel").textContent=isLb?"-"+(s.lookback_offset_ms/1000).toFixed(1)+"s":on?Math.round(s.configured_delay_ms/1000)+"s":"Off";
-  $("ctxLabel").textContent=conn==="lost"?"Replay does not answer. If it was restarted, scan the code on its screen again.":!online?"Trying to reach Replay again.":s.signal_lost?"Waiting for the camera signal.":isLb?"Behind Live Delay":live?"Behind the camera":on?"Buffering delayed video":"Live Delay is not on the TV now.";
+  $("ctxLabel").textContent=conn==="lost"?"Replay does not answer. If it was restarted, scan the code on its screen again.":!online?"Trying to reach Replay again.":s.signal_lost?"Waiting for video that the TV can play.":isLb?"Behind Live Delay":live?"Behind the camera":on?"Buffering delayed video":"Live Delay is not on the TV now.";
   const off=!online||!s.can_control;
   $("btnRew").disabled=$("btnPlay").disabled=$("btnLive").disabled=off;
   $("btnPlay").textContent=s.paused?"Play":"Pause";
@@ -155,13 +149,13 @@ function render(){
     b.setAttribute("aria-pressed",String(s.speed===Number(b.getAttribute("data-spd"))));
   });
   const sw=s.save_window;
-  $("btnSave").disabled=!sw||!s.can_save||!!pendingSave;
+  $("btnSave").disabled=!sw||!s.can_save||!!pendingSave||!!receipt&&receipt.kind==="queued";
   $("btnSave").textContent="Save "+(sw?Math.round(sw.available_ms/100)/10:6)+"s";
   renderReceipt();
 }
 function renderReceipt(){
   const el=$("receipt"),r=receipt;
-  const t=r?r.text||{queued:"Queued on phone",saving:"Saving on station",saved:"Saved clip",unconfirmed:"Checking if the clip was saved"}[r.kind]:note;
+  const t=[r&&(r.text||{queued:"Queued on phone",saving:"Saving on station",saved:"Saved clip",unconfirmed:"Checking if the clip was saved"}[r.kind]),note].filter(x=>x).join("\n");
   if(el.textContent!==t)el.textContent=t;
 }
 function say(text){
@@ -191,7 +185,7 @@ function applySaveOutcome(st){
   else if(k==="expired")fail(GONE);
   else if(k==="saving"){if(receipt.kind!=="unconfirmed")setReceipt({kind:k});}
   else if(k==="unconfirmed"||why==="busy"||why==="not_ready")setReceipt({kind:"unconfirmed"});
-  else fail("Nothing was saved. "+(why==="stale_session"?"The video stopped or started again.":"Press Save again."));
+  else fail(NOTHING+(why==="stale_session"?"The TV picture changed before the clip was ready.":"Press Save again."));
 }
 function closeEvents(){
   if(es)es.close();
@@ -199,7 +193,7 @@ function closeEvents(){
 }
 function handleRevoked(){
   revoked=true;csrf="";closeEvents();
-  if(pendingSave){$("lastSave").textContent=sent?NOT_SURE:"Nothing was saved, because this phone was disconnected.";fail("");receipt=null;}
+  if(pendingSave){$("lastSave").textContent=sent?NOT_SURE:CUT;fail("");receipt=null;}
   render();
 }
 // The station answers within 2.5 seconds.
@@ -220,20 +214,21 @@ async function sendAction(action){
 }
 async function sendSave(intent){
   if(conn!=="connected"){setReceipt(waiting());return;}
-  const now=Date.now(),end=lastEnd=now<askUntil?0:now+15000;
+  const now=Date.now(),end=lastEnd=now<askUntil?0:now+15000,had=sent;
   if(!sent){sent=true;persistSave(intent);}
   setReceipt({kind:receipt&&receipt.kind==="unconfirmed"?"unconfirmed":"saving"});
   const res=await sendAction(intent);
   if(end&&end===lastEnd)lastEnd=1;
   if(!pendingSave||pendingSave.operation_id!==intent.operation_id)return;
   if(res&&res.status===429){
-    // Two clips soon after each other.
+    // Too soon after the last clip. The station did not look at this one.
+    sent=had;lastEnd=0;persistSave(intent);setReceipt(waiting());
     clearTimeout(askTimer);askTimer=setTimeout(askAgain,1500);
   }else if(res&&res.data.save_status)applySaveOutcome(res.data.save_status);
   else setReceipt({kind:"unconfirmed"});
 }
 function take(next){
-  if(state&&state.paused!==next.paused)flipped=Date.now();
+  if(state&&state.paused!==next.paused&&!queue.length&&Date.now()-own>1000)flipped=Date.now();
   state=next;seen=Date.now();conn="connected";
   clearTimeout(quietTimer);quietTimer=setTimeout(lookAgain,10000,0); // The station says something every 4 seconds.
   render();
@@ -264,6 +259,7 @@ async function checkSession(){
     const {status,data}=await call("session");
     if(revoked)return;
     if(status===401){if(csrf)handleRevoked();else render();return;}
+    if(status!==200)throw 0;
     join(data);
   }catch{
     if(revoked)return;
@@ -300,7 +296,7 @@ async function act(action){
     bad=!res?"No answer. Look at the TV before you press again.":res.data.accepted?"":"The TV did not take that press. Try again.";
     queue.shift();
   }
-  queue=[];clearTimeout(slow);say(bad);
+  own=Date.now();queue=[];clearTimeout(slow);say(bad);
 }
 $("btnRew").onclick=()=>act({op:"rewind_10s"});
 // Another phone can turn Pause into Play just before the finger lands.
@@ -309,20 +305,30 @@ $("btnLive").onclick=()=>act({op:"return_live"});
 document.querySelectorAll("[data-spd]").forEach(b=>{
   b.onclick=()=>act({op:"set_speed",speed:Number(b.getAttribute("data-spd"))});
 });
-$("btnSave").onclick=()=>{
-  const sw=state.save_window,now=Date.now();
-  if(!sw||pendingSave)return;
+$("btnSave").onclick=async()=>{
+  const at=Date.now();
+  if($("btnSave").disabled)return;
   // ONE_PRESS_MS in onePress.ts. After another button or a refusal the next tap always counts.
   if(receipt&&receipt.kind==="failed")tap=0;
-  if(now-tap<700)return;
-  tap=now;
-  // After a lock this page is behind, but Live on the TV went on. Whole seconds keep the length.
-  const late=sw.source_mode==="live_delay"&&!state.signal_lost?Math.max(0,Math.floor((now-seen)/1000)*1000):0;
+  if(at-tap<700)return;
+  tap=at;
+  let late=0,revision;
+  if(at-seen>2000){
+    // After a lock this page is behind, so ask first. Without an answer it assumes that Live went on, and the station checks that.
+    setReceipt({kind:"queued"});
+    await Promise.race([checkSession(),new Promise(done=>setTimeout(done,1500))]);
+    if(!csrf){$("lastSave").textContent=CUT;receipt=null;return;}
+    const s=state,isLive=s.mode==="live_delay";
+    if(seen<at&&!isLive)return fail(NOTHING+"This phone cannot tell what the TV shows.");
+    if(!s.save_window||!s.can_save)return fail(NOTHING+"The TV cannot save right now.");
+    if(seen<at)revision=s.save_window.revision;
+    if(isLive)late=Math.trunc((at-seen)/1000)*1000;
+  }
+  const {station_id,session_id,source_id,run,source_mode,...sw}=state.save_window,start_ms=sw.start_ms+late,end_ms=sw.end_ms+late;
   const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,"0")).join("");
-  const {station_id,session_id,source_id,run,source_mode}=sw,start_ms=sw.start_ms+late,end_ms=sw.end_ms+late;
   const operation_id=sha256(["retakeforge.save.v2",nonce,station_id,session_id,source_id,run,start_ms,end_ms,""].join("\n"));
-  askUntil=now+90000;sent=false;lastEnd=0;
-  persistSave({op:"save_6s",operation_id,nonce,station_id,session_id,source_id,run,start_ms,end_ms,source_mode});
+  askUntil=at+90000;sent=false;lastEnd=0;
+  persistSave({op:"save_6s",operation_id,nonce,station_id,session_id,source_id,run,start_ms,end_ms,source_mode,revision});
   sendSave(pendingSave);
 };
 const wake=()=>{if(!document.hidden&&csrf&&(!es||Date.now()-seen>2000))lookAgain(0);};

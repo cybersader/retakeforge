@@ -16,6 +16,7 @@ import {
   type RemoteControlReply,
   type RemoteControlRequest,
   type RemotePairingInfo,
+  type RemoteSaveAction,
   type RemoteSaveStatus,
   type SessionPayload,
 } from "../types/remote";
@@ -399,6 +400,17 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
 
   /** What the page in src-tauri/src/delay/remote_ui.html reaches over HTTP. scripts/lib/phone-station.mjs is the
    * network in between. Every phone has its own cookie here. */
+  /** Like `authorize_action` in remote_auth.rs: one new Save every 2 seconds, and questions about a known one twice a second. */
+  const buckets = new Map<string, { fresh: number; known: number; at: number }>();
+  function mayAsk(session: SimSession, op: string) {
+    const t = now(), b = buckets.get(session.id) ?? { fresh: 1, known: 2, at: t };
+    b.fresh = Math.min(1, b.fresh + (t - b.at) / 2000); b.known = Math.min(2, b.known + (t - b.at) / 500); b.at = t;
+    buckets.set(session.id, b);
+    const kind = ledger.has(op) ? "known" : "fresh";
+    if (b[kind] < 1) return false;
+    b[kind]--;
+    return true;
+  }
   const station = {
     async request(path: string, cookie: string, csrf: string, body: unknown): Promise<{ status: number; data: unknown; cookie?: string }> {
       const refuse = (status: number) => ({ status, data: { error: "refused" } });
@@ -410,6 +422,8 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
       const session = sessions.get(cookie);
       if (!session) return refuse(401);
       if (path === "session") return { status: 200, data: makeSessionPayload(session) };
+      const op = (body as Partial<RemoteSaveAction>).operation_id;
+      if (op && !mayAsk(session, op)) return refuse(429);
       const res = await actionFrom(session, csrf, body);
       return res.ok ? { status: 200, data: res.ack } : refuse(res.status);
     },

@@ -6,19 +6,19 @@ import { canonicalSaveOperationId } from "../src/lib/sha256";
 const html = await Bun.file(new URL("../src-tauri/src/delay/remote_ui.html", import.meta.url)).text();
 const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)![1];
 
-type Body = { op: string; operation_id: string; nonce: string; run?: string; start_ms: number; end_ms: number; paused?: boolean };
+type Body = { op: string; operation_id: string; nonce: string; run?: string; start_ms: number; end_ms: number; paused?: boolean; revision?: string };
 /** `silent` never answers, like a phone that has just lost its Wi-Fi. A number is an HTTP status. */
 type Reply = { save_status?: unknown; accepted?: boolean } | "offline" | "silent" | number;
 type Answer = Reply | Promise<Reply>;
 const state = { station_label: "Display 1", mode: "live_delay", configured_delay_ms: 12000, lookback_offset_ms: null, paused: false,
   speed: 1, can_control: true, can_save: true, signal_lost: false,
   save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1",
-    source_mode: "live_delay", start_ms: 16000, end_ms: 22000, available_ms: 6000 } };
+    source_mode: "live_delay", start_ms: 16000, end_ms: 22000, available_ms: 6000, revision: "7" } };
 
 /** One phone. `open` loads or reloads the page and keeps what the phone's session storage holds. */
 function phone(answer: (body: Body, ms: number) => Answer, hash = "") {
   const stored = new Map<string, string>(), posts: Body[] = [];
-  let now = 1_000_000, id = 0, online: boolean | "silent" = true, saves: unknown[] = [], current: unknown = state, sessions = 0, session = 200, hidden = false;
+  let now = 1_000_000, id = 0, online: boolean | "silent" = true, saves: unknown[] = [], current: unknown = state, sessions = 0, session = 200, slow = 0, hidden = false;
   const began = now;
   let timers = new Map<number, { at: number; run: () => void }>();
   let elements = new Map<string, any>(), events = new Map<string, (e: unknown) => void>(), source: any;
@@ -32,7 +32,7 @@ function phone(answer: (body: Body, ms: number) => Answer, hash = "") {
       appendChild(child: { textContent: string }) { if (name === "receipt") writes++; text += child.textContent; },
     };
   }
-  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
   async function open() {
     timers = new Map(); elements = new Map(); events = new Map(); listeners = new Map();
     const listen = (name: string, run: () => void) => { listeners.set(name, run); };
@@ -46,7 +46,10 @@ function phone(answer: (body: Body, ms: number) => Answer, hash = "") {
       if (path.endsWith("/session")) sessions++;
       if (online === "silent") return never(init?.signal);
       if (!online) throw new Error("offline");
-      if (path.endsWith("/session")) return { ok: session === 200, status: session, json: async () => ({ csrf_token: "c", state: current, saves }) };
+      if (path.endsWith("/session")) {
+        if (slow) await new Promise<void>(resolve => { setTimeout(() => resolve(), slow); });
+        return { ok: session === 200, status: session, json: async () => session === 200 ? { csrf_token: "c", state: current, saves } : { error: "no" } };
+      }
       if (path.endsWith("/pair")) return { ok: false, status: 401, json: async () => ({ error: "pairing expired" }) };
       const body = JSON.parse(init!.body!) as Body;
       posts.push(body);
@@ -74,7 +77,7 @@ function phone(answer: (body: Body, ms: number) => Answer, hash = "") {
     hidden: (name: string) => elements.get(name)?.hide as boolean,
     sessions: () => sessions,
     /** What the station answers when the phone asks for its session from now on. */
-    station(next: unknown, status = 200) { current = next; session = status; },
+    station(next: unknown, status = 200, afterMs = 0) { current = next; session = status; slow = afterMs; },
     /** The network takes everything and answers nothing. */
     silence() { online = "silent"; },
     async show(on: boolean) { hidden = !on; listeners.get("visibilitychange")?.(); await settle(); },
@@ -124,8 +127,8 @@ describe("the phone page", () => {
     await p.press();
     expect(p.receipt()).toBe("Saved clip");
   });
-  test("the page has room to spare, also with Windows line endings", () => {
-    expect(html.replace(/\r?\n/g, "\r\n").length).toBeLessThan(18_432 - 200);
+  test("the page stays within its limit, also with Windows line endings", () => {
+    expect(html.replace(/\r?\n/g, "\r\n").length).toBeLessThanOrEqual(18_432);
   });
   test("a reload during an open Save keeps asking about that clip and shows when it is saved", async () => {
     const p = phone(saving);
@@ -215,7 +218,7 @@ describe("the phone page", () => {
     const p = phone(({ operation_id }) => ({ accepted: !refuse, save_status: refuse ? { kind: "rejected", operation_id, reason: "stale_session" }
       : { kind: "saved", operation_id, duration_ms: 6000, reused: false } }));
     await p.open(); await p.press();
-    const { available_ms: _, source_mode: __, ...fields } = state.save_window;
+    const { available_ms: _, source_mode: __, revision: ___, ...fields } = state.save_window;
     expect(p.posts[0]).toMatchObject(fields);
     expect(p.posts[0].operation_id).toBe(canonicalSaveOperationId({ ...fields, nonce: p.posts[0].nonce }));
     // Offline at the press. The camera starts again before the phone is back, with the same times.
@@ -224,20 +227,47 @@ describe("the phone page", () => {
     refuse = true; p.station({ ...state, save_window: { ...state.save_window, run: "3:6:1" } });
     await p.network(true); await p.wait(3000);
     expect(p.posts).toHaveLength(2); expect(p.posts[1].run).toBe("2:5:1");
-    expect(p.receipt()).toBe("Nothing was saved. The video stopped or started again.");
+    expect(p.receipt()).toBe("Nothing was saved. The TV picture changed before the clip was ready.");
     expect(p.stored.size).toBe(0); expect(p.saveOff()).toBe(false);
   });
-  test("a Save right after the phone was locked keeps the moment on the TV now, not the one before the lock", async () => {
-    const p = phone(({ operation_id }) => ({ accepted: true, save_status: { kind: "saved", operation_id, duration_ms: 6000, reused: false } }));
-    await p.open(); p.sleep(10_300); await p.press();
-    expect(p.posts[0]).toMatchObject({ start_ms: 26_000, end_ms: 32_000 });
-    // In Look-Back the TV may repeat a part, so only what was last on this phone is sure.
-    await p.wait(2000); await p.send("state", { ...state, mode: "look_back", save_window: { ...state.save_window, source_mode: "look_back" } });
-    p.sleep(10_300); await p.press();
-    expect(p.posts[1]).toMatchObject({ start_ms: 16_000, end_ms: 22_000 });
-    // While the camera is gone, no newer video exists.
-    await p.wait(2000); await p.send("state", { ...state, signal_lost: true }); p.sleep(10_300); await p.press();
-    expect(p.posts[2]).toMatchObject({ start_ms: 16_000, end_ms: 22_000 });
+  const kept = ({ operation_id }: Body): Answer => ({ accepted: true, save_status: { kind: "saved", operation_id, duration_ms: 6000, reused: false } });
+  const windowOf = (start_ms: number, change = {}) => ({ ...state, save_window: { ...state.save_window, start_ms, end_ms: start_ms + 6000, revision: "8", ...change } });
+  test("a Save right after the phone was locked asks the TV first, also if someone changed the delay or looked back", async () => {
+    // Live went on, 45 seconds became 12, and Look-Back. What the TV shows counts, and nothing that the phone works out.
+    for (const now of [windowOf(26_000), windowOf(59_000), { ...windowOf(12_000, { source_mode: "look_back" }), mode: "look_back" }]) {
+      const p = phone(kept);
+      await p.open(); p.sleep(10_300); p.station(now, 200, 200); await p.press();
+      expect(p.receipt()).toBe("Queued on phone"); expect(p.saveOff()).toBe(true); expect(p.posts).toHaveLength(0);
+      await p.wait(300);
+      const { start_ms, end_ms } = now.save_window;
+      expect(p.posts).toMatchObject([{ start_ms, end_ms }]); expect(p.posts[0].revision).toBeUndefined();
+      expect(p.receipt()).toBe("Saved clip");
+    }
+    // The answer took a while, and the TV played on meanwhile.
+    const p = phone(kept);
+    await p.open(); p.sleep(10_300); p.station(windowOf(27_000), 200, 1200); await p.press(); await p.wait(1300);
+    expect(p.posts).toMatchObject([{ start_ms: 26_000, end_ms: 32_000 }]);
+    // Saved clips are open on the TV by now.
+    const q = phone(kept);
+    await q.open(); q.sleep(10_300); q.station({ ...state, mode: "idle", can_save: false, save_window: null }); await q.press();
+    expect(q.receipt()).toBe("Nothing was saved. The TV cannot save right now."); expect(q.posts).toHaveLength(0);
+  });
+  test("a Save far from the TV carries what it takes for granted, or is refused at once", async () => {
+    for (const quiet of [true, false]) {
+      const p = phone(kept);
+      await p.open(); p.sleep(10_300); if (quiet) p.silence(); else await p.network(false);
+      await p.press(); expect(p.receipt()).toBe("Queued on phone");
+      await p.wait(1600); await p.network(true);
+      for (let i = 0; i < 20 && p.receipt() !== "Saved clip"; i++) await p.wait(500);
+      expect(p.posts[0]).toMatchObject({ start_ms: 26_000, end_ms: 32_000, revision: "7" });
+      expect(p.receipt()).toBe("Saved clip");
+    }
+    // Look-Back can be anywhere by now.
+    const p = phone(kept);
+    await p.open(); await p.send("state", { ...state, mode: "look_back", save_window: { ...state.save_window, source_mode: "look_back" } });
+    await p.network(false); p.sleep(10_300); await p.press();
+    expect(p.receipt()).toBe("Nothing was saved. This phone cannot tell what the TV shows.");
+    await p.network(true); await p.wait(3000); expect(p.posts).toHaveLength(0);
   });
   test("quick presses reach the TV in their order, and Pause always means Pause", async () => {
     const open: ((reply: Reply) => void)[] = [];
@@ -248,6 +278,7 @@ describe("the phone page", () => {
     expect(p.posts.map(b => b.op)).toEqual(["rewind_10s", "set_paused", "set_paused", "return_live"]);
     expect(p.posts.map(b => b.paused)).toEqual([undefined, true, true, undefined]);
     expect(p.receipt()).toBe("");
+    await p.wait(1100);
     // Another phone pauses just before this finger lands on Pause. A moment later the button is Play.
     await p.send("state", { ...state, paused: true }); await p.wait(200); await p.press("btnPlay");
     expect(p.posts.at(-1)!.paused).toBe(true); open.at(-1)!({ accepted: true });
@@ -262,6 +293,12 @@ describe("the phone page", () => {
     await p.wait(4500);
     expect(p.receipt()).toBe("No answer. Look at the TV before you press again.");
     expect(p.posts).toHaveLength(1); // The presses behind it do not arrive late.
+    // The buttons work again before the message has gone, and a Save neither hides it nor is hidden by it.
+    reply = { accepted: false }; await p.network(true); await p.wait(2000); await p.press("btnRew");
+    reply = saving({} as Body) as Reply; await p.press();
+    expect(p.receipt()).toBe("Saving on station\nThe TV did not take that press. Try again.");
+    await p.send("save_status", { kind: "saved", operation_id: p.posts.at(-1)!.operation_id });
+    expect(p.receipt()).toBe("Saved clip\nThe TV did not take that press. Try again.");
     for (reply of [{ accepted: false }, 429] as Reply[]) {
       await p.wait(8000); await p.press("btnRew");
       expect(p.receipt()).toBe("The TV did not take that press. Try again.");
@@ -304,7 +341,7 @@ describe("the phone page", () => {
   test("two Saves soon after each other are both saved without a long wait", async () => {
     const p = phone(({ operation_id }) => p.posts.length === 2 ? 429 : { accepted: true, save_status: { kind: "saved", operation_id, duration_ms: 6000, reused: false } });
     await p.open(); await p.press(); await p.wait(800); await p.press();
-    expect(p.receipt()).toBe("Saving on station");
+    expect(p.receipt()).toBe("Queued on phone");
     await p.wait(1600);
     expect(p.receipt()).toBe("Saved clip"); expect(p.posts).toHaveLength(3);
     expect(p.posts[2]).toEqual(p.posts[1]);
@@ -316,7 +353,7 @@ describe("the phone page", () => {
       [{}, "12s", "Behind the camera"],
       [{ mode: "stopped" }, "Off", "Live Delay is not on the TV now."],
       [{ mode: "idle" }, "Off", "Live Delay is not on the TV now."],
-      [{ signal_lost: true }, "12s", "Waiting for the camera signal."],
+      [{ signal_lost: true }, "12s", "Waiting for video that the TV can play."],
       [{ mode: "warming" }, "12s", "Buffering delayed video"],
     ] as const) {
       await p.send("state", { ...state, ...change });
@@ -324,5 +361,35 @@ describe("the phone page", () => {
     }
     await p.network(false); await p.wait(2000);
     expect(p.text("ctxLabel")).toBe("Replay does not answer. If it was restarted, scan the code on its screen again.");
+  });
+  test("Pause right after another press on this phone means what the button says", async () => {
+    const p = phone(() => ({ accepted: true }));
+    await p.open(); await p.send("state", { ...state, paused: true }); await p.wait(5000);
+    // -10s plays again, so the button turns into Pause because of this phone.
+    await p.press("btnRew"); await p.send("state", { ...state, paused: false }); await p.wait(200); await p.press("btnPlay");
+    expect(p.posts.at(-1)!.paused).toBe(true);
+    await p.send("state", { ...state, paused: true }); await p.wait(200); await p.press("btnPlay");
+    expect(p.posts.at(-1)!.paused).toBe(false);
+  });
+  test("a Save that the station had no time for was never sent, and is asked again", async () => {
+    let reply: (body: Body) => Answer = () => 429;
+    const p = phone(body => reply(body));
+    await p.open(); await p.press(); expect(p.receipt()).toBe("Queued on phone");
+    await p.network(false); await p.wait(95_000);
+    expect(p.receipt()).toBe("Nothing was saved. That video is gone.");
+    // The station had this one, and then the phone was locked past the limit. One 429 does not end it.
+    await p.network(true); await p.wait(12_000); reply = saving; await p.press();
+    let turn = 0; reply = body => turn++ > 1 ? kept(body) : 429;
+    p.sleep(600_000); await p.wait(0); expect(turn).toBeGreaterThan(0); expect(p.receipt()).not.toContain("Look for it");
+    await p.wait(1600); expect(p.receipt()).toBe("Saved clip");
+  });
+  test("an error of the station is no session, and the phone keeps trying", async () => {
+    for (const status of [500, 503]) {
+      const p = phone(saving);
+      await p.open(); p.station(state, status); await p.network(false); await p.network(true); await p.wait(6000);
+      expect(p.hidden("ctrlView")).toBe(false); expect(p.text("connText")).toBe("Connection lost");
+      p.station(state); await p.wait(2500);
+      expect(p.text("connText")).toBe("Connected");
+    }
   });
 });

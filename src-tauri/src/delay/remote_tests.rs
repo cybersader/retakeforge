@@ -132,6 +132,7 @@ fn public_state_never_serializes_private_or_undelayed_fields() {
             start_ms: 16_000,
             end_ms: 22_000,
             available_ms: 6_000,
+            revision: 7,
         }),
         active_save_op: None,
         signal_lost: false,
@@ -254,6 +255,7 @@ fn canonical_save_id_matches_save_wire_intent() {
         start_ms: 16_000,
         end_ms: 22_000,
         source_mode: SourceMode::LiveDelay,
+        revision: None,
     };
     // A page that was open during an update still gets an answer.
     assert!(remote_action.valid());
@@ -265,9 +267,17 @@ fn canonical_save_id_matches_save_wire_intent() {
         .valid());
     // The same digest is checked in scripts/remote-protocol.test.ts and for the page itself.
     wire["operation_id"] = V2_ID.into();
+    let mut wire_v2 = wire.clone();
     assert!(serde_json::from_value::<RemoteAction>(wire)
         .unwrap()
         .valid());
+    // Sent only when the phone could not ask what the TV shows.
+    wire_v2["revision"] = "7".into();
+    let assumed = serde_json::from_value::<RemoteAction>(wire_v2.clone()).unwrap();
+    assert!(assumed.valid());
+    assert_eq!(serde_json::to_value(&assumed).unwrap(), wire_v2);
+    wire_v2["revision"] = 7.into();
+    assert!(serde_json::from_value::<RemoteAction>(wire_v2).is_err());
     let hold = r#"{"op":"set_paused","paused":true}"#;
     assert_eq!(
         serde_json::from_str::<RemoteAction>(hold).unwrap(),
@@ -387,31 +397,37 @@ fn manual_code_brute_force_locks_ip_and_rotates_globally() {
     assert_eq!(auth.ledger.len(), SAVE_LEDGER_CAPACITY);
 }
 
-#[test]
-fn a_phone_that_comes_back_is_not_locked_out_by_its_old_connections() {
+#[tokio::test]
+async fn a_phone_that_comes_back_is_not_locked_out_by_its_old_connections() {
     let mut auth = RemoteAuthState::new();
     let t0 = Instant::now();
     let code = auth.rotate_pairing(t0).unwrap().manual_code;
     let phone = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
     let cookie = auth.pair_with_code(&code, phone, t0).unwrap().cookie_token;
     let other = auth.pair_with_code(&code, phone, t0).unwrap().cookie_token;
-    let (other_hash, other_id) = auth.acquire_sse(&other, t0).unwrap();
-    let open: Vec<_> = (0..5)
-        .map(|_| auth.acquire_sse(&cookie, t0).unwrap())
-        .collect();
-    let current: Vec<_> = open
-        .iter()
-        .map(|(hash, id)| auth.sse_current(hash, *id, t0))
-        .collect();
-    assert_eq!(current, [false, false, false, true, true].map(Some));
-    // A late end of an old connection does not close a new one, and other phones notice nothing.
-    auth.release_sse(&open[0].0, open[0].1);
-    assert_eq!(auth.sse_current(&open[4].0, open[4].1, t0), Some(true));
-    assert_eq!(auth.sse_current(&other_hash, other_id, t0), Some(true));
-    let late = t0 + SESSION_TTL;
-    assert_eq!(auth.sse_current(&open[4].0, open[4].1, late), None);
+    let mut open = vec![auth.acquire_sse(&other, t0).unwrap()];
+    for _ in 0..5 {
+        open.push(auth.acquire_sse(&cookie, t0).unwrap());
+    }
+    let ended = |stream: Arc<tokio::sync::Notify>| async move {
+        tokio::time::timeout(Duration::from_millis(20), stream.notified())
+            .await
+            .is_ok()
+    };
+    let mut all = Vec::new();
+    for (_, stream) in &open {
+        all.push(ended(Arc::clone(stream)).await);
+    }
+    assert_eq!(all, [false, true, true, true, false, false]);
+    // A late end of an old connection does not make room twice.
+    auth.release_sse(&open[1].0, &open[1].1);
+    auth.release_sse(&open[4].0, &open[4].1);
+    auth.acquire_sse(&cookie, t0).unwrap();
+    assert!(!ended(Arc::clone(&open[5].1)).await);
+    assert!(auth.is_paired(&open[5].0, t0));
+    assert!(!auth.is_paired(&open[5].0, t0 + SESSION_TTL));
     auth.revoke_all(t0, true).unwrap();
-    assert_eq!(auth.sse_current(&open[4].0, open[4].1, t0), None);
+    assert!(!auth.is_paired(&open[5].0, t0));
 }
 
 #[tokio::test]

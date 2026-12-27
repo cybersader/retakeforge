@@ -104,7 +104,7 @@ describe("remote wire validators", () => {
   const validWindow: SaveWindow = {
     station_id: "local-program",
     session_id: "22".repeat(16),
-    source_id: "33".repeat(16), run: "2:5:1",
+    source_id: "33".repeat(16), run: "2:5:1", revision: "7",
     source_mode: "live_delay",
     start_ms: 16_000,
     end_ms: 22_000,
@@ -198,7 +198,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     const saveWin: SaveWindow = {
       station_id: "local-program" as const,
       session_id: "22".repeat(16),
-      source_id: "33".repeat(16), run: "2:5:1",
+      source_id: "33".repeat(16), run: "2:5:1", revision: "7",
       source_mode: "live_delay",
       start_ms: 16_000,
       end_ms: 22_000,
@@ -275,7 +275,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     await bridge.start();
     bridge.pushState({
       ...initialPublicRemoteState("Display 1", "1"), mode: "live_delay", can_control: true, can_save: true,
-      save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1",
+      save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1", revision: "7",
         source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 },
     });
     let latest!: RemoteClientSnapshot;
@@ -307,7 +307,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
   });
 
   test("a double tap on the phone makes one clip, and a later tap makes another", async () => {
-    const window: SaveWindow = { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1",
+    const window: SaveWindow = { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1", revision: "7",
       source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 };
     const sim = createRemoteSim({ startEnabled: true }), saved: string[] = [];
     const bridge = createRemoteBridge({ port: sim.hostPort, stage: {
@@ -327,7 +327,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
   });
 
   test("a final refusal stays final when the phone asks late, and busy may still end as saved", async () => {
-    const window: SaveWindow = { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1",
+    const window: SaveWindow = { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1", revision: "7",
       source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 };
     for (const [reason, final] of [["stale_session", true], ["invalid_range", true], ["unsupported", true], ["busy", false], ["not_ready", false]] as const) {
       const sim = createRemoteSim({ startEnabled: true });
@@ -381,7 +381,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
       });
       await bridge.start();
       bridge.pushState({ ...initialPublicRemoteState("Display 1", "1"), mode: "live_delay", can_control: true, can_save: true,
-        save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1",
+        save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1", revision: "7",
           source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 } });
       let latest!: RemoteClientSnapshot;
       const load = () => createRemoteClient({ transport: sim.clientTransport, onUpdate: snap => { latest = snap; }, storageKey: "k", askEveryMs: 20, askLimitMs: 300 });
@@ -425,7 +425,7 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     try {
       const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
       const state: PublicRemoteState = { ...initialPublicRemoteState("Display 1", "1"), mode: "live_delay", can_control: true, can_save: true,
-        save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1",
+        save_window: { station_id: "local-program", session_id: "22".repeat(16), source_id: "33".repeat(16), run: "2:5:1", revision: "7",
           source_mode: "live_delay", start_ms: 16_000, end_ms: 22_000, available_ms: 6_000 } };
       let online = true, answerAfter = 0, posts = 0, latest!: RemoteClientSnapshot;
       let kind: "unconfirmed" | "saved" = "unconfirmed", events: RemoteEventHandlers | undefined;
@@ -637,12 +637,12 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
   });
 
   test("presses while the picture changes wait for it, in their order, and only for a moment", async () => {
-    let shown = false, fits = true;
+    let shown = false, fits = true, waits = false;
     const done: string[] = [], acks: boolean[] = [];
     const bridge = createRemoteBridge({
       port: { control: async () => ({ kind: "disabled", reason: "test" }), publishState: async () => {}, reportSaveOutcome: async () => {},
         ackCommand: async a => { acks.push(a.accepted); }, onCommand: () => () => {} },
-      stage: { canControl: () => shown && fits, settling: () => fits, togglePause: () => {}, setSpeed: () => {},
+      stage: { canControl: () => shown && fits, settling: () => fits, entryWaits: () => waits, togglePause: () => {}, setSpeed: () => {},
         setPaused: on => { done.push(on ? "pause" : "play"); }, rewind10s: () => { done.push("rewind"); }, returnLive: () => { done.push("live"); },
         saveFrozenIntent: async ({ operation_id }) => ({ kind: "unconfirmed", operation_id }) },
     });
@@ -657,6 +657,12 @@ describe("remoteSim + remoteClient + remoteBridge P06 and security contracts", (
     expect(performance.now() - began).toBeLessThan(2000);
     expect(done).toHaveLength(3); expect(acks.slice(3)).toEqual([false, false]);
     fits = false; await send({ op: "rewind_10s" }); expect(acks.at(-1)).toBe(false);
+    // A press in plain Live Delay is still on its way into Look-Back. The next one would replace it, but Live may end it.
+    fits = shown = waits = true;
+    const next = send({ op: "set_paused", paused: true });
+    await Bun.sleep(80); expect(done).toHaveLength(3);
+    waits = false; await next; expect(done.at(-1)).toBe("pause");
+    waits = true; await send({ op: "return_live" }); expect(done.at(-1)).toBe("live");
     bridge.close();
   });
 });

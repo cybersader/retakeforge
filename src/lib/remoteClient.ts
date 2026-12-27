@@ -211,7 +211,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
         persistSave(null);
         setReceipt(
           { kind: "failed", operationId: valid.operation_id, message: valid.reason === "stale_session"
-            ? "Nothing was saved. The video stopped or started again." : "Nothing was saved. Press Save again." },
+            ? "Nothing was saved. The TV picture changed before the clip was ready." : "Nothing was saved. Press Save again." },
           true,
         );
       }

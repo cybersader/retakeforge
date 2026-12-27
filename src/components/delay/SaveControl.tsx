@@ -29,7 +29,9 @@ export const saveStepLive: SaveStep = async request => {
 // The intent belongs to the room, not to a decoder or a transient playback overlay.
 export function createRoomSave(port: DelayPort, playing: () => boolean, step: SaveStep = saveStepLive,
   /** Live Delay has ended, so a clip that is not on the disk yet can never be made. */
-  over = () => false) {
+  over = () => false,
+  /** The TV shows the saved clips. A Save from a phone does not wait until they are closed. */
+  aside = () => false) {
   const [state, setState] = createSignal<SaveState>({ kind: "hidden" });
   const [source, setSource] = createSignal<SaveSource>();
   const [continuity, setContinuity] = createSignal<string>();
@@ -49,6 +51,9 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   const saver = createSaveClient(step, setState, currentBasis, undefined, undefined, undefined, { session });
   // Whatever is still open then belongs to a session that is over, also if the next one starts at once.
   createEffect(() => { if (over()) { stops++; saver.retry(); } });
+  let asides = 0;
+  createEffect(() => { if (aside()) asides++; });
+  const phoneSession = () => over() || aside() ? undefined : stops + asides;
   onMount(() => void saver.describe());
   onCleanup(saver.close);
   function miss(text: { message: string; hint: string }) {
@@ -114,7 +119,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     if (known && (known instanceof Promise || known.kind !== "unconfirmed")) return Promise.resolve(known);
     // After a run without a clear answer, only look for the clip. By now its times could mean other footage.
     const run = (known ? saveFrozenIntent(step, intent, () => undefined).then(now => now.kind === "saved" ? now : known)
-      : keepAskingFrozenIntent(step, intent, currentBasis, { stopped: () => gone, session }))
+      : keepAskingFrozenIntent(step, intent, currentBasis, { stopped: () => gone, session: phoneSession }))
       .then(status => { asked.set(id, status); return status; });
     asked.set(id, run);
     // As many as the station itself remembers. A phone stops asking long before that.

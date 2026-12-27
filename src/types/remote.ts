@@ -13,6 +13,8 @@ export type SaveWindow = {
   start_ms: Ms;
   end_ms: Ms;
   available_ms: Ms;
+  /** Which reader the TV follows. It changes with Look-Back, with Live and with the delay. */
+  revision: U64;
 };
 
 export type PublicRemoteState = {
@@ -58,6 +60,8 @@ export type RemoteSaveAction = {
   start_ms: Ms;
   end_ms: Ms;
   source_mode: SaveRange["source_mode"];
+  /** Set when the phone could not ask what the TV shows and took this for granted. Refused if the TV has changed since. */
+  revision?: U64;
 };
 
 export type RemoteAction =
@@ -156,6 +160,7 @@ const saveWindowCheck = exact<SaveWindow>({
   start_ms: isMs,
   end_ms: isMs,
   available_ms: isMs,
+  revision: isU64,
 });
 
 export function isSaveWindow(v: unknown): v is SaveWindow {
@@ -228,7 +233,7 @@ const actionChecks: readonly Check[] = [
   exact<Extract<RemoteAction, { op: "set_paused" }>>({ op: oneOf("set_paused"), paused: isBool }),
 ];
 
-const saveActionFields: Record<Exclude<keyof RemoteSaveAction, "run">, Check> = {
+const saveActionFields: Record<Exclude<keyof RemoteSaveAction, "run" | "revision">, Check> = {
   op: oneOf("save_6s"),
   operation_id: isDigest,
   nonce: isHex32,
@@ -240,8 +245,9 @@ const saveActionFields: Record<Exclude<keyof RemoteSaveAction, "run">, Check> = 
   source_mode: oneOf("live_delay", "look_back"),
 };
 const oldSaveAction = exact<RemoteSaveAction>(saveActionFields as Record<keyof RemoteSaveAction, Check>);
-const newSaveAction = exact<RemoteSaveAction>({ ...saveActionFields, run: isStreamRun });
-const saveActionCheck = (v: unknown): v is RemoteSaveAction => oldSaveAction(v) || newSaveAction(v);
+const newSaveAction = exact<RemoteSaveAction>({ ...saveActionFields, run: isStreamRun } as Record<keyof RemoteSaveAction, Check>);
+const assumingSaveAction = exact<RemoteSaveAction>({ ...saveActionFields, run: isStreamRun, revision: isU64 });
+const saveActionCheck = (v: unknown): v is RemoteSaveAction => oldSaveAction(v) || newSaveAction(v) || assumingSaveAction(v);
 
 export function isRemoteAction(v: unknown): v is RemoteAction {
   if (actionChecks.some(c => c(v))) return true;
