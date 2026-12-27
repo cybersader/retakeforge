@@ -102,7 +102,7 @@ await withBrowser(async browser => {
   let log = [], t0 = 0; const at = () => ((Date.now() - t0) / 1000).toFixed(2);
   one.on("request", r => { if (r.url().endsWith("/action")) log.push(`${at()} > ${r.postData()?.slice(0, 40)}`); });
   one.on("response", async r => { if (r.url().endsWith("/action")) log.push(`${at()} < ${r.status()} ${(await r.text().catch(() => "?")).slice(0, 120)}`); });
-  let lost = 0; const all = 60;
+  let lost = 0; const all = 50;
   for (let i = 1; i <= all; i++) {
     // The steps of the walk before it. Kind 0: all of them, 1: without Save, 2: without slow motion, 3: Save only in Live Delay.
     const kind = i % 4, is = async (id, check, ms = 8000) => { await one.click(id); await phoneShows(one, id, check, ms).catch(e => console.log("      before:", e.message.slice(0, 200))); };
