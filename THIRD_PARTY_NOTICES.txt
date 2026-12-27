@@ -9,10 +9,10 @@ are copied verbatim from
 upstream files on disk. Regenerate with: node scripts/generate-third-party-notices.mjs
 
 INPUT FINGERPRINTS (SHA-256)
-src-tauri/Cargo.lock: 2dc9730f1e72ea980dc4619402adc43eeea6ac9ba5ce0827ddbeb83c8d7767a2
-src-tauri/Cargo.toml: d3e7a3c9cc51e345242d39e5db75a9623920bb6882d29b4e915e59e1b1ca552b
+src-tauri/Cargo.lock: 32bf0ee72632f089b133af86a5b07682ef6a62c6194c0d21d24712e972a7cc83
+src-tauri/Cargo.toml: 35d3f0aa7be1edaa295ca87af7a23b70a0697bf005f4e74eeea5b8078ac0eb13
 package-lock.json: 12bc4d138b1c5f96d323dbecdc11b12e9314adef1f9483cfcd10eec09a342450
-package.json: 0295f034ea5fea2fc3ed3e239d5c7c3b717dfd124a9f8bb45ee2fa06ae6d9579
+package.json: 4c672d8cf12a1433cba3d96a3cd399017300da27db385a6f57878756581fb9ba
 src/assets/fonts/OFL.txt: ffa25a3d27042fe5177c835212b9b23e081ccc39d7b23ba36df606d3b76e42a3
 
 COVERAGE SUMMARY
