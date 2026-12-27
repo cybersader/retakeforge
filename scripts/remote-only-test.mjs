@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // A coach with only a TV remote: arrows, OK (Enter) and Back (Escape, BrowserBack, Backspace), over the real
 // playback state machine and a simulated camera. No scenario here clicks anything unless it is about a mouse.
-// Set REMOTE_SHOTS_DIR to keep pictures. Run one part with `bun scripts/remote-only-test.mjs edges`, `windows` or `press`,
+// Set REMOTE_SHOTS_DIR to keep pictures. Run one part with `bun scripts/remote-only-test.mjs edges`, `windows`, `start` or `press`,
 // or some sections with REMOTE_ONLY=name,name.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 if (import.meta.main) await withBase(async base => {
   process.env.BASE = base;
-  await standalone({ edges: remoteEdgesTest, windows: remoteWindowsTest, press: remoteOnePressTest }[process.argv[2]] ?? remoteAroundLiveDelayTest);
+  await standalone({ edges: remoteEdgesTest, windows: remoteWindowsTest, start: remoteStartScreensTest, press: remoteOnePressTest }[process.argv[2]] ?? remoteAroundLiveDelayTest);
 });
 
 function sections(page, title) {
@@ -360,10 +360,13 @@ export async function remoteEdgesTest(page, base) {
   return finish(results);
 }
 
+const onePress = name => name.startsWith("onePress");
+const startScreen = name => /^(changeTheCamera|theCameraWindow|aCameraTest|noCamera|savedSettings|okOnStartNow|aStartNow|theSelectionThat|lookingAt|theHints|aTestThat|closingTheWindow|theWindows)/.test(name);
 /** Remotes that send Back in other ways, a mouse and a remote in turns, and the windows over the stage. */
-export const remoteWindowsTest = (page, base) => windowsAndForms(page, base, "remote-only-windows", name => !name.startsWith("onePress"));
-/** A scenario of its own, so that both stay within the time limit for one scenario. */
-export const remoteOnePressTest = (page, base) => windowsAndForms(page, base, "remote-only-one-press", name => name.startsWith("onePress"));
+export const remoteWindowsTest = (page, base) => windowsAndForms(page, base, "remote-only-windows", name => !onePress(name) && !startScreen(name));
+/** Scenarios of their own, so that each stays within the time limit for one scenario. Every section belongs to exactly one. */
+export const remoteStartScreensTest = (page, base) => windowsAndForms(page, base, "remote-only-start-screens", startScreen);
+export const remoteOnePressTest = (page, base) => windowsAndForms(page, base, "remote-only-one-press", onePress);
 async function windowsAndForms(page, base, title, wanted) {
   const { results, run: section } = sections(page, title);
   const run = async (name, fn) => { if (wanted(name)) await section(name, fn); };
@@ -568,7 +571,7 @@ async function windowsAndForms(page, base, title, wanted) {
     await snap(`32-camera-window-obs-${size[0]}`);
     await press("Escape"); await windowIs(false); await selected("Change camera");
     const obs = await line(), help = await page.evaluate(() => document.querySelector("[data-rf-camera-help]")?.textContent); await snap(`33-start-obs-${size[0]}`);
-    await sleep(1100); await press("Enter"); await windowIs(true); await sleep(1100); await press("ArrowDown"); await press("Enter"); await sleep(200);
+    await sleep(1100); await press("Enter"); await windowIs(true); await press("ArrowDown"); await press("Enter"); await sleep(200);
     await press("Escape"); await windowIs(false); const camera = await line(); await press("ArrowDown"); await selected("Start Live Delay");
     const { starts } = await look();
     return { PASS: guarded && lost.length === 0 && new Set(reached).size >= 4 && automatic.at === 0 && own.at > 0 && obs === "Video from OBS" &&
@@ -580,13 +583,14 @@ async function windowsAndForms(page, base, title, wanted) {
   async function waitingWithStartNow(mode, elapsed) {
     await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&surface=desk&startView=held_frame&startMode=${mode}&history=0`);
     await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
-    await selected("Start Live Delay"); await sleep(1100); await press("Enter"); await selected("Stop");
+    await selected("Start Live Delay");
+    // The arrows show that the person has seen the screen, so the OK counts at once.
+    await press("ArrowUp"); await press("ArrowDown"); await selected("Start Live Delay"); await press("Enter"); await selected("Stop");
     await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq, 5000);
     await fixture("advance", elapsed);
     await waitFor(page, () => document.querySelector("[data-rf-play-now]")?.disabled === false, 5000);
     await press("ArrowLeft"); if (!await startNowOn()) await press("ArrowUp");
     if (!await startNowOn()) throw new Error("Start now was not selected");
-    await sleep(1100);
   }
 
   for (const [mode, ceiling] of [["early_play", 12_000], ["manual", 45_000]]) await run(`okOnStartNowNeverStops_${mode}`, async () => {
@@ -636,7 +640,7 @@ async function windowsAndForms(page, base, title, wanted) {
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=held_frame`);
     await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
     const run1 = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getState());
-    await selected("Start Live Delay"); await sleep(1100); await press("ArrowUp"); await press("Enter"); await windowIs(true); await sleep(400);
+    await selected("Start Live Delay"); await press("ArrowUp"); await press("Enter"); await windowIs(true); await sleep(400);
     await press("Escape"); await windowIs(false); await sleep(100);
     const run2 = await page.evaluate(() => ({ ...window.__RF_CAPTURE_FIXTURE__.getState(), ready: document.querySelector("[data-rf-start-delay]").disabled === false }));
     // A camera that closes slowly. Every press waits for it, and none is lost.
@@ -650,7 +654,7 @@ async function windowsAndForms(page, base, title, wanted) {
     await waitFor(page, () => document.querySelector("[data-rf-camera-check]")?.dataset.view === "running", 5000);
     await press("Escape"); await windowIs(false); await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
     // Two quick presses on the list of cameras with a remote: both count, and the list stays selected.
-    await sleep(1100); await press("Enter"); await windowIs(true); await sleep(1100); await press("ArrowDown");
+    await sleep(1100); await press("Enter"); await windowIs(true); await press("ArrowDown");
     const first = await list("source"); await press("Enter"); await sleep(100); const during = await list("source"); await sleep(1500);
     const chosen = await list("source"); await press("Escape"); await windowIs(false);
     return { PASS: run1.activeCaptureRunId === run2.activeCaptureRunId && run2.ready && run1.captureStarts === run2.captureStarts && searched &&
@@ -758,7 +762,7 @@ async function windowsAndForms(page, base, title, wanted) {
     await lineIs("Studio Camera A, without sound"); await selected("Start Live Delay"); const found = await look();
     // OBS is still reachable when there is no camera at all.
     await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("No camera was found"); await selected("Look for cameras again");
-    await press("ArrowRight"); await sleep(1100); await press("Enter"); await windowIs(true); await sleep(1100); await press("ArrowDown"); await press("Enter"); await sleep(200);
+    await press("ArrowRight"); await sleep(1100); await press("Enter"); await windowIs(true); await press("ArrowDown"); await press("Enter"); await sleep(200);
     await press("Escape"); await windowIs(false); const obs = await line();
     // The camera is pulled out after it was listed. The words must not go on naming it as ready to use.
     await fixture("setNoDevices", false); await fixture("setSurface", "room_tv"); await lineIs("Studio Camera A, without sound"); await selected("Start Live Delay");

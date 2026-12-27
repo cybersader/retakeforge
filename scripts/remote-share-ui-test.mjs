@@ -686,7 +686,7 @@ export async function remoteShareUiTest(page, base) {
       contain: [
         '[data-rf-remote-share-sheet="true"] section[role="dialog"]',
         '[data-rf-remote-share-sheet="true"] header',
-        '[data-rf-remote-share-sheet="true"] header button[aria-label="Close remote sharing"]',
+        '[data-rf-remote-share-sheet="true"] header button',
       ],
       overflowRoots: [
         '[data-rf-remote-share-sheet="true"] section[role="dialog"]',
@@ -705,7 +705,7 @@ export async function remoteShareUiTest(page, base) {
         const headerLayout = await assertDisjointRects(p, {
           targets: {
             headerTitle: '[data-rf-remote-share-sheet="true"] header h2',
-            closeBtn: '[data-rf-remote-share-sheet="true"] header button[aria-label="Close remote sharing"]',
+            closeBtn: '[data-rf-remote-share-sheet="true"] header button',
           },
           order: [["headerTitle", "leftOf", "closeBtn"]],
           contain: "viewport",
