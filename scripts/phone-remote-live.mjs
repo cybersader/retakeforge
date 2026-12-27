@@ -42,7 +42,7 @@ export async function pairPhone(page, address, code) {
   return phoneShows(page, "the controls", s => s.view === "controls" && s.connection === "Connected");
 }
 
-const saved = s => s.receipt === "Saved clip";
+const saved = s => s.receipt.startsWith("Saved clip");
 const seconds = s => Number(s.time.replace(/[^\d.]/g, ""));
 
 /** The whole walk. `report` gets one line per step. Returns the number of steps that failed. */

@@ -10,11 +10,11 @@ const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosnif
 
 export async function servePhones(tv) {
   const streams = new Map(); // response -> cookie
-  let silent = false;
+  let silent = false, deaf = false, limited = 0;
   const event = (res, name, data) => res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
   const ask = (...args) => tv.evaluate((...a) => window.__RF_REMOTE_FIXTURE__.station.request(...a), ...args);
   await tv.exposeFunction("__rfPhoneEvent", (name, data) => {
-    if (silent) return;
+    if (silent || deaf) return;
     for (const res of streams.keys()) { event(res, name, data); if (name === "revoked") res.end(); }
   });
   await tv.evaluate(() => { window.__RF_REMOTE_FIXTURE__.station.listen((name, data) => void window.__rfPhoneEvent(name, data)); });
@@ -44,12 +44,13 @@ export async function servePhones(tv) {
     for await (const part of req) body += part;
     const answer = await ask(path, cookie, req.headers["x-rf-csrf"] ?? "", body ? JSON.parse(body) : null);
     if (silent) return;
+    if (answer.status === 429) limited++;
     res.writeHead(answer.status, { ...headers, "Content-Type": "application/json",
       ...(answer.cookie ? { "Set-Cookie": `rf_remote=${answer.cookie}; HttpOnly; SameSite=Strict; Path=/` } : {}) });
     res.end(JSON.stringify(answer.data));
   }
   const beat = setInterval(async () => {
-    if (silent || !streams.size) return;
+    if (silent || deaf || !streams.size) return;
     const state = await tv.evaluate(() => window.__RF_REMOTE_FIXTURE__.station.state()).catch(() => undefined);
     if (state && !silent) for (const res of streams.keys()) event(res, "state", state);
   }, 4000);
@@ -58,6 +59,17 @@ export async function servePhones(tv) {
     url: `http://127.0.0.1:${server.address().port}`,
     /** The network takes everything and answers nothing, without a word to the phone. */
     silence(on) { silent = on; },
+    /** The phone hears no news, as while it is locked. Its questions are answered. */
+    deaf(on) { deaf = on; },
+    /** How often the rate limit refused something. */
+    limited: () => limited,
+    /** Someone uses the TV, unknown to the phones. */
+    async press(action) {
+      const code = await tv.evaluate(() => window.__RF_REMOTE_FIXTURE__.getState().remoteSim.manualCode);
+      const paired = await ask("pair", "", "", { method: "code", code });
+      return (await ask("action", paired.cookie, paired.data.csrf_token, action)).data.accepted;
+    },
+    state: () => tv.evaluate(() => window.__RF_REMOTE_FIXTURE__.station.state()),
     async close() {
       clearInterval(beat);
       server.closeAllConnections();

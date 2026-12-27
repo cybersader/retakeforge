@@ -876,7 +876,8 @@ export function DelayStage(props: {
     port: remotePort,
     stage: {
       canControl,
-      settling,
+      // On the way back to Live the picture starts again for a moment.
+      settling: () => settling() || (status() === "warming" && !!player() && !reviewing()),
       entryWaits: () => !!player()?.entryWaits(),
       togglePause: () => { room.otherInput(); player()?.togglePause(); },
       setPaused: paused => { room.otherInput(); if (player()?.paused() !== paused) player()?.togglePause(); },

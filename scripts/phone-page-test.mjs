@@ -10,8 +10,9 @@ import { describePhone, pairPhone, phoneShows, readPhone, walkPhone } from "./ph
 const shots = process.env.PHONE_SHOTS_DIR || "";
 if (shots) mkdirSync(shots, { recursive: true });
 const sleep = ms => new Promise(done => setTimeout(done, ms));
-const saved = s => s.receipt === "Saved clip";
+const saved = s => s.receipt.startsWith("Saved clip");
 const controls = s => s.view === "controls" && !s.off;
+const behind = s => Math.abs(parseFloat(s.time));
 const live = s => s.mode === "Live Delay" && s.time !== "Off" && !s.off && !s.saveOff;
 
 /** Name some sections in PHONE_ONLY to run only those. */
@@ -66,7 +67,7 @@ export async function phoneWalkTest(page, base) {
     const lines = [], hand = await phone({ paired: false });
     const failed = await walkPhone(hand, station.url, await code(), line => lines.push(line), name => snap(hand, `walk-${name}`));
     const made = await clips();
-    return { PASS: failed === 0 && made.length === 4 && new Set(made).size === 4, failed, made, lines };
+    return { PASS: failed === 0 && made.length === 4 && new Set(made).size === 4 && station.limited() > 0, limited: station.limited(), failed, made, lines };
   }));
   return { PASS: Object.values(results).every(r => r.PASS), results };
 }
@@ -82,23 +83,52 @@ export async function phoneMomentsTest(page, base) {
     await sleep(500); await hand.setOfflineMode(false);
     const s = await phoneShows(hand, "why nothing was saved", s => s.receipt.startsWith("Nothing was saved."), 25_000);
     await snap(hand, "save-refused-after-restart");
-    await check(s.receipt === "Nothing was saved. The video stopped or started again.", `wrong reason: ${s.receipt}`);
+    await check(s.receipt === "Nothing was saved. The TV picture changed before the clip was ready.", `wrong reason: ${s.receipt}`);
     await check((await clips()).length === 0, "a clip was made from other footage");
     await phoneShows(hand, "a Save that works again", live, 20_000); await hand.click("#btnSave");
     await phoneShows(hand, "Saved clip", saved, 8000);
     return { PASS: (await clips()).length === 1, said: s.receipt };
   }));
-  await run("aSaveRightAfterALockKeepsWhatTheTvShowsNow", () => room(page, base, async ({ phone, clips, tv }) => {
-    const hand = await phone(), chrome = await hand.createCDPSession();
-    const ends = () => tv.evaluate(() => window.__RF_REMOTE_FIXTURE__.station.state().save_window.end_ms);
-    await chrome.send("Page.setWebLifecycleState", { state: "frozen" });
-    await sleep(10_000);
-    await chrome.send("Page.setWebLifecycleState", { state: "active" });
-    await hand.evaluate(() => document.getElementById("btnSave").click());
-    const now = await ends();
+  /** The phone still shows Live Delay when Save is pressed. */
+  const pressUnaware = async hand => check(await hand.evaluate(() => {
+    const shown = document.getElementById("modeLabel").textContent;
+    document.getElementById("btnSave").click();
+    return shown;
+  }) === "Live Delay", "the phone already knew better, so this proves nothing");
+  const lookBackPaused = async station => {
+    await check(await station.press({ op: "rewind_10s" }) && await station.press({ op: "set_paused", paused: true }), "the TV did not look back");
+    for (let i = 0; i < 50; i++) { const s = await station.state(); if (s.paused && s.save_window && s.can_save) return s.save_window; await sleep(100); }
+    throw new Error("no paused Look-Back on the TV within 5 s");
+  };
+  await run("aSaveRightAfterALockKeepsWhatTheTvShowsNow", () => room(page, base, async ({ phone, clips, station }) => {
+    const hand = await phone();
+    const { save_window: before } = await station.state();
+    station.deaf(true); await sleep(5000);
+    await pressUnaware(hand);
+    const { save_window: now } = await station.state();
+    await check(now.end_ms - before.end_ms >= 4000, "Live Delay did not go on");
     await phoneShows(hand, "Saved clip", saved, 10_000);
     const [clip] = await clips(), [, ms, from] = clip.match(/(\d+)ms from=(\d+)/).map(Number);
-    return { PASS: Math.abs(from + ms - now) <= 2000, clip, now, all: (await clips()).length };
+    return { PASS: Math.abs(from + ms - now.end_ms) <= 1000 && (await clips()).length === 1, clip, now: now.end_ms };
+  }));
+  await run("aSaveAfterSomeoneElseLookedBack", () => room(page, base, async ({ phone, clips, station, snap }) => {
+    const hand = await phone();
+    station.deaf(true);
+    const part = await lookBackPaused(station);
+    await sleep(2500); await pressUnaware(hand);
+    await phoneShows(hand, "Saved clip", saved, 10_000);
+    const [clip] = await clips();
+    await check(clip.includes(`${part.end_ms - part.start_ms}ms from=${part.start_ms}`), `not the part on the TV: ${clip}, ${JSON.stringify(part)}`);
+    // The same without a connection: the phone cannot ask, and the station refuses.
+    station.deaf(false); await station.press({ op: "return_live" });
+    await phoneShows(hand, "Live Delay", s => live(s) && !s.receipt, 12_000);
+    // Chrome keeps an open stream in its offline mode, so the station falls silent too.
+    station.deaf(true); await hand.setOfflineMode(true); await lookBackPaused(station); await sleep(2500); await pressUnaware(hand);
+    await phoneShows(hand, "that the Save waits", s => s.saveOff && s.receipt !== "", 1000);
+    await sleep(2000); station.deaf(false); await hand.setOfflineMode(false);
+    const s = await phoneShows(hand, "that nothing was saved", s => s.receipt.startsWith("Nothing was saved."), 15_000);
+    await snap(hand, "tv-changed");
+    return { PASS: s.receipt === "Nothing was saved. The TV picture changed before the clip was ready." && (await clips()).length === 1, clip, said: s.receipt };
   }));
   await run("saveKeepsThePartThatIsMarkedOnTheTv", () => room(page, base, async ({ phone, clips, tv, snap, snapTv }) => {
     const hand = await phone();
@@ -156,13 +186,36 @@ export async function phoneStationTest(page, base) {
       const now = await readPhone(p);
       await check(now.buttons.includes("Play"), `one press undid the other: ${describePhone(now)}`);
     }
+    // Both play again, and none of the 10 seconds is lost.
+    const from = behind(await readPhone(a));
     await Promise.all([a.click("#btnRew"), b.click('[data-spd="0.5"]')]);
-    await phoneShows(b, "Look-Back that can be used", s => s.mode === "Look-Back" && !s.off);
+    for (const p of [a, b]) await phoneShows(p, `more than ${from + 8} s behind, and playing`, s => behind(s) > from + 8 && s.buttons.includes("Pause"));
     await both("#btnLive");
     for (const p of [a, b]) await phoneShows(p, "Live Delay", live);
+    await sleep(1600); // By then a press that had to wait has its answer.
+    for (const p of [a, b]) await check((await readPhone(p)).receipt === "", `Live was pressed on both, and one was told: ${(await readPhone(p)).receipt}`);
+    // What each phone said, from the press on. "Saved clip" goes away while the other one is still being asked.
+    for (const p of [a, b]) await p.evaluate(() => {
+      const receipt = document.getElementById("receipt"), save = document.getElementById("btnSave");
+      window.said = [];
+      save.addEventListener("click", () => window.said.push("pressed"));
+      new MutationObserver(() => window.said.push(receipt.textContent)).observe(receipt, { childList: true });
+    });
     await both("#btnSave");
-    for (const p of [a, b]) await phoneShows(p, "Saved clip", saved, 10_000);
+    await Promise.all([a, b].map((p, i) => waitFor(p, () => window.said.some(text => text.startsWith("Saved clip")), 10_000)
+      .catch(async () => { throw new Error(`phone ${i + 1} never said Saved clip, only ${JSON.stringify(await p.evaluate(() => window.said))}`); })));
     return { PASS: (await clips()).length === 2 };
+  }));
+  // Before anyone has looked back, the TV first has to learn how far it can go.
+  for (const [name, first, second, check] of [
+    ["quickPressesFromPlainLiveDelay", "#btnRew", "#btnRew", s => behind(s) > 15],
+    ["twoPhonesFromPlainLiveDelay", "#btnRew", "#btnPlay", s => behind(s) > 7 && s.buttons.includes("Play")],
+  ]) await run(name, () => room(page, base, async ({ phone }) => {
+    const a = await phone(), b = name.startsWith("two") ? await phone() : a;
+    if (a === b) await a.evaluate(id => { document.querySelector(id).click(); document.querySelector(id).click(); }, first);
+    else { const one = a.click(first); await sleep(15); await Promise.all([one, b.click(second)]); }
+    for (const p of [a, b]) await phoneShows(p, "both presses", s => s.mode === "Look-Back" && check(s));
+    return { PASS: true, shown: describePhone(await readPhone(b)) };
   }));
   await run("aNetworkThatSwallowsAPress", () => room(page, base, async ({ phone, station, snap }) => {
     const hand = await phone();
@@ -197,7 +250,7 @@ export async function phoneStationTest(page, base) {
     await phoneShows(hand, "Live Delay again", live, 20_000);
     // The camera is gone and comes back.
     await world("setSignalLost", true);
-    await note("camera-gone", await phoneShows(hand, "that the camera is gone", s => s.context === "Waiting for the camera signal.", 15_000));
+    await note("camera-gone", await phoneShows(hand, "that the camera is gone", s => s.context === "Waiting for video that the TV can play.", 15_000));
     await world("setSignalLost", false);
     await phoneShows(hand, "Live Delay again", live, 30_000);
     // Stopped, and started again with the other delay.
