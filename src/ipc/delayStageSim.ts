@@ -1,6 +1,6 @@
 import { isBufferSufficient, sameTarget } from "../lib/delayLoopController";
 import type { DisplayEvidence, SleepPort } from "./sleep";
-import type { SaveStep } from "../lib/delaySave";
+import { streamRun, type SaveStep } from "../lib/delaySave";
 import type { StageIO } from "../lib/delayStage";
 import type { LibrarySource } from "../lib/librarySource";
 import {
@@ -1077,6 +1077,13 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         earliest_ms: bounds?.oldest_ms ?? null,
         wall_ms: bounds?.wall_ms ?? null,
       });
+    }
+
+    // Like save.rs: a Save that names its run of the stream is refused on any other run.
+    if (request.run !== undefined && request.run !== streamRun(currentFence())) {
+      log("save.rejected", `stale run op=${request.operation_id.slice(0, 8)}`);
+      return parseSaveReply({ kind: "rejected", code: "stale_session", message: "The source or playback plan changed.",
+        earliest_ms: null, wall_ms: null });
     }
 
     const ringStart = ring.length > 0 ? ring[0].v_start_ms : null;

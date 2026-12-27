@@ -1,7 +1,7 @@
 use super::remote::Service;
 use super::remote_auth::{
     PairError, RemoteAuthState, RemoteSaveLedger, CODE_GLOBAL_ROTATE_FAILURES,
-    CODE_MAX_FAILURES_PER_IP, SAVE_LEDGER_CAPACITY,
+    CODE_MAX_FAILURES_PER_IP, SAVE_LEDGER_CAPACITY, SESSION_TTL,
 };
 use super::remote_http::{
     is_allowed_peer_ip, validate_host_header, BroadcastEvent, EMBEDDED_UI_HTML,
@@ -385,6 +385,33 @@ fn manual_code_brute_force_locks_ip_and_rotates_globally() {
         });
     }
     assert_eq!(auth.ledger.len(), SAVE_LEDGER_CAPACITY);
+}
+
+#[test]
+fn a_phone_that_comes_back_is_not_locked_out_by_its_old_connections() {
+    let mut auth = RemoteAuthState::new();
+    let t0 = Instant::now();
+    let code = auth.rotate_pairing(t0).unwrap().manual_code;
+    let phone = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10));
+    let cookie = auth.pair_with_code(&code, phone, t0).unwrap().cookie_token;
+    let other = auth.pair_with_code(&code, phone, t0).unwrap().cookie_token;
+    let (other_hash, other_id) = auth.acquire_sse(&other, t0).unwrap();
+    let open: Vec<_> = (0..5)
+        .map(|_| auth.acquire_sse(&cookie, t0).unwrap())
+        .collect();
+    let current: Vec<_> = open
+        .iter()
+        .map(|(hash, id)| auth.sse_current(hash, *id, t0))
+        .collect();
+    assert_eq!(current, [false, false, false, true, true].map(Some));
+    // A late end of an old connection does not close a new one, and other phones notice nothing.
+    auth.release_sse(&open[0].0, open[0].1);
+    assert_eq!(auth.sse_current(&open[4].0, open[4].1, t0), Some(true));
+    assert_eq!(auth.sse_current(&other_hash, other_id, t0), Some(true));
+    let late = t0 + SESSION_TTL;
+    assert_eq!(auth.sse_current(&open[4].0, open[4].1, late), None);
+    auth.revoke_all(t0, true).unwrap();
+    assert_eq!(auth.sse_current(&open[4].0, open[4].1, t0), None);
 }
 
 #[tokio::test]

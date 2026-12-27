@@ -127,7 +127,8 @@ pub struct SessionRecord {
     pub csrf_token: String,
     pub revocation_epoch: u64,
     pub expires_at: Instant,
-    pub active_sse: usize,
+    /// The open event streams of this phone, oldest first.
+    streams: VecDeque<u64>,
     transport_bucket: TokenBucket,
     new_save_bucket: TokenBucket,
     retry_save_bucket: TokenBucket,
@@ -223,6 +224,7 @@ pub struct RemoteAuthState {
     revocation_epoch: u64,
     pairing: Option<PairingCredentials>,
     sessions: Vec<SessionRecord>,
+    next_stream: u64,
     code_failures_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
     global_code_failures: u32,
     code_auto_rotations: u64,
@@ -235,6 +237,7 @@ impl RemoteAuthState {
             revocation_epoch: 1,
             pairing: None,
             sessions: Vec::new(),
+            next_stream: 0,
             code_failures_by_ip: HashMap::new(),
             global_code_failures: 0,
             code_auto_rotations: 0,
@@ -414,7 +417,7 @@ impl RemoteAuthState {
             csrf_token: csrf_token.clone(),
             revocation_epoch: self.revocation_epoch,
             expires_at: now + SESSION_TTL,
-            active_sse: 0,
+            streams: VecDeque::new(),
             transport_bucket: TokenBucket::new(8.0, 4.0, now),
             new_save_bucket: TokenBucket::new(1.0, 0.5, now),
             retry_save_bucket: TokenBucket::new(2.0, 2.0, now),
@@ -456,22 +459,32 @@ impl RemoteAuthState {
         Some((s.id_hash, s.csrf_token.clone(), s.revocation_epoch))
     }
 
-    pub fn try_acquire_sse(&mut self, cookie_token: &str, now: Instant) -> Option<([u8; 32], u64)> {
+    /// The newest stream always gets in and ends the oldest one. A phone that changed its network leaves
+    /// connections behind that look open for minutes, and they must not lock it out.
+    pub fn acquire_sse(&mut self, cookie_token: &str, now: Instant) -> Option<([u8; 32], u64)> {
         self.prune_expired(now);
         let idx = self.find_session_idx(cookie_token, now)?;
+        self.next_stream += 1;
         let s = &mut self.sessions[idx];
-        if s.active_sse >= MAX_SSE_PER_SESSION {
-            return None;
+        if s.streams.len() >= MAX_SSE_PER_SESSION {
+            s.streams.pop_front();
         }
-        s.active_sse += 1;
-        Some((s.id_hash, s.revocation_epoch))
+        s.streams.push_back(self.next_stream);
+        Some((s.id_hash, self.next_stream))
     }
 
-    pub fn release_sse(&mut self, session_hash: [u8; 32]) {
+    /// `None` once the phone was removed or its pairing has expired, `Some(false)` when a newer stream took over.
+    pub fn sse_current(&self, session_hash: &[u8; 32], stream: u64, now: Instant) -> Option<bool> {
+        self.sessions
+            .iter()
+            .find(|s| ct_eq(&s.id_hash, session_hash) && s.expires_at > now)
+            .map(|s| s.streams.contains(&stream))
+    }
+
+    pub fn release_sse(&mut self, session_hash: &[u8; 32], stream: u64) {
         for s in &mut self.sessions {
-            if ct_eq(&s.id_hash, &session_hash) {
-                s.active_sse = s.active_sse.saturating_sub(1);
-                break;
+            if ct_eq(&s.id_hash, session_hash) {
+                s.streams.retain(|open| *open != stream);
             }
         }
     }

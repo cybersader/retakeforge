@@ -9,9 +9,17 @@ import { canonicalSaveOperationId } from "./sha256";
 
 export type SaveSource = { mode: SaveRange["source_mode"]; target: Target; plan: Plan; bounds: Bounds };
 
-export function continuityKey({ station_id, session_id, fence }: StreamAxis) {
-  return `${station_id}:${session_id}:${fence.source_id}:${fence.ring_generation}:${fence.publisher_epoch}:${fence.codec_epoch}`;
+/** Names one uninterrupted run of a stream. After a restart the same times mean other footage. Same as `ContinuityFence::run` in Rust. */
+export function streamRun({ ring_generation, publisher_epoch, codec_epoch }: StreamAxis["fence"]) {
+  return `${ring_generation}:${publisher_epoch}:${codec_epoch}`;
 }
+const keyOf = (ids: { station_id: string; session_id: string; source_id: string }, run: string) =>
+  `${ids.station_id}:${ids.session_id}:${ids.source_id}:${run}`;
+export function continuityKey({ station_id, session_id, fence }: StreamAxis) {
+  return keyOf({ station_id, session_id, source_id: fence.source_id }, streamRun(fence));
+}
+/** The stream that a Save from a phone belongs to. A page from before an update does not say it, so nothing matches it. */
+const streamOf = (frozen: RemoteSaveAction) => frozen.run === undefined ? undefined : keyOf(frozen, frozen.run);
 
 export type SaveBasis = Omit<SaveRange, "start_ms" | "end_ms"> & { continuity?: string };
 export type TrackedSaveRange = SaveRange & { continuity?: string };
@@ -249,11 +257,7 @@ export async function saveFrozenIntent(
     if (reply.kind === "not_found" && reply.operation_id === operation_id) {
       const active = current();
       if (!active) return { kind: "rejected", operation_id, reason: "not_ready" };
-      if (
-        active.station_id !== frozen.station_id ||
-        active.session_id !== frozen.session_id ||
-        active.source_id !== frozen.source_id
-      ) {
+      if (active.continuity !== streamOf(frozen)) {
         return { kind: "rejected", operation_id, reason: "stale_session" };
       }
       const wireIntent: SaveIntent = Object.freeze({
@@ -263,6 +267,7 @@ export async function saveFrozenIntent(
         station_id: frozen.station_id,
         session_id: frozen.session_id,
         source_id: frozen.source_id,
+        run: frozen.run,
         start_ms: frozen.start_ms,
         end_ms: frozen.end_ms,
         // Playback may have changed since the press. The station checks this against what plays now.
@@ -306,12 +311,12 @@ export async function saveFrozenIntent(
 export async function keepAskingFrozenIntent(step: SaveStep, frozen: RemoteSaveAction, current: () => SaveBasis | undefined,
   { limitMs = KEEP_ASKING_MS, pause = askAgainAfter, timeoutMs = 15000, stopped = (): boolean => false, session = (): number | undefined => 0 } = {}): Promise<RemoteSaveStatus> {
   const time = askingTime(limitMs, timeoutMs), { operation_id } = frozen, began = session();
-  let stream: string | undefined, unsure = false, sent: SaveBasis | undefined;
-  // The same camera can come back as a new stream, where these times mean other footage.
+  let unsure = false, sent: SaveBasis | undefined;
+  // The same camera can come back as a new stream, where these times mean other footage. That can also have
+  // happened before this question arrived, so the phone says which stream it was looking at.
   const replaced = () => {
     const active = current();
-    stream ??= active?.continuity;
-    return !!active && (active.continuity !== stream || active.session_id !== frozen.session_id || active.source_id !== frozen.source_id);
+    return !!active && active.continuity !== streamOf(frozen);
   };
   function plan() {
     const active = current();

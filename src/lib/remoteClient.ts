@@ -210,7 +210,8 @@ export function createRemoteClient(options: RemoteClientOptions) {
       } else {
         persistSave(null);
         setReceipt(
-          { kind: "failed", operationId: valid.operation_id, message: "Nothing was saved. Press Save again." },
+          { kind: "failed", operationId: valid.operation_id, message: valid.reason === "stale_session"
+            ? "Nothing was saved. The video stopped or started again." : "Nothing was saved. Press Save again." },
           true,
         );
       }
@@ -390,6 +391,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
       station_id: sw.station_id,
       session_id: sw.session_id,
       source_id: sw.source_id,
+      run: sw.run,
       start_ms: sw.start_ms,
       end_ms: sw.end_ms,
     });
@@ -400,6 +402,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
       station_id: sw.station_id,
       session_id: sw.session_id,
       source_id: sw.source_id,
+      run: sw.run,
       start_ms: sw.start_ms,
       end_ms: sw.end_ms,
       source_mode: sw.source_mode,
@@ -431,7 +434,7 @@ export function createRemoteClient(options: RemoteClientOptions) {
     pairWithToken,
     pairWithCode,
     refreshSession,
-    togglePause: () => sendTransportAction({ op: "toggle_pause" }),
+    togglePause: () => sendTransportAction({ op: "set_paused", paused: !state.paused }),
     rewind10s: () => sendTransportAction({ op: "rewind_10s" }),
     setSpeed: (speed: ReplayRate) => sendTransportAction({ op: "set_speed", speed }),
     returnLive: () => sendTransportAction({ op: "return_live" }),

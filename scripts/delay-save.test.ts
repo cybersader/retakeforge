@@ -7,12 +7,14 @@ import { libraryProblemMessage, saveOffLabel } from "../src/lib/clipLibrary";
 import { libraryReasons, parseSaveReply, parseSaveRequest, type SaveIntent, type SaveRequest } from "../src/types/save";
 import { parseReply, type Reply, type Request } from "../src/types/delayLoop";
 import type { RemoteSaveAction } from "../src/types/remote";
+import { canonicalSaveOperationId } from "../src/lib/sha256";
 import { askingTime, createSaveClient, keepAskingFrozenIntent, observeSaveSource, operationId, saveRange, saveText, type SaveBasis, type SaveSource, type SaveState } from "../src/lib/delaySave";
 import { createRoomSave, receiptMessage, saveLabel } from "../src/components/delay/SaveControl";
 
 const [describeRequest, intent, status] = golden.requests as SaveRequest[];
 const { op, nonce, operation_id, ...range } = intent as SaveIntent;
 const [disabled, , , ready, saved, progress, missing, expired, busy] = golden.replies;
+const [replySaved, replyProgress, replyMissing] = [saved, progress, missing];
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
 describe("save_step v1 wire", () => {
@@ -493,9 +495,13 @@ describe("explicit Save and durable receipt", () => {
 });
 
 describe("a Save from a phone is followed to its end by the station", () => {
-  const action: RemoteSaveAction = { op: "save_6s", operation_id, nonce, station_id: range.station_id, session_id: range.session_id,
-    source_id: range.source_id, start_ms: range.start_ms, end_ms: range.end_ms, source_mode: range.source_mode };
-  async function run(replies: unknown[], current: () => SaveBasis | undefined = () => range) {
+  const stream = "1:1:1", fields = { nonce, station_id: range.station_id, session_id: range.session_id,
+    source_id: range.source_id, run: stream, start_ms: range.start_ms, end_ms: range.end_ms };
+  const operation_id = canonicalSaveOperationId(fields);
+  const action: RemoteSaveAction = { op: "save_6s", operation_id, ...fields, source_mode: range.source_mode };
+  const live: SaveBasis = { ...range, continuity: `${continuity}:${stream}` };
+  const [saved, missing, progress] = [replySaved, replyMissing, replyProgress].map(reply => ({ ...reply, operation_id }));
+  async function run(replies: unknown[], current: () => SaveBasis | undefined = () => live) {
     const calls: SaveRequest[] = [];
     const outcome = await keepAskingFrozenIntent(async r => {
       calls.push(r);
@@ -521,17 +527,17 @@ describe("a Save from a phone is followed to its end by the station", () => {
         asked.push(r);
         if (asked.length === 1) return busy;
         return r.source_mode === now ? saved : staleSession;
-      }, { ...action, source_mode: before }, () => ({ ...range, source_mode: asked.length ? now : before }), { limitMs: 60, pause: () => 5 });
+      }, { ...action, source_mode: before }, () => ({ ...live, source_mode: asked.length ? now : before }), { limitMs: 60, pause: () => 5 });
       expect(outcome).toMatchObject({ kind: "saved", operation_id });
       expect(new Set(asked.map(a => `${a.operation_id} ${a.source_id} ${a.start_ms} ${a.end_ms}`)).size).toBe(1);
     }
   });
   test("Live Delay stopped: a busy Save ends soon, and one that may be on the disk is still finished", async () => {
-    let live = true;
+    let on = true;
     const ask = (replies: unknown[]) => {
-      live = true;
-      return keepAskingFrozenIntent(async () => { const reply = replies.shift(); if (reply !== missing) live = false; return reply; },
-        action, () => live ? range : undefined, { limitMs: 1000, pause: () => 5, session: () => live ? 1 : undefined });
+      on = true;
+      return keepAskingFrozenIntent(async () => { const reply = replies.shift(); if (reply !== missing) on = false; return reply; },
+        action, () => on ? live : undefined, { limitMs: 1000, pause: () => 5, session: () => on ? 1 : undefined });
     };
     const busyThenStopped = [missing, busy, missing, saved];
     expect(await ask(busyThenStopped)).toMatchObject({ kind: "rejected", reason: "stale_session" });
@@ -562,8 +568,26 @@ describe("a Save from a phone is followed to its end by the station", () => {
     expect((await run([progress])).outcome.kind).toBe("unconfirmed");
     expect((await run([missing], () => undefined)).outcome.kind).toBe("expired");
     let asked = 0;
-    const { outcome, calls } = await run([missing, busy, missing], () => ({ ...range, continuity: asked++ < 2 ? "one" : "two" }));
+    const { outcome, calls } = await run([missing, busy, missing], () => asked++ < 2 ? live : { ...live, continuity: `${continuity}:2:2:1` });
     expect(outcome).toMatchObject({ kind: "rejected", reason: "stale_session" });
     expect(saves(calls)).toHaveLength(1);
+  });
+  test("a Save pressed before the stream started again is refused, even if it arrives only now", async () => {
+    // The phone was offline at the press. The camera is the same and its times start again, so these mean other footage.
+    const restarted = { ...live, continuity: `${continuity}:2:2:1` };
+    for (const old of [action, { ...action, run: undefined, operation_id: canonicalSaveOperationId({ ...fields, run: undefined }) }]) {
+      for (const now of [restarted, ...(old.run ? [] : [live])]) {
+        const calls: SaveRequest[] = [], id = old.operation_id;
+        const answer = (reply: unknown) => keepAskingFrozenIntent(async r => { calls.push(r); return reply; }, old, () => now, { limitMs: 40, pause: () => 5 });
+        expect(await answer({ ...missing, operation_id: id })).toEqual({ kind: "rejected", operation_id: id, reason: "stale_session" });
+        expect(calls).toEqual([{ op: "status", operation_id: id }]);
+        // A clip that was finished before is still found, and not made twice.
+        expect((await answer({ ...saved, operation_id: id, reused: true })).kind).toBe("saved");
+        expect(saves(calls)).toHaveLength(0);
+      }
+    }
+    // Rust checks the run once more, because the stream can start again between the two.
+    const { calls } = await run([missing, saved]);
+    expect(saves(calls)).toMatchObject([{ run: stream, operation_id }]);
   });
 });

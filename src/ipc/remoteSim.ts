@@ -327,6 +327,7 @@ export function createRemoteSim(options: RemoteSimOptions = {}) {
           station_id: action.station_id,
           session_id: action.session_id,
           source_id: action.source_id,
+          run: action.run,
           start_ms: action.start_ms,
           end_ms: action.end_ms,
         });

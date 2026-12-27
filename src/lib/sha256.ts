@@ -83,14 +83,16 @@ export function sha256Hex(input: string | Uint8Array): string {
     .join("");
 }
 
+/** The identity of one press. A Save from a phone also names its run of the stream, which has its own recipe. Same as `operation_id` in save_wire.rs. */
 export function canonicalSaveOperationId(fields: {
   nonce: string;
   station_id: string;
   session_id: string;
   source_id: string;
+  run?: string;
   start_ms: number;
   end_ms: number;
 }): string {
-  const preimage = `retakeforge.save.v1\n${fields.nonce}\n${fields.station_id}\n${fields.session_id}\n${fields.source_id}\n${fields.start_ms}\n${fields.end_ms}\n`;
+  const preimage = `retakeforge.save.v${fields.run === undefined ? 1 : 2}\n${fields.nonce}\n${fields.station_id}\n${fields.session_id}\n${fields.source_id}\n${fields.run === undefined ? "" : `${fields.run}\n`}${fields.start_ms}\n${fields.end_ms}\n`;
   return sha256Hex(preimage);
 }

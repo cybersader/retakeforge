@@ -3,6 +3,7 @@ import {
   parseRemoteCommandEnvelope,
   type PublicRemoteState,
   type RemoteAck,
+  type RemoteAction,
   type RemoteCommandEnvelope,
   type RemoteControlReply,
   type RemoteControlRequest,
@@ -21,7 +22,10 @@ export interface RemoteHostPort {
 
 export interface RemoteStageController {
   canControl(): boolean;
+  /** The TV is only changing its picture, so a press can wait for it. */
+  settling?(): boolean;
   togglePause(): void;
+  setPaused(paused: boolean): void;
   rewind10s(): void;
   setSpeed(speed: ReplayRate): void;
   returnLive(): void;
@@ -46,7 +50,7 @@ function discreteKey(s: PublicRemoteState): string {
     s.can_save ? "1" : "0",
     s.signal_lost ? "1" : "0",
     s.active_save_op ?? "",
-    s.save_window ? `${s.save_window.source_id}:${s.save_window.source_mode}` : "",
+    s.save_window ? `${s.save_window.source_id}:${s.save_window.run}:${s.save_window.source_mode}` : "",
   ].join("|");
 }
 
@@ -57,6 +61,8 @@ function exactKey(s: PublicRemoteState): string {
     revocation_epoch: "0",
   });
 }
+
+const SETTLE_MS = 1500;
 
 export function createRemoteBridge(options: RemoteBridgeOptions) {
   const { port, stage } = options;
@@ -70,6 +76,7 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
   let pendingState: PublicRemoteState | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  let turn = Promise.resolve();
   let unsub: (() => void) | undefined;
 
   function flushNow(next: PublicRemoteState) {
@@ -116,6 +123,14 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
     }
   }
 
+  function press(action: Exclude<RemoteAction, RemoteSaveAction>) {
+    if (action.op === "toggle_pause") stage.togglePause();
+    else if (action.op === "set_paused") stage.setPaused(action.paused);
+    else if (action.op === "rewind_10s") stage.rewind10s();
+    else if (action.op === "set_speed") stage.setSpeed(action.speed);
+    else stage.returnLive();
+  }
+
   async function handleCommand(raw: RemoteCommandEnvelope) {
     if (closed) return;
     let env: RemoteCommandEnvelope;
@@ -160,7 +175,21 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
       return;
     }
 
-    if (!stage.canControl()) {
+    // One after the other, in the order of the presses, also from two phones. A jump covers the picture for a
+    // moment, and a quick second press then belongs to the picture that comes. The phone waits 2.5 seconds.
+    const until = now() + SETTLE_MS, before = turn;
+    let done!: () => void;
+    turn = new Promise(resolve => { done = resolve; });
+    await before;
+    while (!closed && !stage.canControl() && stage.settling?.() && now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    if (closed) return done();
+    const allowed = stage.canControl() && now() < until + 200;
+    if (allowed) press(action);
+    done();
+
+    if (!allowed) {
       await port.ackCommand({
         command_id,
         accepted: false,
@@ -169,11 +198,6 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
       }).catch(() => {});
       return;
     }
-
-    if (action.op === "toggle_pause") stage.togglePause();
-    else if (action.op === "rewind_10s") stage.rewind10s();
-    else if (action.op === "set_speed") stage.setSpeed(action.speed);
-    else if (action.op === "return_live") stage.returnLive();
 
     await port.ackCommand({
       command_id,

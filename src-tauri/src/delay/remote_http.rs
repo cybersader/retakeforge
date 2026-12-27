@@ -19,7 +19,8 @@ pub const MAX_BODY_BYTES: usize = 2048;
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 pub const BODY_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SSE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-pub const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// The page looks for a new connection when it hears nothing for 10 seconds.
+pub const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(4);
 pub const ACTION_ACK_TIMEOUT: Duration = Duration::from_millis(2500);
 pub const EMBEDDED_UI_HTML: &str = include_str!("remote_ui.html");
 #[cfg(test)]
@@ -845,18 +846,12 @@ async fn handle_connection(
                     .await;
                     return;
                 };
-                auth.try_acquire_sse(&cookie, Instant::now())
-                    .map(|(hash, epoch)| (hash, epoch, auth.ledger.snapshot()))
+                auth.acquire_sse(&cookie, Instant::now())
+                    .map(|(hash, id)| (hash, id, auth.ledger.snapshot()))
             };
-            let Some((session_hash, session_epoch, initial_saves)) = acquired else {
+            let Some((session_hash, stream_id, initial_saves)) = acquired else {
                 drop(sse_permit);
-                write_error(
-                    &mut stream,
-                    401,
-                    "Unauthorized",
-                    "invalid or saturated session",
-                )
-                .await;
+                write_error(&mut stream, 401, "Unauthorized", "invalid session").await;
                 return;
             };
             let mut rx = core.events_tx.subscribe();
@@ -885,20 +880,19 @@ async fn handle_connection(
                             }
                         }
                         _ = keepalive.tick() => {
-                            let still_valid = core
-                                .auth
-                                .lock()
-                                .ok()
-                                .is_some_and(|a| a.revocation_epoch() == session_epoch);
-                            if !still_valid {
-                                let _ = sse_raw_event(
-                                    &mut stream,
-                                    "revoked",
-                                    &serde_json::json!({ "revocation_epoch": session_epoch.to_string() }).to_string(),
-                                ).await;
-                                break;
+                            let current = core.auth.lock().ok().and_then(|auth| {
+                                auth.sse_current(&session_hash, stream_id, Instant::now())
+                            });
+                            match current {
+                                Some(true) => {}
+                                Some(false) => break,
+                                None => {
+                                    let _ = sse_raw_event(&mut stream, "revoked", "{}").await;
+                                    break;
+                                }
                             }
-                            if !sse_write(&mut stream, b": keepalive\n\n").await {
+                            // An event and not a comment, because a page cannot see comments.
+                            if !sse_event(&mut stream, "state", &core.current_state()).await {
                                 break;
                             }
                         }
@@ -936,7 +930,7 @@ async fn handle_connection(
             }
 
             if let Ok(mut auth) = core.auth.lock() {
-                auth.release_sse(session_hash);
+                auth.release_sse(&session_hash, stream_id);
             }
             drop(sse_permit);
         }
