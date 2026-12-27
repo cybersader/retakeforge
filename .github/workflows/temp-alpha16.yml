@@ -14,10 +14,8 @@ jobs:
           - { name: phone-new-1, run: "phone-quick.mjs", from: "52125796473" }
           - { name: phone-new-2, run: "phone-quick.mjs", from: "52125796473" }
           - { name: phone-new-3, run: "phone-quick.mjs", from: "52125796473" }
-          - { name: keys-new-1, run: "quick.py j,j,space", from: "52125796473" }
-          - { name: keys-new-2, run: "quick.py j,j,space", from: "52125796473" }
-          - { name: keys-old-1, run: "quick.py j,j,space", from: "52044694454" }
-          - { name: keys-old-2, run: "quick.py j,j,space", from: "52044694454" }
+          - { name: phone-new-4, run: "phone-quick.mjs", from: "52125796473" }
+          - { name: phone-new-5, run: "phone-quick.mjs", from: "52125796473" }
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     env: { GH_TOKEN: "${{ github.token }}" }

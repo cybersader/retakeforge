@@ -102,15 +102,21 @@ await withBrowser(async browser => {
   let log = [], t0 = 0; const at = () => ((Date.now() - t0) / 1000).toFixed(2);
   one.on("request", r => { if (r.url().endsWith("/action")) log.push(`${at()} > ${r.postData()?.slice(0, 40)}`); });
   one.on("response", async r => { if (r.url().endsWith("/action")) log.push(`${at()} < ${r.status()} ${(await r.text().catch(() => "?")).slice(0, 120)}`); });
-  let lost = 0; const all = 50;
+  let lost = 0; const all = 60;
   for (let i = 1; i <= all; i++) {
-    // From Look-Back to Live and at once back again, as in the walk.
-    if ((await readPhone(one)).mode !== "Look-Back") { await part("live", live2); await one.click("#btnRew"); await phoneShows(one, "Look-Back", s => s.mode === "Look-Back" && !s.off, 8000).catch(() => {}); }
-    await sleep(1500 + (i % 4) * 500); log = []; t0 = Date.now(); let last = "", was;
-    await one.click("#btnLive"); await phoneShows(one, "Live Delay", s => s.mode === "Live Delay" && !s.off, 8000).catch(() => {}); await sleep([0, 40, 120, 300][i % 4]); log.push(`${at()} live again`); t0 = Date.now();
+    // The steps of the walk before it. Kind 0: all of them, 1: without Save, 2: without slow motion, 3: Save only in Live Delay.
+    const kind = i % 4, is = async (id, check, ms = 8000) => { await one.click(id); await phoneShows(one, id, check, ms).catch(e => console.log("      before:", e.message.slice(0, 200))); };
+    let last = "", was;
+    await part("live", live2);
+    if (kind === 3) { await is("#btnSave", s => s.receipt === "Saved clip"); await sleep(800); }
+    await is("#btnRew", s => s.mode === "Look-Back" && !s.off);
+    await is("#btnPlay", s => s.buttons.includes("Play")); await sleep(600); await is("#btnPlay", s => s.buttons.includes("Pause"));
+    if (kind !== 2) for (const v of ["0.5", "0.25", "1"]) await is(`[data-spd="${v}"]`, s => s.buttons.includes(`${v}x (on)`));
+    if (kind === 0 || kind === 2) await is("#btnSave", s => s.receipt === "Saved clip", 20000);
+    log = []; t0 = Date.now(); await is("#btnLive", s => s.mode === "Live Delay" && !s.off); log.push(`${at()} live again, kind ${kind}`); if (i % 8 < 4) await one.screenshot({ path: "/tmp/x.png" }); t0 = Date.now();
     await one.click("#btnRew"); await one.click("#btnRew"); await one.click("#btnPlay");
     while (Date.now() - t0 < 6000) { was = await readPhone(one); const now = `${was.mode} ${was.time.slice(0, 4)} ${was.off ? "off" : ""} ${was.context} ${was.buttons[1]} ${was.receipt}`; if (now.replace(/\d+/g, "") !== last) { log.push(`${at()} = ${now}`); last = now.replace(/\d+/g, ""); } if (was.mode === "Live Delay" && Date.now() - t0 > 1500 && !log.done) { log.done = 1; shot(`lost-${i}`); } await sleep(60); }
-    if (was.mode !== "Look-Back") { lost++; console.log(`   lost ${i}:\n      ${log.join("\n      ")}`); }
+    if (was.mode !== "Look-Back") { lost++; console.log(`   lost ${i} kind ${kind}:\n      ${log.join("\n      ")}`); }
   }
   console.log(`RESULT quick presses on the phone: Look-Back ended by itself ${lost} of ${all}`);
   console.log(bad ? `${bad} WRONG` : "Everything went as it should.");
