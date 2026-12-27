@@ -821,13 +821,16 @@ async fn one_phone_never_holds_more_than_its_two_streams() {
             }
         }
     };
-    let flood = || async {
-        for seq in 0..6000u64 {
-            let mut state = PublicRemoteState::initial(1);
-            state.state_seq = seq;
-            svc.publish_state(state).unwrap();
-            if seq % 50 == 0 {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+    let flood = |events: u64| {
+        let svc = Arc::clone(&svc);
+        async move {
+            for seq in 0..events {
+                let mut state = PublicRemoteState::initial(1);
+                state.state_seq = seq;
+                svc.publish_state(state).unwrap();
+                if seq % 50 == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
             }
         }
     };
@@ -842,14 +845,27 @@ async fn one_phone_never_holds_more_than_its_two_streams() {
     kept.push(open(other).await);
     settles_at(3, Duration::from_secs(1)).await;
 
-    // The writes to all three now hang, and new streams still replace the old ones at once.
-    flood().await;
-    for _ in 0..2 {
-        kept.push(open(cookie.clone()).await);
+    drop(kept);
+
+    // How much does it take until the writes hang? Then their time limit of two seconds ends the streams.
+    let unread = [open(cookie.clone()).await, open(cookie.clone()).await];
+    let mut events = 4_000;
+    loop {
+        flood(events).await;
+        tokio::time::sleep(Duration::from_millis(2_400)).await;
+        if core.open_streams() == 0 {
+            break;
+        }
+        events *= 2;
+        assert!(events < 100_000, "the writes never hang");
     }
-    settles_at(3, Duration::from_secs(1)).await;
-    // Proof that the flood does make writes hang: only their time limit ends these streams.
-    flood().await;
-    settles_at(0, Duration::from_secs(4)).await;
+    drop(unread);
+    // The last flood came on top of the earlier ones, so twice as much is always enough.
+    let unread = [open(cookie.clone()).await, open(cookie.clone()).await];
+    flood(events * 2).await;
+    assert_eq!(core.open_streams(), 2);
+    let newer = [open(cookie.clone()).await, open(cookie.clone()).await];
+    settles_at(2, Duration::from_millis(500)).await;
+    drop((unread, newer));
     svc.shutdown();
 }
