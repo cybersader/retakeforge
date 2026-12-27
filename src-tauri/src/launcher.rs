@@ -53,6 +53,16 @@ impl LauncherProfile {
         }
     }
 
+    /// The file name of this launcher's menu entry without ".desktop". On Wayland, the desktop finds the icon and
+    /// the name of a window only through a menu entry with exactly the name that the window sends.
+    #[cfg(target_os = "linux")]
+    pub const fn desktop_entry(self) -> &'static str {
+        match self {
+            Self::Studio => "RetakeForge",
+            Self::Replay => "com.retakeforge.replay",
+        }
+    }
+
     pub const fn is_replay(self) -> bool {
         matches!(self, Self::Replay)
     }

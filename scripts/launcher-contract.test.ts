@@ -41,7 +41,7 @@ describe("Dual desktop launcher contract (RetakeForge and Replay)", () => {
     expect(studio.get("TryExec")).toBe("retakeforge");
     expect(studio.get("Icon")).toBe("retakeforge");
     expect(studio.get("Terminal")).toBe("false");
-    expect(studio.get("StartupWMClass")).toBe("com.retakeforge.app");
+    expect(studio.get("StartupWMClass")).toBe("RetakeForge");
 
     expect(replay.get("Type")).toBe("Application");
     expect(replay.get("Name")).toBe("RetakeForge Replay");
@@ -71,6 +71,10 @@ describe("Dual desktop launcher contract (RetakeForge and Replay)", () => {
         "/usr/share/applications/com.retakeforge.replay.desktop": "resources/launchers/com.retakeforge.replay.desktop",
       });
     }
+    // Each window sends the name of its own menu entry. Tauri names the main one after the product.
+    const names = /fn desktop_entry[\s\S]*?Self::Studio => "([^"]+)",\s*Self::Replay => "([^"]+)"/
+      .exec(readFileSync(join(repoRoot, "src-tauri", "src", "launcher.rs"), "utf8"));
+    expect(names?.slice(1)).toEqual([conf.productName, "com.retakeforge.replay"]);
   });
 
   test("Linux packages require the decoders Live Delay needs", () => {

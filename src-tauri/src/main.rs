@@ -795,11 +795,6 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
     };
     window.create = false;
     window.fullscreen = delay::should_start_fullscreen();
-    if window.fullscreen {
-        // Tauri turns "center" into a place on the primary screen, and since 2.11 full screen goes there too.
-        // Without it, the desktop picks the screen.
-        window.center = false;
-    }
     window.resizable = true;
     let config = window.clone();
     let dvr_source = match std::env::var("RETAKEFORGE_DVR_SOURCE").as_deref() {
@@ -1011,6 +1006,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Before GTK starts, which sends this name with every window.
+    #[cfg(target_os = "linux")]
+    webkit2gtk::glib::set_prgname(Some(profile.desktop_entry()));
 
     // Install for both launchers before Tauri or logging initialization can panic.
     let cwd = std::env::current_dir().unwrap_or_default();

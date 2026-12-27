@@ -7,10 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Changed
-- **The window frame on Linux comes from your desktop:** With the .deb and .rpm on Wayland, desktops such as KDE Plasma now draw the title bar themselves, as they do for other windows. Until now the app drew its own. The AppImage still draws its window the way it did.
+- **The window frame on Linux comes from your desktop:** With the .deb and .rpm on Wayland, desktops such as KDE Plasma now draw the title bar themselves, as they do for other windows. Until now the app drew its own. RetakeForge and RetakeForge Replay are now two separate programs for the desktop, each with its own name and icon. The AppImage still draws its window the way it did.
 - **Newer app framework:** RetakeForge now uses Tauri 2.13. Building it yourself needs Rust 1.94 or newer.
 
 ### Fixed
+- **Replay comes back by itself on a Mac:** If macOS ends the page of Replay, for example because memory runs out, the window used to stay blank until you closed it. It now loads its page again.
 - **A Save on the phone never keeps other video:** If the camera or OBS started its video again while the phone had no connection, a waiting Save could keep a different moment. Now nothing is saved then, and the phone says "Nothing was saved. The TV picture changed before the clip was ready." The same happens if the saved clips are opened on the TV first. A phone page from before this update cannot make new clips. Load it again.
 - **Save right after unlocking the phone keeps what is on the TV:** The page still knew the picture from before the phone was locked, so a quick press kept old video. The phone now asks the TV first, also if someone else has looked back or changed the delay. If it cannot reach Replay, the clip is only made if the TV was still in the same Live Delay when the phone came back. Otherwise the phone says that nothing was saved.
 - **The phone saves the part that is marked on the TV:** While a part was chosen in Look-Back, the phone kept the last 6 seconds instead. Its button now names the length of the marked part and saves exactly that.

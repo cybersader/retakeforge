@@ -50,7 +50,7 @@ export function renderStudioDesktopEntry({
     "Terminal=false",
     "Categories=AudioVideo;Video;Recorder;",
     "StartupNotify=true",
-    "StartupWMClass=retakeforge",
+    "StartupWMClass=RetakeForge",
   ];
   if (includeRebuildAction) {
     lines.push(
@@ -83,7 +83,7 @@ export function renderReplayDesktopEntry({
     "Terminal=false",
     "Categories=AudioVideo;Video;Player;",
     "StartupNotify=true",
-    "StartupWMClass=retakeforge",
+    "StartupWMClass=com.retakeforge.replay",
   ];
   if (includeRebuildAction) {
     lines.push(

@@ -15,7 +15,7 @@ The creator display name is RetakeForge. Keep the `studio` profile slug, CLI fla
 
 ## OS Shortcut Packaging
 
-- **Linux (`.desktop`):** Install `com.retakeforge.studio.desktop` and `com.retakeforge.replay.desktop` into `~/.local/share/applications/` (user) or `/usr/share/applications/` (system).
+- **Linux (`.desktop`):** Install `com.retakeforge.studio.desktop` and `com.retakeforge.replay.desktop` into `~/.local/share/applications/` (user) or `/usr/share/applications/` (system). Name the first one `RetakeForge.desktop` there: the window sends the name of its menu entry, and on Wayland the desktop only finds the icon if the file has exactly that name. The .deb and .rpm install both files under the right names.
 - **Windows:** Package two Start Menu or Desktop shortcuts pointing at `retakeforge.exe` with arguments `--launcher studio` (`RetakeForge`) and `--launcher replay` (`RetakeForge Replay`).
 - **macOS:** Launch the bundled `retakeforge` executable with `--launcher studio` or `--launcher replay`.
 
