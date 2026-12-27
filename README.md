@@ -7,8 +7,6 @@
 
 # RetakeForge
 
-### Less post, more publish.
-
 **RetakeForge is an open-source, modular DVR platform for live video, running entirely on your own computer.**
 
 It keeps live video in a rolling buffer, so you can rewind it, redo it, delay it or keep a piece of it while the camera is still running.

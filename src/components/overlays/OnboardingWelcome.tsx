@@ -31,7 +31,7 @@ export function OnboardingWelcome(props: Props): JSX.Element {
           Welcome to RetakeForge
         </h1>
         <p class="text-xs text-text-secondary mb-3">
-          Curate while you capture. Less post, more publish.
+          When you make a mistake, you can go back and record that part again while OBS keeps running.
         </p>
 
         {/* OBS connection info */}

@@ -8,7 +8,7 @@
 
 ## Project Vision
 
-**Less post, more publish.** RetakeForge lets creators capture from OBS Studio, rewind after a stumble, retake a passage, and export a clean cut without re-encoding. The desktop app uses Tauri 2, Rust, and SolidJS.
+RetakeForge lets creators capture from OBS Studio, rewind after a stumble, retake a passage, and export a clean cut without re-encoding. The desktop app uses Tauri 2, Rust, and SolidJS.
 
 The same local engine powers **RetakeForge Replay**, an extensible, sport-agnostic DVR and live curation platform. Keep recording, playback, and curation sport-agnostic. Domain Packs such as Diving Forge supply specialist fields, views, and interchange without forking the recorder.
 
