@@ -436,8 +436,9 @@ async function build(folder, decoders, runtime) {
   const gioModules = join(appDir, "usr/lib/gio/modules");
   if (!existsSync(join(gioModules, GIO_MODULE))) throw new Error(`Tauri did not bundle ${GIO_MODULE}.`);
   for (const name of readdirSync(gioModules)) {
-    if (name !== GIO_MODULE) rmSync(join(gioModules, name));
+    if (name !== GIO_MODULE) rmSync(join(gioModules, name), { recursive: true });
   }
+  rmSync(join(appDir, "usr/lib/libproxy.so.1"), { force: true }); // Only one of those modules needed it.
   copyFileSync(join(here, "AppRun"), join(appDir, "AppRun"));
   chmodSync(join(appDir, "AppRun"), 0o755);
   const decoderFiles = addPlayback(appDir, decoders);
