@@ -108,8 +108,8 @@ test("the packed files start after the section table of the runtime", () => {
 test("everything the AppImage build downloads is pinned and checked", () => {
   const tools = readFileSync(join(folder, "fetch-tools.sh"), "utf8");
   const fetches = tools.match(/^\s*fetch "[^\n]+\\\n\s+https:\S+$/gm) ?? [];
-  expect(fetches.length).toBe(6);
-  expect(tools.match(/https:/g)?.length).toBe(6);
+  expect(fetches.length).toBe(4);
+  expect(tools.match(/https:/g)?.length).toBe(4);
   for (const entry of fetches) {
     expect(entry).toMatch(/ [0-9a-f]{64} \\/);
     expect(entry).not.toMatch(/\/(master|main|continuous)\//);

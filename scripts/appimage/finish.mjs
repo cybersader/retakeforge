@@ -54,6 +54,9 @@ export const PLUGINS = [
 /** Files Tauri's tools add that the app never uses. */
 const UNUSED = ["AppRun.wrapped", "apprun-hooks", "usr/lib/girepository-1.0", "usr/share/doc"];
 
+/** Tauri copies every GIO module of the build computer. The app needs only this one, for HTTPS. */
+const GIO_MODULE = "libgiognutls.so";
+
 /** Our own files. Everything else in the finished file needs a licence entry. */
 const OWN = [
   /^AppRun$/, /^\.DirIcon$/, /^[^/]+\.(png|desktop)$/, /^usr\/bin\/retakeforge(-cli)?$/, /^usr\/lib\/RetakeForge\//,
@@ -429,6 +432,11 @@ async function build(folder, decoders, runtime) {
   }
   for (const file of walk(join(appDir, "usr/lib"))) {
     if (file.endsWith(".a")) rmSync(file); // Only useful for compiling.
+  }
+  const gioModules = join(appDir, "usr/lib/gio/modules");
+  if (!existsSync(join(gioModules, GIO_MODULE))) throw new Error(`Tauri did not bundle ${GIO_MODULE}.`);
+  for (const name of readdirSync(gioModules)) {
+    if (name !== GIO_MODULE) rmSync(join(gioModules, name));
   }
   copyFileSync(join(here, "AppRun"), join(appDir, "AppRun"));
   chmodSync(join(appDir, "AppRun"), 0o755);

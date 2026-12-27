@@ -1514,9 +1514,10 @@ fn main() {
             let main_window = app.get_webview_window("main").unwrap();
 
             // Linux/WebKitGTK only: `navigator.mediaDevices.getUserMedia` requires both
-            // WebKitSettings `enable-media-stream` and a `permission-request` handler, neither
-            // of which wry 0.54.1 sets up. Enable both scoped strictly to video-only requests
-            // for the opt-in virtual-camera live monitor; deny all other requests fail-closed.
+            // WebKitSettings `enable-media-stream` and a `permission-request` handler. wry 0.58 sets
+            // up neither here (it only connects a handler that is given to the window builder).
+            // Enable both scoped strictly to video-only requests for the opt-in virtual-camera
+            // live monitor; deny all other requests fail-closed.
             #[cfg(target_os = "linux")]
             {
                 // webkit2gtk re-exports glib (same version wry's tree uses); `Cast` supplies

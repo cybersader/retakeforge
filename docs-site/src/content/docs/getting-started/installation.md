@@ -161,7 +161,7 @@ Prebuilt installers do not bundle FFmpeg or OBS Studio. Install both before reco
 
 Skip this section if you installed a prebuilt release above. You need these tools only to compile RetakeForge from source:
 
-- **Rust (1.82+ stable):** Install from [rustup.rs](https://rustup.rs) and restart your terminal. On Windows, run `rustup-init.exe`. On macOS and Linux, run `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`.
+- **Rust (1.94+ stable):** Install from [rustup.rs](https://rustup.rs) and restart your terminal. On Windows, run `rustup-init.exe`. On macOS and Linux, run `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`.
 - **Bun and Node.js 22+ (with npm):** Install both [bun.sh](https://bun.sh) (`winget install Oven-sh.Bun` on Windows, `curl -fsSL https://bun.sh/install | bash` elsewhere) and [nodejs.org](https://nodejs.org). Current Tauri build hooks and repository scripts invoke `bun`, `node`, `npm`, and `npx`.
 
 ### Platform-specific build libraries
