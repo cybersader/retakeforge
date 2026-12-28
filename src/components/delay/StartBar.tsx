@@ -1,7 +1,7 @@
 import { Show, type JSX } from "solid-js";
-import { MIN_PLAY_MS } from "../../types/delayLoop";
+import { MIN_PLAY_MS, wholeSeconds } from "../../types/delayLoop";
 
-export const seconds = (ms: number) => { const n = Math.max(1, Math.round(ms / 1000)); return n === 1 ? "1 second" : `${n} seconds`; };
+export const seconds = (ms: number) => { const n = wholeSeconds(ms); return n === 1 ? "1 second" : `${n} seconds`; };
 /** Someone who has not pressed by then hears that it starts by itself. */
 const LAST_SECONDS_MS = 5000;
 
