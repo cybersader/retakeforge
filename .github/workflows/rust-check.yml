@@ -146,7 +146,13 @@ jobs:
       # folder, a second process, and a crash at every step of a Save.
       - name: cargo test (saved clips)
         working-directory: src-tauri
-        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake a_port_that_becomes_free
+        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake
+
+      # Windows can share a port that another program uses, so only Windows can show that this does not happen.
+      - name: cargo test (busy port for OBS)
+        working-directory: src-tauri
+        shell: bash
+        run: cargo test --locked --lib a_port_that_becomes_free | tee "$RUNNER_TEMP/port.log" && grep -q "1 passed" "$RUNNER_TEMP/port.log"
 
       # Downloads the newest published alpha from GitHub and checks its signature, as the app does.
       - name: cargo test (real update channel)

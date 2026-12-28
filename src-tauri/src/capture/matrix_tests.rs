@@ -309,7 +309,7 @@ fn video_only_gets_six_byte_silent_audio_without_cumulative_rounding() {
         evaluate(&mode(), 8, &video_only, &[]).state,
         ProbePhase::Passed
     );
-    let mut eval = ProbeEvaluator::new().unwrap();
+    let mut eval = ProbeEvaluator::new(true).unwrap();
     eval.push(&video_only, &mut status).unwrap();
     assert_eq!(status.sealed_gops, 8);
     let view = eval.feed.view().unwrap();
