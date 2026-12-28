@@ -42,7 +42,7 @@ export async function startSettingsTest(page, base) {
     if (command === "capture_step" && request?.op === "start") host.starts++;
     if (command === "tv_clips_step") return { value: { allowed: false, saved: true } };
     if (command === "pilot_window_fullscreen") return { value: false };
-    if (command === "plugin:event|listen") return { value: 1 };
+    if (command.startsWith("plugin:event|")) return { value: 1 };
     if (command === "physical_remote_get_global_preference") return { value: { enabled: host.remote } };
     if (command === "physical_remote_set_global_bindings") {
       if (!host.remoteFull && request.persist !== false) host.remote = request.enabled;
