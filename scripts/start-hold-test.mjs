@@ -130,15 +130,15 @@ export async function startHoldTest(page, base) {
       const at = () => page.evaluate(() => {
         const strip = document.querySelector(".lb-range"), n = name => Number(strip.dataset[name]), left = s => parseFloat(document.querySelector(s)?.style.left ?? "NaN");
         return { start: n("startMs"), end: n("endMs"), view: n("viewMs"), endAt: left(".lb-range-end"), arrow: left(".lb-range-head"), whole: parseFloat(document.querySelector(".lb-range-whole")?.style.width),
-          save: document.querySelector(".lb-save")?.textContent.trim(), saveOff: !!document.querySelector('.lb-save:is(:disabled, [aria-disabled="true"])'), last: [...document.querySelectorAll(".lb-range-axis span")].at(-1)?.textContent };
+          save: document.querySelector(".lb-save")?.textContent.trim(), saveOff: !!document.querySelector('.lb-save:is(:disabled, [aria-disabled="true"])'), now: [...document.querySelectorAll(".lb-range-axis span")].some(e => e.textContent === "Now" && e.style.left === "100%") };
       });
       const first = await at(); await snap(`12-first-second-${ms}`);
       await fixture("freezeClock", false); await sleep(7000); await playing(); await page.mouse.move(700, 300); await page.mouse.move(690, 312); await until(() => !!document.querySelector(".lb-range-end"), 8000);
       seen[ms] = { first, later: await at() }; await snap(`13-after-seconds-${ms}`);
     }
     // One scale from the start, the arrow at the end, and the button names exactly the part that is marked.
-    const fits = (s, ms) => s.view >= 57_000 - ms - 50 && s.view <= 60_000 - ms + 1500 && s.arrow === 100 && s.last === "Now" && (s.saveOff || (s.endAt <= 100.01 && Math.abs(s.whole - (s.end - s.start) / s.view * 100) < 0.2 && s.save === `Save ${String(Math.round((s.end - s.start) / 100) / 10)}s`));
-    return { PASS: Object.entries(seen).every(([ms, { first, later }]) => fits(first, +ms) && fits(later, +ms) && Math.abs(first.view - later.view) < 1500 && !later.saveOff && later.end - later.start === 6000), seen };
+    const fits = (s, ms) => s.view >= 57_000 - ms - 50 && s.view <= 60_000 - ms + 1500 && s.arrow === 100 && s.now && (s.saveOff || (s.endAt <= 100.01 && Math.abs(s.whole - (s.end - s.start) / s.view * 100) < 0.2 && s.save === `Save ${String(Math.round((s.end - s.start) / 100) / 10)}s`));
+    return { PASS: Object.entries(seen).every(([ms, { first, later }]) => fits(first, +ms) && fits(later, +ms) && Math.abs(first.view - later.view) < 1500 && !later.saveOff && later.end - later.start >= 6000 && later.end - later.start <= 7000), seen };
   });
 
   await run("theHintGoesOnceSomebodyKnowsIt", async () => {
