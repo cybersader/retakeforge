@@ -678,7 +678,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   let cancelLease: Cancel | undefined, stopping: Promise<boolean> | undefined;
   let retryAfter = 0, signalLost = false;
   let playRequested = false;
-  const ceiling: StageDelay = ceilingOverride ?? delay_ms;
+  let ceiling: StageDelay = ceilingOverride ?? delay_ms;
   // An early Play chose a shorter delay than the ceiling. A held restart has to reach it again.
   let chosen = anchor === "held" && delay_ms < ceiling ? delay_ms : undefined;
   let cancelAim: Cancel | undefined;
@@ -865,17 +865,26 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     }
     if (play && reply.kind === "snapshot" && reply.anchor_seq != null) {
       requireStage(reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms <= ceiling);
-      delay_ms = reply.configured_delay_ms;
-      chosen ??= delay_ms;
+      settle(reply.configured_delay_ms);
     }
     accept(reply, sent);
+  }
+  /** From here on the delay is what it is. Every later start of the reader or the player gets the same one. */
+  function settle(ms: number) {
+    delay_ms = ceiling = ms;
+    chosen = undefined;
   }
   function accept(reply: Reply, sent: number) {
     // Another poll was still running. If this goes on, the read lease ends playback.
     if (reply.kind === "rejected" && reply.reason === "busy") return;
     requireOwner(reply, owned!);
-    requireStage(reply.kind === "snapshot" && reply.mode === "stage" &&
-      reply.configured_delay_ms === delay_ms && io.now() - sent < 1000);
+    requireStage(reply.kind === "snapshot" && reply.mode === "stage" && io.now() - sent < 1000);
+    if (reply.configured_delay_ms !== delay_ms) {
+      // At a high bitrate the buffer holds less, and then a held moment plays by itself earlier.
+      requireStage(!decoder && reply.anchor_seq != null &&
+        reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms < delay_ms);
+      settle(reply.configured_delay_ms);
+    }
     // One bad interval can still roll out of the buffer, so invalid media keeps
     // retrying. Name the cause only before first playback, when it is most likely
     // the source settings rather than a passing glitch. A limit always means the settings.

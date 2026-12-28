@@ -71,6 +71,7 @@ pub(crate) mod review_wire;
 mod save;
 mod save_store;
 pub(crate) mod save_wire;
+pub(crate) mod screen_events;
 pub(crate) mod start_settings;
 pub(crate) mod thumb;
 mod trace;

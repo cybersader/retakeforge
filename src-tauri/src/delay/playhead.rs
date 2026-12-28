@@ -1173,7 +1173,7 @@ impl Playhead {
                     if !(*locked && first(&coverage) > Some(anchor.seq)) {
                         coverage = coverage.since(anchor.seq)?;
                     }
-                    let needed = if *locked { delay_ms } else { *ceiling };
+                    let mut needed = if *locked { delay_ms } else { *ceiling };
                     let from = first(&coverage);
                     let steady = coverage.after_fault(needed)?;
                     // A player cannot cross the bad video. It starts again after it.
@@ -1191,8 +1191,13 @@ impl Playhead {
                         anchor = AnchorRow::from_row(coverage.rows.first().ok_or(ReadError::Gap)?);
                         *row = Some(anchor);
                     }
-                    coverage
-                        .stage_fits((required_buffer_seconds_for_delay(*ceiling) + 1) * 1000)?;
+                    if *locked {
+                        coverage
+                            .stage_fits((required_buffer_seconds_for_delay(needed) + 1) * 1000)?;
+                    } else {
+                        // At a high bitrate the buffer holds less, so it starts by itself earlier.
+                        needed = coverage.longest_delay(*ceiling).ok_or(ReadError::Limit)?;
+                    }
                     let elapsed = fresh.checked_sub(anchor.end_ms).ok_or(ReadError::Gap)?;
                     if elapsed < needed {
                         return Ok(State::Warming {
@@ -1201,7 +1206,7 @@ impl Playhead {
                         });
                     }
                     if !*locked {
-                        self.delay.lock(*ceiling);
+                        self.delay.lock(needed);
                         *locked = true;
                     }
                     coverage.stage_timing()?;

@@ -1602,6 +1602,7 @@ pub fn log_frontend(
             camera_probe_timeout camera_preview_lost camera_stream_stopped camera_open_failed camera_disconnected
             camera_status_failed camera_denied camera_stale_catalog camera_stale_run camera_device_unavailable
             camera_unsupported_mode camera_unsupported_platform camera_busy camera_unavailable
+            live_emptied
             wake_screen wake_screen_changed wake_screen_unknown wake_camera wake_video
             delay_session_start delay_session_stop delay_session_query get_delay_target_seq get_stream_stats
             save_busy save_checking format_rejected picture_lost start_failed save_press save_refused playback_warming playback_gesture

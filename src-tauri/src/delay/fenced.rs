@@ -520,6 +520,21 @@ impl Coverage {
         }
         Ok(())
     }
+    /// The longest delay up to `most` that the buffer holds at this bitrate, with a quarter to spare because the
+    /// bitrate changes. `None` if it is less than the shortest one.
+    pub fn longest_delay(&self, most: u64) -> Option<u64> {
+        let fits = |ms: u64, spare: u64| {
+            let required = (super::required_buffer_seconds_for_delay(ms) + 1) * 1000;
+            self.stage_fits(required + required * spare / 100).is_ok()
+        };
+        if fits(most, 0) {
+            return Some(most);
+        }
+        (super::MIN_PLAY_MS..most)
+            .rev()
+            .step_by(100)
+            .find(|&ms| fits(ms, 25))
+    }
     pub fn stage_timing(&self) -> Result<(), ReadError> {
         for row in self.rows.iter().rev() {
             stage::playable(row)?;

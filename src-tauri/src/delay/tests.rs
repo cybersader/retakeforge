@@ -941,6 +941,8 @@ struct Program {
     a: u64,
     /// Frames the sender never encodes. Like OBS, it counts only encoded frames between keyframes.
     skip: Vec<u64>,
+    /// Every picture gets this many bytes more, in a unit that players skip.
+    filler: usize,
 }
 impl Program {
     fn new(r: &Rig, base: u64, frames: u64) -> Self {
@@ -961,6 +963,13 @@ impl Program {
             v: 0,
             a: 0,
             skip: Vec::new(),
+            filler: 0,
+        }
+    }
+    fn heavy(r: &Rig, filler: usize) -> Self {
+        Self {
+            filler,
+            ..Self::new(r, 0, 30)
         }
     }
     fn until(&mut self, end: u64) {
@@ -979,9 +988,15 @@ impl Program {
             } else if v <= end {
                 let skipped = self.skip.iter().filter(|&&s| s < self.v).count() as u64;
                 let index = ((self.v - skipped) % self.frames).min(14) as usize;
+                let mut picture = self.video[index].to_vec();
+                if self.filler > 0 {
+                    picture.extend((self.filler as u32).to_be_bytes());
+                    picture.push(12);
+                    picture.resize(picture.len() + self.filler - 1, 0xff);
+                }
                 self.source
                     .tx
-                    .packet(true, (self.base + v) as u32, self.video[index])
+                    .packet(true, (self.base + v) as u32, &picture)
                     .unwrap();
                 self.v += 1;
             } else {
@@ -3773,6 +3788,137 @@ fn live_video_is_only_for_a_private_screen() {
     assert!(get(Frames { run, after: 0 }).is_ok());
     r.pilot.detach();
     assert_eq!(get(Init), Err(403));
+}
+/// Asking the system about its screens can take 250 ms. Nothing else may wait for it.
+#[test]
+fn a_slow_look_at_the_screens_holds_up_nothing() {
+    use super::live::LiveGet::Init;
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.until(2000);
+    let pilot = &r.pilot;
+    std::thread::scope(|s| {
+        let (looking, looks) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        let answer = s.spawn(move || {
+            pilot.serve_live(Init, pilot.reserve_live().unwrap(), || {
+                looking.send(()).unwrap();
+                // A look that ends only when everything else is through, or after two seconds.
+                let free = finished.recv_timeout(std::time::Duration::from_secs(2));
+                assert!(free.is_ok(), "something waited for the look at the screens");
+                Some(VerifiedBinding::desk_private())
+            })
+        });
+        looks.recv().unwrap();
+        let hold = CaptureHoldRegistry::new();
+        let desk = |request| {
+            pilot.step(
+                request,
+                || Some(VerifiedBinding::desk_stage()),
+                &hold,
+                || {},
+            )
+        };
+        let Reply::Described { target } = desk(Request::Describe {}) else {
+            panic!()
+        };
+        let Reply::Snapshot { target, .. } = desk(Request::Start {
+            target,
+            mode: Mode::Stage,
+            delay_ms: 12000,
+            anchor: Anchor::Held,
+        }) else {
+            panic!()
+        };
+        desk(Request::Stop { target });
+        pilot.sample_edge();
+        pilot.screens_changed();
+        pilot.detach();
+        done.send(()).unwrap();
+        // And the look from before all that counts for nothing.
+        assert!(answer.join().unwrap().is_err());
+    });
+}
+#[test]
+fn a_change_of_the_screens_ends_the_live_picture_before_the_next_look() {
+    use super::live::LiveGet::{Frames, Init};
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.until(100);
+    let looks = std::cell::Cell::new(0);
+    let private = std::cell::Cell::new(true);
+    let screen = || {
+        looks.set(looks.get() + 1);
+        private.get().then(VerifiedBinding::desk_private)
+    };
+    let get = |what| r.pilot.serve_live(what, r.pilot.reserve_live()?, screen);
+    let run = get(Init).unwrap().run;
+    assert!(get(Frames { run, after: 0 }).is_ok());
+    assert_eq!(looks.get(), 1); // The second answer still counted on the first look.
+    private.set(false);
+    r.pilot.screens_changed();
+    assert_eq!(get(Frames { run, after: 0 }), Err(403));
+    // The screens change while somebody looks. What was seen may be from before.
+    let during = || {
+        r.pilot.screens_changed();
+        Some(VerifiedBinding::desk_private())
+    };
+    let permit = r.pilot.reserve_live().unwrap();
+    assert_eq!(r.pilot.serve_live(Init, permit, during), Err(503));
+    assert_eq!(get(Init), Err(403));
+}
+#[test]
+fn a_high_bitrate_only_limits_how_long_a_moment_can_be_held() {
+    // 30 pictures of 110 KB are 26 Mbit in a second: too much for 45 seconds, enough for a shorter delay.
+    const PICTURE: usize = 110_000;
+    let r = Rig::new();
+    let mut src = Program::heavy(&r, PICTURE);
+    src.until(1000);
+    let Reply::Snapshot { target, .. } = r.held_start(45000) else {
+        panic!()
+    };
+    src.until(8000);
+    // The text on the screen names the time that is really left.
+    let Reply::Snapshot {
+        state: State::Warming { required_ms, .. },
+        ..
+    } = r.desk(Request::Query {
+        target: target.clone(),
+    })
+    else {
+        panic!()
+    };
+    assert!((10_000..40_000).contains(&required_ms), "{required_ms}");
+    // Nobody presses, so it starts by itself then, and it keeps that delay.
+    let mut at = 8000;
+    let delay = loop {
+        at += 250;
+        src.until(at);
+        match r.desk(Request::Query {
+            target: target.clone(),
+        }) {
+            Reply::Snapshot {
+                state: State::Warming { .. },
+                ..
+            } => assert!(at < 60_000),
+            Reply::Snapshot {
+                state: State::Ready { .. },
+                configured_delay_ms,
+                ..
+            } => break configured_delay_ms,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(delay.abs_diff(required_ms) < 1000);
+    // A person who presses earlier is not refused either.
+    let r = Rig::new();
+    let mut src = Program::heavy(&r, PICTURE);
+    src.until(1000);
+    let Reply::Snapshot { target, .. } = r.held_start(45000) else {
+        panic!()
+    };
+    src.until(8000);
+    stage_ready(r.desk(Request::Play { target }));
 }
 #[test]
 fn live_routes_are_exact() {

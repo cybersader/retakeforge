@@ -899,7 +899,6 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
     switch (request.op) {
       case "play": {
-        if (surface !== "desk") return { kind: "rejected", reason: "denied" };
         if (readerMode !== "live" || !held || held.locked || liveOriginSeq !== undefined) return { kind: "rejected", reason: "invalid_mode" };
         if (playRefusals > 0) { playRefusals--; log("delay.play_refused", "busy"); return { kind: "rejected", reason: "busy" }; }
         if (signalLost) return { kind: "rejected", reason: "stale_plan" };
@@ -910,7 +909,6 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         return buildLiveSnapshot(now);
       }
       case "start": {
-        if (request.anchor === "held" && surface !== "desk") return { kind: "rejected", reason: "denied" };
         reviewOpen = false;
         if (request.mode !== "stage") return { kind: "rejected", reason: "invalid_mode" };
         if (request.delay_ms < MIN_PLAY_MS || request.delay_ms > MAX_PLAY_MS) {

@@ -279,6 +279,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (next === "playing") {
         wake.playing();
         setAfterWake(false);
+        // Whatever the delay became, it stays that way: after Saved clips, after a sleep and on the phone.
+        if (stage && stage.delay !== lastDelay()) { setLastDelay(stage.delay); keepRunning(current, stage.delay); }
       } else if (next === "unsupported" && message === videoFormatRejected) wake.forget();
       else if (next === "unsupported" || next === "stopped") {
         // Right after a wake the computer can be too busy for a first try.
