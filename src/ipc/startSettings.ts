@@ -10,6 +10,8 @@ export const startSettingValues = {
   previewBeforeStart: ["off", "desk"],
   adjustOnTv: ["on", "off"],
   delaySeconds: ["12", "45"],
+  /** Nobody sets this one. It says whether Live Delay last showed the video from OBS. */
+  videoFrom: ["auto", "obs"],
 } as const;
 export type SettingName = keyof typeof startSettingValues;
 export type SettingValue<N extends SettingName> = typeof startSettingValues[N][number];
@@ -104,6 +106,11 @@ export async function openStartSettings(port: StartSettingsPort, patience = 2000
     notStored: name => used(name) !== last().stored[name] && !(sending() && open()[name] !== undefined),
     unreadable: () => !last().readable && !touched(),
   };
+}
+
+/** Live Delay shows video from there. A file that nobody can read stays as it is until a person chooses something. */
+export function rememberVideo(settings: StartSettings, from: SettingValue<"videoFrom">) {
+  if (!settings.unreadable() && settings.get("videoFrom") !== from) settings.set("videoFrom", from);
 }
 
 /** The simulator. The browser keeps the choices, except how late the picture is and those in `silent`. */

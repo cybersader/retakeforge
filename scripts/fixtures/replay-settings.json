@@ -4,5 +4,6 @@
   "liveCorner": ["hide_10s", "stay_up", "buffering_only"],
   "previewBeforeStart": ["off", "desk"],
   "adjustOnTv": ["on", "off"],
-  "delaySeconds": ["12", "45"]
+  "delaySeconds": ["12", "45"],
+  "videoFrom": ["auto", "obs"]
 }

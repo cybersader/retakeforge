@@ -27,6 +27,8 @@ const KNOWN: &[(&str, &[&str])] = &[
     ("previewBeforeStart", &["off", "desk"]),
     ("adjustOnTv", &["on", "off"]),
     ("delaySeconds", &["12", "45"]),
+    // Nobody sets this one. It says whether Live Delay last showed the video from OBS.
+    ("videoFrom", &["auto", "obs"]),
 ];
 /// Someone may have limited what people can do on the TV. If that cannot be read, the limit stays.
 const LIMIT: (&str, &str) = ("adjustOnTv", "off");
@@ -432,6 +434,20 @@ mod tests {
         );
         assert_eq!(ask(&loaded(dir.path())).chosen["adjustOnTv"], "off");
         assert_eq!(from_tv("delaySeconds", "45").stored["delaySeconds"], "45");
+    }
+
+    #[test]
+    fn a_file_from_before_a_setting_was_added_keeps_all_its_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        file(
+            dir.path(),
+            r#"{"version":1,"settings":{"adjustOnTv":"on","delaySeconds":"45","liveCorner":"stay_up",
+            "previewBeforeStart":"desk","startMode":"manual","startView":"held_frame"}}"#,
+        );
+        let reply = ask(&loaded(dir.path()));
+        let mut expected: Choices = KNOWN.iter().map(|(name, all)| (*name, all[1])).collect();
+        expected.extend([("adjustOnTv", "on"), ("videoFrom", "auto")]);
+        assert_eq!((reply.chosen, reply.readable), (expected, true));
     }
 
     #[test]

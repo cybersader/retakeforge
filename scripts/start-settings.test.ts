@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  browserStartSettings, openStartSettings, parseStartSettingsReply, startSettingValues, type SettingName, type StartSettingsPort,
+  browserStartSettings, openStartSettings, parseStartSettingsReply, rememberVideo, startSettingValues, type SettingName, type StartSettingsPort,
 } from "../src/ipc/startSettings";
 import { NativeStartSettings, usualChoices } from "./fixtures/start-settings-native";
 
@@ -145,6 +145,38 @@ describe("the settings of Replay", () => {
     for (const value of ["manual", "early_play", "auto", "manual", "early_play"] as const) settings.set("startMode", value);
     await wait(60);
     expect([native.read().stored.startMode, native.writes.at(-1), settings.notStored("startMode")]).toEqual(["early_play", "startMode=early_play", false]);
+  });
+
+  test("where the video came from is kept, but never replaces a file that nobody could read", async () => {
+    const native = new NativeStartSettings(saved({ startView: "held_frame" })), settings = await open(native);
+    rememberVideo(settings, "auto"); await wait();
+    expect(native.writes).toEqual([]); // Nothing new, so nothing is written.
+    rememberVideo(settings, "obs"); rememberVideo(settings, "obs"); await wait();
+    expect(native.writes).toEqual(["videoFrom=obs"]);
+    const next = await open(native);
+    expect([next.get("videoFrom"), next.get("startView")]).toEqual(["obs", "held_frame"]);
+    rememberVideo(next, "auto"); await wait();
+    expect((await open(native)).get("videoFrom")).toBe("auto");
+    // The person still has to hear about the damaged file.
+    const damaged = new NativeStartSettings("{"), unsure = await open(damaged);
+    expect(unsure.get("videoFrom")).toBe("auto");
+    rememberVideo(unsure, "obs"); await wait();
+    expect([damaged.writes, unsure.unreadable(), damaged.file]).toEqual([[], true, "{"]);
+  });
+
+  test("a full disk does not make another choice look lost", async () => {
+    const native = new NativeStartSettings(saved({ delaySeconds: "45" })), settings = await open(native);
+    native.full = true;
+    rememberVideo(settings, "obs"); await wait();
+    expect(names.filter(settings.notStored)).toEqual(["videoFrom"]);
+    expect((await open(native)).get("delaySeconds")).toBe("45");
+  });
+
+  test("a file from before a setting was added keeps all its choices", async () => {
+    const old: Record<string, string> = { ...usualChoices(), startView: "held_frame", delaySeconds: "45" };
+    delete old.videoFrom;
+    const settings = await open(new NativeStartSettings(JSON.stringify({ version: 1, settings: old })));
+    expect([settings.get("videoFrom"), settings.get("startView"), settings.get("delaySeconds"), settings.unreadable()]).toEqual(["auto", "held_frame", "45", false]);
   });
 
   test("the answer is complete or it is no answer", () => {

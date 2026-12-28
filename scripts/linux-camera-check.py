@@ -240,6 +240,22 @@ def back():
     delayed("obs")
     shot("obs-delayed")
     back_to_start()
+    end("obs")
+
+
+def again():
+    step("Replay was closed after OBS was used, and it is opened again. The camera is there, and OBS is silent")
+    reads("Video from OBS", 75)
+    reads("then press Start Streaming in OBS")
+    shot("obs-remembered")
+    time.sleep(1.5)
+    click("Start Live Delay")
+    reads("No video is coming from OBS yet")
+    shot("obs-remembered-waiting")
+    obs_on()
+    delayed("obs")
+    shot("obs-remembered-delayed")
+    back_to_start()
     step("And back to the camera, while OBS goes on sending")
     click("Change camera")
     click("Video from OBS")
@@ -287,7 +303,7 @@ def minute():
     shot("second-camera-delayed")
 
 
-STEPS = {"camera": camera_on, "first": first, "gone": gone, "back": back, "minute": minute}
+STEPS = {"camera": camera_on, "first": first, "gone": gone, "back": back, "again": again, "minute": minute}
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in STEPS:
         sys.exit(f"usage: linux-camera-check.py {'|'.join(STEPS)}")

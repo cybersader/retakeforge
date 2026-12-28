@@ -246,6 +246,22 @@ test("where listing opens the drivers, OBS that sends makes it wait for the wind
   expect(b.camera.line()).toBe("Video from OBS");
 });
 
+describe("OBS was used last time", () => {
+  test("OBS is there from the first moment, and the camera can still be chosen", async () => {
+    const b = bench();
+    b.memory.obsSeen = true;
+    b.camera = b.open();
+    expect(b.camera.line()).toBe("Video from OBS");
+    await b.camera.refresh(); await settle();
+    expect(b.camera.line()).toBe("Video from OBS");
+    expect(said(b)).toBe("Press Start Live Delay, then press Start Streaming in OBS. Sound from OBS is included.");
+    await b.camera.selectDevice(b.camera.catalog()!.devices[0]);
+    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    await look(b, 2);
+    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+  });
+});
+
 describe("FFmpeg", () => {
   for (const [system, how] of [["debian", "sudo apt install ffmpeg"], ["fedora", "sudo dnf install ffmpeg-free"],
     ["arch", "sudo pacman -S ffmpeg"], ["macos", "brew install ffmpeg"], ["windows", "winget install Gyan.FFmpeg"]] as const) {
