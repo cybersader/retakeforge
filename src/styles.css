@@ -969,11 +969,11 @@ label[for] {
 }
 .rf-live[data-showing="true"] { opacity: 1; }
 .rf-live-picture { position: absolute; inset: 0; background: var(--token-media-stage); }
-.rf-live:not([data-place="full"]) { top: calc(var(--edge) + var(--down)); right: var(--edge); transform: scale(var(--small)); }
+/* Below the place of "Saved clips", also while that is hidden, so it never has to move out of the way. */
+.rf-live:not([data-place="full"]) { --down: 46px; top: calc(var(--edge) + var(--down)); right: var(--edge); transform: scale(var(--small)); }
 .rf-live[data-place="leaving"] { opacity: 0; }
 .rf-live:not([data-place="full"]) .rf-live-picture { box-shadow: 0 0 0 8px var(--token-media-text); }
-.rf-live[data-offset="true"] { --down: 46px; }
-.rf-live[data-receipt="true"] { --down: 84px; }
+.rf-live[data-receipt="true"]:not([data-place="full"]) { --down: 84px; }
 /* It is drawn at about a quarter of its size, like everything in the corner. */
 .rf-live-label { position: absolute; left: 0; top: calc(100% + 24px); color: var(--token-media-text); font-size: clamp(50px, 5.2vw, 100px); line-height: 1; text-shadow: 0 0 12px var(--token-media-stage); }
 @media (prefers-reduced-motion: reduce) { .rf-live { transition: none; } }

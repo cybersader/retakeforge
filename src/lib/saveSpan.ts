@@ -34,15 +34,19 @@ export function selectableFrom(bounds: Limits): number {
 }
 
 /** The stretch of video the strip shows: everything that can be saved, or an older
- * stretch around the chosen part when that lies further back. */
-export function stripView(bounds: Limits, span: Span): Span {
+ * stretch around the chosen part when that lies further back. `least` is how long it is at least, also while there
+ * is not that much video yet, so the first second does not fill it. */
+export function stripView(bounds: Limits, span: Span, least = 0): Span {
   const from = Math.min(span.start_ms, bounds.keys.find(k => k.start_ms >= selectableFrom(bounds))?.start_ms ?? span.start_ms);
   const newest = Math.max(span.end_ms, bounds.keys[bounds.keys.length - 1]?.end_ms ?? span.end_ms);
   const recent = Math.max(from, newest - STRIP_MS);
-  if (span.start_ms >= recent) return { start_ms: recent, end_ms: newest };
+  if (span.start_ms >= recent) return { start_ms: Math.min(recent, newest - least), end_ms: newest };
   const start_ms = Math.max(from, span.start_ms - (STRIP_MS - spanMs(span)) / 2);
   return { start_ms, end_ms: Math.min(newest, start_ms + STRIP_MS) };
 }
+
+/** What can be saved in the end with this delay: the rest of the buffer, without its oldest edge. */
+export const stripLength = (delay_ms: number) => Math.max(0, STRIP_MS - delay_ms - 3000);
 
 function allowed(span: Span) {
   const ms = spanMs(span);
