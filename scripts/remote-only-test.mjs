@@ -602,7 +602,7 @@ async function windowsAndForms(page, base, title, wanted) {
     for (const gap of [40, 150, 400, 800]) {
       await holding(7300);
       await press("Enter"); await sleep(gap); await press("Enter");
-      await badge("Live Delay 7.3s"); const now = await look(); seen.push({ gap, stops: now.stops, starts: now.starts });
+      await badge("Live Delay 7s"); const now = await look(); seen.push({ gap, stops: now.stops, starts: now.starts });
     }
     // It starts by itself at the moment of the press, and a nervous finger goes on pressing.
     await holding(44_900);
@@ -614,7 +614,7 @@ async function windowsAndForms(page, base, title, wanted) {
 
   await run("aDelayThatBeginsAgainStaysTheSame", async () => {
     await holding(7300);
-    await press("Enter"); await badge("Live Delay 7.3s"); await fixture("failPlayer");
+    await press("Enter"); await badge("Live Delay 7s"); await fixture("failPlayer");
     await waitFor(page, () => !document.querySelector(".lb-badge"), 6000);
     // The new picture begins a little later, so go on in small steps until the delay from before is reached again.
     const back = () => page.evaluate(() => document.querySelector(".lb-badge")?.textContent.match(/Live Delay ([\d.]+)s/)?.[1]);
@@ -687,10 +687,10 @@ async function windowsAndForms(page, base, title, wanted) {
   await run("aPressOnPlayIsNeverLost", async () => {
     // The answer takes a moment, and nothing has been promised until then.
     await holding(7300); await fixture("holdReply", "play"); await press("Enter"); await sleep(400);
-    const asked = await page.evaluate(() => document.querySelector("[data-rf-hold-note]")?.textContent); await fixture("releaseReply"); await badge("Live Delay 7.3s");
+    const asked = await page.evaluate(() => document.querySelector("[data-rf-hold-note]")?.textContent); await fixture("releaseReply"); await badge("Live Delay 7s");
     // Refused for a moment. The press is tried again by itself.
     await holding(7300); await fixture("refusePlay", 2); await press("Enter");
-    await badge("Live Delay 7.3s"); const { stops } = await look();
+    await badge("Live Delay 7s"); const { stops } = await look();
     return { PASS: asked === "Press when you are ready to watch" && stops === 0, asked, stops };
   });
 

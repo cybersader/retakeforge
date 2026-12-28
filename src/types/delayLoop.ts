@@ -9,6 +9,8 @@ export type Anchor = "buffered" | "held";
 export const MIN_PLAY_MS = 4_000;
 /** The longest delay. The buffer needs the rest of its 60 seconds for Look-Back. */
 export const MAX_PLAY_MS = 45_000;
+/** A delay as people read it, the same on the button, the badge and the phone. */
+export const wholeSeconds = (ms: number) => Math.max(1, Math.round(ms / 1000));
 export type Mode = "probe" | "stage";
 export interface ContinuityFence {
   source_id: Hex; ring_generation: U64; publisher_epoch: U64; codec_epoch: U64;

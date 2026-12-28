@@ -8,6 +8,7 @@ import { goBack } from "../../lib/backNav";
 import type { PhysicalRemoteEvent } from "../../ipc/physicalRemote";
 import { flightRecorder } from "../../lib/flightRecorder";
 import type { PublicPlayback } from "../../lib/publicPlayback";
+import { wholeSeconds } from "../../types/delayLoop";
 import { createSaveChooser, type QuickSave } from "../../lib/saveChooser";
 import { keptSpan, spanMs, type SpanPart } from "../../lib/saveSpan";
 import { AudioMutedGlyph } from "./CameraSetup";
@@ -435,7 +436,7 @@ export function LookBackOverlay(props: {
       <i class="lb-lamp" classList={{ replay: !live() }} aria-hidden="true" />
       <span class="lb-badge-mode">{live() ? "Live Delay" : "Look-Back"}</span>{" "}
       <Show when={live() || p.mode() === "replay"}>
-        <span class="lb-badge-value">{live() ? `${p.delay % 1000 ? (p.delay / 1000).toFixed(1) : p.delay / 1000}s` : `-${age().toFixed(1)}s`}</span>
+        <span class="lb-badge-value">{live() ? `${wholeSeconds(p.delay)}s` : `-${age().toFixed(1)}s`}</span>
       </Show>
       <Show when={!live()}><span class="lb-badge-note">Temporary</span></Show>
       <Show when={props.audioLabel}>
