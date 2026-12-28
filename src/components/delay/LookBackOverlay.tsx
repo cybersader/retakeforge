@@ -560,7 +560,7 @@ export function LookBackOverlay(props: {
         <div class="lb-rates" role="group" aria-label="Playback speed">
           <For each={[1, .5, .25] as const}>{rate => <button aria-pressed={p.speed() === rate} onClick={() => setSpeed(rate)}>{rate}x</button>}</For>
         </div>
-        <button class="lb-live" title="Return to Live Delay" aria-pressed={view().going || (view().at === "live" && !view().held)} onClick={backToLive}><i class="lb-lamp" aria-hidden="true" />Live</button>
+        <button class="lb-live" title="Return to Live Delay" aria-pressed={view().at === "live" && !view().held} onClick={backToLive}><i class="lb-lamp" aria-hidden="true" />Live</button>
         <Show when={!strip()}><button aria-expanded={p.frames()} aria-controls="delay-frames" title="Show or hide the filmstrip" onClick={p.toggleFrames}>
           <svg viewBox="0 0 24 20" aria-hidden="true"><rect x="1.5" y="2" width="21" height="16" rx="1.5" /><path d="M2 6h20M2 14h20M12 6v8M6 2v4m6-4v4m6-4v4M6 14v4m6-4v4m6-4v4" /></svg>Frames
         </button></Show>

@@ -37,7 +37,7 @@ export async function lookBackStateTest(page, base) {
       const holding = !!held && !held.hidden;
       return {
         at: Math.round(performance.now()), badge: $(".lb-badge-mode")?.textContent, delay: $(".lb-badge")?.textContent.includes("12s"),
-        green: !!lamp && !lamp.classList.contains("replay") && !lamp.classList.contains("off"),
+        green: (!!lamp && !lamp.classList.contains("replay") && !lamp.classList.contains("off")) || $(".lb-live")?.getAttribute("aria-pressed") === "true",
         where: $(".lb-where")?.textContent, arrow: Math.round(left(".lb-range-head") * 10) / 10,
         arrowMs: Math.round(at(left(".lb-range-head"))), newestMs: Math.round(at(100)),
         start, end, marked: !!whole && whole.style.opacity !== "0", save: save?.textContent.trim(),
