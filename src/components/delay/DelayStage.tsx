@@ -1109,7 +1109,7 @@ export function DelayStage(props: {
   const menuPress = createMenuPress();
   let lookBackBack: (() => boolean) | undefined;
   /** Presses of Back that are closer together belong to one wish. */
-  const BACKS_IN_A_ROW_MS = 900;
+  const BACKS_IN_A_ROW_MS = 600;
   let lastBack = -Infinity;
   let presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void } | undefined, backs = 0;
   const stageKeys = createStageKeys({
@@ -1574,7 +1574,7 @@ export function DelayStage(props: {
           if (undoable()) {
             // A press that still waits is the newest thing somebody did, so Back takes that back first.
             // Several quick presses out of Look-Back mean Live. Only a press on its own takes the one before back.
-            if (!menuPress.isSecondForm(form)) { menuPress.used(form); if (!inARow && !presses?.drop()) undo(); }
+            if (!menuPress.isSecondForm(form)) { menuPress.used(form); if (!presses?.drop() && !inARow) undo(); }
             return true;
           }
           if (menuOpen()) {

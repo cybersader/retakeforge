@@ -132,7 +132,7 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
     const read = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "delay.look_back").at(-1)?.detail ?? "");
     const place = () => page.evaluate(() => document.querySelector(".lb-badge")?.textContent);
     const before = await place(), first = await read();
-    await page.keyboard.press("Escape"); await until(() => document.querySelector(".lb-badge")?.textContent.includes("Live Delay")); await canUndo(); await snap("06-undo-after-back-to-live");
+    await page.keyboard.press("Escape"); await until(() => document.querySelector(".lb-badge")?.textContent.includes("Live Delay")); await canUndo(); await snap("06-undo-after-back-to-live"); await sleep(700); // A press on its own.
     await ways.escape(); await until(() => document.querySelector(".lb-badge")?.textContent.includes("Look-Back")); await sleep(900);
     const after = await place(), second = await read(); await snap("07-looking-back-again");
     const at = text => text.match(/cursor=(\S+)/)?.[1];
@@ -146,7 +146,7 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
     for (const how of ["escape", "button", "waitingPress"]) {
       await open(); await hold(); await play(7300); await advance(20_000); await fixture("freezeClock", false); await plays(); await sleep(1500);
       await page.keyboard.press("ArrowLeft"); await badgeIs("Look-Back"); await sleep(1200); const first = await reads();
-      await fixture("holdReply", "return_live"); await page.keyboard.press("Escape"); await badgeIs("Going to Live"); await canUndo();
+      await fixture("holdReply", "return_live"); await page.keyboard.press("Escape"); await badgeIs("Going to Live"); await canUndo(); await sleep(how === "waitingPress" ? 0 : 650);
       const step = seen[how] = {};
       if (how === "waitingPress") {
         // A press that waits for Live is the newest one, so Back takes only that back. The next Back is Undo.
@@ -277,7 +277,7 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
     const mode = () => page.evaluate(() => document.querySelector(".lb-badge-mode")?.textContent);
     await open(); await hold(); await play(7300); await advance(20_000); await fixture("freezeClock", false); await plays(); await sleep(1500);
     const seen = {};
-    for (const gap of [0, 150, 500]) {
+    for (const gap of [0, 150, 400]) {
       await page.keyboard.press("ArrowLeft"); await until(() => document.querySelector(".lb-badge-mode")?.textContent === "Look-Back", 8000); await sleep(1100);
       for (let i = 0; i < 4; i++) { await page.keyboard.press("Escape"); await sleep(gap); }
       await until(() => document.querySelector(".lb-badge-mode")?.textContent === "Live Delay", 8000); await sleep(1500); seen[gap] = await mode();
