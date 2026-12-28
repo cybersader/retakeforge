@@ -209,6 +209,7 @@ def step(text):
 
 def back_to_start():
     """Escape opens the menu over the delayed picture. The first one may only hide the controls."""
+    time.sleep(11)  # For ten seconds after a press, Escape takes it back instead.
     for _ in range(6):
         key("Escape")
         spot = place("Stop", [w for w in words() if w[0] == "Stop"])
