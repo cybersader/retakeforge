@@ -11,9 +11,14 @@ const BEHIND_S = 0.15;
 const MOST_BEHIND_S = 1;
 /** Without a new picture for this long, nothing on the screen is live any more. */
 export const LIVE_STALE_MS = 1500;
-/** No question may take longer. The desktop side needs at most 250 ms to look at the screen. */
-export const LIVE_ANSWER_MS = 500;
+/** No question may take longer. The desktop side needs at most 250 ms to look at the screen. Windows and macOS do not
+ * tell about a changed screen, so there a question that hangs ends sooner. */
+export const LIVE_ANSWER_MS = typeof navigator !== "undefined" && /Windows|Macintosh/i.test(navigator.userAgent) ? 300 : 500;
 const RETRY_MS = 500;
+/** While nobody can see the window, some systems draw nothing. Each new player without a picture waits longer. */
+const MOST_RETRY_MS = 30_000;
+/** After the screens changed, it can take a moment until the system knows all of it. */
+const ASK_AGAIN_MS = 700, ASK_AGAIN = 4;
 /** The video of OBS can get another format at any time, so a video that cannot be played is asked for again. */
 const UNSUPPORTED_MS = 2000;
 /** Behind the picture that shows, only this much stays in the player. */
@@ -27,6 +32,10 @@ export type LiveState = "none" | "showing" | "denied" | "unsupported";
  * the screens change. Every end of a player takes its video off the page: nothing is only hidden. */
 export function createLiveVideo(io: StageIO, report: (state: LiveState) => void) {
   const life = new AbortController();
+  /** How often a 403 is still asked again, and how many players in a row showed no picture. */
+  let asks = 0, blind = 0;
+  /** Ends a wait that has no time: for the screens to change, or for the window to draw again. */
+  let changed: (() => void) | undefined;
   let state: LiveState = "none", media: ReturnType<StageIO["create"]> | undefined, shownAt = -Infinity;
   let stale: (() => void) | undefined;
   /** Ends the player that runs now, and nothing else. */
@@ -65,12 +74,13 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
     const check = () => {
       if (media?.video !== video) return;
       const left = shownAt + LIVE_STALE_MS - io.now();
-      if (left <= 0) { drop(); return show("none"); }
+      if (left <= 0) { blind++; drop(); return show("none"); }
       stale = io.timer(left, check);
     };
     const picture = () => {
       if (media?.video !== video) return;
       shownAt = io.now();
+      blind = 0;
       show("showing");
       video.requestVideoFrameCallback(picture);
     };
@@ -121,13 +131,23 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
       try { pause = await play(); } catch (error) {
         if (life.signal.aborted) break;
         const status = error instanceof StageHttpError ? error.status : 0;
-        if (status === 403) { drop(); show("denied"); break; }
+        if (status === 403) {
+          drop(); show("denied");
+          if (asks > 0) { asks--; await wait(ASK_AGAIN_MS); }
+          else await new Promise<void>(done => { changed = done; });
+          continue;
+        }
         // The camera started again, or this player was away for too long.
         if (status === 409 || status === 410) pause = 0;
       }
       drop();
       if (!life.signal.aborted && pause && pause !== UNSUPPORTED_MS) show("none");
-      await wait(pause);
+      if (pause === RETRY_MS && blind > 1) {
+        // Data came, but no picture was drawn. A window that is covered draws again when somebody can see it. If it
+        // draws and still shows nothing, the pauses grow.
+        await wait(blind > 3 ? Math.min(MOST_RETRY_MS, RETRY_MS * 2 ** blind) : RETRY_MS);
+        if (typeof requestAnimationFrame === "function" && !life.signal.aborted) await new Promise<void>(done => { changed = done; requestAnimationFrame(() => done()); });
+      } else await wait(pause);
     }
     drop();
   }
@@ -135,7 +155,9 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
     const had = !!media;
     drop();
     if (life.signal.aborted) return;
-    show("none");
+    asks = ASK_AGAIN;
+    if (state !== "denied") show("none");
+    changed?.(); changed = undefined;
     // Two frames later the page has been drawn without it.
     if (had && typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(() => pageEvent("live_emptied")));
   });
@@ -143,7 +165,7 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
   return {
     /** The element that shows the picture now. It changes when the camera starts again. */
     video: () => media?.video,
-    stop() { deaf(); life.abort(); drop(); },
+    stop() { deaf(); life.abort(); drop(); changed?.(); },
   };
 }
 export type LiveVideo = ReturnType<typeof createLiveVideo>;

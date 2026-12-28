@@ -499,18 +499,28 @@ impl Coverage {
         Err(InvalidMedia)
     }
     pub fn stage_fits(&self, required: u64) -> Result<(), ReadError> {
+        self.fits(required, self.limits.1)
+    }
+    /// Whether the buffer can hold this delay and what a player needs beside it, at the bitrate so far.
+    pub fn delay_fits(&self, delay_ms: u64) -> bool {
+        self.stage_fits(Self::required(delay_ms)).is_ok()
+    }
+    fn required(delay_ms: u64) -> u64 {
+        (super::required_buffer_seconds_for_delay(delay_ms) + 1) * 1000
+    }
+    fn fits(&self, required: u64, max_bytes: usize) -> Result<(), ReadError> {
         // The completed suffix must fit at the measured peak, not just at the
         // configured bitrate. Reserve a boundary even for a full rolling ring.
         if required > self.limits.0
             || self.boundary_ms > MAX_STAGE_GOP_MS
-            || self.peak_bps * required > self.limits.1 as u64 * 8000
+            || self.peak_bps * required > max_bytes as u64 * 8000
             || self.rows.len() as u64 * required > self.limits.2 as u64 * self.duration_ms
         {
             return Err(Limit);
         }
         // A fractional final GOP cannot survive eviction. Project each measured
         // size with its own span, not the largest size with an unrelated span.
-        let (_, max_bytes, max_rows) = self.limits;
+        let max_rows = self.limits.2;
         for gop in &self.rows {
             let span = gop.row.duration.as_millis() as u64; // Validated nonzero by measure.
             let max_whole_gops = max_rows.min(max_bytes / gop.size);
@@ -520,20 +530,14 @@ impl Coverage {
         }
         Ok(())
     }
-    /// The longest delay up to `most` that the buffer holds at this bitrate, with a quarter to spare because the
-    /// bitrate changes. `None` if it is less than the shortest one.
+    /// The longest delay up to `most` that the buffer holds at the bitrate so far. A fifth of its bytes stays free,
+    /// because the bitrate can still rise. `None` if it is less than the shortest delay.
     pub fn longest_delay(&self, most: u64) -> Option<u64> {
-        let fits = |ms: u64, spare: u64| {
-            let required = (super::required_buffer_seconds_for_delay(ms) + 1) * 1000;
-            self.stage_fits(required + required * spare / 100).is_ok()
-        };
-        if fits(most, 0) {
-            return Some(most);
-        }
-        (super::MIN_PLAY_MS..most)
+        let bytes = self.limits.1 / 5 * 4;
+        (super::MIN_PLAY_MS..=most)
             .rev()
             .step_by(100)
-            .find(|&ms| fits(ms, 25))
+            .find(|&ms| self.fits(Self::required(ms), bytes).is_ok())
     }
     pub fn stage_timing(&self) -> Result<(), ReadError> {
         for row in self.rows.iter().rev() {

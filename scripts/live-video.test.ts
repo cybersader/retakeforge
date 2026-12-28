@@ -97,6 +97,32 @@ describe("the live picture of a private screen", () => {
     gone(b.players[0]); expect(b.states).toEqual(["showing", "none"]); // In the same step, without a timer.
     b.opts.status = 403; await b.advance(600);
     expect(b.states.at(-1)).toBe("denied"); expect(b.players.length).toBe(1);
+    b.live.stop();
+  });
+  test("comes back after the TV is unplugged, and asks nothing before that", async () => {
+    const b = bench(); await settle();
+    b.players[0].video.present(); b.opts.status = 403; await b.advance(5000);
+    const asked = b.asked.length; await b.advance(60_000, 1000);
+    expect(b.asked.length).toBe(asked); expect(b.states.at(-1)).toBe("denied");
+    // The first answers after a change can still be about the old screens. The state stays honest meanwhile.
+    screensChanged(); await b.advance(800);
+    expect(b.states.at(-1)).toBe("denied"); expect(b.asked.length).toBeGreaterThan(asked);
+    b.opts.status = 200; await b.advance(1000);
+    expect(b.players.length).toBe(2); b.players[1].video.present(); expect(b.states.at(-1)).toBe("showing");
+    b.live.stop(); gone(b.players[1]);
+  });
+  test("asks only a few times after a change that did not help", async () => {
+    const b = bench(); b.opts.status = 403; await settle(); await b.advance(1000);
+    screensChanged(); await b.advance(60_000, 500);
+    expect(b.asked.length).toBeLessThan(8); b.live.stop();
+    const asked = b.asked.length; screensChanged(); await b.advance(5000); expect(b.asked.length).toBe(asked);
+  });
+  test("a window that draws nothing does not get a new player every two seconds", async () => {
+    const b = bench(); await settle();
+    await b.advance(120_000, 250); // Data keeps coming, and no picture is ever drawn.
+    expect(b.players.length).toBeLessThan(12);
+    b.players.at(-1)!.video.present(); await b.advance(500);
+    b.live.stop();
   });
   test("a question without an answer ends the player", async () => {
     const b = bench(); await settle();
@@ -121,7 +147,7 @@ describe("the live picture of a private screen", () => {
     b.players[0].video.paused = true; await b.advance(100);
     expect(b.players[0].video.plays).toBe(2); b.live.stop();
   });
-  test("ends at once when the screen is not private any more", async () => {
+  test("empties the player at once when the screen is not private any more", async () => {
     const b = bench(); await settle();
     b.players[0].video.present(); b.opts.status = 403;
     await b.advance(200);

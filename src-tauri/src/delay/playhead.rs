@@ -1191,14 +1191,25 @@ impl Playhead {
                         anchor = AnchorRow::from_row(coverage.rows.first().ok_or(ReadError::Gap)?);
                         *row = Some(anchor);
                     }
-                    if *locked {
-                        coverage
-                            .stage_fits((required_buffer_seconds_for_delay(needed) + 1) * 1000)?;
-                    } else {
-                        // At a high bitrate the buffer holds less, so it starts by itself earlier.
-                        needed = coverage.longest_delay(*ceiling).ok_or(ReadError::Limit)?;
-                    }
                     let elapsed = fresh.checked_sub(anchor.end_ms).ok_or(ReadError::Gap)?;
+                    if *locked {
+                        if !coverage.delay_fits(needed) {
+                            return Err(ReadError::Limit);
+                        }
+                    } else {
+                        // At a high bitrate the buffer holds less, so it starts by itself earlier. Then it still
+                        // begins with the held moment: the delay is the time waited, also if the bitrate has just
+                        // risen so much that this is over already.
+                        needed = match coverage.longest_delay(*ceiling) {
+                            Some(longest) if elapsed < longest => longest,
+                            _ if elapsed >= super::MIN_PLAY_MS && coverage.delay_fits(elapsed) => {
+                                elapsed.min(*ceiling)
+                            }
+                            Some(longest) => longest,
+                            None if coverage.delay_fits(super::MIN_PLAY_MS) => super::MIN_PLAY_MS,
+                            None => return Err(ReadError::Limit),
+                        };
+                    }
                     if elapsed < needed {
                         return Ok(State::Warming {
                             buffered_ms: elapsed,

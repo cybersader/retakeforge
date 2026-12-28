@@ -789,7 +789,7 @@ export function DelayStage(props: {
     else if (now === "identify" || now === "stopped" || now === "unsupported") setHasPlayed(false);
   });
   /** The words over the picture that stands still. */
-  const countsDown = () => arriving() && (timing() !== "manual" || startedNow() || accepted() || elapsed() >= 40000);
+  const countsDown = () => arriving() && (timing() !== "manual" || startedNow() || accepted() || left() <= 5000);
   const holdTitle = () => !arriving() ? warming().label
     : countsDown() ? `The delayed video starts in about ${seconds(left())}` : "Press Start now when you want to begin";
   const holdMore = () => !arriving() ? warming().sub

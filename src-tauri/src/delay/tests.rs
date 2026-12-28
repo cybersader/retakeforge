@@ -3773,9 +3773,12 @@ fn live_video_is_only_for_a_private_screen() {
     let run = get(Init).unwrap().run;
     // The screen changes while it runs. One good answer counts for less than 250 ms.
     private.set(false);
-    r.clock.0.store(249, SeqCst);
-    assert!(get(Frames { run, after: 0 }).is_ok());
-    r.clock.0.store(250, SeqCst);
+    if cfg!(target_os = "linux") {
+        r.clock.0.store(249, SeqCst);
+        assert!(get(Frames { run, after: 0 }).is_ok());
+        r.clock.0.store(250, SeqCst);
+    }
+    // Other systems do not tell about a change, so there not even the next request gets a picture.
     assert_eq!(get(Frames { run, after: 0 }), Err(403));
     private.set(true);
     assert!(get(Frames { run, after: 0 }).is_ok());
@@ -3862,7 +3865,8 @@ fn a_change_of_the_screens_ends_the_live_picture_before_the_next_look() {
     let get = |what| r.pilot.serve_live(what, r.pilot.reserve_live()?, screen);
     let run = get(Init).unwrap().run;
     assert!(get(Frames { run, after: 0 }).is_ok());
-    assert_eq!(looks.get(), 1); // The second answer still counted on the first look.
+    // The second answer still counted on the first look, except where every request looks again.
+    assert_eq!(looks.get(), if cfg!(target_os = "linux") { 1 } else { 2 });
     private.set(false);
     r.pilot.screens_changed();
     assert_eq!(get(Frames { run, after: 0 }), Err(403));
@@ -3928,6 +3932,64 @@ fn a_high_bitrate_only_limits_how_long_a_moment_can_be_held() {
     src.until(8000);
     stage_ready(r.desk(Request::Play { target }));
 }
+/// The bitrate can rise while a moment is held. Playback still begins with that moment, never seconds after it.
+#[test]
+fn a_rising_bitrate_never_skips_the_held_moment() {
+    for (calm, press) in [(12_000, false), (12_000, true), (24_000, false)] {
+        let r = Rig::new();
+        let mut src = Program::new(&r, 0, 30);
+        src.until(1000);
+        let Reply::Snapshot { target, .. } = r.held_start(45000) else {
+            panic!()
+        };
+        let query = || {
+            r.desk(Request::Query {
+                target: target.clone(),
+            })
+        };
+        src.until(calm);
+        assert!(matches!(
+            query(),
+            Reply::Snapshot {
+                state: State::Warming { .. },
+                ..
+            }
+        ));
+        src.filler = 110_000;
+        let mut at = calm;
+        let reply = loop {
+            at += 250;
+            src.until(at);
+            if press && at == calm + 1500 {
+                break r.desk(Request::Play {
+                    target: target.clone(),
+                });
+            }
+            match query() {
+                reply @ Reply::Snapshot {
+                    state: State::Ready { .. },
+                    ..
+                } => break reply,
+                Reply::Snapshot {
+                    state: State::Warming { .. },
+                    ..
+                } => assert!(at < 45_000),
+                other => panic!("{other:?}"),
+            }
+        };
+        let Reply::Snapshot {
+            configured_delay_ms,
+            edge_pts_ms: Some(edge),
+            ..
+        } = &reply
+        else {
+            panic!()
+        };
+        // The held second ended at 1,000 ms. The first picture that plays is the one right after it.
+        assert_eq!(edge - configured_delay_ms, 1000, "{calm} {press}");
+        assert_eq!(stage_ready(reply).1.planned_target_ms, 1000);
+    }
+}
 #[test]
 fn live_routes_are_exact() {
     use super::live::{LiveGet, Run};
@@ -3989,6 +4051,20 @@ fn live_routes_are_exact() {
     );
     assert_eq!(full.status(), 200);
     assert_eq!(full.headers()["x-rf-run"], "1/2/0");
+    // The page refuses an answer without a length, and it can only read the headers that are named here.
+    assert_eq!(full.headers()["content-length"], "1");
+    let named = full.headers()["access-control-expose-headers"]
+        .to_str()
+        .unwrap();
+    for header in [
+        "content-length",
+        "x-rf-proto",
+        "x-rf-run",
+        "x-rf-last",
+        "x-rf-codec",
+    ] {
+        assert!(named.split(", ").any(|h| h == header), "{header}");
+    }
     assert_eq!(full.headers()["cache-control"], "no-store");
 }
 #[test]

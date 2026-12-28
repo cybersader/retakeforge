@@ -1,3 +1,5 @@
+import { listen } from "@tauri-apps/api/event";
+
 /** Everything that has to be gone from the page the moment the screens may have changed. */
 const waiting = new Set<() => void>();
 let heard = false;
@@ -10,8 +12,7 @@ export function screensChanged() {
 export function onScreensChanged(run: () => void) {
   if (!heard && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
     heard = true;
-    void import("@tauri-apps/api/event").then(({ listen }) => listen("delay:screens_changed", screensChanged))
-      .catch(() => { heard = false; });
+    void listen("delay:screens_changed", screensChanged).catch(() => { heard = false; });
   }
   waiting.add(run);
   return () => { waiting.delete(run); };
