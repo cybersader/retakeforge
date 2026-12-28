@@ -182,13 +182,13 @@ export async function undoTest(page, base) {
       const look = async (name, needs) => { at[name] = { under: await under(), there: await sees(needs) }; };
       await open("last=12&corner=stay"); await page.setViewport({ width, height }); await sleep(300);
       await hold(); await sleep(900); await look("held", "Stop");
-      await play(7300); await sleep(900); await look("undo", "Undo");
+      await play(7300); await fixture("freezeClock", false); await sleep(900); await look("undo", "Undo");
       await page.mouse.move(width / 2, height / 3); await page.mouse.move(width / 2 + 9, height / 3 + 4); await sleep(900);
       await look("badge", "Live Delay"); await look("clips", "Saved clips"); await snap(`10-corner-and-controls-${width}`);
-      await fixture("freezeClock", false); await page.keyboard.press("s"); await until(() => document.querySelector(".rf-save-receipt")?.checkVisibility({ opacityProperty: true })); await sleep(700);
+      await page.keyboard.press("s"); await until(() => document.querySelector(".rf-save-receipt")?.checkVisibility({ opacityProperty: true })); await sleep(700);
       at.receipt = { under: await under(), there: true }; await snap(`11-corner-and-receipt-${width}`);
       await open("corner=stay"); await page.setViewport({ width, height }); await hold(); await play(7300); await canUndo(); await fixture("newRun"); await ways.button(); await fixture("freezeClock", false);
-      await until(() => !!document.querySelector("[data-rf-undo-note]"), 6000); await until(() => document.querySelector("[data-rf-live-host]").dataset.showing === "true"); await sleep(700);
+      await until(() => !!document.querySelector("[data-rf-undo-note]"), 6000); await sleep(2500); await until(() => document.querySelector("[data-rf-live-host]").dataset.showing === "true"); await sleep(300);
       await look("message", "The camera has started again");
     }
     return { PASS: Object.values(seen).every(size => Object.values(size).every(s => s.there && s.under.length === 0)), seen };
