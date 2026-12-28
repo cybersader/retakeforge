@@ -1,3 +1,4 @@
+import { pageEvent, watchPage } from "./logger";
 import { render } from "solid-js/web";
 import { delayPortLive, hasDelayHost } from "./ipc/delayLoop";
 import { installNavigationGuard } from "./lib/backNav";
@@ -29,6 +30,7 @@ async function boot() {
   const root = document.getElementById("root")!;
   // Resolve host authority before reading/writing preferences or loading any creator shell.
   if (hasDelayHost()) {
+    watchPage();
     try {
       const result = await desktopDelayBoot(delayPortLive);
       if (result.kind === "shielded") throw new Error("Desktop mode unavailable");
@@ -42,6 +44,7 @@ async function boot() {
         return;
       }
     } catch {
+      pageEvent("display_unavailable", true);
       root.textContent = "Display unavailable. Restart the desktop app to check the connection.";
       root.className = "grid h-dvh place-items-center bg-black p-6 text-white";
       root.setAttribute("role", "alert");

@@ -432,6 +432,7 @@ fn evaluate_candidates(
             ..initial.clone()
         };
         run.publish(status);
+        tracing::info!(name: "rf.probe_try", encoder);
         let mut admitted_gops = 0;
         let result = ProbeEvaluator::new(encoder == "copy")
             .map_err(|_| StreamInterrupted)
@@ -447,6 +448,7 @@ fn evaluate_candidates(
         if run.control.stopped() {
             return;
         }
+        tracing::info!(name: "rf.probe_end", encoder, code=?result.err());
         status.attempts.push(ProbeAttemptDto {
             encoder: encoder.into(),
             outcome: if result.is_ok() {

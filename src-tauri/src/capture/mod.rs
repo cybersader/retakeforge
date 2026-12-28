@@ -358,12 +358,22 @@ impl CaptureService {
                 let mut catalog = self.catalog.try_lock().map_err(|_| Reject::Busy)?;
                 let catalog_epoch = refresh(&mut catalog, None)?;
                 let ffmpeg = self.ffmpeg();
-                let devices = catalog
+                tracing::debug!(name: "rf.camera_catalog", epoch=catalog_epoch);
+                let devices: Vec<_> = catalog
                     .devices
                     .iter()
                     .filter(|d| unique(&catalog.devices, &d.dto.device_id).is_ok())
                     .map(|d| d.dto.clone())
                     .collect();
+                let usable = devices
+                    .iter()
+                    .filter(|d| d.modes.iter().any(|m| m.supported))
+                    .count();
+                if ffmpeg == ffmpeg::Ffmpeg::Ready && usable == devices.len() {
+                    tracing::info!(name: "rf.camera_list", count=devices.len(), usable, ffmpeg=?ffmpeg);
+                } else {
+                    tracing::warn!(name: "rf.camera_list", count=devices.len(), usable, ffmpeg=?ffmpeg);
+                }
                 Ok(CaptureReply::Devices {
                     catalog_epoch,
                     devices,
@@ -402,6 +412,8 @@ impl CaptureService {
                     detail: Some("No camera audio".into()),
                     ..Default::default()
                 }));
+                crate::local_log::CAMERA.store(serial, Ordering::Relaxed);
+                tracing::info!(name: "rf.source", kind="camera", width=mode.width, height=mode.height, fps_num=mode.fps_num, fps_den=mode.fps_den);
                 let worker = supervisor::spawn(
                     supervisor::Camera {
                         device: device.clone(),
@@ -411,7 +423,8 @@ impl CaptureService {
                     self.server.camera_turn(),
                     control.clone(),
                     self.feed.clone(),
-                )?;
+                )
+                .inspect_err(|_| crate::local_log::CAMERA.store(0, Ordering::Relaxed))?;
                 session.serial = serial;
                 session.control = control;
                 session.worker = Some(worker);

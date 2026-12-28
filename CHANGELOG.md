@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- Replay keeps a separate local log for troubleshooting camera, playback and Save problems. Each launch has its own ID. The log stays out of issue reports.
+
 ## [0.1.0-alpha.17] - 2026-12-28
 
 ### Added

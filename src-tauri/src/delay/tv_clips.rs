@@ -21,7 +21,11 @@ struct Stored {
 /// Anything but a complete, readable "on" means off.
 fn read(dir: &Path) -> bool {
     const MAX_BYTES: u64 = 4096;
-    let Ok(file) = fs::File::open(dir.join(FILE)) else {
+    let Ok(file) = fs::File::open(dir.join(FILE)).inspect_err(|e| {
+        if e.kind() != io::ErrorKind::NotFound {
+            tracing::warn!(name: "rf.tv_read", code=?e.kind());
+        }
+    }) else {
         return false;
     };
     let mut json = String::new();
@@ -29,9 +33,11 @@ fn read(dir: &Path) -> bool {
         || json.len() as u64 > MAX_BYTES
         || !json.trim_start().starts_with('{')
     {
+        tracing::warn!(name: "rf.tv_read", code="invalid_content");
         return false;
     }
     serde_json::from_str::<Stored>(&json)
+        .inspect_err(|_| tracing::warn!(name: "rf.tv_read", code="invalid_json"))
         .is_ok_and(|s| s.version == VERSION && s.show_when_tv_is_only_screen)
 }
 
@@ -108,7 +114,7 @@ fn answer(setting: &TvClips, request: &Request, screen: &VerifiedBinding) -> Rep
         Request::Set { allowed: true } if !screen.private_review_allowed() => false,
         Request::Set { allowed } => setting
             .set(allowed)
-            .inspect_err(|e| tracing::warn!("Could not store the TV clips setting: {e}"))
+            .inspect_err(|e| tracing::warn!(name: "rf.tv_write", code=?e.kind()))
             .is_ok(),
     };
     Reply {

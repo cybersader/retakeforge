@@ -138,6 +138,7 @@ impl Turn {
             .await
             .is_err()
         {
+            tracing::warn!(name: "rf.obs_refused", code="camera_busy");
             return Err(RtmpError::Session("a camera is in use".into()));
         }
         let until = tokio::time::Instant::now() + LEASE_WAIT;
@@ -251,6 +252,9 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
             #[cfg(unix)]
             let _ = socket.set_reuseaddr(true);
             if let Err(e) = socket.bind(sockaddr) {
+                if self.dvr.is_some() && !self.stats.rtmp_bind_failed.load(Ordering::SeqCst) {
+                    tracing::warn!(name: "rf.obs_bind", port, code=?e.kind());
+                }
                 tracing::warn!("RTMP port {} busy ({}); trying next port", port, e);
                 last_err = Some(e);
                 continue;
@@ -277,6 +281,9 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
             }
         };
 
+        if self.dvr.is_some() {
+            tracing::info!(name: "rf.obs_listen", port=bound_port);
+        }
         if bound_port == self.port {
             info!("RTMP server listening on 127.0.0.1:{}", bound_port);
         } else {
@@ -300,6 +307,9 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
         while self.running.load(std::sync::atomic::Ordering::SeqCst) {
             match listener.accept().await {
                 Ok((stream, addr)) => {
+                    if self.dvr.is_some() {
+                        tracing::info!(name: "rf.obs_connect", port=bound_port);
+                    }
                     info!("New RTMP connection from {}", addr);
                     let buffer = Arc::clone(&self.buffer);
                     let event_tx = self.event_tx.clone();
@@ -310,7 +320,8 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                     let dvr = self.dvr.clone();
                     let turn = self.turn();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_client(
+                        let replay = dvr.is_some();
+                        let result = handle_client(
                             stream,
                             buffer,
                             stats,
@@ -321,8 +332,11 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                             dvr,
                             turn,
                         )
-                        .await
-                        {
+                        .await;
+                        if replay {
+                            tracing::info!(name: "rf.obs_end", failed=result.is_err());
+                        }
+                        if let Err(e) = result {
                             error!("Client handler error: {}", e);
                         }
                     });
@@ -692,7 +706,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                         handle_session_result(&mut stream, result).await?;
                     }
                     ServerSessionResult::RaisedEvent(event) => {
-                        debug!("Raised event: {:?}", event);
+                        debug!("Raised event: {:?}", std::mem::discriminant(event));
                         handle_session_event(
                             event,
                             &mut stream,
@@ -717,7 +731,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                                     .map_err(|_| RtmpError::Session("DVR unavailable".into()))?;
                             }
                         }
-                        debug!("Unhandleable message: {:?}", msg);
+                        debug!("Unhandleable message type: {}", msg.type_id);
                     }
                 }
             }
@@ -726,6 +740,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
         loop {
             let bytes_read = tokio::select! {
                 _ = turn.camera_starts(), if publisher_lease.is_held() => {
+                    tracing::info!(name: "rf.obs_stop", reason="camera_started");
                     info!("A camera starts, so the video from OBS ends");
                     break;
                 }
@@ -761,7 +776,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                         handle_session_result(&mut stream, result).await?;
                     }
                     ServerSessionResult::RaisedEvent(event) => {
-                        debug!("Raised event: {:?}", event);
+                        debug!("Raised event: {:?}", std::mem::discriminant(event));
                         handle_session_event(
                             event,
                             &mut stream,
@@ -786,7 +801,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                                     .map_err(|_| RtmpError::Session("DVR unavailable".into()))?;
                             }
                         }
-                        debug!("Unhandleable message: {:?}", msg);
+                        debug!("Unhandleable message type: {}", msg.type_id);
                     }
                 }
             }
@@ -834,6 +849,16 @@ fn dispatch_dvr(
     .map_err(|_| RtmpError::Session("DVR unavailable".into()))
 }
 
+// A publish key authorizes streaming. Never format the key or the whole RTMP event.
+fn key_summary(key: &str) -> &'static str {
+    match key.len() {
+        0 => "key_given=false key_length=empty",
+        1..=8 => "key_given=true key_length=short",
+        9..=32 => "key_given=true key_length=medium",
+        _ => "key_given=true key_length=long",
+    }
+}
+
 async fn handle_session_event<B: GopBuffer + Send + Sync>(
     event: &ServerSessionEvent,
     stream: &mut (impl tokio::io::AsyncWrite + Unpin),
@@ -876,11 +901,19 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
             stream_key,
             mode: _,
         } => {
-            info!("Publish requested: app={}, key={}", app_name, stream_key);
+            info!(
+                "Publish requested: app={}, {}",
+                app_name,
+                key_summary(stream_key)
+            );
             if !turn.acquire(publisher_lease).await? {
+                if publisher_lease.feed.is_some() {
+                    tracing::warn!(name: "rf.obs_refused", code="publisher_busy");
+                }
                 warn!(
-                    "Rejecting RTMP publisher app={} key={}: another publisher is active",
-                    app_name, stream_key
+                    "Rejecting RTMP publisher app={} {}: another publisher is active",
+                    app_name,
+                    key_summary(stream_key)
                 );
                 let results = session
                     .reject_request(
@@ -903,6 +936,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 }
             };
             if let Some(feed) = &publisher_lease.feed {
+                tracing::info!(name: "rf.source", kind="obs");
                 publisher_lease.publisher = Some(
                     feed.publish_with_audio(super::dvr::AudioOrigin::RealPaired)
                         .map_err(|_| RtmpError::Session("DVR unavailable".into()))?,
@@ -1071,7 +1105,11 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
             app_name,
             stream_key,
         } => {
-            info!("Stream finished: app={}, key={}", app_name, stream_key);
+            info!(
+                "Stream finished: app={}, {}",
+                app_name,
+                key_summary(stream_key)
+            );
             finish_publisher(
                 publisher_lease,
                 gop_builder,
@@ -1084,7 +1122,10 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
         }
 
         _ => {
-            debug!("Unhandled session event: {:?}", event);
+            debug!(
+                "Unhandled session event: {:?}",
+                std::mem::discriminant(event)
+            );
         }
     }
 
@@ -1094,6 +1135,20 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_keys_are_only_reported_as_length_classes() {
+        assert_eq!(key_summary(""), "key_given=false key_length=empty");
+        assert_eq!(key_summary("private"), "key_given=true key_length=short");
+        assert_eq!(
+            key_summary("SyntheticPrivateKey"),
+            "key_given=true key_length=medium"
+        );
+        assert_eq!(
+            key_summary(&"x".repeat(80)),
+            "key_given=true key_length=long"
+        );
+    }
 
     #[tokio::test]
     async fn both_tracks_route_before_pause_and_truncated_media_revokes_pilot_history() {

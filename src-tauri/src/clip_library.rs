@@ -199,7 +199,9 @@ impl ClipFolders {
         for (name, folder) in [("clip", &folders.library), ("export", &folders.exports)] {
             match folder {
                 Ok(path) => tracing::info!("The {name} folder is {}", path.display()),
-                Err(reason) => tracing::warn!("The {name} folder cannot be used: {reason:?}"),
+                Err(reason) => {
+                    tracing::warn!(name: "rf.folder_unavailable", folder=name, code=?reason)
+                }
             }
         }
         folders

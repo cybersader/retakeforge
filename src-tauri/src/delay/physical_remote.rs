@@ -30,7 +30,11 @@ struct StoredPreference {
 
 fn read_preference(dir: &Path) -> bool {
     const MAX_BYTES: u64 = 4096;
-    let Ok(file) = fs::File::open(dir.join(PREFERENCE_FILE)) else {
+    let Ok(file) = fs::File::open(dir.join(PREFERENCE_FILE)).inspect_err(|e| {
+        if e.kind() != io::ErrorKind::NotFound {
+            tracing::warn!(name: "rf.shortcut_read", code=?e.kind());
+        }
+    }) else {
         return false;
     };
     let mut json = String::new();
@@ -39,9 +43,11 @@ fn read_preference(dir: &Path) -> bool {
         || json.len() as u64 > MAX_BYTES
         || !json.trim_start().starts_with('{')
     {
+        tracing::warn!(name: "rf.shortcut_read", code="invalid_content");
         return false;
     }
     serde_json::from_str::<StoredPreference>(&json)
+        .inspect_err(|_| tracing::warn!(name: "rf.shortcut_read", code="invalid_json"))
         .is_ok_and(|p| p.version == PREFERENCE_VERSION && p.global_remote_enabled)
 }
 
@@ -111,8 +117,8 @@ fn prepare(
             repeat: false,
             monotonic_ms: START.get_or_init(Instant::now).elapsed().as_millis() as u64,
         };
-        if let Err(error) = app.emit_to("main", "delay:physical_remote", event) {
-            tracing::warn!("Could not deliver Room TV shortcut: {error}");
+        if app.emit_to("main", "delay:physical_remote", event).is_err() {
+            tracing::warn!(name: "rf.shortcut_failed", code="deliver");
         }
     }));
     Ok((keys, dispatch))
@@ -132,7 +138,7 @@ async fn apply(
             .map_err(io::Error::other)
             .and_then(|dir| save_preference(&dir, request));
         if let Err(error) = saved {
-            tracing::warn!("Could not save Room TV shortcut preference: {error}");
+            tracing::warn!(name: "rf.shortcut_write", code=?error.kind());
         }
     }
     let results = global_shortcuts::apply_shortcuts(app, keys, dispatch).await?;
@@ -196,8 +202,8 @@ pub fn shutdown(app: AppHandle) {
     CLOSED.store(true, Ordering::Release);
     tauri::async_runtime::spawn(async move {
         let _guard = APPLY.lock().await;
-        if let Err(error) = apply(&app, Vec::new(), None).await {
-            tracing::warn!("Could not release Room TV shortcuts: {error}");
+        if apply(&app, Vec::new(), None).await.is_err() {
+            tracing::warn!(name: "rf.shortcut_failed", code="release");
         }
     });
 }
