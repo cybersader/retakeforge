@@ -77,7 +77,8 @@ impl Write for Daily {
         let today = Utc::now().date_naive();
         if self.day != Some(today) {
             self.day = Some(today);
-            let keep = std::env::var("RETAKEFORGE_LOG_KEEP_DAYS")
+            let path = self.root.join(format!("{}.{today}", self.prefix));
+            let keep: usize = std::env::var("RETAKEFORGE_LOG_KEEP_DAYS")
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .filter(|&n| n > 0)
@@ -85,10 +86,11 @@ impl Write for Daily {
             self.file = rolling::Builder::new()
                 .rotation(rolling::Rotation::DAILY)
                 .filename_prefix(self.prefix)
-                .max_log_files(keep)
+                // The appender always prunes to n-1 before opening. On a relaunch
+                // today already occupies a slot, even with just one day retained.
+                .max_log_files(keep.saturating_add(usize::from(path.exists())))
                 .build(&self.root)
                 .ok();
-            let path = self.root.join(format!("{}.{today}", self.prefix));
             self.bytes = path.metadata().map_or(0, |m| m.len());
             // A previous launch may have reached the cap on a large line.
             use io::{Read, Seek, SeekFrom};
@@ -155,6 +157,11 @@ pub fn start(root: PathBuf, replay: bool) {
     } else {
         (EnvFilter::new("info"), "default")
     };
+    let studio_filter = (!replay).then(|| match source {
+        "log-filter" => format!("logs/log-filter → {filter}"),
+        "RUST_LOG" => "RUST_LOG env".to_owned(),
+        _ => "default (info)".to_owned(),
+    });
     let run = getrandom::u64().unwrap_or_else(|_| Utc::now().timestamp_micros() as u64);
     let (writer, guard) = NonBlockingBuilder::default()
         .buffered_lines_limit(2048)
@@ -186,6 +193,9 @@ pub fn start(root: PathBuf, replay: bool) {
         .with(file)
         .init();
     tracing::info!(name: "rf.start", system=std::env::consts::OS, arch=std::env::consts::ARCH, filter=source);
+    if let Some(filter) = studio_filter {
+        tracing::info!(target: "observability", "Log filter: {filter}");
+    }
 }
 
 // Tauri calls process::exit, so a guard on main's stack alone would not drain.
@@ -288,6 +298,15 @@ mod tests {
 
     #[test]
     fn cap_survives_restart() {
+        if std::env::var("RETAKEFORGE_LOG_KEEP_DAYS").as_deref() != Ok("1") {
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "local_log::tests::cap_survives_restart"])
+                .env("RETAKEFORGE_LOG_KEEP_DAYS", "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir
             .path()
