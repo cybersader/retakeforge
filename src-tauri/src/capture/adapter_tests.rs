@@ -399,8 +399,8 @@ fn dshow_start_rechecks_only_the_selected_driver_and_fails_closed_on_changes() {
     assert_eq!(requests, ["dummy", "video=Insta360 Link 2"]);
     assert!(catalog.devices == cameras);
     assert_eq!(
-        catalog.revalidate_selected(epoch, "", |_| panic!("OBS opened a camera")),
-        Ok(())
+        catalog.revalidate_selected(epoch, "", |_| panic!("no selection opened a camera")),
+        Err(Reject::DeviceUnavailable)
     );
     assert_eq!(
         catalog.revalidate_selected(epoch + 1, id, |_| panic!("stale selection opened a camera")),
