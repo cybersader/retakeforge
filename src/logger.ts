@@ -106,14 +106,14 @@ export const log = {
 // The page never forwards exception text, arguments, URLs or stack traces.
 const recent = new Map<string, number>();
 let host: Window | undefined;
-export function pageEvent(message: string, fault = false, line?: number, operation?: string) {
+export function pageEvent(message: string, fault = false, line?: number, operation?: string, ms?: number) {
   if (!host || typeof window === "undefined" || host !== window) return;
   const now = performance.now();
   if (fault && !operation && !message.startsWith("playback_")) {
     if (now - (recent.get(message) ?? -Infinity) < 5000) return;
     recent.set(message, now);
   }
-  void native("log_frontend", { level: fault ? "fault" : "event", message, line, operation }).catch(() => {});
+  void native("log_frontend", { level: fault ? "fault" : "event", message, line, operation, ms }).catch(() => {});
 }
 
 export function watchPage() {
