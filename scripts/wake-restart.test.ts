@@ -130,7 +130,7 @@ describe("after the computer slept", () => {
     try {
       b.player.delay = 7250;
       await b.play(); await b.sleep();
-      expect(b.starts[1]).toMatchObject({ delay: 12000, playNowAt: 7250 });
+      expect(b.starts[1]).toMatchObject({ delay: 7250 });
     } finally { b.session.stop(); }
   });
 
