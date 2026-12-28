@@ -77,6 +77,18 @@ export async function startHoldTest(page, base) {
     return { PASS: still.live?.place === "corner" && gone.live === null && !!gone.playing && quiet && stays.live?.place === "corner", still, gone, quiet, stays };
   });
 
+  await run("theCornerComesBackAfterTheDelayedVideoWasLost", async () => {
+    const inCorner = () => page.evaluate(() => { const live = document.querySelector("[data-rf-live-host]"); return live.dataset.showing === "true" && live.dataset.place === "corner"; });
+    const lose = async () => { await fixture("failPlayer"); await until(() => !document.querySelector("[data-rf-live-host]").querySelector("canvas, video"), 4000); await playing(); };
+    await open("corner=stay"); await liveIs("full"); await hold(); await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing();
+    await fixture("freezeClock", false); await sleep(2500); const before = await inCorner();
+    await lose(); const began = performance.now(); await sleep(2000); const alone = !(await inCorner());
+    await liveIs("corner"); const back = Math.round(performance.now() - began);
+    // Lost again right after that: the live picture may be the reason, so it stays away.
+    await sleep(1500); await lose(); await sleep(7500); const away = !(await inCorner());
+    return { PASS: before && alone && back >= 4000 && back < 8000 && away, before, alone, back, away };
+  });
+
   await run("aPressThatComesTooEarlyWaitsForItsTime", async () => {
     await open(); await liveIs("full"); await hold(); await advance(1000); await waited(1000);
     await press("[data-rf-play-now]"); await sleep(400);

@@ -49,6 +49,10 @@ import { libraryProblemMessage } from "../../lib/clipLibrary";
 const RING_CIRCUMFERENCE = 339.29;
 /** The live picture leaves the corner this long after the delayed video began. */
 const CORNER_MS = 10_000;
+/** If the delayed video was lost, the live picture comes back after it has played this long without a break. */
+const CORNER_WAITS_MS = 5000;
+/** If the video is lost again this soon after that, the live picture may be the reason. Then it stays away until the next start. */
+const CORNER_PROVES_MS = 10_000;
 const CORNER_FADES_MS = 400;
 
 type AdjustSetting = SettingValue<"adjustOnTv">;
@@ -686,8 +690,10 @@ export function DelayStage(props: {
   const [liveState, setLiveState] = createSignal<LiveState>("none");
   /** This computer cannot play the live picture, so nothing asks for it until the start screen comes back. */
   const [liveUnsupported, setLiveUnsupported] = createSignal(false);
-  /** The live picture is on its way out of the corner, or it has left. */
-  const [corner, setCorner] = createSignal<"on" | "leaving" | "gone">("on");
+  /** The live picture is on its way out of the corner, or it has left. `lost` means that it may come back. */
+  const [corner, setCorner] = createSignal<"on" | "leaving" | "gone" | "lost">("on");
+  /** When its time in the corner is over, and when it last came back. */
+  let cornerEnds: number | undefined, cornerBack = -Infinity;
   /** The picture of the held moment. */
   const [heldPicture, setHeldPicture] = createSignal<HTMLCanvasElement>();
   /** Play was pressed before there was enough video for it. */
@@ -741,11 +747,11 @@ export function DelayStage(props: {
   /** Somebody may see the camera as it is now, and there is a place for it. The desktop side checks the screen as well. */
   const liveOn = createMemo(() => beforeStart() ? camera().fromObs() || camera().previewing()
     : (status() === "warming" || status() === "playing") && deskPrivate() && !liveUnsupported() && !reviewing() && visible() &&
-      !camera().reconnecting() && corner() !== "gone");
+      !camera().reconnecting() && corner() !== "gone" && corner() !== "lost");
   const liveOff = (): LiveOff => !visible() ? "hidden" : !deskPrivate() ? "shared" : liveUnsupported() ? "unsupported"
     : reviewing() ? "clips" : status() === "identify" ? liveBefore() ? "camera" : "setting"
-    : camera().reconnecting() ? "camera" : corner() !== "gone" ? "ended"
-    : status() === "warming" ? "recovery" : settings.get("liveCorner") === "buffering_only" ? "setting" : "time";
+    : camera().reconnecting() ? "camera" : corner() === "on" || corner() === "leaving" ? "ended"
+    : corner() === "lost" || status() === "warming" ? "recovery" : settings.get("liveCorner") === "buffering_only" ? "setting" : "time";
   createEffect(on(liveOn, (now, before) => { if (now !== !!before) logLive(now ? undefined : untrack(liveOff)); }));
   const elapsed = () => {
     const progress = player()?.warmup();
@@ -1145,20 +1151,25 @@ export function DelayStage(props: {
       const late = untrack(() => player()?.delay);
       if (late) untrack(() => rememberDelay(settings, late));
       const stays = untrack(() => settings.get("liveCorner"));
-      if (untrack(corner) !== "on" || stays === "stay_up") return;
-      const leave = setTimeout(() => setCorner("leaving"), stays === "buffering_only" ? 0 : CORNER_MS);
-      onCleanup(() => clearTimeout(leave));
+      const now = performance.now(), place = untrack(corner);
+      cornerEnds ??= stays === "stay_up" ? Infinity : now + (stays === "buffering_only" ? 0 : CORNER_MS);
+      const left = cornerEnds - now;
+      const back = place === "lost" && left > CORNER_WAITS_MS ? setTimeout(() => { cornerBack = performance.now(); setCorner("on"); }, CORNER_WAITS_MS) : undefined;
+      const leave = place !== "gone" && left < Infinity ? setTimeout(() => setCorner(now => now === "on" ? "leaving" : "gone"), Math.max(0, left)) : undefined;
+      onCleanup(() => { clearTimeout(back); clearTimeout(leave); });
     } else if (s === "warming") {
       setChromeHidden(false);
       ensureDeskPrivate();
       // The delayed video comes first. If it was lost with a second picture on the screen, it comes back alone.
-      if (untrack(hadFrame)) setCorner("gone");
+      if (untrack(hadFrame) && untrack(corner) !== "gone")
+        setCorner(performance.now() - cornerBack < CORNER_PROVES_MS ? "gone" : "lost");
     } else if (s === "identify" || s === "stopped" || s === "parked" || s === "unsupported" || s === "waking") {
       setHadFrame(false);
       setChromeHidden(false);
       setHeldPicture(undefined);
       setPressedEarly(false);
       setCorner("on");
+      cornerEnds = undefined; cornerBack = -Infinity;
       setLiveUnsupported(false);
     }
   });
