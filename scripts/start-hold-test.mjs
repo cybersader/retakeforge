@@ -107,6 +107,33 @@ export async function startHoldTest(page, base) {
     return { PASS: Object.values(seen).every(({ during: d, left, after }) => d.drawn && d.inert && d.whole && d.opaque && d.last && d.second === 0 && left === 0 && after === 0), seen };
   });
 
+  await run("theStripIsRightFromTheFirstSecondOn", async () => {
+    const seen = {};
+    for (const ms of [4000, 7300, 44_000]) {
+      await open(); await liveIs("full"); await hold(); await advance(ms); await waited(ms); await press("[data-rf-play-now]"); await playing();
+      await page.mouse.move(700, 300); await page.mouse.move(712, 306);
+      await until(() => !!document.querySelector(".lb-range-end") && !document.querySelector(".lb-panel[data-hidden]"), 6000);
+      const at = () => page.evaluate(() => {
+        const strip = document.querySelector(".lb-range"), n = name => Number(strip.dataset[name]), left = s => parseFloat(document.querySelector(s)?.style.left ?? "NaN");
+        return { start: n("startMs"), end: n("endMs"), view: n("viewMs"), endAt: left(".lb-range-end"), arrow: left(".lb-range-head"), whole: parseFloat(document.querySelector(".lb-range-whole")?.style.width),
+          save: document.querySelector(".lb-save")?.textContent.trim(), saveOff: !!document.querySelector('.lb-save:is(:disabled, [aria-disabled="true"])'), last: [...document.querySelectorAll(".lb-range-axis span")].at(-1)?.textContent };
+      });
+      const first = await at(); await snap(`12-first-second-${ms}`); await advance(6000); await sleep(1200); seen[ms] = { first, later: await at() };
+    }
+    // One scale from the start, the arrow at the end, and the button names exactly the part that is marked.
+    const fits = s => s.view === 60_000 && s.arrow === 100 && s.last === "Now" && (s.saveOff || (s.endAt <= 100.01 && Math.abs(s.whole - (s.end - s.start) / 600) < 0.2 && s.save === `Save ${String(Math.round((s.end - s.start) / 100) / 10)}s`));
+    return { PASS: Object.values(seen).every(({ first, later }) => fits(first) && fits(later) && !later.saveOff && later.end - later.start === 6000), seen };
+  });
+
+  await run("theHintGoesOnceSomebodyKnowsIt", async () => {
+    const note = () => page.evaluate(() => document.querySelector("[data-rf-hold-note]")?.textContent), words = "Press when you are ready to watch";
+    await open(); await hold(); await advance(500); await sleep(300); const first = await note();
+    await sleep(6500); const over = await note(); // Long enough on the screen.
+    await advance(42_000 - 500); await until(() => document.querySelector("[data-rf-hold-note]").textContent.startsWith("Starts by itself in")); const last = await note();
+    await open(); await hold(); await advance(6000); await waited(6000); const again = await note(); await press("[data-rf-play-now]"); await playing();
+    return { PASS: first === words && over === "" && again === words && /^Starts by itself in [1-5] seconds?$/.test(last), first, over, last, again };
+  });
+
   await run("aPressThatComesTooEarlyWaitsForItsTime", async () => {
     await open(); await liveIs("full"); await hold(); await advance(1000); await waited(1000);
     await press("[data-rf-play-now]"); await sleep(400);

@@ -691,7 +691,7 @@ async function windowsAndForms(page, base, title, wanted) {
     // Refused for a moment. The press is tried again by itself.
     await holding(7300); await fixture("refusePlay", 2); await press("Enter");
     await badge("Live Delay 7s"); const { stops } = await look();
-    return { PASS: asked === "Press when you are ready to watch" && stops === 0, asked, stops };
+    return { PASS: asked === "" && stops === 0, asked, stops };
   });
 
   await run("aCameraThatIsGoneKeepsTheRemoteOnItsName", async () => {

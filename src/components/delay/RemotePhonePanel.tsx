@@ -39,8 +39,7 @@ export function RemotePhonePanel(props: RemotePhonePanelProps) {
   const timeReadout = () => {
     const s = state();
     if (s.mode === "look_back") {
-      const offSec = Math.max(0, (s.lookback_offset_ms ?? 0) / 1000);
-      return `-${offSec.toFixed(1)}s`;
+      return `${Math.round((s.lookback_offset_ms ?? 0) / 1000)} s back`;
     }
     return `${Math.round(s.configured_delay_ms / 1000)}s`;
   };

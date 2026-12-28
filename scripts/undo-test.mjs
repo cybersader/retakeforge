@@ -78,7 +78,7 @@ export async function undoTest(page, base) {
     await open(); await hold(); const anchor = (await state()).anchorSeq;
     await advance(1000); await until(() => Number(document.querySelector("[data-rf-elapsed]").dataset.rfElapsed) >= 1000);
     await page.click("[data-rf-play-now]"); await until(() => document.querySelector("[data-rf-hold-note]").textContent === "Starts in a moment");
-    await ways.button(); await isHeld(); await until(() => document.querySelector("[data-rf-hold-note]").textContent === "Press when you are ready to watch");
+    await ways.button(); await isHeld(); await until(() => document.querySelector("[data-rf-hold-note]").textContent === ""); // They have pressed Play, so they know it.
     await advance(5000); await sleep(900);
     return { PASS: (await state()).anchorSeq === anchor && !(await page.evaluate(() => !!document.querySelector(".lb-badge"))) && await waited() >= 6000, ms: await waited() };
   });
@@ -130,6 +130,26 @@ export async function undoTest(page, base) {
     const after = await place(), second = await read(); await snap("07-looking-back-again");
     const at = text => text.match(/cursor=(\S+)/)?.[1];
     return { PASS: gone && !(await offered()) && (await state()).readerMode === "replay" && !!at(first) && at(first) === at(second) && first !== second, gone, before, after, first, second };
+  });
+
+  await run("undoWhileLiveIsOnItsWay", async () => {
+    const badge = () => page.evaluate(() => document.querySelector(".lb-badge-mode")?.textContent), badgeIs = text => until(t => document.querySelector(".lb-badge-mode")?.textContent === t, 9000, text);
+    const reads = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "delay.look_back").length);
+    const seen = {};
+    for (const how of ["escape", "button", "waitingPress"]) {
+      await open(); await hold(); await play(7300); await advance(20_000); await fixture("freezeClock", false); await plays(); await sleep(1500);
+      await page.keyboard.press("ArrowLeft"); await badgeIs("Look-Back"); await sleep(1200); const first = await reads();
+      await fixture("holdReply", "return_live"); await page.keyboard.press("Escape"); await badgeIs("Going to Live"); await canUndo();
+      const step = seen[how] = {};
+      if (how === "waitingPress") {
+        // A press that waits for Live is the newest one, so Back takes only that back. The next Back is Undo.
+        await page.keyboard.press("j"); await sleep(150); await ways.escape(); await sleep(700); step.still = await badge(); step.offered = await offered();
+      }
+      if (how === "button") { await page.keyboard.press("j"); await sleep(100); } // This one waits too, and must not run after Undo.
+      await ways[how === "button" ? "button" : "escape"](); await sleep(200); await fixture("releaseReply"); await badgeIs("Look-Back"); await sleep(2500);
+      step.after = await badge(); step.opened = await reads() - first; step.offeredAfter = await offered();
+    }
+    return { PASS: seen.waitingPress.still === "Going to Live" && seen.waitingPress.offered && Object.values(seen).every(s => s.after === "Look-Back" && s.opened === 1 && !s.offeredAfter), seen };
   });
 
   await run("whatCannotBePutBackIsSaid", async () => {
