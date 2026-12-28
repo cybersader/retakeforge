@@ -6,12 +6,13 @@ import { createCaptureSim, type CaptureSimOptions } from "../src/ipc/captureSim"
 /** Which picture Start uses when nobody has chosen one, and what the start screen says about it. */
 function bench(options: CaptureSimOptions = {}) {
   const sim = createCaptureSim(options);
-  const world = { hang: false, steps: [] as string[], fail: false, answer: undefined as (() => void) | undefined };
+  const world = { hang: false, steps: [] as string[], fail: false, plugged: "", answer: undefined as (() => void) | undefined };
   const port: CapturePort = { async step(request) {
     world.steps.push(request.op);
     if (request.op === "list" && world.hang) await new Promise<void>(done => { world.answer = done; });
     if (request.op === "list" && world.fail) throw new Error("no answer");
-    return sim.port.step(request);
+    const reply = await sim.port.step(request);
+    return reply.kind === "seen" && world.plugged ? { ...reply, cameras: world.plugged } : reply;
   } };
   const memory: CameraMemory = {};
   const open = () => createCameraSetup(port, memory);
@@ -150,8 +151,8 @@ describe("a list of cameras that is read again while one is used", () => {
     await b.camera.refresh();
     const quality = b.camera.catalog()!.devices[0].modes[1];
     await b.camera.setMode(quality);
-    b.world.hang = true;
-    b.sim.setNoDevices(true); b.sim.setNoDevices(false);
+    // Something was plugged in, so the list is being read again when the test starts.
+    b.world.hang = true; b.world.plugged = "77";
     const listing = look(b); await settle();
     await b.camera.startProbe();
     b.world.answer!(); await listing;
@@ -166,9 +167,10 @@ describe("a list of cameras that is read again while one is used", () => {
   test("a camera that is gone from the list keeps its name", async () => {
     const b = bench();
     await b.camera.refresh();
-    b.sim.setNoDevices(true); b.world.hang = true;
+    b.world.hang = true; b.world.plugged = "77";
     const listing = look(b); await settle();
     await b.camera.startProbe();
+    b.sim.setNoDevices(true);
     b.world.answer!(); await listing;
     expect(b.camera.line()).not.toContain("undefined");
   });
