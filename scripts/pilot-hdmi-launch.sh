@@ -50,11 +50,11 @@ printf 'Persistent clip library: %s\n' "$library_dir"
 if [[ $source == direct ]]; then
   printf '%s\n' \
     'Direct Camera Pilot: Confirm that you see the start screen on the TV.' \
-    'Pick your USB webcam or HDMI capture card under "Change camera". Run "Test the camera" there, or choose the video from OBS if needed.'
-  printf 'Live Delay: pick "%s seconds late" (12 or 45), then select "Start Live Delay".\n' "$delay"
+    'Press the name of the camera at the bottom to pick your USB webcam or HDMI capture card. Run "Test the camera" there, or choose the video from OBS if needed.'
+  printf 'Live Delay: press "Start the delay", wait, then press "Play from here, %s seconds late".\n' "$delay"
   printf 'Test Look-Back with -10s, 0.25x or 0.5x and Frames. Select Live to return to Live Delay.\n'
 else
-  printf 'Live Delay target: %s seconds. Confirm that you see the start screen on the TV, pick "%s seconds late", then select "Start Live Delay".\n' "$delay" "$delay"
+  printf 'Live Delay target: %s seconds. Confirm that you see the start screen on the TV, press "Start the delay", wait, then press "Play from here, %s seconds late".\n' "$delay" "$delay"
 fi
 if [[ $delay == 45 ]]; then
   printf 'Use a separate cold run after the 12-second pilot and a buffer capacity check.\n'

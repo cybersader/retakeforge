@@ -24,7 +24,7 @@ const MAX_BYTES: u64 = 4096;
 /// `startView`, `startMode` and `previewBeforeStart` in older files belong to a start screen that is gone.
 const KNOWN: &[(&str, &[&str])] = &[
     ("liveBeforeStart", &["on", "off"]),
-    ("liveCorner", &["hide_10s", "stay_up", "buffering_only"]),
+    ("liveCorner", &["hide_10s", "stay_up"]),
     ("adjustOnTv", &["on", "off"]),
     // How late Live Delay was last. Any other length that is possible fits too, see `seconds`.
     (LAST_DELAY, &["none", "12", "45"]),
@@ -494,6 +494,13 @@ mod tests {
             expected.insert(name, value.into());
         }
         assert_eq!((reply.chosen, reply.readable), (expected, true));
+        // "Until the delayed video starts" is now the same as the few seconds that the switch names.
+        file(
+            dir.path(),
+            r#"{"version":1,"settings":{"adjustOnTv":"on","liveCorner":"buffering_only"}}"#,
+        );
+        let reply = ask(&loaded(dir.path()));
+        assert_eq!((reply.chosen, reply.readable), (usual(), true));
     }
 
     #[test]

@@ -6,6 +6,8 @@ const STEP_MS = 350;
 /** And until this many pictures in a row were drawn without a delay. */
 const CALM_FRAMES = 4;
 const CALM_MS = 50;
+/** A slow computer never gets calm. Then it ends here, whatever was drawn until then. */
+const AT_MOST_MS = 5000;
 
 /** The first time a computer draws the controls, with their rounded corners, blur and fades, it can take half a
  * second without a graphics card. Then the delayed video stands still just as it begins, and once more when the
@@ -25,10 +27,12 @@ export function Rehearsal() {
       close = render(() => <Controls gone={step() === 1} />, root);
     } catch { return; } // It only saves time, so without it everything still works.
     let frame = 0, began = performance.now(), last = began, calm = 0;
+    const ends = began + AT_MOST_MS;
     const next = (now: number) => {
       calm = now - last < CALM_MS ? calm + 1 : 0;
       last = now;
       if (calm >= CALM_FRAMES && now - began >= STEP_MS) { setStep(done => done + 1); began = now; calm = 0; }
+      if (now >= ends) setStep(3);
       if (step() < 3) frame = requestAnimationFrame(next);
       else { close?.(); close = undefined; }
     };

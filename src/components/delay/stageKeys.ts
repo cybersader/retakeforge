@@ -134,6 +134,13 @@ export function createStageKeys(options: {
       if (first) focus(first);
       return;
     }
+    // The buttons of one row stay in their order, also when a narrow window puts some of them on the next line.
+    const row = active.closest("[data-rf-row]"), side = arrow === "left" ? -1 : arrow === "right" ? 1 : 0;
+    if (row && side) {
+      const inRow = [...row.querySelectorAll<HTMLElement>(TARGETS)].filter(el => el === active || visible(el));
+      const beside = inRow[inRow.indexOf(active as HTMLElement) + side];
+      if (beside) { walkedTo = beside; stopgap = undefined; return focus(beside); }
+    }
     const next = all[nearestBox(active.getBoundingClientRect(), all.map(el => el.getBoundingClientRect()), arrow)];
     if (!next) return;
     walkedTo = next;

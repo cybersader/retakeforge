@@ -1,6 +1,6 @@
 {
   "liveBeforeStart": ["on", "off"],
-  "liveCorner": ["hide_10s", "stay_up", "buffering_only"],
+  "liveCorner": ["hide_10s", "stay_up"],
   "adjustOnTv": ["on", "off"],
   "delaySeconds": ["none", "12", "45"],
   "videoFrom": ["auto", "obs"]

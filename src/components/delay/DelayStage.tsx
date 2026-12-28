@@ -701,11 +701,15 @@ export function DelayStage(props: {
   const [liveState, setLiveState] = createSignal<LiveState>("none");
   /** This computer cannot play the live picture. The player asks again by itself, because OBS can change its video. */
   const liveUnsupported = () => liveState() === "unsupported";
-  /** The live picture is on its way out of the corner, or it has left. `lost` means that it may come back. */
-  const [corner, setCorner] = createSignal<"on" | "leaving" | "gone" | "lost">("on");
+  /** The live picture is on its way out of the corner, or it has left. `lost` means that it may come back, and
+   * `away` that somebody has put it away until they want it again. */
+  const [corner, setCorner] = createSignal<"on" | "leaving" | "gone" | "lost" | "away">("on");
   /** When its time in the corner is over, and when it last came back. */
   let cornerEnds: number | undefined, cornerBack = -Infinity;
   let heldClosed = false;
+  /** Somebody who keeps the live picture in the corner can put it away for the moment. Undefined if there is nothing to put away. */
+  const putAway = () => settings.get("liveCorner") !== "stay_up" || !deskPrivate() ? undefined : corner() === "away" ? "away" : corner() === "on" ? "shown" : undefined;
+  function toggleLive() { setCorner(now => now === "away" ? "on" : "away"); }
   /** The picture of the held moment. */
   const [heldPicture, setHeldPicture] = createSignal<HTMLCanvasElement>();
   /** Play was pressed before there was enough video for it. */
@@ -759,11 +763,11 @@ export function DelayStage(props: {
   /** Somebody may see the camera as it is now, and there is a place for it. The desktop side checks the screen as well. */
   const liveOn = createMemo(() => beforeStart() ? camera().fromObs() || camera().previewing()
     : (status() === "warming" || status() === "playing") && deskPrivate() && !reviewing() && visible() &&
-      !camera().reconnecting() && corner() !== "gone" && corner() !== "lost");
+      !camera().reconnecting() && corner() !== "gone" && corner() !== "lost" && corner() !== "away");
   const liveOff = (): LiveOff => !visible() ? "hidden" : !deskPrivate() ? "shared"
     : reviewing() ? "clips" : status() === "identify" ? liveBefore() ? "camera" : "setting"
     : camera().reconnecting() ? "camera" : corner() === "on" || corner() === "leaving" ? "ended"
-    : corner() === "lost" || status() === "warming" ? "recovery" : settings.get("liveCorner") === "buffering_only" ? "setting" : "time";
+    : corner() === "lost" || status() === "warming" ? "recovery" : corner() === "away" ? "press" : "time";
   createEffect(on(liveOn, (now, before) => { if (now !== !!before) logLive(now ? undefined : untrack(liveOff)); }));
   const elapsed = () => {
     const progress = player()?.warmup();
@@ -790,16 +794,26 @@ export function DelayStage(props: {
       setHeldPicture(undefined);
       holdPicture();
       setPressedEarly(false);
+      setSameTime(press === "same");
       setCorner("on");
       void start(latest);
     });
   }
+  /** "Same as before" was pressed, so it starts by itself at a time that somebody knows. */
+  const [sameTime, setSameTime] = createSignal(false);
+  /** No video has arrived yet, so there is no moment to play from. The first answer always takes a little. */
+  const [noMoment, setNoMoment] = createSignal(false);
+  createEffect(() => {
+    if (!holding() || (arriving() && player()?.heldMoment())) return void setNoMoment(false);
+    const timer = setTimeout(() => setNoMoment(true), 400);
+    onCleanup(() => clearTimeout(timer));
+  });
   let pressedPlay = false;
   /** Teaches the second press, for a few seconds and until somebody has done it once. */
   const playHint = createHint("Press when you are ready to watch", 6000);
   const playNote = playHint.during(() => holding() && arriving() && !pressedEarly());
   function play(event?: Event) {
-    if (pressedEarly()) return;
+    if (pressedEarly() || noMoment()) return;
     pressedPlay = true;
     playHint.learned();
     const early = !arriving() || elapsed() < MIN_PLAY_MS;
@@ -1194,7 +1208,7 @@ export function DelayStage(props: {
       if (late) untrack(() => rememberDelay(settings, late));
       const stays = untrack(() => settings.get("liveCorner"));
       const now = performance.now(), place = untrack(corner);
-      cornerEnds ??= stays === "stay_up" ? Infinity : now + (stays === "buffering_only" ? 0 : CORNER_MS);
+      cornerEnds ??= stays === "stay_up" ? Infinity : now + CORNER_MS;
       const left = cornerEnds - now;
       const back = place === "lost" && left > CORNER_WAITS_MS ? setTimeout(() => { cornerBack = performance.now(); setCorner("on"); }, CORNER_WAITS_MS) : undefined;
       const leave = place !== "gone" && left < Infinity ? setTimeout(() => setCorner(now => now === "on" ? "leaving" : "gone"), Math.max(0, left)) : undefined;
@@ -1203,7 +1217,7 @@ export function DelayStage(props: {
       if (!untrack(onStage)) setChromeHidden(false);
       ensureDeskPrivate();
       // The delayed video comes first. If it was lost with a second picture on the screen, it comes back alone.
-      if (untrack(hadFrame) && !untrack(onStage) && untrack(corner) !== "gone")
+      if (untrack(hadFrame) && !untrack(onStage) && untrack(corner) !== "gone" && untrack(corner) !== "away")
         setCorner(performance.now() - cornerBack < CORNER_PROVES_MS ? "gone" : "lost");
     } else if (s === "identify" || s === "stopped" || s === "parked" || s === "unsupported" || s === "waking") {
       setHadFrame(false);
@@ -1474,16 +1488,21 @@ export function DelayStage(props: {
           />
         )}
       </Show>
-      <Show when={onStage() && !receiptActive() && clipsButton()}>
+      <Show when={onStage() && !receiptActive() && (clipsButton() || !!putAway())}>
         <div class="rf-stage-actions" data-rf-stage-actions="true" inert={chromeHidden() || menuOpen()}>
-          <button
-            type="button"
-            data-rf-saved-clips="true"
-            class="rf-stage-action-btn"
-            onClick={() => presses?.wait(() => void openReviewPlaying())}
-          >
-            Saved clips
-          </button>
+          <Show when={putAway()}>{now =>
+            <button type="button" data-rf-live-toggle="true" class="rf-stage-action-btn" onClick={toggleLive}>{now() === "shown" ? "Hide live" : "Show live"}</button>}
+          </Show>
+          <Show when={clipsButton()}>
+            <button
+              type="button"
+              data-rf-saved-clips="true"
+              class="rf-stage-action-btn"
+              onClick={() => presses?.wait(() => void openReviewPlaying())}
+            >
+              Saved clips
+            </button>
+          </Show>
         </div>
       </Show>
       <Show when={!screenEmpty() && !onStage() && (
@@ -1611,7 +1630,7 @@ export function DelayStage(props: {
         <StartBar held={holding()} why={whyDark()} canStart={camera().canStart() && !switching()}
           start={event => hold("start", MAX_PLAY_MS, event)}
           last={delayFrom(settings.get("delaySeconds"))} same={event => hold("same", delayFrom(settings.get("delaySeconds"))!, event)}
-          waited={arriving() ? elapsed() : undefined} latest={latest()} hint={playNote()} sameTime={(lastDelay() ?? MAX_PLAY_MS) < MAX_PLAY_MS}
+          waited={noMoment() ? undefined : arriving() ? elapsed() : 0} latest={latest()} hint={playNote()} sameTime={sameTime()}
           waiting={camera().fromObs() ? "No video is coming from OBS yet. Press Start Streaming there." : "Waiting for the camera"}
           pressed={pressedEarly()} play={play} stop={stopHere}
           camera={<CameraButton setup={camera()} open={openCamera} />}
@@ -1805,7 +1824,7 @@ export function DelayStage(props: {
       </Show>
       <Show when={keyHint()}>{hint => <p class="rf-cap-keys" data-rf-key-hint="true">{hint()}</p>}</Show>
       <Show when={menuOpen()}>
-        <LiveMenu clipsNote={clipsNote()} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
+        <LiveMenu clipsNote={clipsNote()} live={putAway()} onLive={() => { toggleLive(); setMenuWanted(false); }} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
       </Show>
       <Show when={camera().obsWaited() && (status() === "warming" || status() === "playing")}>
         <p role="status" class="rf-obs-waited" data-rf-obs-waited="true">OBS wants to send its video. To use it, stop Live Delay, then press Start Streaming in OBS again.</p>

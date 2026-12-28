@@ -13,7 +13,7 @@ const rejection: Record<Rejection["reason"], string> = {
   stale_catalog: "The camera list changed. Check your choice and start again.",
   stale_run: "The camera or its connection changed. Close Replay and open it again.",
   device_unavailable: "The camera does not answer. Check its cable, then choose “Look for cameras again”.",
-  unsupported_mode: "Live Delay cannot use this picture quality. Choose another one under “Change camera”.",
+  unsupported_mode: "Live Delay cannot use this picture quality. Press the camera button at the bottom to choose another one.",
   unsupported_platform: "Camera capture is not available on this computer.",
   busy: "The camera is in use. Close the other app and try again.",
   unavailable: "Could not connect to the video source. Try again.",
@@ -405,8 +405,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (legacy()) return [];
     const list = catalog();
     if (!backup()) {
-      if (missing()) return ["Plug it in again, or choose another picture under “Change camera”."];
-      if (late()) return ["The cameras have not answered yet. You can choose the video from OBS under “Change camera”."];
+      if (missing()) return ["Plug it in again, or press the camera button at the bottom to choose another picture."];
+      if (late()) return ["The cameras have not answered yet. To use the video from OBS, press the camera button at the bottom."];
       if (list && list.ffmpeg !== "ready") return [ffmpegHelp(list.ffmpeg, list.system)];
       return [];
     }

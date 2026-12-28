@@ -64,6 +64,8 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let queuedEntry: (() => void) | undefined, seeks = 0, coveredUntil = -Infinity, uncover: (() => void) | undefined;
   let beforeCover = () => {};
   function cover(set: (on: boolean) => void) { beforeCover(); set(true); }
+  /** The held moment, once the desktop side has one, also while it plays. */
+  const [held, setHeld] = createSignal<{ axis: Moment["axis"]; seq: string } | undefined>(undefined, { equals: (a, b) => !!a && !!b && a.seq === b.seq && sameAxis(a.axis, b.axis) });
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
@@ -71,6 +73,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
       if (!stopped && mode() === "live" && reply.kind === "snapshot") {
         snapshot = reply;
         setConfiguredDelay(reply.configured_delay_ms);
+        if (reply.anchor_seq != null && reply.anchor_axis) setHeld({ axis: reply.anchor_axis, seq: reply.anchor_seq });
         if (reply.state.kind === "warming") {
           setWarmup({ bufferedMs: reply.state.buffered_ms, requiredMs: Math.min(reply.state.required_ms, stage.aim() ?? Infinity) });
         } else if (reply.state.kind === "waiting_for_source") {
@@ -427,6 +430,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     /** Someone asked for Look-Back, and it opens as soon as it can. */
     leaving: () => mode() !== "live" && join(),
     entryWaits: () => mode() === "live" && !!queuedEntry,
+    heldMoment: held,
     tile: tiles.tile,
     /** Called while the last picture is still there, before a new one takes its place. */
     beforeCover(run: () => void) { beforeCover = run; return () => { beforeCover = () => {}; }; },

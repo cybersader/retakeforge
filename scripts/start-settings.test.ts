@@ -142,9 +142,9 @@ describe("the settings of Replay", () => {
       await wait(ms);
       return port.set(name, value);
     } });
-    for (const value of ["stay_up", "buffering_only", "hide_10s", "stay_up", "buffering_only"] as const) settings.set("liveCorner", value);
+    for (const value of ["stay_up", "hide_10s", "stay_up"] as const) settings.set("liveCorner", value);
     await wait(60);
-    expect([native.read().stored.liveCorner, native.writes.at(-1), settings.notStored("liveCorner")]).toEqual(["buffering_only", "liveCorner=buffering_only", false]);
+    expect([native.read().stored.liveCorner, native.writes.at(-1), settings.notStored("liveCorner")]).toEqual(["stay_up", "liveCorner=stay_up", false]);
   });
 
   test("where the video came from is kept, but never replaces a file that nobody could read", async () => {

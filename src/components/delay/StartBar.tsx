@@ -15,7 +15,7 @@ export function StartBar(props: {
   /** How late it was last, if that is known. */
   last: number | undefined;
   same: (event: MouseEvent) => void;
-  /** The time since the held moment. Undefined while no video arrives. */
+  /** The time since the held moment. Undefined while there is none, because no video arrives. */
   waited: number | undefined;
   /** It starts by itself after this time. */
   latest: number;
@@ -44,7 +44,7 @@ export function StartBar(props: {
     <Show when={props.why}><p class="rf-start-why" data-rf-why="true">{props.why}</p></Show>
     <div class="rf-start-foot">
       <div class="rf-start-notes">{props.notes}</div>
-      <div class="rf-start-bar">
+      <div class="rf-start-bar" data-rf-row="true">
         <Show when={props.held} fallback={<>
           <button type="button" class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-delay="true" data-rf-first="true"
             disabled={!props.canStart} onClick={props.start}>Start the delay</button>
@@ -54,7 +54,8 @@ export function StartBar(props: {
           </Show>
         </>}>
           <button type="button" class="rf-cap-btn rf-cap-btn--emphasis rf-num" data-rf-play-now="true" data-rf-first="true"
-            aria-disabled={props.pressed} onClick={props.play}>Play from here, {seconds(delay())} late</button>
+            aria-disabled={props.pressed || props.waited === undefined} data-rf-no-moment={props.waited === undefined ? "true" : undefined}
+            onClick={props.play}>{props.waited === undefined ? "Play from here" : `Play from here, ${seconds(delay())} late`}</button>
           <button type="button" class="rf-cap-btn rf-start-quiet" data-rf-hold-stop="true" data-rf-stop="true" onClick={props.stop}>Stop</button>
         </Show>
         <div class="rf-start-end">
