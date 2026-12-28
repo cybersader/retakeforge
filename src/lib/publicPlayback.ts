@@ -152,9 +152,10 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (mode() === "entering") commit();
     retire();
     hideNotice?.(); setNotice("");
-    shortcut = undefined; setJoin(false);
+    shortcut = undefined;
     target = handoff = undefined;
-    setPaused(false); setRate(1); setMode("live");
+    // In one step. Between two of them it would be on its way to Live without anybody having asked for that.
+    batch(() => { setJoin(false); setPaused(false); setRate(1); setMode("live"); });
     stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, configuredDelay(),
       snapshot?.anchor_seq != null && snapshot.anchor_axis ? { axis: snapshot.anchor_axis, seq: snapshot.anchor_seq, play: true } : undefined);
     setShield(false);

@@ -11,8 +11,10 @@ use std::sync::{
 };
 use tokio::sync::OwnedSemaphorePermit;
 
-/// Asking the system about its screens takes a moment, so one good answer counts for several requests.
-const PASS_MS: u64 = 250;
+/// On Linux, asking the system about its screens can take a moment, so one good answer counts for several requests.
+/// A changed screen ends it at once, because the system tells and the ports are read each time. Windows and macOS
+/// have nothing like that here, so there every request looks at the screens again.
+pub(super) const PASS_MS: u64 = if cfg!(target_os = "linux") { 250 } else { 0 };
 /// Without a new picture for this long, nothing is live.
 const EDGE_MAX_AGE_MS: u64 = 1000;
 
