@@ -368,7 +368,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
   });
 
   await run("aPressWhileLookBackOpensCounts", async () => {
-    // Press Save in the first moment it exists. It works from then on.
+    // Press Save in the first moment it exists. In Look-Back it works from then on.
     const { identifier } = await page.evaluateOnNewDocument(() => {
       const watch = () => {
         const save = document.querySelector("[data-range-save]");
@@ -390,7 +390,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
         tries.push({ when, early: await page.evaluate(() => window.__early), saved: (await state()).commits.length, tip: (await state()).tip });
       }
     } finally { await page.removeScriptToEvaluateOnNewDocument(identifier); }
-    return { PASS: tries.every(t => !t.early) && tries.every(t => t.saved === 1 ||
+    return { PASS: tries.every(t => !t.early || t.when === "before") && tries.every(t => t.saved === 1 ||
       (t.when === "before" && t.saved === 0 && /Nothing was saved/.test(t.tip))), tries };
   });
 

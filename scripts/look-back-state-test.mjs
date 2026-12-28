@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 // At every moment the badge, the position in the bar, the arrow, the marked part, Save and the picture say the same.
 // Each check takes all of them from one painted frame, and what Save really kept from the simulated library.
-// LOOK_BACK_STATE_ONLY=name,name runs some.
+// LOOK_BACK_STATE_ONLY=name,name runs some. CALM_SHOTS_DIR keeps a picture of the way back to Live.
+import { mkdirSync } from "node:fs";
 import { createSectionRunner, navigate, standalone, waitFor, withBase } from "./lib/browser.mjs";
 import { saveText } from "../src/lib/delaySave.ts";
 
+if (process.env.CALM_SHOTS_DIR) mkdirSync(process.env.CALM_SHOTS_DIR, { recursive: true });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 if (import.meta.main) await withBase(async base => {
@@ -176,6 +178,7 @@ export async function lookBackStateTest(page, base) {
       await page.keyboard.press("s");
       const at = await page.$eval(".lb-range-start", el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
       await page.mouse.move(at.x, at.y); await page.mouse.down(); await page.mouse.move(at.x - 60, at.y); await page.mouse.move(at.x - 90, at.y); await page.mouse.up();
+      if (process.env.CALM_SHOTS_DIR) await page.screenshot({ path: `${process.env.CALM_SHOTS_DIR}/going-to-live.png` });
       await fixture("releaseReply");
     }, 1500);
     const going = steps.filter(s => s.badge === "Going to Live"), live = steps.at(-1);
