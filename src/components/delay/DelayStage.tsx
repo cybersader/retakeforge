@@ -54,9 +54,9 @@ export type StartViewMode = SettingValue<"startView">;
 export type LiveCornerLifetime = SettingValue<"liveCorner">;
 
 /** Stands where the person made the choice. */
-function NotStored(props: { when: boolean }) {
+function NotStored(props: { when: boolean; onStartScreen?: boolean }) {
   return <Show when={props.when}>
-    <p role="alert" data-rf-not-stored="true" class="rf-window-note" ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))}>
+    <p role="alert" data-rf-not-stored="true" class={props.onStartScreen ? "rf-cap-note" : "rf-window-note"} ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))}>
       This choice works now, but it could not be saved on this computer. Replay will forget it when you close it.
     </p>
   </Show>;
@@ -1649,7 +1649,7 @@ export function DelayStage(props: {
                 <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-delay="true" data-rf-first="true"
                   disabled={!camera().canStart() || switching()} onClick={beginDelay}>Start Live Delay</button>
               </div>
-              <NotStored when={settings.notStored("delaySeconds")} />
+              <NotStored when={settings.notStored("delaySeconds")} onStartScreen />
             </Match>
             <Match when={holding() && heldMode() && (!!heldStill() || timing() !== "auto")}>
               <div class="rf-holding" data-rf-holding="true">
