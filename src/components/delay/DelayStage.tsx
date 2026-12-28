@@ -32,6 +32,7 @@ import { AudioMutedGlyph, CameraButton, CameraChoices, CameraNeeds, createCamera
 import { createLiveVideo, type LiveState } from "../../lib/liveVideo";
 import { onScreensChanged } from "../../ipc/screens";
 import { logBegan, logLive, logPress, logScreen, sourceOf, type LiveOff, type StartScreen } from "../../lib/startLog";
+import { Rehearsal } from "./Rehearsal";
 import { seconds, StartBar } from "./StartBar";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
 import { createMenuPress, LiveMenu } from "./LiveMenu";
@@ -1408,6 +1409,7 @@ export function DelayStage(props: {
     >
     <main ref={stageKeys.attach} data-rf-keys={stageKeys.keys() ? "true" : undefined} class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
       <div class="absolute inset-0" ref={host} />
+      <Show when={holding()}><Rehearsal /></Show>
       <Show when={holding() && deskPrivate() && heldPicture()}>{picture => picture()}</Show>
       <div class="rf-live-room"><div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
         data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
