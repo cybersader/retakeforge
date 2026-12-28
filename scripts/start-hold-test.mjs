@@ -152,7 +152,8 @@ export async function startHoldTest(page, base, title = "start-hold-test", wante
     const bar = () => page.evaluate(() => { const b = document.querySelector("[data-rf-play-now]"); return { text: b?.textContent, off: b?.getAttribute("aria-disabled") === "true", note: document.querySelector("[data-rf-hold-note]")?.textContent, on: document.activeElement === b }; });
     const seen = {};
     for (const surface of ["desk", "tv"]) {
-      await open("", surface); await fixture("setSignalLost", true); await sleep(300);
+      // Video from OBS, which does not send yet.
+      await open("", surface); await fixture("setLegacyDisabled", true); await fixture("setSignalLost", true); await until(() => !!document.querySelector("[data-rf-start-delay]:not(:disabled)")); await sleep(300);
       await press("[data-rf-start-delay]"); await until(() => !!document.querySelector("[data-rf-no-moment]"), 4000); const waits = await bar();
       await press("[data-rf-play-now]"); await sleep(300); const pressed = await bar(); // It changes nothing.
       await press("[data-rf-hold-stop]"); await until(() => !!document.querySelector("[data-rf-start-delay]:not(:disabled)"), 8000);
@@ -202,7 +203,7 @@ export async function startHoldTest(page, base, title = "start-hold-test", wante
   });
 
   await run("theDrawingBehindTheCoverEndsOnASlowComputer", async () => {
-    await open(); await fixture("setSignalLost", true);
+    await open(); await fixture("setLegacyDisabled", true); await fixture("setSignalLost", true); await until(() => !!document.querySelector("[data-rf-start-delay]:not(:disabled)")); await sleep(300);
     await page.evaluate(() => { const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = fire => setTimeout(() => raf(fire), 90); });
     await press("[data-rf-start-delay]"); await until(() => !!document.querySelector("[data-rf-rehearsal]"), 4000); const began = performance.now();
     await until(() => document.querySelector("[data-rf-rehearsal]")?.dataset.rfRehearsal === "done", 9000); const ms = Math.round(performance.now() - began);
