@@ -682,11 +682,12 @@ export function DelayStage(props: {
   const [adjustOnTv, setAdjustOnTv] = createSignal<AdjustSetting>(settings.get("adjustOnTv"));
   // Nobody else watches a private Desk screen, so the TV setting does not limit it.
   const mayAdjust = () => props.adjustClips ?? ((deskPrivate() && !onlyTv()) || adjustOnTv() === "on");
-  const [duration, setDuration] = createSignal<StageDelay>(!props.startView && settings.get("delaySeconds") === "45" ? 45000 : 12000);
+  // Only the app remembers how late the picture is. The simulator always begins with 12 seconds.
+  const [duration, setDuration] = createSignal<StageDelay>(props.settings?.get("delaySeconds") === "45" ? 45000 : 12000);
   function chooseDuration(ms: 12000 | 45000) {
     if (ms === duration() && !settings.notStored("delaySeconds")) return;
     setDuration(ms);
-    if (!props.startView) settings.set("delaySeconds", ms === 45000 ? "45" : "12");
+    props.settings?.set("delaySeconds", ms === 45000 ? "45" : "12");
   }
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [cameraOpen, setCameraOpen] = createSignal(false);
