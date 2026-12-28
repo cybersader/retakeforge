@@ -808,6 +808,20 @@ fn obs_can_always_send_except_while_a_camera_runs() {
     let _ = obs.wait();
     soon("the end of OBS", 3, || seen() == ObsVideo::None);
 
+    // One asks and leaves again while the camera runs. The next one still gets in.
+    let turn = server.camera_turn();
+    let mut gone = sender(port);
+    soon("the first one asks", 10, || seen() == ObsVideo::Arriving);
+    let _ = gone.kill();
+    let _ = gone.wait();
+    let mut obs = sender(port);
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(turn);
+    soon("video from the second one", 10, video);
+    let _ = obs.kill();
+    let _ = obs.wait();
+    soon("the end of the second one", 3, || seen() == ObsVideo::None);
+
     // Live Delay keeps the camera, so OBS is turned away after a moment.
     let turn = server.camera_turn();
     let mut obs = sender(port);

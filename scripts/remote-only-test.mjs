@@ -815,10 +815,23 @@ async function windowsAndForms(page, base, title, wanted) {
       goneLine === "Studio Camera A is not connected" && locked && gone.starts === 0, none: none.text, gone: gone.text, goneLine, locked };
   });
 
+  for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080]]) await run(`obsAsksWhileACameraRuns_${width}`, async () => {
+    await page.setViewport({ width, height }); await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100); await press("Enter");
+    await selected("Stop"); await fixture("setObs", "arriving");
+    await page.waitForSelector("[data-rf-obs-waited]"); const waiting = await look(); await snap(`43-obs-asks-waiting-${width}`);
+    await fixture("advance", 24_000); await badge("Live Delay 12s"); await sleep(300);
+    const note = await page.evaluate(() => {
+      const box = document.querySelector("[data-rf-obs-waited]").getBoundingClientRect(), badge = document.querySelector(".lb-badge").getBoundingClientRect();
+      return { apart: badge.right <= box.left || badge.bottom <= box.top, inside: box.left >= 0 && box.right <= innerWidth && box.top >= 0 };
+    });
+    await snap(`43-obs-asks-playing-${width}`); const after = await look();
+    return { PASS: /To use it, stop Live Delay/.test(waiting.text) && note.apart && note.inside && after.starts === 1 && after.stops === 0, note, text: waiting.text };
+  });
+
   for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080]]) await run(`everySourceSaysWhatToDo_${width}`, async () => {
     await page.setViewport({ width, height });
     const cases = {
-      camera: [{}, "Studio Camera A, without sound", null],
+      camera: [{}, "Studio Camera A, without sound", /^To use OBS instead, press Start Streaming there first\.$/],
       obs: [{ setNoDevices: true, setObs: "arriving" }, "Video from OBS", /Video is arriving from OBS/],
       both: [{ setObs: "arriving" }, "Video from OBS", /Video is arriving from OBS/],
       neither: [{ setNoDevices: true }, "Video from OBS", /press Start Streaming in OBS[\s\S]*No camera was found/],
@@ -835,7 +848,7 @@ async function windowsAndForms(page, base, title, wanted) {
       const fits = await page.evaluate(() => [...document.querySelectorAll("main button, [data-rf-camera-help] p, h1")].every(e => {
         const r = e.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }));
       await snap(`42-source-${name}-${width}`);
-      seen[name] = { ok: words ? words.test(text) : text === "", fits, text, starts: (await look()).starts };
+      seen[name] = { ok: words.test(text), fits, text, starts: (await look()).starts };
     }
     return { PASS: Object.values(seen).every(c => c.ok && c.fits && c.starts === 0), seen };
   });

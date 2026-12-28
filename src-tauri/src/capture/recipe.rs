@@ -10,6 +10,11 @@ use std::process::Command;
 pub(super) const MIN_GOP_MS: u64 = 900;
 pub(super) const MAX_GOP_MS: u64 = crate::rtmp::dvr::MAX_STAGE_GOP_MS;
 pub(super) const FRAME_MS: std::ops::RangeInclusive<u64> = 32..=35;
+/// What the test accepts between two pictures that this computer encodes itself. Live Delay times them evenly, so a
+/// picture may come up to half a frame early or late (33.3 ms plus or minus 16.7). A dropped one leaves 67 ms.
+pub(super) const ARRIVAL_MS: std::ops::RangeInclusive<u64> = 18..=50;
+/// The keyframe distance that every encoder here is told to use.
+pub(super) const GOP_FRAMES: usize = 30;
 pub(super) const NTSC: (u32, u32) = (30000, 1001);
 
 pub(super) fn steady_rate(frames: u64, ms: u64) -> bool {

@@ -1024,11 +1024,10 @@ fn main() {
         },
     );
 
-    // An app opened from the Finder does not get the folders of Homebrew, where FFmpeg usually is.
     #[cfg(target_os = "macos")]
     {
-        let mut path = std::env::var_os("PATH").unwrap_or_default();
-        path.push(":/opt/homebrew/bin:/usr/local/bin");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = retakeforge::host_command::with_homebrew(&path);
         // SAFETY: no other thread has started yet.
         unsafe { std::env::set_var("PATH", path) };
     }

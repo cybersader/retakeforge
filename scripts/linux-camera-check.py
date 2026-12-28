@@ -267,17 +267,17 @@ def minute():
         key("Return")
     reads("1080p", 5)
     shot("second-camera-chosen")
-    # One frame that is 2 ms early or late ends the test, and a shared build server does that to any camera. So the
-    # check asks for a result, and says which one it was.
     click("Test the camera")
     time.sleep(3)
     shot("test-running")
-    answers = ("The camera works", "was not smooth", "quality does not work", "cannot use the camera", "camera disconnected")
-    answer = wait_for("the end of the test", lambda: next((a for a in answers if place(a, words())), None), 120)
-    shot("test-result")
-    if not answer:
-        sys.exit("The test of one minute never ended.")
-    print(f"      the test ended with {answer!r}", flush=True)
+    passed = wait_for("the end of the test", lambda: place("The camera works", words()) or place("Copy details", words()), 120)
+    path = shot("test-result")
+    print(f"      the test says: {' '.join(word[0] for word in words(path))}", flush=True)
+    if not passed or not place("The camera works", words(path)):
+        if passed:
+            click("Copy details")
+            print(subprocess.run(["xclip", "-selection", "clipboard", "-o"], stdout=subprocess.PIPE, env=env, timeout=10, check=False).stdout.decode())
+        sys.exit("The test of one minute did not pass.")
     click("Done")
     click("Start Live Delay")
     reads("Live Delay 12s", 60)

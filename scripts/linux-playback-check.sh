@@ -50,7 +50,7 @@ app_extra=()
 if [[ ${CHECK:-} == camera ]]; then
   camera=yes
   extra+=(--device "$node" --device "$second")
-  tools_extra=(tesseract-ocr)
+  tools_extra=(tesseract-ocr xclip)
   if [[ $system == fedora ]]; then app_extra=(ffmpeg-free); else app_extra=(ffmpeg); fi
 fi
 

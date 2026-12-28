@@ -2,7 +2,7 @@
 use serde::Serialize;
 use std::{
     io::Read,
-    process::Stdio,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -79,23 +79,27 @@ fn judge(output: &str) -> Ffmpeg {
     }
 }
 
-pub(super) fn check() -> Ffmpeg {
+/// `None` when it gave no answer in time.
+pub(super) fn check() -> Option<Ffmpeg> {
     let mut cmd = retakeforge::host_command::host_command("ffmpeg");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    ask(cmd.arg("-version"), Duration::from_secs(3))
+}
+
+fn ask(cmd: &mut Command, limit: Duration) -> Option<Ffmpeg> {
     let child = cmd
-        .arg("-version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
     let Ok(mut child) = child else {
-        return Ffmpeg::Missing;
+        return Some(Ffmpeg::Missing);
     };
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + limit;
     // The whole answer fits into the pipe, so it can be read after the program has ended.
     let ended = loop {
         match child.try_wait() {
@@ -104,24 +108,37 @@ pub(super) fn check() -> Ffmpeg {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                // It is there but slow. Starting the camera will tell.
-                return Ffmpeg::Ready;
+                return None;
             }
         }
     };
     if !ended {
-        return Ffmpeg::Missing;
+        return Some(Ffmpeg::Missing);
     }
     let mut text = String::new();
     if let Some(stdout) = child.stdout.take() {
         let _ = stdout.take(64 * 1024).read_to_string(&mut text);
     }
-    judge(&text)
+    Some(judge(&text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_an_answer_in_time_says_anything() {
+        let ask = |script: &str, ms| {
+            super::ask(
+                Command::new("sh").args(["-c", script]),
+                Duration::from_millis(ms),
+            )
+        };
+        assert_eq!(ask("echo ffmpeg version 7.1", 5000), Some(Ffmpeg::Ready));
+        assert_eq!(ask("exec sleep 30", 100), None);
+        assert_eq!(ask("exit 1", 5000), Some(Ffmpeg::Missing));
+    }
 
     #[test]
     fn only_a_release_before_5_1_is_too_old() {

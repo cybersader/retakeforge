@@ -246,6 +246,44 @@ fn exposure_drop_mid_window_is_not_masked_by_an_encoder_retry() {
     assert!(!cmd.get_args().any(|a| a == "cfr"));
 }
 
+/// A camera whose pictures this computer encodes. Every encoder but the last is missing.
+fn encoded(target_secs: u32, bytes: &[u8]) -> ProbeStatusDto {
+    let mode = recipe::mode("mjpeg", 160, 96, 30, 1);
+    let missing = ["h264_vaapi", "h264_qsv", "h264_nvenc", "libopenh264"];
+    evaluate(&mode, target_secs, bytes, &missing)
+}
+
+#[test]
+fn pictures_that_arrive_a_little_early_or_late_pass_the_whole_minute() {
+    // Up to 15 ms late in no order that repeats with the keyframes, as from a busy computer.
+    let late = |most: u32| move |i: u32| thirty(i) + (i * 7919 % 104_729) % (most + 1);
+    for most in [1, 2, 8, 15] {
+        let status = encoded(60, &stream(1804, 30, late(most)));
+        assert_eq!(status.verdict, Some(ProbeVerdict::Fallback), "{status:?}");
+        assert_eq!((status.sealed_gops, status.dropped_or_gap_events), (60, 0));
+        assert!((2990..=3010).contains(&status.measured_fps_x100.unwrap()));
+    }
+    // The camera's own stream reaches the player as it is, so it has to be even.
+    failed(
+        evaluate(&mode(), 60, &stream(1804, 30, late(8)), &[]),
+        FrameRateDrop,
+    );
+}
+
+#[test]
+fn a_dropped_picture_or_a_slow_camera_still_fails_when_this_computer_encodes() {
+    let dropped = |i: u32| thirty(if i < 70 { i } else { i + 1 });
+    let status = encoded(5, &stream(152, 30, dropped));
+    assert_eq!(status.dropped_or_gap_events, 1);
+    failed(status, FrameRateDrop);
+    // 20, 24, 28 and 15 pictures a second, all with even steps, and 40 for one that is too fast.
+    for step in [50, 42, 36, 67, 25] {
+        failed(encoded(5, &stream(302, 30, |i| i * step)), FrameRateDrop);
+    }
+    failed(encoded(5, &stream(152, 15, thirty)), GopTooShort);
+    failed(encoded(5, &stream(152, 31, thirty)), GopTooLong);
+}
+
 #[test]
 fn legal_frame_deltas_alone_do_not_prove_29_fps() {
     let status = evaluate(&mode(), 5, &stream(152, 28, |i| i * 35), &[]);

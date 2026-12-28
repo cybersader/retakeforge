@@ -266,7 +266,7 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
         };
       }
       case "look":
-        return { kind: "seen", obs, cameras: String(catalogEpoch) };
+        return { kind: "seen", obs, cameras: options.system === "windows" || options.system === "macos" ? null : String(catalogEpoch) };
       case "start": {
         if (request.catalog_epoch !== String(catalogEpoch)) {
           return { kind: "rejected", reason: "stale_catalog", detail: null };

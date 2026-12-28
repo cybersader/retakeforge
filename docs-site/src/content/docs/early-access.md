@@ -36,7 +36,7 @@ Everyone can choose a camera on the start screen of the installed app. That has 
 | Private Library display check | Implemented, physical HDMI test pending | Implemented, physical test pending | Implemented, physical test pending |
 | Save clips and Private Review | Supported | Supported, physical test pending | Supported, physical test pending |
 | Export copies and Domain Packs | Supported | Not available yet | Not available yet |
-| Camera without OBS, 29.97 and 30 fps | Tried with a virtual camera in the installed app | Supported, physical test pending | Supported, physical test pending |
+| Camera without OBS, 29.97 and 30 fps | Tried with a virtual camera in the installed app | Included, but not tried yet | Included, but not tried yet |
 
 Replay tests each encoder candidate with your camera before using it. If Replay cannot confirm that a display is private and not mirrored, it keeps the Private Library closed.
 

@@ -796,6 +796,7 @@ export function DelayStage(props: {
   function openCamera() {
     cameraButton = host.parentElement?.querySelector<HTMLElement>("[data-rf-change-camera]");
     setCameraOpen(true);
+    camera().listForWindow();
   }
   /** A test that goes on without its window would lock Start without saying why. */
   function closeCamera() {
@@ -1911,6 +1912,9 @@ export function DelayStage(props: {
       <Show when={keyHint()}>{hint => <p class="rf-cap-keys" data-rf-key-hint="true">{hint()}</p>}</Show>
       <Show when={menuOpen()}>
         <LiveMenu clipsNote={clipsNote()} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
+      </Show>
+      <Show when={camera().obsWaited() && (status() === "warming" || status() === "playing")}>
+        <p role="status" class="rf-obs-waited" data-rf-obs-waited="true">OBS wants to send its video. To use it, stop Live Delay, then press Start Streaming in OBS again.</p>
       </Show>
       <SaveReceipt room={room} />
     </main>

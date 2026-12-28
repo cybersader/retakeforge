@@ -106,6 +106,9 @@ function permissionHelp(system?: CaptureSystem) {
 /** How long Start waits for the list of cameras. */
 const LIST_MS = 2000;
 
+/** Long enough to read it on a TV. OBS itself only asks for a moment. */
+const OBS_WAITED_MS = 20_000;
+
 /** What the start screen remembers until Replay closes. Nothing of it is stored. */
 export interface CameraMemory {
   /** The choice of a person. Nothing else changes it. */
@@ -124,8 +127,12 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   const [automatic, setAutomatic] = createSignal(true);
   const [backup, chooseBackup] = createSignal(false);
   const [obs, setObs] = createSignal<ObsVideo>("none");
-  /** A person chose OBS, so nothing has to be said about cameras. */
-  const [obsWanted, setObsWanted] = createSignal(memory.wanted === "obs");
+  /** The same as in the memory, for what is on the screen. */
+  const [wanted, showWanted] = createSignal(memory.wanted);
+  const want = (next: CameraMemory["wanted"]) => { memory.wanted = next; showWanted(next); };
+  /** OBS just asked to send while a camera ran that nobody had chosen. */
+  const [obsWaited, setObsWaited] = createSignal(false);
+  let forgetObs: ReturnType<typeof setTimeout> | undefined;
   /** The list of cameras takes too long, so Start no longer waits for it. */
   const [late, setLate] = createSignal(false);
   /** Counts how often the picture for Start changed by itself while somebody could press Start. */
@@ -190,9 +197,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   const selectDevice = (next?: CaptureDeviceDto) => press(() => {
     // The list was read again meanwhile, and this camera belongs to the one before it.
     if (!next || !catalog()?.devices.includes(next)) return;
-    memory.wanted = { device_id: next.device_id, name: next.name };
     clearFeedback();
-    batch(() => { setObsWanted(false); chooseBackup(false); setMissing(""); chooseDevice(next); });
+    batch(() => { want({ device_id: next.device_id, name: next.name }); chooseBackup(false); setMissing(""); chooseDevice(next); });
   });
   /** Without a mode, the app picks the recommended one again. */
   const setMode = (next?: CaptureModeDto) => press(() => {
@@ -201,7 +207,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (next && !camera?.modes.includes(next)) return;
     clearFeedback();
     if (camera && (next || typeof memory.wanted === "object")) {
-      memory.wanted = { device_id: camera.device_id, name: camera.name, mode_id: next?.mode_id };
+      want({ device_id: camera.device_id, name: camera.name, mode_id: next?.mode_id });
     }
     batch(() => {
       setAutomatic(!next);
@@ -209,9 +215,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     });
   });
   const setBackup = (next: boolean) => press(() => {
-    memory.wanted = next ? "obs" : undefined;
     clearFeedback();
-    batch(() => { setObsWanted(next); chooseBackup(next); setMissing(""); });
+    batch(() => { want(next ? "obs" : undefined); chooseBackup(next); setMissing(""); });
   });
   /** Known without a list of cameras, so Start does not wait for one. */
   const usesObs = () => memory.wanted ? memory.wanted === "obs" : !!memory.obsSeen;
@@ -223,9 +228,18 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (reply.obs === "arriving") memory.obsSeen = true;
     return reply;
   }
+  /** Live Delay, a test or the picture before the start uses what was chosen. */
+  const inUse = () => begun || owned !== undefined || probing();
+  /** A new list has new objects for the same cameras. Nothing else changes while one is in use. */
+  function rebind(list = catalog()) {
+    const same = list?.devices.find(d => d.device_id === device()?.device_id);
+    if (!same) return;
+    const setting = same.modes.find(m => m.mode_id === mode()?.mode_id);
+    batch(() => { setDevice(same); chooseMode(setting); });
+  }
   /** Decides what Start uses. A person comes first, then OBS that sends, then a camera, and OBS is always possible. */
   function settle(list = catalog()) {
-    if (begun || owned !== undefined || probing()) return;
+    if (inUse()) return rebind(list);
     // A new list has new objects for the same cameras, so compare what they stand for.
     const what = () => `${backup()} ${missing()} ${device()?.device_id}`;
     const { wanted } = memory, before = what();
@@ -263,13 +277,15 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       if (reply?.kind === "rejected" && reply.reason !== "unavailable") problem = reply.reason === "busy" ? "The cameras do not answer. Unplug the camera, plug it in again and open Replay again." : rejection[reply.reason];
       batch(() => {
         setLate(false);
+        if (inUse()) return; // Nobody waits for the list any more.
         setMessage(problem || "The cameras could not be listed. Choose “Look for cameras again”.");
         settle();
       });
     })().finally(() => { listing = undefined; });
     return listing;
   }
-  const refresh = () => press(async () => {
+  /** `everything` also lists the cameras when OBS makes that unnecessary and it would open their drivers. */
+  const refresh = (everything = false) => press(async () => {
     // In one step, so the button that was pressed is not taken away and drawn again.
     batch(() => {
       setBusy(true);
@@ -280,16 +296,23 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       chooseBackup(usesObs());
     });
     try {
-      plugged = (await see())?.cameras ?? plugged;
+      const seen = await see();
+      plugged = seen?.cameras ?? plugged;
       if (closed || legacy()) return;
+      if (usesObs() && !everything) {
+        if (seen?.cameras) void load();
+        return settle();
+      }
       const list = load();
-      if (usesObs()) return settle();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const slow = await Promise.race([list, new Promise<true>(done => { timer = setTimeout(() => done(true), LIST_MS); })]);
       clearTimeout(timer);
       if (slow && !closed) batch(() => { setLate(true); settle(); });
     } finally { batch(() => { setSearched(true); setBusy(false); }); }
   });
+  const searchAll = () => refresh(true);
+  /** For the window with the cameras, if they were not listed yet. */
+  const listForWindow = () => { if (!catalog() && !listing) void searchAll(); };
   /** The regular look at OBS and the sockets while the start screen is open. It opens no camera. */
   async function look() {
     if (closed || legacy() || begun || looking || !searched() || line) return;
@@ -326,7 +349,9 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   }
   /** Start exactly this camera with exactly this setting. Never fall back to another one. */
   async function restore(wanted: Extract<CameraIdentity, { source: "direct" }>) {
-    await refresh();
+    // Wait for the list as long as it takes. OBS and what a person chose before do not matter here.
+    setBusy(true);
+    try { await load(); } finally { setBusy(false); }
     if (closed || legacy()) return false;
     const same = catalog()?.devices.filter(d => d.device_id === wanted.device_id && d.name === wanted.name) ?? [];
     const setting = same[0]?.modes.find(m => m.mode_id === wanted.mode_id && m.supported);
@@ -344,7 +369,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   /** Why no camera is used, if a person has not decided that. */
   function cameraHelp() {
     const list = catalog();
-    if (obsWanted() || obs() === "arriving") return "";
+    if (wanted() === "obs" || obs() === "arriving") return "";
     if (late()) return "The cameras have not answered yet.";
     if (!list) return "";
     if (list.ffmpeg !== "ready") return ffmpegHelp(list.ffmpeg, list.system);
@@ -359,7 +384,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (!backup()) {
       if (missing()) return ["Plug it in again, or choose another picture under “Change camera”."];
       if (late()) return ["The cameras have not answered yet. You can choose the video from OBS under “Change camera”."];
-      return list && list.ffmpeg !== "ready" ? [ffmpegHelp(list.ffmpeg, list.system)] : [];
+      if (list && list.ffmpeg !== "ready") return [ffmpegHelp(list.ffmpeg, list.system)];
+      return !wanted() && choice() && obs() === "none" ? ["To use OBS instead, press Start Streaming there first."] : [];
     }
     const video = obs() === "arriving" ? "Video is arriving from OBS. Sound from OBS is included."
       : obs() === "port_busy" ? "Video from OBS cannot arrive, because another program uses its connection (port 1935). Close that program."
@@ -374,7 +400,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (missing()) return `${missing()} is not connected`;
     const camera = device();
     if (!camera) return "No camera is ready";
-    const devices = catalog()!.devices, name = cameraNames(devices)[devices.indexOf(camera)];
+    const devices = catalog()!.devices, name = cameraNames(devices)[devices.indexOf(camera)] ?? cameraName(camera, 0);
     if (probing()) return `${name}, the camera test is still running`;
     return choice() ? `${name}, without sound` : `Live Delay cannot use ${name}`;
   }
@@ -498,7 +524,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     const request = choice(), camera = device();
     if (!canStart() || !request || !camera) return false;
     // Someone who tests a camera wants that camera.
-    if (!memory.wanted) memory.wanted = { device_id: camera.device_id, name: camera.name };
+    if (!memory.wanted) want({ device_id: camera.device_id, name: camera.name });
     setBusy(true);
     clearFeedback();
     startingProbe = beginProbe(request);
@@ -600,6 +626,12 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (closed || checking || owned === undefined) return true;
     const checkingRun = owned;
     checking = true;
+    if (!memory.wanted) void see().then(seen => {
+      if (seen?.obs !== "arriving" || closed) return;
+      setObsWaited(true);
+      clearTimeout(forgetObs);
+      forgetObs = setTimeout(() => setObsWaited(false), OBS_WAITED_MS);
+    });
     try {
       const reply = await port.step({ op: "status" });
       if (closed || owned !== checkingRun || releasing) return true;
@@ -631,12 +663,14 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   }
   function stop() {
     closed = true;
+    clearTimeout(forgetObs);
+    setObsWaited(false);
     setPreviewing(false);
     setRunning(false);
     return release();
   }
   return { catalog, legacy, device, selectDevice, mode, setMode, automatic, line: cameraLine, searchHelps, searched, searching, stopAgain, backup, setBackup, fromObs, missing, look, moves, busy, message,
-    canStart, help, audioLabel, refresh, start, check, stop, reconnecting, stopFailed, running,
+    canStart, help, audioLabel, refresh, searchAll, listForWindow, obsWaited, start, check, stop, reconnecting, stopFailed, running,
     showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, startPreview, takePreview, releasePreview, previewing };
 }
 
@@ -836,7 +870,7 @@ export function CameraLine(props: { setup: Setup; open: () => void; windowOpen: 
         </span>
         <Show when={setup.searchHelps()}>
           <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-camera-search="true"
-            aria-disabled={setup.searching()} onClick={setup.refresh}>Look for cameras again</button>
+            aria-disabled={setup.searching()} onClick={setup.searchAll}>Look for cameras again</button>
         </Show>
         <Show when={!setup.legacy()}>
           <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-change-camera="true"
@@ -940,7 +974,7 @@ export function CameraChoices(props: { setup: Setup }) {
         <Show when={setup.probe()?.state === "failed" && setup.probe()?.report_json}>{report => <CopyDetails report={report()} />}</Show>
       </Show>
       <button type="button" class="rf-cap-btn rf-window-wide" data-rf-camera-search="true"
-        disabled={locked()} aria-disabled={setup.searching()} onClick={setup.refresh}>
+        disabled={locked()} aria-disabled={setup.searching()} onClick={setup.searchAll}>
         {setup.searching() ? "Looking for cameras" : "Look for cameras again"}
       </button>
       <CameraTrouble setup={setup} />

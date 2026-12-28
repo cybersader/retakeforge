@@ -239,10 +239,11 @@ impl CaptureService {
         if self.ffmpeg_ready.load(Ordering::Relaxed) {
             return ffmpeg::Ffmpeg::Ready;
         }
-        let found = ffmpeg::check();
+        let answer = ffmpeg::check();
         self.ffmpeg_ready
-            .store(found == ffmpeg::Ffmpeg::Ready, Ordering::Relaxed);
-        found
+            .store(answer == Some(ffmpeg::Ffmpeg::Ready), Ordering::Relaxed);
+        // It is there but slow. Starting the camera will tell, and the next list asks again.
+        answer.unwrap_or(ffmpeg::Ffmpeg::Ready)
     }
     fn available(&self) -> Result<MutexGuard<'_, Session>, Reject> {
         let session = self.session.try_lock().map_err(|_| Reject::Busy)?;
@@ -304,7 +305,7 @@ impl CaptureService {
         };
         match request {
             CaptureRequest::Look {} => Ok(CaptureReply::Seen {
-                obs: if self.server.publishing() {
+                obs: if self.server.obs_is_here() {
                     ObsVideo::Arriving
                 } else if self.server.port_busy() {
                     ObsVideo::PortBusy

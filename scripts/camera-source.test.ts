@@ -1,20 +1,21 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
-import { createCameraSetup } from "../src/components/delay/CameraSetup";
+import { createCameraSetup, type CameraMemory } from "../src/components/delay/CameraSetup";
 import type { CapturePort } from "../src/ipc/capture";
 import { createCaptureSim, type CaptureSimOptions } from "../src/ipc/captureSim";
 
 /** Which picture Start uses when nobody has chosen one, and what the start screen says about it. */
 function bench(options: CaptureSimOptions = {}) {
   const sim = createCaptureSim(options);
-  const world = { hang: false, steps: [] as string[], answer: undefined as (() => void) | undefined };
+  const world = { hang: false, steps: [] as string[], fail: false, answer: undefined as (() => void) | undefined };
   const port: CapturePort = { async step(request) {
     world.steps.push(request.op);
     if (request.op === "list" && world.hang) await new Promise<void>(done => { world.answer = done; });
+    if (request.op === "list" && world.fail) throw new Error("no answer");
     return sim.port.step(request);
   } };
-  const memory = {};
+  const memory: CameraMemory = {};
   const open = () => createCameraSetup(port, memory);
-  return { sim, world, open, camera: open() };
+  return { sim, world, memory, open, camera: open() };
 }
 type Bench = ReturnType<typeof bench>;
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>(done => setImmediate(done)); };
@@ -27,6 +28,9 @@ describe("the picture that Start uses without a choice", () => {
     await b.camera.refresh();
     expect(b.camera.line()).toBe("Studio Camera A, without sound");
     expect(b.camera.canStart()).toBe(true);
+    // Nobody chose it, so the way to OBS is there. It goes away with a choice.
+    expect(said(b)).toBe("To use OBS instead, press Start Streaming there first.");
+    await b.camera.selectDevice(b.camera.catalog()!.devices[0]);
     expect(said(b)).toBe("");
   });
 
@@ -138,6 +142,105 @@ describe("something arrives while the start screen is open", () => {
     o.sim.setNoDevices(false); await look(o, 3);
     expect(o.camera.fromObs()).toBe(true);
   });
+});
+
+describe("a list of cameras that is read again while one is used", () => {
+  test("during a test, the camera and its picture quality stay chosen", async () => {
+    const b = bench();
+    await b.camera.refresh();
+    const quality = b.camera.catalog()!.devices[0].modes[1];
+    await b.camera.setMode(quality);
+    b.world.hang = true;
+    b.sim.setNoDevices(true); b.sim.setNoDevices(false);
+    const listing = look(b); await settle();
+    await b.camera.startProbe();
+    b.world.answer!(); await listing;
+    expect(b.camera.line()).toBe("Studio Camera A, the camera test is still running");
+    expect(b.camera.device()).toBe(b.camera.catalog()!.devices[0]);
+    expect(b.camera.mode()?.mode_id).toBe(quality.mode_id);
+    expect(await b.camera.stopTest()).toBe(true);
+    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    expect(b.camera.canStart()).toBe(true);
+  });
+
+  test("a camera that is gone from the list keeps its name", async () => {
+    const b = bench();
+    await b.camera.refresh();
+    b.sim.setNoDevices(true); b.world.hang = true;
+    const listing = look(b); await settle();
+    await b.camera.startProbe();
+    b.world.answer!(); await listing;
+    expect(b.camera.line()).not.toContain("undefined");
+  });
+
+  test("a list that fails after Live Delay from OBS began says nothing there", async () => {
+    const b = bench({ obs: "arriving" });
+    b.world.hang = true;
+    void b.camera.refresh(); await settle();
+    expect(await b.camera.start()).toBe(true);
+    b.world.fail = true;
+    b.world.answer!(); await settle();
+    expect(b.camera.message()).toBe("");
+    expect(b.camera.fromObs()).toBe(true);
+  });
+});
+
+describe("after a sleep", () => {
+  const wanted = { source: "direct", device_id: "cam-desk-b", mode_id: "b-h264-1080p30", name: "Desk Angle B" } as const;
+  test("the same camera comes back although OBS sends, and nothing is chosen by that", async () => {
+    const b = bench({ obs: "arriving" });
+    expect(await b.camera.restore(wanted)).toBe(true);
+    expect(b.sim.getActiveRun()?.deviceName).toBe("Desk Angle B");
+    expect(b.memory).toEqual({});
+  });
+  test("a slow list is waited for", async () => {
+    jest.useFakeTimers();
+    try {
+      const b = bench();
+      b.world.hang = true;
+      let back: boolean | undefined;
+      void b.camera.restore(wanted).then(done => { back = done; });
+      await settle(); jest.advanceTimersByTime(5000); await settle();
+      expect(back).toBeUndefined();
+      b.world.answer!(); await settle();
+      expect(back).toBe(true);
+    } finally { jest.clearAllTimers(); jest.useRealTimers(); }
+  });
+});
+
+describe("OBS asks while a camera runs", () => {
+  test("the way to OBS is said if nobody chose the camera, and OBS is next", async () => {
+    const b = bench();
+    await b.camera.refresh(); await b.camera.start();
+    await b.camera.check(); await settle();
+    expect(b.camera.obsWaited()).toBe(false);
+    b.sim.setObs("arriving");
+    await b.camera.check(); await settle();
+    expect(b.camera.obsWaited()).toBe(true);
+    await b.camera.stop();
+    expect(b.camera.obsWaited()).toBe(false);
+    b.camera = b.open(); await b.camera.refresh();
+    expect(b.camera.line()).toBe("Video from OBS");
+    await b.camera.stop();
+  });
+  test("nothing is said about a camera that a person chose", async () => {
+    const b = bench();
+    await b.camera.refresh(); await b.camera.selectDevice(b.camera.catalog()!.devices[0]); await b.camera.start();
+    b.sim.setObs("arriving");
+    await b.camera.check(); await settle();
+    expect(b.camera.obsWaited()).toBe(false);
+    await b.camera.stop();
+  });
+});
+
+test("where listing opens the drivers, OBS that sends makes it wait for the window", async () => {
+  const b = bench({ system: "windows", obs: "arriving" });
+  await b.camera.refresh(); await settle();
+  expect(b.world.steps).not.toContain("list");
+  expect(b.camera.canStart()).toBe(true);
+  b.camera.listForWindow(); await settle();
+  expect(b.camera.catalog()?.devices).toHaveLength(2);
+  expect(b.camera.line()).toBe("Video from OBS");
 });
 
 describe("FFmpeg", () => {
