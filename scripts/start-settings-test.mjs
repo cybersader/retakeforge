@@ -112,6 +112,11 @@ export async function startSettingsTest(page, base) {
   /** Where the words about a choice that was not stored stand. */
   const complaints = () => page.evaluate(() => [...document.querySelectorAll("[data-rf-not-stored]")]
     .map(p => p.closest("section") ? p.closest("section").getAttribute("aria-label") ?? "a switch" : "start screen"));
+  /** The choice has reached the desktop side. A reload that comes earlier would only test the speed of this computer. */
+  async function arrived(name, value) {
+    for (let i = 0; i < 100 && native.read().chosen[name] !== value; i++) await new Promise(done => setTimeout(done, 50));
+    if (native.read().chosen[name] !== value) throw new Error(`${name}=${value} never arrived`);
+  }
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   await page.setViewport({ width: 1280, height: 900 });
 
@@ -120,18 +125,20 @@ export async function startSettingsTest(page, base) {
     const first = await start(), untouched = native.read().chosen;
     // The choice on the start screen, through closing and opening.
     await page.click('[data-rf-delay-ms="45000"]');
+    await arrived("delaySeconds", "45");
     const late = await start(); await snap("01-forty-five");
     await openSettings();
     await press("Show the camera picture");
     const before = await chosen();
     for (const [, , text] of CHOICES.slice(1)) await press(text);
-    await new Promise(done => setTimeout(done, 200));
+    for (const [name, value] of CHOICES) await arrived(name, value);
     const inPage = await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("rf.delay.")));
     const again = await start(); await snap("02-second-start");
     await openSettings();
     const after = await chosen(); await snap("03-second-start-settings");
     // Back to the countdown, so 12 or 45 seconds can be chosen again. It is still 45.
     await press("Show a countdown");
+    await arrived("startView", "ring");
     const back = await start();
     const usual = ["Show the camera picture", "By itself", "10 seconds longer", "People can choose which part to save", "Off, the clips stay closed"];
     return { PASS: JSON.stringify(untouched) === JSON.stringify(usualChoices()) && first.pictures.join() === "This screen shows the camera 12 seconds late, 12 seconds late, no picture" &&
