@@ -696,7 +696,7 @@ async function windowsAndForms(page, base, title, wanted) {
 
   await run("aCameraThatIsGoneKeepsTheRemoteOnItsName", async () => {
     await page.setViewport({ width: 1280, height: 720 });
-    await open("setup", "desk"); await selected("Start the delay");
+    await open("setup", "tv"); await selected("Start the delay");
     // A person chose this camera, and now it is gone. Start is switched off until it is back.
     await toCamera(); await press("Enter"); await windowIs(true);
     await page.select("[data-rf-camera-source]", "Studio Camera A"); await press("Escape"); await windowIs(false);
