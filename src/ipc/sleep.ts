@@ -22,12 +22,12 @@ export function parseSleepReply(v: unknown): SleepReply {
 export const sleepPortLive: SleepPort = {
   async read() {
     if (!hasDelayHost()) throw new Error("Sleep status requires the desktop app.");
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     return parseSleepReply(await invoke("sleep_status"));
   },
   async running(on) {
     if (!hasDelayHost()) return false;
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     return await invoke("stage_running", { running: on }) === true;
   },
 };

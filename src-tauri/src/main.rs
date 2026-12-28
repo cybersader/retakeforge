@@ -10,6 +10,7 @@ mod diag_ipc;
 mod edl;
 mod global_shortcuts;
 mod launcher;
+mod local_log;
 mod log_paths;
 mod mirror;
 mod obs_automation;
@@ -42,8 +43,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-use tracing_appender;
-use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 // Re-export types from library crate
 pub use retakeforge::Marker;
@@ -411,14 +410,14 @@ impl AppState {
             rtmp_port,
         ));
         let kwin_sensor = Arc::new(obs_automation::kwin_sensor::KwinSensorService::new());
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let (log_dir, _) = log_paths::resolve_log_root(&cwd, &log_paths::SystemLogEnv);
+        let (log_dir, _) = local_log::root();
         let launcher = if pilot.is_some() {
             retakeforge::diag::schema::LauncherKind::Replay
         } else {
             retakeforge::diag::schema::LauncherKind::Studio
         };
         let diag = retakeforge::diag::DiagRecorder::start(launcher);
+        tracing::info!(name: "rf.clock_sync", node_us=diag.now_us());
         retakeforge::diag::panic::attach_recorder(&diag);
         Self {
             buffer,
@@ -834,6 +833,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
             )
         })
         .invoke_handler(tauri::generate_handler![
+            commands::log_frontend,
             delay::delay_step,
             delay::save_step,
             delay::review_step,
@@ -941,6 +941,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
                             .start_with_sink(Some(&bind_override), sink)
                             .await
                         {
+                            tracing::warn!(name: "rf.remote_failed", code="listener");
                             eprintln!("Remote listener unavailable: {error}");
                         }
                     }
@@ -953,6 +954,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
                 // Another program can hold the port, for example Creator Mode. A camera works without it.
                 while let Err(error) = server.start().await {
                     if !stats.rtmp_bind_failed.swap(true, Ordering::SeqCst) {
+                        tracing::warn!(name: "rf.obs_unavailable", code="bind_failed");
                         eprintln!("OBS cannot connect yet: {error}");
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
@@ -966,17 +968,25 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
     let builder = builder.on_web_content_process_terminate(move |webview| {
         may_load.store(true, Ordering::SeqCst);
         if let Err(error) = webview.reload() {
+            tracing::error!(name: "rf.reload_failed", code="webview");
             eprintln!("The page could not be loaded again: {error}");
         }
     });
     #[cfg(not(target_os = "macos"))]
     drop(may_load);
     #[cfg(not(feature = "remote-share-iroh"))]
-    builder.run(context)?;
+    builder.build(context)?.run(|_, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            local_log::finish("exit");
+        }
+    });
     #[cfg(feature = "remote-share-iroh")]
     {
         let latch = Arc::new(ExitLatch::new());
         builder.build(context)?.run(move |handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                local_log::finish("exit");
+            }
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 match latch.on_exit_requested() {
                     ExitRequestPolicy::PreventAndStartDrain => {
@@ -1015,9 +1025,16 @@ fn main() {
     #[cfg(target_os = "linux")]
     webkit2gtk::glib::set_prgname(Some(profile.desktop_entry()));
 
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = retakeforge::host_command::with_homebrew(&path);
+        // SAFETY: no other thread has started yet.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+
     // Install for both launchers before Tauri or logging initialization can panic.
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let (log_dir, log_root_kind) = log_paths::resolve_log_root(&cwd, &log_paths::SystemLogEnv);
+    let (log_dir, log_root_kind) = local_log::root();
     retakeforge::diag::panic::install(
         log_dir.clone(),
         if profile.is_replay() {
@@ -1027,101 +1044,23 @@ fn main() {
         },
     );
 
-    #[cfg(target_os = "macos")]
-    {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = retakeforge::host_command::with_homebrew(&path);
-        // SAFETY: no other thread has started yet.
-        unsafe { std::env::set_var("PATH", path) };
-    }
-
+    local_log::start(log_dir.clone(), profile.is_replay());
     let context = || tauri::generate_context!();
     if profile.is_replay() {
         if let Err(error) = run_pilot(context()) {
+            tracing::error!(name: "rf.launch_failed", code="pilot_setup");
+            local_log::finish("launch_failed");
             eprintln!("RetakeForge Replay unavailable: {error}");
             std::process::exit(1);
         }
         return;
     }
 
-    // Initialize logging with both console and file output.
-    // The root is resolved explicitly (see `log_paths`): a repo-root launch logs INSIDE the repo,
-    // a `src-tauri/` launch logs at the repo root, and an installed launch logs under the
-    // platform's per-user app-data directory. There is no cwd-parent guess — that old rule sent a
-    // repo-root launch's logs to the repo's PARENT, so `logs/log-filter` was never read and the
-    // playback-refusal diagnostics stayed suppressed at the default `info` level.
-    std::fs::create_dir_all(&log_dir).ok();
-
-    // File appender — daily rotation with RETENTION so the log dir doesn't grow without bound
-    // (it did: 11 GB of un-pruned dailies back to Feb). `max_log_files` keeps only the N most
-    // recent daily files; older ones are deleted on rotation. Overridable via
-    // RETAKEFORGE_LOG_KEEP_DAYS (default 14). NOTE: this bounds the FILE COUNT, not a single day's
-    // size — at the default `info` level a day is tens of MB, but a `debug`/`trace` directive in
-    // logs/log-filter or RUST_LOG on a hot path can still balloon one file (see the Feb GB files).
-    let keep_days: usize = std::env::var("RETAKEFORGE_LOG_KEEP_DAYS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(14);
-    let file_appender = tracing_appender::rolling::Builder::new()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("retakeforge.log")
-        .max_log_files(keep_days)
-        .build(&log_dir)
-        .expect("failed to initialize rolling log appender");
-    let (file_writer, _guard) = tracing_appender::non_blocking(file_appender);
-
-    // Log-filter resolution (allows setting a targeted filter before a run without env vars,
-    // for example tuning log verbosity for a debugging run):
-    //   1. RUST_LOG env (highest priority)
-    //   2. `logs/log-filter` file: one-line tracing EnvFilter directive (# comments allowed)
-    //   3. default "info"
-    // Example logs/log-filter: retakeforge::project=debug,frontend=debug,retakeforge::rtmp=info
-    // (Default "info" avoids verbose per-frame debug output.)
-    let filter_file = log_dir.join("log-filter");
-    let (env_filter, filter_src) = if let Ok(f) = EnvFilter::try_from_default_env() {
-        (f, "RUST_LOG env".to_string())
-    } else if let Ok(contents) = std::fs::read_to_string(&filter_file) {
-        let directive = contents
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with('#'))
-            .unwrap_or("info")
-            .to_string();
-        (
-            EnvFilter::new(directive.clone()),
-            format!("logs/log-filter → {directive}"),
-        )
-    } else {
-        (EnvFilter::new("info"), "default (info)".to_string())
-    };
-
-    // Console layer - pretty output with colors
-    let console_layer = fmt::layer()
-        .with_target(true)
-        .with_level(true)
-        .with_ansi(true)
-        .compact();
-
-    // File layer - full details, no colors
-    let file_layer = fmt::layer()
-        .with_target(true)
-        .with_level(true)
-        .with_ansi(false)
-        .with_writer(file_writer);
-
-    tracing_subscriber::registry()
-        .with(env_filter)
-        .with(console_layer)
-        .with(file_layer)
-        .init();
-
     tracing::info!(
         "Logs writing to: {} ({})",
         log_dir.display(),
         log_root_kind.as_str()
     );
-    tracing::info!(target: "observability", "Log filter: {}", filter_src);
     if applied_nvidia_explicit_sync_workaround {
         tracing::warn!(
             target: "observability",
@@ -1824,6 +1763,7 @@ fn main() {
 
     let exit_latch = Arc::new(ExitLatch::new());
     app.run(move |app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) { local_log::finish("exit"); }
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             match exit_latch.on_exit_requested() {
                 ExitRequestPolicy::PreventAndStartDrain => {

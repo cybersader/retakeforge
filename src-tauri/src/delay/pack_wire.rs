@@ -80,6 +80,7 @@ pub enum Code {
 
 impl Code {
     pub fn refusal(self, describe: bool) -> Reply {
+        tracing::warn!(name: "rf.pack_refused", code=?self);
         let message = match self {
             Self::MirroredDisplay => "Private review is unavailable on the mirrored display.",
             Self::TvOnlyScreen => {

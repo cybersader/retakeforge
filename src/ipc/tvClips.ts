@@ -16,7 +16,7 @@ export function parseTvClipsReply(v: unknown): TvClipsReply {
 
 async function step(request: { op: "read" } | { op: "set"; allowed: boolean }) {
   if (!hasDelayHost()) throw new Error("This setting requires the desktop app.");
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("../logger");
   return parseTvClipsReply(await invoke("tv_clips_step", { request }));
 }
 export const tvClipsPortLive: TvClipsPort = {
