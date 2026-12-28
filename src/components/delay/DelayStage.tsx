@@ -1436,8 +1436,6 @@ export function DelayStage(props: {
   };
   const receiptActive = () =>
     onStage() && !!receiptMessage(room.state(), room.continuity());
-  const topRightOccupied = () =>
-    onStage() && !chromeHidden() && !receiptActive() && clipsButton();
   /** One short sentence for a dark screen. Whatever somebody has to do stands above the buttons instead. */
   const whyDark = () => !deskPrivate() ? "Others may see this screen, so the live picture stays off."
     : liveUnsupported() ? "This computer cannot show the live picture."
@@ -1614,7 +1612,7 @@ export function DelayStage(props: {
       <Show when={still()} keyed>{picture => picture}</Show>
       <div class="rf-live-room"><div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
         data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
-        data-offset={topRightOccupied() ? "true" : undefined} data-receipt={receiptActive() ? "true" : undefined}>
+        data-receipt={receiptActive() ? "true" : undefined}>
         <div class="rf-live-picture" ref={liveHost} />
         <Show when={status() !== "identify" && liveState() === "showing"}><span class="rf-live-label">Live</span></Show>
       </div></div>

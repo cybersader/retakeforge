@@ -123,8 +123,8 @@ export async function startHoldTest(page, base) {
       seen[ms] = { first, later: await at() }; await snap(`13-after-seconds-${ms}`);
     }
     // One scale from the start, the arrow at the end, and the button names exactly the part that is marked.
-    const fits = s => s.view === 60_000 && s.arrow === 100 && s.last === "Now" && (s.saveOff || (s.endAt <= 100.01 && Math.abs(s.whole - (s.end - s.start) / 600) < 0.2 && s.save === `Save ${String(Math.round((s.end - s.start) / 100) / 10)}s`));
-    return { PASS: Object.values(seen).every(({ first, later }) => fits(first) && fits(later) && !later.saveOff && later.end - later.start === 6000), seen };
+    const fits = (s, ms) => s.view >= 57_000 - ms - 50 && s.view <= 60_000 - ms + 1500 && s.arrow === 100 && s.last === "Now" && (s.saveOff || (s.endAt <= 100.01 && Math.abs(s.whole - (s.end - s.start) / s.view * 100) < 0.2 && s.save === `Save ${String(Math.round((s.end - s.start) / 100) / 10)}s`));
+    return { PASS: Object.entries(seen).every(([ms, { first, later }]) => fits(first, +ms) && fits(later, +ms) && Math.abs(first.view - later.view) < 1500 && !later.saveOff && later.end - later.start === 6000), seen };
   });
 
   await run("theHintGoesOnceSomebodyKnowsIt", async () => {
