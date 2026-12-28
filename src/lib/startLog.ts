@@ -32,7 +32,8 @@ export function logUndo(from: StartScreen, to: StartScreen) {
 }
 /** The person reads that it did not work: the moment is gone and a new one is held, or the camera is gone. */
 export function logUndoFailed(why: "gone" | "camera") {
-  pageEvent(why === "gone" ? "undo_moment_gone" : "undo_no_camera", true);
+  const gone = why === "gone";
+  pageEvent(gone ? "undo_moment_gone" : "undo_no_camera", true);
 }
 /** The delayed video began after a held moment, with the delay that it really has. */
 export function logBegan(pressed: boolean, delayMs = 0) {
