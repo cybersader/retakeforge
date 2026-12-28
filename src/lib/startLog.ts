@@ -30,7 +30,7 @@ export function logBegan(pressed: boolean, delayMs = 0) {
   pageEvent(pressed ? "delay_playing" : "delay_by_itself", false, undefined, undefined, Math.round(delayMs));
 }
 /** Why the live picture left. It only ever comes up on a private screen. */
-export type LiveOff = "shared" | "hidden" | "setting" | "time" | "recovery" | "camera" | "clips" | "unsupported" | "ended";
+export type LiveOff = "shared" | "hidden" | "setting" | "time" | "recovery" | "camera" | "clips" | "ended";
 export function logLive(off?: LiveOff) {
   if (off) pageEvent(`live_off_${off}`);
   else pageEvent("live_on");

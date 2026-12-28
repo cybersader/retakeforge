@@ -30,6 +30,7 @@ import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
 import { AudioMutedGlyph, CameraButton, CameraChoices, CameraNeeds, createCameraSetup, type CameraMemory } from "./CameraSetup";
 import { createLiveVideo, type LiveState } from "../../lib/liveVideo";
+import { onScreensChanged } from "../../ipc/screens";
 import { logBegan, logLive, logPress, logScreen, sourceOf, type LiveOff, type StartScreen } from "../../lib/startLog";
 import { seconds, StartBar } from "./StartBar";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
@@ -279,7 +280,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (next === "playing") {
         wake.playing();
         setAfterWake(false);
-        if (stage?.delay) setLastDelay(stage.delay);
+        // Whatever the delay became, it stays that way: after Saved clips, after a sleep and on the phone.
+        if (stage && stage.delay !== lastDelay()) { setLastDelay(stage.delay); keepRunning(current, stage.delay); }
       } else if (next === "unsupported" && message === videoFormatRejected) wake.forget();
       else if (next === "unsupported" || next === "stopped") {
         // Right after a wake the computer can be too busy for a first try.
@@ -688,12 +690,13 @@ export function DelayStage(props: {
   let moreTrigger: HTMLButtonElement | undefined;
   let liveHost!: HTMLDivElement;
   const [liveState, setLiveState] = createSignal<LiveState>("none");
-  /** This computer cannot play the live picture, so nothing asks for it until the start screen comes back. */
-  const [liveUnsupported, setLiveUnsupported] = createSignal(false);
+  /** This computer cannot play the live picture. The player asks again by itself, because OBS can change its video. */
+  const liveUnsupported = () => liveState() === "unsupported";
   /** The live picture is on its way out of the corner, or it has left. `lost` means that it may come back. */
   const [corner, setCorner] = createSignal<"on" | "leaving" | "gone" | "lost">("on");
   /** When its time in the corner is over, and when it last came back. */
   let cornerEnds: number | undefined, cornerBack = -Infinity;
+  let heldClosed = false;
   /** The picture of the held moment. */
   const [heldPicture, setHeldPicture] = createSignal<HTMLCanvasElement>();
   /** Play was pressed before there was enough video for it. */
@@ -740,15 +743,15 @@ export function DelayStage(props: {
   onCleanup(() => clearTimeout(waitTimer));
   const liveBefore = () => settings.get("liveBeforeStart") === "on";
   const screenEmpty = () => !waited() && status() === "identify" && (!screenAsked() || !camera().searched());
-  const beforeStart = () => status() === "identify" && liveBefore() && deskPrivate() && !liveUnsupported() &&
+  const beforeStart = () => status() === "identify" && liveBefore() && deskPrivate() &&
     !switching() && !reviewing() && visible();
   /** The camera opens before the start. OBS needs nothing like that. */
   const previewEligible = () => beforeStart() && !!camera().choice() && !camera().probing();
   /** Somebody may see the camera as it is now, and there is a place for it. The desktop side checks the screen as well. */
   const liveOn = createMemo(() => beforeStart() ? camera().fromObs() || camera().previewing()
-    : (status() === "warming" || status() === "playing") && deskPrivate() && !liveUnsupported() && !reviewing() && visible() &&
+    : (status() === "warming" || status() === "playing") && deskPrivate() && !reviewing() && visible() &&
       !camera().reconnecting() && corner() !== "gone" && corner() !== "lost");
-  const liveOff = (): LiveOff => !visible() ? "hidden" : !deskPrivate() ? "shared" : liveUnsupported() ? "unsupported"
+  const liveOff = (): LiveOff => !visible() ? "hidden" : !deskPrivate() ? "shared"
     : reviewing() ? "clips" : status() === "identify" ? liveBefore() ? "camera" : "setting"
     : camera().reconnecting() ? "camera" : corner() === "on" || corner() === "leaving" ? "ended"
     : corner() === "lost" || status() === "warming" ? "recovery" : settings.get("liveCorner") === "buffering_only" ? "setting" : "time";
@@ -756,6 +759,11 @@ export function DelayStage(props: {
   const elapsed = () => {
     const progress = player()?.warmup();
     return typeof progress === "object" ? progress.bufferedMs : progress === "waiting" ? 0 : player()?.delay ?? 0;
+  };
+  /** When a held moment starts by itself. At a high bitrate the buffer holds less, and then this is earlier. */
+  const latest = () => {
+    const progress = player()?.warmup(), most = lastDelay() ?? MAX_PLAY_MS;
+    return typeof progress === "object" && !pressedEarly() ? Math.min(most, progress.requiredMs) : most;
   };
   /** False while the camera or OBS sends nothing. Then there is nothing to count. */
   const arriving = () => player()?.warmup() !== "waiting";
@@ -768,6 +776,7 @@ export function DelayStage(props: {
     logPress(press, sourceOf(event), screenNow(), latest, ready ? "none" : "not_ready");
     if (!ready) return;
     pressedPlay = false;
+    heldClosed = !deskPrivate(); // A screen that becomes private later has no picture of this moment.
     batch(() => {
       setHeldPicture(undefined);
       holdPicture();
@@ -1170,7 +1179,6 @@ export function DelayStage(props: {
       setPressedEarly(false);
       setCorner("on");
       cornerEnds = undefined; cornerBack = -Infinity;
-      setLiveUnsupported(false);
     }
   });
   createEffect(() => {
@@ -1200,13 +1208,19 @@ export function DelayStage(props: {
     const live = createLiveVideo(openStageIO(liveHost), next => {
       setLiveState(next);
       if (next === "denied") revokeDeskPrivate();
-      if (next === "unsupported") setLiveUnsupported(true);
     });
     onCleanup(() => { live.stop(); setLiveState("none"); });
   });
   // The camera was not open before the start, so the held moment has no picture until the first one arrives.
-  createEffect(() => { if (holding() && deskPrivate() && liveState() === "showing" && !untrack(heldPicture)) untrack(holdPicture); });
-  createEffect(() => { if (!deskPrivate()) setHeldPicture(undefined); });
+  createEffect(() => { if (holding() && deskPrivate() && liveState() === "showing" && !heldClosed && !untrack(heldPicture)) untrack(holdPicture); });
+  /** The held picture is gone for good. A later one would not show the held moment. */
+  function closeHeldPicture() {
+    heldClosed = true;
+    setHeldPicture(undefined);
+  }
+  createEffect(() => { if (!deskPrivate()) closeHeldPicture(); });
+  // The live player empties itself then. Nothing that was drawn from it may stay either.
+  onCleanup(onScreensChanged(closeHeldPicture));
   // Not while the camera window is open, because a person is choosing there.
   createEffect(() => {
     const current = camera();
@@ -1555,7 +1569,7 @@ export function DelayStage(props: {
         <StartBar held={holding()} why={whyDark()} canStart={camera().canStart() && !switching()}
           start={event => hold("start", MAX_PLAY_MS, event)}
           last={delayFrom(settings.get("delaySeconds"))} same={event => hold("same", delayFrom(settings.get("delaySeconds"))!, event)}
-          waited={arriving() ? elapsed() : undefined} latest={lastDelay() ?? MAX_PLAY_MS} sameTime={(lastDelay() ?? MAX_PLAY_MS) < MAX_PLAY_MS}
+          waited={arriving() ? elapsed() : undefined} latest={latest()} sameTime={(lastDelay() ?? MAX_PLAY_MS) < MAX_PLAY_MS}
           waiting={camera().fromObs() ? "No video is coming from OBS yet. Press Start Streaming there." : "Waiting for the camera"}
           pressed={pressedEarly()} play={play} stop={stopHere}
           camera={<CameraButton setup={camera()} open={openCamera} />}

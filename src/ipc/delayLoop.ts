@@ -116,8 +116,10 @@ export async function stageLive(io: StageTransport, signal: AbortSignal, from?: 
     Number(h.get("content-length")) > LIVE_PART_MAX_BYTES) throw new Error("Invalid live response");
   if (response.status === 204 || !response.body) return { run, last, codec, bytes: null };
   // Only a few pictures at a time, so nothing is reserved for the largest possible answer.
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (!bytes.length || bytes.length > LIVE_PART_MAX_BYTES || signal.aborted) throw new Error("Invalid live response");
+  const length = Number(h.get("content-length"));
+  if (!Number.isSafeInteger(length) || length <= 0) throw new Error("Invalid live response");
+  const bytes = await readStageBody(response.body, signal, new Uint8Array(length));
+  if (bytes.length !== length || signal.aborted) throw new Error("Invalid live response");
   return { run, last, codec, bytes };
 }
 async function readStageBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, reservation: Uint8Array) {
