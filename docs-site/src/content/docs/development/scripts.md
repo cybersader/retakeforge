@@ -52,6 +52,20 @@ On a fresh clone, install docs-site dependencies once with `cd docs-site && bun 
 OBS commands require OBS WebSocket enabled: **Tools > WebSocket Server Settings** in OBS.
 :::
 
+## Follow a local fault
+
+`bun run cli:logs --replay` shows Replay. Omit `--replay` for the recording editor. In an installed package, use `retakeforge-cli logs tail` with the same options. `logs info` lists the files. The CLI looks for `replay.log.YYYY-MM-DD` and `retakeforge.log.YYYY-MM-DD` in these locations:
+
+- `RETAKEFORGE_LOG_DIR` overrides all other locations.
+- A development launch uses `logs` at the project root, even when started inside `src-tauri`.
+- Installed programs use `com.retakeforge.app/logs` under `$XDG_DATA_HOME` (default `~/.local/share`), `%APPDATA%` or `~/Library/Application Support`.
+
+When Replay says “Video from OBS cannot arrive, because another program uses its connection (port 1935). Close that program.”, look for `event=obs_bind` with `code=AddrInUse` and `port=1935`. The `at` field points to the socket bind in `server.rs`. Use `bun run cli:logs --run RUN_ID` with that line's `run` value. A later `event=obs_listen` in the same run means the port became available again. If it never appears, check which other program is listening. The log cannot name that program.
+
+UTC timestamps end in `Z`. `mono_us` counts microseconds since logging started. The `clock_sync` event pairs that clock with the flight recorder's `node_us`. Use `session` and `camera` to narrow the run, then `save` to match a press to `save_committed` or `save_failed`. Save aliases change at every launch.
+
+For more detail on camera discovery, put `info,retakeforge::capture=debug` in `log-filter` beside the files and restart Replay. The first nonempty line that does not start with `#` applies. A valid `RUST_LOG` takes precedence. Remove the directive after testing. Each program keeps 14 daily files by default and stops logging near 20 MB per day. A full queue drops lines rather than waiting. Logs stay local and are excluded from `.rfbug` reports. The recording editor can log private paths and stream keys, so do not post its raw files.
+
 ## E2E Testing
 
 | Command | Description |

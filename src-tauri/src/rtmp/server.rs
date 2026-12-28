@@ -138,6 +138,7 @@ impl Turn {
             .await
             .is_err()
         {
+            tracing::warn!(name: "rf.obs_refused", code="camera_busy");
             return Err(RtmpError::Session("a camera is in use".into()));
         }
         let until = tokio::time::Instant::now() + LEASE_WAIT;
@@ -739,6 +740,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
         loop {
             let bytes_read = tokio::select! {
                 _ = turn.camera_starts(), if publisher_lease.is_held() => {
+                    tracing::info!(name: "rf.obs_stop", reason="camera_started");
                     info!("A camera starts, so the video from OBS ends");
                     break;
                 }

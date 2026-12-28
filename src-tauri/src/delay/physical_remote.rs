@@ -117,8 +117,8 @@ fn prepare(
             repeat: false,
             monotonic_ms: START.get_or_init(Instant::now).elapsed().as_millis() as u64,
         };
-        if let Err(error) = app.emit_to("main", "delay:physical_remote", event) {
-            tracing::warn!("Could not deliver Room TV shortcut: {error}");
+        if app.emit_to("main", "delay:physical_remote", event).is_err() {
+            tracing::warn!(name: "rf.shortcut_failed", code="deliver");
         }
     }));
     Ok((keys, dispatch))
@@ -202,8 +202,8 @@ pub fn shutdown(app: AppHandle) {
     CLOSED.store(true, Ordering::Release);
     tauri::async_runtime::spawn(async move {
         let _guard = APPLY.lock().await;
-        if let Err(error) = apply(&app, Vec::new(), None).await {
-            tracing::warn!("Could not release Room TV shortcuts: {error}");
+        if apply(&app, Vec::new(), None).await.is_err() {
+            tracing::warn!(name: "rf.shortcut_failed", code="release");
         }
     });
 }

@@ -419,7 +419,8 @@ impl CaptureService {
                     self.server.camera_turn(),
                     control.clone(),
                     self.feed.clone(),
-                )?;
+                )
+                .inspect_err(|_| crate::local_log::CAMERA.store(0, Ordering::Relaxed))?;
                 session.serial = serial;
                 session.control = control;
                 session.worker = Some(worker);

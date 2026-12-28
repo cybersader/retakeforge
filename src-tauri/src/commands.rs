@@ -1608,6 +1608,11 @@ pub async fn log_frontend(
             toggle_pilot_fullscreen sleep_status tv_clips_step start_settings_step stage_running
             diag_clock diag_freeze_bundle diag_discard_bundle diag_export_bundle physical_remote_get_global_preference
             physical_remote_set_global_bindings physical_remote_configure_global_shortcuts
+            remote_share_status remote_share_begin_pairing remote_share_enroll_device remote_share_revoke_device
+            remote_share_prepare_release remote_share_confirm_and_publish remote_share_retry_release
+            remote_share_revoke_release remote_share_cleanup_release remote_share_audit_log remote_share_recipient_identity
+            remote_share_compute_safety_code remote_share_pull_mailbox_release remote_share_direct_handoff
+            remote_share_pull_direct_release remote_share_open_local_bundle remote_share_update_transport
             updater_status updater_set_config updater_check updater_stage updater_verify_local_bundle
             updater_set_defer_apply updater_apply_staged updater_discard_staged update_done update_blocked_by_display
             update_disabled update_paused_for_practice update_up_to_date update_update_available update_nothing_on_channel

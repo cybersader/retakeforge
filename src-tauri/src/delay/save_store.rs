@@ -1337,9 +1337,22 @@ impl Store {
     }
 }
 
+// Save jobs can overlap. Keep the alias on this blocking worker only, never across an await.
+thread_local! { static OPERATION: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+pub(super) fn with_operation<T>(save: Option<u64>, work: impl FnOnce() -> T) -> T {
+    struct Reset(Option<u64>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPERATION.set(self.0);
+        }
+    }
+    let _reset = Reset(OPERATION.replace(save));
+    work()
+}
+
 impl From<io::Error> for Code {
     fn from(error: io::Error) -> Self {
-        tracing::error!(name: "rf.save_io", code=?error.kind(), os=?error.raw_os_error());
+        tracing::error!(name: "rf.save_io", save=OPERATION.get(), code=?error.kind(), os=?error.raw_os_error());
         Self::StorageError
     }
 }

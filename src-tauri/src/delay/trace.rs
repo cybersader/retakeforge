@@ -254,6 +254,9 @@ impl Trace {
             } else {
                 update.drift.clear();
             }
+            if update.presented.is_none() {
+                tracing::info!(name: "rf.first_picture", submitted_ms=submitted);
+            }
             update.presented = Some(p);
         }
         let mut values: Vec<_> = update.drift.iter().map(|&(_, d)| d).collect();

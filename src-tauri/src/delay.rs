@@ -658,7 +658,7 @@ pub async fn save_step(
     if matches!(request, Request::Save(_)) {
         tracing::info!(name: "rf.save_start", save);
     }
-    let reply = dispatch_save(request, window).await;
+    let reply = dispatch_save(request, window, save).await;
     match &reply {
         Reply::Saved { bytes, reused, .. } => {
             tracing::info!(name: "rf.save_committed", save, bytes, reused)
@@ -674,6 +674,7 @@ pub async fn save_step(
 async fn dispatch_save(
     request: save_wire::Request,
     window: tauri::WebviewWindow,
+    save: Option<u64>,
 ) -> save_wire::Reply {
     use save_wire::{Code, Disabled, Reply};
     use tauri::Manager;
@@ -697,7 +698,7 @@ async fn dispatch_save(
                 reason: Disabled::NotPilot,
             };
         };
-        let reply = pilot.save_step(request, &binding);
+        let reply = save_store::with_operation(save, || pilot.save_step(request, &binding));
         let save_event = match &reply {
             Reply::Saved { .. } => Some((
                 retakeforge::diag::schema::DiagEventKind::SaveCommitted,

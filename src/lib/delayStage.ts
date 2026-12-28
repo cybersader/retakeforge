@@ -473,6 +473,7 @@ class Decoder {
   // No new frame for freezeMs. The picture is always hidden now. The player is replaced now too,
   // unless it is still starting or its last frame came just before or after a speed correction.
   private gap = () => {
+    if (this.visible) pageEvent("freeze", true);
     this.advanceTimer?.();
     if (this.established) {
       if (this.lastAdvance >= this.lastRateChange + freezeMs) return this.fail();
@@ -483,7 +484,6 @@ class Decoder {
     this.steadyNeeded = steadyMs;
     if (this.visible) {
       this.visible = false;
-      pageEvent("freeze", true);
       this.show("warming");
     }
     this.advanceTimer = this.io.timer(this.gapLimit - freezeMs, this.fail);
