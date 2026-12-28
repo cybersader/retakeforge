@@ -556,7 +556,7 @@ describe("point-OBS-here availability", () => {
       const state = target({ rtmpPort });
       expect(state.disabled).toBe(true);
       expect(state.port).toBeNull();
-      expect(state.reason).toBe("Waiting for the local RTMP listener port");
+      expect(state.reason).toBe("RetakeForge is getting ready for OBS.");
     }
   });
 

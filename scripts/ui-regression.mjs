@@ -10,6 +10,7 @@ import { uiChecks } from "./ui-checks.mjs";
 import { unhideFeedback } from "./oneoff-unhide-feedback.mjs";
 import { hotkeyCrosslinks } from "./oneoff-hotkey-crosslinks.mjs";
 import { firstRun } from "./oneoff-first-run.mjs";
+import { trueTextsTest } from "./oneoff-true-texts.mjs";
 import { projectDelete } from "./oneoff-project-delete.mjs";
 import { monitorSceneWizard } from "./monitor-scene-wizard-test.mjs";
 import { libraryShellTest, libraryUnsavedTest } from "./library-shell-test.mjs";
@@ -32,6 +33,7 @@ const scenarios = [
   { name: "oneoff-unhide-feedback", run: unhideFeedback, heavy: false },
   { name: "oneoff-hotkey-crosslinks", run: hotkeyCrosslinks, heavy: false },
   { name: "oneoff-first-run", run: firstRun, heavy: false },
+  { name: "oneoff-true-texts", run: trueTextsTest, heavy: false },
   { name: "oneoff-project-delete", run: projectDelete, heavy: false },
   { name: "monitor-scene-wizard-test", run: monitorSceneWizard, heavy: false },
   { name: "library-shell-test", run: libraryShellTest, heavy: false },

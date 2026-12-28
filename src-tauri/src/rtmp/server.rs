@@ -1131,6 +1131,48 @@ mod tests {
     }
 
     #[test]
+    fn no_port_is_claimed_before_the_first_bind() {
+        use std::sync::atomic::Ordering::SeqCst;
+        assert_eq!(StreamStats::new().rtmp_port.load(SeqCst), 0);
+    }
+
+    /// On Windows, SO_REUSEADDR can share a port that is in use, so it is not busy there.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_port_that_becomes_free_clears_the_warning() {
+        use crate::buffer::RingBuffer;
+        use std::sync::atomic::Ordering::SeqCst;
+        // Six ports in a row, as the server tries them. One that is already in use is just as busy.
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = first.local_addr().unwrap().port();
+        let _rest: Vec<_> = (1..6)
+            .filter_map(|n| std::net::TcpListener::bind(("127.0.0.1", port.saturating_add(n))).ok())
+            .collect();
+        let stats = Arc::new(StreamStats::new());
+        let server = Arc::new(RtmpServer::new(
+            port,
+            Arc::new(RingBuffer::with_defaults()),
+            stats.clone(),
+            Arc::new(AtomicBool::new(false)),
+        ));
+        assert!(server.start().await.is_err());
+        // The app sets this and calls `start` again a few seconds later.
+        stats.rtmp_bind_failed.store(true, SeqCst);
+        drop(first);
+        let again = server.clone();
+        let running = tokio::spawn(async move { again.start().await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while stats.rtmp_bind_failed.load(SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stats.rtmp_port.load(SeqCst), port);
+        running.abort();
+    }
+
+    #[test]
     fn test_server_creation() {
         use crate::buffer::RingBuffer;
 

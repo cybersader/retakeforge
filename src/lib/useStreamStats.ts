@@ -44,7 +44,7 @@ export interface StreamStats {
   fmp4_cache_misses?: number;
   /** True when the RTMP server could not bind any port in its fallback range, driving a UI warning. */
   rtmp_bind_failed?: boolean;
-  /** Actual port bound by the RTMP server (1935 by default, higher on fallback). */
+  /** Actual port bound by the RTMP server (1935 by default, higher on fallback). Missing or 0 until it is bound. */
   rtmp_port?: number;
 }
 
@@ -62,7 +62,6 @@ const IDLE: StreamStats = {
   last_buffer_push_us: 0,
   last_mux_us: 0,
   last_gop_arrival_epoch_us: 0,
-  rtmp_port: 1935,
 };
 
 /** `?data=sim` (or VITE_DATA=sim): drive synthetic stream stats so the viewport timer +
@@ -71,8 +70,15 @@ const SIM =
   (import.meta.env.VITE_DATA as string | undefined) === "sim" ||
   (typeof location !== "undefined" && new URLSearchParams(location.search).get("data") === "sim");
 
+declare global {
+  interface Window {
+    /** Browser tests only, together with `data=sim`: replaces single values from the next second on. */
+    __RF_SIM_STATS__?: Partial<StreamStats>;
+  }
+}
+
 export function useStreamStats(intervalMs = 300): () => StreamStats {
-  const [stats, setStats] = createSignal<StreamStats>(IDLE);
+  const [stats, setStats] = createSignal<StreamStats>(SIM ? { ...IDLE, rtmp_port: 1935 } : IDLE);
 
   if (SIM) {
     // Synthetic "live" stats that climb every second — mirrors the simSource take growth so the
@@ -99,6 +105,8 @@ export function useStreamStats(intervalMs = 300): () => StreamStats {
           last_buffer_push_us: 250,
           last_mux_us: 3_200,
           last_gop_arrival_epoch_us: Date.now() * 1000,
+          rtmp_port: 1935,
+          ...window.__RF_SIM_STATS__,
         });
       }, 1000);
       onCleanup(() => clearInterval(t));

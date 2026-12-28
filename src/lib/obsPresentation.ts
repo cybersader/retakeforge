@@ -11,6 +11,7 @@
  *     per-resource gate as every other OBS stream command, plus proof that a listener port
  *     actually exists.
  */
+import { gettingReady } from "./obsAddress";
 
 /** The shared per-resource availability gate (`ObsControlApi.commandStatus`). */
 export interface ObsGate {
@@ -120,7 +121,7 @@ export function obsLocalTargetPresentation(input: {
     return {
       visible,
       disabled: true,
-      reason: "Waiting for the local RTMP listener port",
+      reason: gettingReady,
       port,
     };
   }

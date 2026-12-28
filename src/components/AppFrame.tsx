@@ -7,6 +7,8 @@ import { log } from "../logger";
 import { CommandRegistryProvider, useCommands, useModuleLabels, fmtKeys } from "../lib/commands";
 import { useGlobalShortcuts } from "../lib/useGlobalShortcuts";
 import { shellUtilityCommands } from "../lib/shellCommands";
+import { noObsPort, obsServer } from "../lib/obsAddress";
+import { obsLocalTargetCopy } from "../lib/obsPresentation";
 import { useStreamStats } from "../lib/useStreamStats";
 import { createKeyframeResolveTracker, keyframeIntervalAdvice } from "../lib/keyframeAdvice";
 import { Icon } from "./shared/Icon";
@@ -127,11 +129,11 @@ function Shell(props: { onHome?: () => void }) {
   const [portNagDismissed, setPortNagDismissed] = createSignal(false);
   const [portNagResolved, setPortNagResolved] = createSignal(false);
   createEffect(() => {
-    if ((liveStats().rtmp_port ?? 1935) !== 1935 && liveStats().is_streaming) setPortNagResolved(true);
+    if ((liveStats().rtmp_port || 1935) !== 1935 && liveStats().is_streaming) setPortNagResolved(true);
   });
   const showPortNag = () =>
     !liveStats().rtmp_bind_failed &&
-    (liveStats().rtmp_port ?? 1935) !== 1935 &&
+    (liveStats().rtmp_port || 1935) !== 1935 &&
     !portNagDismissed() &&
     !portNagResolved();
 
@@ -345,10 +347,7 @@ function Shell(props: { onHome?: () => void }) {
         <div data-fr="studio-banner" class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs">
           <span class="shrink-0 text-danger">⚠</span>
           <span class="flex-1 text-text-primary">
-            <b>Can't receive your stream · RTMP ports 1935-1940 are all busy.</b> Something is holding them,
-            so OBS's stream isn't reaching this window. Close any other RetakeForge window, then quit and
-            relaunch. Still stuck with nothing else open? A stale or kernel-stuck socket has them · restart
-            Windows itself (the whole machine, not just the app) to free them.
+            {noObsPort}
           </span>
           <button
             type="button"
@@ -379,8 +378,8 @@ function Shell(props: { onHome?: () => void }) {
           <span class="shrink-0 text-warn">⚠</span>
           <span class="min-w-0 flex-1 text-text-primary">
             Stream on port <b>{liveStats().rtmp_port}</b> (1935 was busy) · point OBS to{" "}
-            <code class="rounded bg-surface-inset px-1">{`rtmp://localhost:${liveStats().rtmp_port}/live`}</code>{" "}
-            or click "Point OBS here" in the OBS menu.
+            <code class="rounded bg-surface-inset px-1">{obsServer(liveStats())}</code>{" "}
+            or, while OBS is connected, click "{obsLocalTargetCopy(liveStats().rtmp_port ?? null).label}" in the OBS menu.
           </span>
           <button
             onClick={() => setPortNagDismissed(true)}

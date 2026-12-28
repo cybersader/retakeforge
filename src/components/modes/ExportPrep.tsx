@@ -191,8 +191,7 @@ function OutputRail() {
         </div>
       </div>
       <div class="flex flex-col gap-1.5 text-xs text-text-secondary">
-        <span class="flex items-center gap-2"><Icon name="film" size={12} /> MP4 · codec copy · 1080p · 30fps</span>
-        <span class="flex items-center gap-2"><Icon name="drive" size={12} /> ~272 MB estimated</span>
+        <span class="flex items-center gap-2"><Icon name="film" size={12} /> MP4, codec copy</span>
       </div>
       <div class="rounded-md border border-border bg-surface-inset p-2 text-xs text-text-secondary">
         No re-encode: lossless and fast. Chapters embed as metadata

@@ -1,3 +1,4 @@
+import { obsServer, obsWaiting } from "../../lib/obsAddress";
 import { createSignal, createEffect, onCleanup, Show, type JSX } from "solid-js";
 import { useObsControl } from "../../context/ObsControlProvider";
 import { useStreamStats } from "../../lib/useStreamStats";
@@ -109,13 +110,15 @@ export function ObsControl() {
   const live = () => stats().is_streaming; // frames currently arriving (not cumulative buffer)
   // Actual RTMP port bound by the backend (1935 by default, higher on fallback).
   const rtmpPort = () => stats().rtmp_port || 1935;
-  const rtmpUrl = () => `rtmp://localhost:${rtmpPort()}/live`;
+  const rtmpUrl = () => obsServer(stats());
   const portFellBack = () => rtmpPort() !== 1935;
   const [open, setOpen] = createSignal(false);
   // Progressive disclosure — each status box expands on click for its details.
   const [wsOpen, setWsOpen] = createSignal(false);
   const [showPw, setShowPw] = createSignal(false);
   const [vidOpen, setVidOpen] = createSignal(false);
+  // The note about the other port names a button in this box.
+  createEffect(() => { if (portFellBack()) setVidOpen(true); });
   const authNeeded = () => obsErrorIsAuth(s().error);
   let root: HTMLDivElement | undefined;
   const close = () => setOpen(false);
@@ -457,6 +460,7 @@ export function ObsControl() {
             onToggle={() => setVidOpen((v) => !v)}
           >
             <div class="text-[9px] text-text-secondary">In OBS → Settings → Stream → Service: Custom</div>
+            <Show when={rtmpUrl()} fallback={<div role="status" class="mt-1 text-[9px] leading-snug text-text-primary">{obsWaiting(stats())}</div>}>
             <Show when={portFellBack()}>
               <div class="mt-1 rounded border border-warn/40 bg-warn/10 px-1.5 py-1 text-[9px] leading-snug text-text-primary">
                 Port 1935 was busy, so we're listening on <b>{rtmpPort()}</b>.
@@ -493,8 +497,9 @@ export function ObsControl() {
                 </Show>
               </div>
             </Show>
-            <CopyRow label="Server" value={rtmpUrl()} />
+            <CopyRow label="Server" value={rtmpUrl()!} />
             <CopyRow label="Key" value={STREAM_KEY} />
+            </Show>
           </StatusBox>
         </div>
       </Show>
