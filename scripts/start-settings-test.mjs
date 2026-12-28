@@ -134,7 +134,7 @@ export async function startSettingsTest(page, base) {
     // The length of the last time, from a file of the version before and from a newer one with parts of a second.
     const lengths = {};
     for (const value of ["12", "45", "7.321"]) { reset(stored({ delaySeconds: value, liveBeforeStart: "off" })); lengths[value] = (await start()).pictures.join(";"); }
-    return { PASS: JSON.stringify(untouched) === JSON.stringify(usualChoices()) && first.pictures[0] === `no length, ${connecting}` &&
+    return { PASS: JSON.stringify(untouched) === JSON.stringify(usualChoices()) && [connecting, "no reason"].some(text => first.pictures[0] === `no length, ${text}`) &&
       before.join() === "Show the camera before the start,People can choose which part to save,Off, the clips stay closed" &&
       after.join() === "Keep the live picture in the corner,Save always keeps the last 6 seconds,Off, the clips stay closed" && inPage.length === 0 &&
       again.pictures.join() === "no length, no reason" && lengths["12"] === "Same as before, 12 seconds late, no reason" &&

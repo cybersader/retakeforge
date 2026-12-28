@@ -148,7 +148,7 @@ export function RemoteFixture(props: { params: URLSearchParams }) {
       5000,
     );
     if (!startBtn || seq !== runSeq) return;
-    await startSame(startBtn, world, () => seq === runSeq);
+    await startSame(startBtn, world, () => seq === runSeq, 50_000);
     await waitForCondition(() => tvWrapRef?.querySelector(".lb-badge"), seq, 6000);
   }
 

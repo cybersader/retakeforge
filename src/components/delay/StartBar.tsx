@@ -37,7 +37,7 @@ export function StartBar(props: {
     if (props.sameTime) return `Starts by itself at ${seconds(props.latest)}`;
     return left <= LAST_SECONDS_MS ? `Starts by itself in ${seconds(Math.ceil(Math.max(left, 1) / 1000) * 1000)}` : "Press when you are ready to watch";
   };
-  return <div class="rf-start" data-rf-start={props.held ? "held" : "live"} data-rf-holding={props.held ? "true" : undefined}
+  return <div class="rf-start" data-fr="rf-capture-slate" data-rf-start={props.held ? "held" : "live"} data-rf-holding={props.held ? "true" : undefined}
     data-rf-elapsed={props.held ? Math.round(props.waited ?? 0) : undefined}>
     <Show when={props.why}><p class="rf-start-why" data-rf-why="true">{props.why}</p></Show>
     <div class="rf-start-foot">

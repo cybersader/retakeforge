@@ -13,7 +13,7 @@ import sys
 import time
 
 sys.path.insert(0, "/")
-from check import HEIGHT, WIDTH, env, ffmpeg, grab, wait_for  # noqa: E402  (linux-playback-check.py)
+from check import HEIGHT, WIDTH, env, ffmpeg, find_start_button, grab, wait_for  # noqa: E402  (linux-playback-check.py)
 
 CAMERA = "/dev/video10"
 # The live picture is only for a screen that nobody else sees. Without any real screen, Replay cannot know that.
@@ -142,16 +142,27 @@ def visible(frame):
     return bright(2) > 120, sum(2 ** bit for bit in range(BITS) if bright(3 + bit) > 120) / 2
 
 
+def white_button(what):
+    """Start and Play are the only white button, always in the same place. Dark words on white are hard to read here."""
+    spot = wait_for(f"the button {what!r}", lambda: find_start_button(grab()), 20)
+    if not spot:
+        shot("no-button")
+        sys.exit(f"There was no button {what!r}.")
+    subprocess.run(["xdotool", "mousemove", str(spot[0]), str(spot[1]), "click", "1",
+                    "mousemove", str(WIDTH - 1), str(HEIGHT - 1)], check=True, env=env)
+    time.sleep(1)
+
+
 def play():
     """Watch from the held moment on."""
     time.sleep(WAIT)
     shot("held")
-    click("Play from here")
+    white_button("Play from here")
 
 
 def start():
     time.sleep(1.5)
-    click("Start the delay")
+    white_button("Start the delay")
     play()
 
 
@@ -203,7 +214,7 @@ def back_to_start():
         spot = place("Stop", [w for w in words() if w[0] == "Stop"])
         if spot:
             subprocess.run(["xdotool", "mousemove", str(round(spot[0])), str(round(spot[1])), "click", "1"], check=True, env=env)
-            if wait_for("the start screen", lambda: place("Start the delay", words()), 12):
+            if wait_for("the start screen", lambda: place("Same as before", words()), 12):
                 return
             # Live Delay closes the menu when the picture is gone for a moment, and reading the screen takes seconds.
             print("      NOTE: the menu was gone before the click, so it is opened again", flush=True)
@@ -286,7 +297,7 @@ def again():
     reads("No video is coming from OBS yet")
     shot("obs-remembered")
     time.sleep(1.5)
-    click("Start the delay")
+    white_button("Start the delay")
     reads("No video is coming from OBS yet")
     shot("obs-remembered-waiting")
     obs_on()
@@ -319,7 +330,8 @@ def minute():
     key("Down")
     # Its name is hard to read in some fonts, but only this camera has 1080p.
     for _ in range(3):
-        if place("1080p", words()):
+        # The camera before this one closes first, and then the picture quality of the new one is there.
+        if wait_for("the camera with 1080p", lambda: place("1080p", words()), 6):
             break
         key("Return")
     reads("1080p", 5)

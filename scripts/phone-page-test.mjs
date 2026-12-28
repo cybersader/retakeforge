@@ -216,7 +216,8 @@ export async function phoneMomentsTest(page, base) {
       await check(!(await station.state()).can_control, "the station still offers its buttons");
       await sleep(600); await check((await readPhone(hand)).off, "the buttons came back without a picture");
       said[name].push(s.context);
-      await back(); await phoneShows(hand, "Live Delay again", live, 30_000);
+      // Another run of the camera holds a new moment, so this takes the whole delay and a few seconds until Save has something.
+      await back(); await phoneShows(hand, "Live Delay again", live, 60_000);
     }
     const lastOff = Object.values(said).map(seen => seen.filter(e => /off$/.test(e.now)).at(0).at);
     return { PASS: lastOff.every(ms => ms <= 1400), lastOff, said };

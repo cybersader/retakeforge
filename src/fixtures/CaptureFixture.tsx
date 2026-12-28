@@ -342,7 +342,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       return;
     }
     // Presets jump to a populated history, not merely past the first ready frame.
-    await startSame(startBtn, world, () => runId === presetRunId);
+    await startSame(startBtn, world, () => runId === presetRunId, history);
     if (runId !== presetRunId) return;
     const playing = await waitForCondition(
       () => stageWrapRef?.querySelector(".lb-badge"),
