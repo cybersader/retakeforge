@@ -1164,12 +1164,6 @@ fn renewal_keeps_origin() {
     for (delay, required) in [(12000, 23000), (45000, 56000)] {
         let r = Rig::new();
         let mut src = Program::new(&r, 0, 30);
-        assert_eq!(
-            r.stage_start(delay - 1),
-            Reply::Rejected {
-                reason: Reject::InvalidDelay
-            }
-        );
         src.until(required - 1000);
         let Reply::Snapshot {
             target,
@@ -3635,8 +3629,9 @@ fn any_delay_that_fits_the_buffer_starts() {
     // The countdown on a mirrored screen takes any delay as well, with its reserve of 10 seconds and one more.
     let r = Rig::new();
     let mut src = Program::new(&r, 0, 30);
-    src.until(18000);
+    src.until(17000);
     let Reply::Snapshot {
+        target,
         state: State::Warming { required_ms, .. },
         ..
     } = r.stage_start(7000)
@@ -3644,6 +3639,9 @@ fn any_delay_that_fits_the_buffer_starts() {
         panic!()
     };
     assert_eq!(required_ms, 18000);
+    src.until(18100);
+    let (_, plan) = stage_ready(r.stage_step(Request::Query { target }));
+    assert_eq!(plan.planned_target_ms, 11100);
 }
 
 /// The size of every picture, in the order of the video.
