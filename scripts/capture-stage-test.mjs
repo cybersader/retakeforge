@@ -701,7 +701,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await snap(page, "07b-waiting-to-return-1440.png");
     const look = () => page.evaluate(() => ({
       picture: document.querySelectorAll("main.rf-capture canvas, main.rf-capture video").length,
-      buttons: [...document.querySelectorAll("main.rf-capture button")].map(b => b.textContent?.trim()),
+      buttons: [...document.querySelectorAll("main.rf-capture button:not([inert])")].map(b => b.textContent?.trim()),
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     }));
     const during = await look();
@@ -734,7 +734,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     const look = () => page.evaluate(() => ({
       text: document.querySelector("main.rf-capture")?.innerText ?? "",
       picture: document.querySelectorAll("main.rf-capture canvas, main.rf-capture video, main.rf-capture img").length,
-      buttons: [...document.querySelectorAll("main.rf-capture button")].map(b => b.textContent?.trim()),
+      buttons: [...document.querySelectorAll("main.rf-capture button:not([inert])")].map(b => b.textContent?.trim()),
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       starts: window.__RF_CAPTURE_FIXTURE__.getState().captureStarts,
     }));
