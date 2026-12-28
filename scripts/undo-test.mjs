@@ -7,8 +7,15 @@ import { createSectionRunner, navigate, standalone, waitFor, withBase } from "./
 const shotsDir = process.env.UNDO_SHOTS_DIR || "";
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 
-export async function undoTest(page, base) {
-  const { results, run } = createSectionRunner(page, "undo-test");
+/** Sections about what is on the screen. They run as a scenario of their own, so that both stay within the time limit. */
+const screens = new Set(["whatCannotBePutBackIsSaid", "nothingIsOfferedThatCouldNotBeKept", "thePlaceIsFixedAndTheOfferEnds", "theLivePictureCoversNothing",
+  "aChangeOfTheScreensEmptiesTheLivePictureAndTheHeldOne"]);
+export const undoScreensTest = (page, base) => undoTest(page, base, "undo-screens", name => screens.has(name));
+export const undoPressesTest = (page, base) => undoTest(page, base, "undo-presses", name => !screens.has(name));
+
+export async function undoTest(page, base, title = "undo-test", wanted = () => true) {
+  const { results, run: section } = createSectionRunner(page, title);
+  const run = async (name, fn) => { if (wanted(name)) await section(name, fn); };
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   const fixture = (name, ...args) => page.evaluate((n, a) => window.__RF_CAPTURE_FIXTURE__[n](...a), name, args);
   const state = () => fixture("getState");
@@ -245,5 +252,5 @@ export async function undoTest(page, base) {
 
 if (import.meta.main) await withBase(async base => {
   process.env.BASE = base;
-  await standalone(undoTest);
+  await standalone({ screens: undoScreensTest, presses: undoPressesTest }[process.argv[2]] ?? undoTest);
 });

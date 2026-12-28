@@ -35,7 +35,7 @@ import { logBegan, logLive, logPress, logScreen, logUndo, logUndoFailed, sourceO
 import { Rehearsal } from "./Rehearsal";
 import { createHint } from "../../lib/hint";
 import { seconds, StartBar } from "./StartBar";
-import { undoTime, type Before } from "../../lib/undo";
+import { UNDO_MS, undoTime, type Before } from "../../lib/undo";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
 import { createMenuPress, LiveMenu } from "./LiveMenu";
 import { createStageKeys } from "./stageKeys";
@@ -925,9 +925,15 @@ export function DelayStage(props: {
   createEffect(() => {
     const wanted = lookBackWanted(), now = player();
     if (!wanted) return;
-    if (!onStage() && !backToLive()) return void setLookBackWanted(undefined);
+    // The way back to Live can take some seconds, and then the video begins again by itself.
+    if (status() !== "playing" && status() !== "warming") return void setLookBackWanted(undefined);
     if (status() !== "playing" || !now || now.mode() !== "live" || now.shield()) return;
     if (now.lookBackAt(wanted)) setLookBackWanted(undefined);
+  });
+  createEffect(() => {
+    if (!lookBackWanted()) return;
+    const late = setTimeout(() => setLookBackWanted(undefined), UNDO_MS);
+    onCleanup(() => clearTimeout(late));
   });
   // Something else happened, so the press before is not the last thing any more.
   createEffect(on(() => `${status()} ${player()?.mode()}`, () => {
