@@ -214,9 +214,10 @@ export async function startHoldTest(page, base, title = "start-hold-test", wante
     const note = () => page.evaluate(() => document.querySelector("[data-rf-hold-note]")?.textContent), words = "Press when you are ready to watch";
     await open(); await hold(); await advance(500); await sleep(300); const first = await note();
     await sleep(6500); const over = await note(); // Long enough on the screen.
+    const box = await page.evaluate(() => { const s = getComputedStyle(document.querySelector("[data-rf-start-end]")); return [s.backgroundColor, s.paddingLeft].join(); }); // And no empty box stays behind.
     await advance(42_000 - 500); await until(() => document.querySelector("[data-rf-hold-note]").textContent.startsWith("Starts by itself in")); const last = await note();
     await open(); await hold(); await advance(6000); await waited(6000); const again = await note(); await press("[data-rf-play-now]"); await playing();
-    return { PASS: first === words && over === "" && again === words && /^Starts by itself in [1-5] seconds?$/.test(last), first, over, last, again };
+    return { PASS: first === words && over === "" && box === "rgba(0, 0, 0, 0),0px" && again === words && /^Starts by itself in [1-5] seconds?$/.test(last), first, over, last, again, box };
   });
 
   await run("aPressThatComesTooEarlyWaitsForItsTime", async () => {
