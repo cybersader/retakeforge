@@ -96,7 +96,7 @@ install_app() {
     }
     install -d -o 1000 -g 1000 -m 700 /rf /rf/run
     # A named user, as on every real computer, and one virtual screen without a TV.
-    command -v useradd >/dev/null && useradd -u 1000 -d /rf -M tester
+    command -v useradd >/dev/null && { useradd -u 1000 -d /rf -M tester || true; }
     mount -t tmpfs none /sys/class && mkdir /sys/class/drm
     chmod 0755 "$FILE"
     case "$KIND" in
