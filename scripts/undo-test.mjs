@@ -58,16 +58,20 @@ export async function undoTest(page, base) {
       window.__still = document.querySelector("[data-rf-held-frame]") ?? undefined;
       new MutationObserver(() => { if (window.__still && !window.__still.isConnected) window.__stillLeft = true; }).observe(document.body, { childList: true, subtree: true });
     });
-    await play(7300); await canUndo(); await advance(2000); await snap(`02-undo-after-play-${surface}`);
+    await play(7300); await canUndo(); await advance(2000);
+    await page.evaluate(() => { const host = document.querySelector("[data-rf-live-host] .rf-live-picture"); window.__liveNew = 0;
+      new MutationObserver(all => { window.__liveNew += all.reduce((n, m) => n + m.addedNodes.length, 0); }).observe(host, { childList: true }); });
+    await snap(`02-undo-after-play-${surface}`);
     await ways.escape(); await isHeld(); await sleep(500);
     const now = await state(), ms = await waited(), same = await heldPicture(); await snap(`03-held-again-${surface}`);
     // It never left the page, because WebKit does not draw a picture again that was taken away.
     const stayed = await page.evaluate(() => window.__still === (document.querySelector("[data-rf-held-frame]") ?? undefined) && !window.__stillLeft);
+    const liveNew = await page.evaluate(() => window.__liveNew); // The live picture goes on through Undo.
     await advance(700); await sleep(500); await page.click("[data-rf-play-now]"); await plays();
     const again = await state();
-    return { PASS: stayed && now.anchorSeq === anchor && ms >= 9300 && ms <= 9400 && same === picture && (surface === "desk") === (picture !== null) &&
+    return { PASS: liveNew === 0 && stayed && now.anchorSeq === anchor && ms >= 9300 && ms <= 9400 && same === picture && (surface === "desk") === (picture !== null) &&
       again.anchorSeq === anchor && again.configuredDelayMs >= 10_000 && again.configuredDelayMs <= 10_100 && again.captureStarts === 1,
-      anchor, now: now.anchorSeq, ms, samePicture: same === picture, delay: again.configuredDelayMs };
+      liveNew, anchor, now: now.anchorSeq, ms, samePicture: same === picture, delay: again.configuredDelayMs };
   });
 
   await run("undoOfPlayThatCameTooEarly", async () => {

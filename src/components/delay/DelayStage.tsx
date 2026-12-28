@@ -794,7 +794,7 @@ export function DelayStage(props: {
   const liveBefore = () => settings.get("liveBeforeStart") === "on";
   const screenEmpty = () => !waited() && status() === "identify" && (!screenAsked() || !camera().searched());
   const beforeStart = () => status() === "identify" && liveBefore() && deskPrivate() && !liveUnsupported() &&
-    !switching() && !reviewing() && visible();
+    (!switching() || goingOn()) && !reviewing() && visible();
   /** The camera opens before the start. OBS needs nothing like that. */
   const previewEligible = () => beforeStart() && !!camera().choice() && !camera().probing();
   /** Somebody may see the camera as it is now, and there is a place for it. The desktop side checks the screen as well. */
@@ -804,7 +804,7 @@ export function DelayStage(props: {
   const liveOff = (): LiveOff => !visible() ? "hidden" : !deskPrivate() ? "shared" : liveUnsupported() ? "unsupported"
     : reviewing() ? "clips" : status() === "identify" ? liveBefore() ? "camera" : "setting"
     : camera().reconnecting() ? "camera" : corner() !== "gone" ? "ended"
-    : status() === "warming" ? "recovery" : settings.get("liveCorner") === "buffering_only" ? "setting" : "time";
+    : status() === "warming" && !goingOn() ? "recovery" : settings.get("liveCorner") === "buffering_only" ? "setting" : "time";
   createEffect(on(liveOn, (now, before) => { if (now !== !!before) logLive(now ? undefined : untrack(liveOff)); }));
   const elapsed = () => {
     const progress = player()?.warmup();
@@ -880,8 +880,11 @@ export function DelayStage(props: {
         setHeldPicture(undefined);
         tell(held ? "The camera has started again, so that moment is gone. A new one is held." : "The camera has started again, so Live Delay begins again.");
       };
+      // Before the player starts, or the live picture would close and open again.
+      setCorner(held || before.corner ? "on" : "gone");
       void goOn(held ? before.latest : before.delay, { ...before.moment, play: !held, gone }).then(done => {
-        if (done) return void setCorner(held || before.corner ? "on" : "gone");
+        if (done) return;
+        setCorner("on");
         logPress("undo", "itself", screenNow(), 0, "camera");
         logUndoFailed("camera");
         setHeldPicture(undefined);
@@ -1314,7 +1317,7 @@ export function DelayStage(props: {
       setChromeHidden(false);
       ensureDeskPrivate();
       // The delayed video comes first. If it was lost with a second picture on the screen, it comes back alone.
-      if (untrack(hadFrame)) setCorner("gone");
+      if (untrack(hadFrame) && !untrack(goingOn)) setCorner("gone");
     } else if (s === "identify" || s === "stopped" || s === "parked" || s === "unsupported" || s === "waking") {
       setHadFrame(false);
       setChromeHidden(false);
