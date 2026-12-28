@@ -1574,7 +1574,12 @@ export function DelayStage(props: {
           if (undoable()) {
             // A press that still waits is the newest thing somebody did, so Back takes that back first.
             // Several quick presses out of Look-Back mean Live. Only a press on its own takes the one before back.
-            if (!menuPress.isSecondForm(form)) { menuPress.used(form); if (!presses?.drop() && !inARow) undo(); }
+            if (!menuPress.isSecondForm(form)) {
+              menuPress.used(form);
+              const dropped = presses?.drop();
+              if (remoteBridge.waiting()) backs++; // The same for a press from a phone.
+              else if (!dropped && !inARow) undo();
+            }
             return true;
           }
           if (menuOpen()) {
