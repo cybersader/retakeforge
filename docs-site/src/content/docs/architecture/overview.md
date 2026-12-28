@@ -1,16 +1,16 @@
 ---
 title: Architecture Overview
-description: How RetakeForge and RetakeForge Replay share one local engine for capture, buffering, saving, and export.
+description: How RetakeForge and RetakeForge Replay share one local engine, RetakeForge Core, for capture, buffering, saving, and export.
 ---
 
-RetakeForge is a Tauri + Rust desktop app with two launchers. Both use the same local engine, and each has its own window and purpose.
+RetakeForge is an open-source DVR platform where you edit as you record and curate as you capture. It is a Tauri + Rust desktop app with two launchers. Both use the same local engine, **RetakeForge Core**, and each has its own window and purpose.
 
 | Launcher | What it does | Main video source |
 |----------|--------------|-------------------|
 | **RetakeForge** | Records from OBS, lets you rewind and retake, and exports a clean file | OBS over local RTMP |
 | **RetakeForge Replay** | Plays a delayed picture on a TV, with temporary Look-Back and optional local Save | A camera through Direct Capture, or OBS over local RTMP |
 
-The recorder engine does not assume a particular sport or type of video. Optional Domain Packs add specialist terms and fields without changing the recorder.
+RetakeForge Core is not a separate program or download. It is the part of the code that both apps share: capture, the rolling buffer, the delay, saving, the clip library and export. It does not assume a particular sport or type of video. Optional Domain Packs add specialist terms and fields without changing the recorder.
 
 ## Creator Pipeline
 
