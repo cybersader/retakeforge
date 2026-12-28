@@ -24,6 +24,7 @@ pub(crate) mod awake_system;
 #[path = "capture/tests.rs"]
 mod capture_tests;
 pub mod fenced;
+pub(crate) mod live;
 mod look_back;
 pub(crate) mod media;
 pub(crate) mod meta;
@@ -70,6 +71,7 @@ pub(crate) mod review_wire;
 mod save;
 mod save_store;
 pub(crate) mod save_wire;
+pub(crate) mod screen_events;
 pub(crate) mod start_settings;
 pub(crate) mod thumb;
 mod trace;
@@ -289,6 +291,8 @@ pub struct DelaySession {
 
 /// Stage lookahead plus a complete GOP and the partial-GOP lag.
 pub const MIN_PLAY_MS: u64 = 4_000;
+/// The longest delay. The buffer holds 60 seconds, and Look-Back needs some of them behind the delayed picture.
+pub const MAX_PLAY_MS: u64 = 45_000;
 
 impl DelaySession {
     pub(super) fn lock(&mut self, ms: u64) {

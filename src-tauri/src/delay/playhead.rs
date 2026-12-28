@@ -348,6 +348,8 @@ pub struct Pilot {
     pub(super) media: Arc<Semaphore>,
     pub(super) thumb: Mutex<Option<ThumbSession>>,
     pub(super) live_still: Mutex<LiveStillState>,
+    pub(super) live_pass: super::live::Pass,
+    pub(super) live_permit: Arc<Semaphore>,
     pub(crate) health_permit: Arc<Semaphore>,
     pub(super) thumb_permit: Arc<Semaphore>,
     pub(super) live_still_permit: Arc<Semaphore>,
@@ -404,6 +406,8 @@ impl Pilot {
             media: Arc::new(Semaphore::new(1)),
             thumb: Mutex::new(None),
             live_still: Mutex::default(),
+            live_pass: Default::default(),
+            live_permit: Arc::new(Semaphore::new(1)),
             health_permit: Arc::new(Semaphore::new(1)),
             thumb_permit: Arc::new(Semaphore::new(1)),
             live_still_permit: Arc::new(Semaphore::new(1)),
@@ -668,9 +672,6 @@ impl Pilot {
                 Ok(Reply::Stopped { target })
             }
             Request::Play { target } => {
-                if binding.is_hdmi_mirror() {
-                    return Err(Denied);
-                }
                 let active = reg.active.as_mut().ok_or(InvalidMode)?;
                 let Floor::Held {
                     ceiling,
@@ -710,7 +711,8 @@ impl Pilot {
                     return Err(InvalidMode);
                 }
                 if !(1..=MAX_MS).contains(&delay_ms)
-                    || (mode == Mode::Stage && !matches!(delay_ms, 12000 | 45000))
+                    || (mode == Mode::Stage
+                        && !(super::MIN_PLAY_MS..=super::MAX_PLAY_MS).contains(&delay_ms))
                 {
                     return Err(InvalidDelay);
                 }
@@ -722,10 +724,9 @@ impl Pilot {
                 };
                 let mut active = Playhead::new(binding, mode, delay_ms);
                 let history = self.history(&target)?;
+                // Also on a mirrored screen. What plays from the held moment is late, and `serve_live` and
+                // `serve_live_still` refuse everything that is not.
                 if anchor == wire::Anchor::Held && matches!(active.mode, ReaderMode::Stage) {
-                    if active.binding.is_hdmi_mirror() {
-                        return Err(Denied);
-                    }
                     let row = history
                         .coverage(&history.axis())
                         .ok()
@@ -1172,7 +1173,7 @@ impl Playhead {
                     if !(*locked && first(&coverage) > Some(anchor.seq)) {
                         coverage = coverage.since(anchor.seq)?;
                     }
-                    let needed = if *locked { delay_ms } else { *ceiling };
+                    let mut needed = if *locked { delay_ms } else { *ceiling };
                     let from = first(&coverage);
                     let steady = coverage.after_fault(needed)?;
                     // A player cannot cross the bad video. It starts again after it.
@@ -1190,9 +1191,25 @@ impl Playhead {
                         anchor = AnchorRow::from_row(coverage.rows.first().ok_or(ReadError::Gap)?);
                         *row = Some(anchor);
                     }
-                    coverage
-                        .stage_fits((required_buffer_seconds_for_delay(*ceiling) + 1) * 1000)?;
                     let elapsed = fresh.checked_sub(anchor.end_ms).ok_or(ReadError::Gap)?;
+                    if *locked {
+                        if !coverage.delay_fits(needed) {
+                            return Err(ReadError::Limit);
+                        }
+                    } else {
+                        // At a high bitrate the buffer holds less, so it starts by itself earlier. Then it still
+                        // begins with the held moment: the delay is the time waited, also if the bitrate has just
+                        // risen so much that this is over already.
+                        needed = match coverage.longest_delay(*ceiling) {
+                            Some(longest) if elapsed < longest => longest,
+                            _ if elapsed >= super::MIN_PLAY_MS && coverage.delay_fits(elapsed) => {
+                                elapsed.min(*ceiling)
+                            }
+                            Some(longest) => longest,
+                            None if coverage.delay_fits(super::MIN_PLAY_MS) => super::MIN_PLAY_MS,
+                            None => return Err(ReadError::Limit),
+                        };
+                    }
                     if elapsed < needed {
                         return Ok(State::Warming {
                             buffered_ms: elapsed,
@@ -1200,7 +1217,7 @@ impl Playhead {
                         });
                     }
                     if !*locked {
-                        self.delay.lock(*ceiling);
+                        self.delay.lock(needed);
                         *locked = true;
                     }
                     coverage.stage_timing()?;

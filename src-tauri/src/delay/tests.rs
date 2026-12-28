@@ -941,6 +941,8 @@ struct Program {
     a: u64,
     /// Frames the sender never encodes. Like OBS, it counts only encoded frames between keyframes.
     skip: Vec<u64>,
+    /// Every picture gets this many bytes more, in a unit that players skip.
+    filler: usize,
 }
 impl Program {
     fn new(r: &Rig, base: u64, frames: u64) -> Self {
@@ -961,6 +963,13 @@ impl Program {
             v: 0,
             a: 0,
             skip: Vec::new(),
+            filler: 0,
+        }
+    }
+    fn heavy(r: &Rig, filler: usize) -> Self {
+        Self {
+            filler,
+            ..Self::new(r, 0, 30)
         }
     }
     fn until(&mut self, end: u64) {
@@ -979,9 +988,15 @@ impl Program {
             } else if v <= end {
                 let skipped = self.skip.iter().filter(|&&s| s < self.v).count() as u64;
                 let index = ((self.v - skipped) % self.frames).min(14) as usize;
+                let mut picture = self.video[index].to_vec();
+                if self.filler > 0 {
+                    picture.extend((self.filler as u32).to_be_bytes());
+                    picture.push(12);
+                    picture.resize(picture.len() + self.filler - 1, 0xff);
+                }
                 self.source
                     .tx
-                    .packet(true, (self.base + v) as u32, self.video[index])
+                    .packet(true, (self.base + v) as u32, &picture)
                     .unwrap();
                 self.v += 1;
             } else {
@@ -1164,12 +1179,6 @@ fn renewal_keeps_origin() {
     for (delay, required) in [(12000, 23000), (45000, 56000)] {
         let r = Rig::new();
         let mut src = Program::new(&r, 0, 30);
-        assert_eq!(
-            r.stage_start(delay - 1),
-            Reply::Rejected {
-                reason: Reject::InvalidDelay
-            }
-        );
         src.until(required - 1000);
         let Reply::Snapshot {
             target,
@@ -3557,7 +3566,7 @@ fn play_invalid_mode_when_ready_buffered_or_probe() {
     }
 }
 #[test]
-fn play_under_mirrored_binding_is_denied() {
+fn play_after_the_screen_became_a_mirror_is_denied() {
     let r = Rig::new();
     let (_src, target) = r.held_program();
     assert!(matches!(
@@ -3568,13 +3577,495 @@ fn play_under_mirrored_binding_is_denied() {
     ));
 }
 #[test]
-fn start_with_20000_still_invalid_delay() {
-    assert!(matches!(
-        Rig::new().held_start(20000),
-        Reply::Rejected {
-            reason: Reject::InvalidDelay
+fn a_mirrored_screen_plays_from_the_held_moment_and_gets_no_live_picture() {
+    use super::live::LiveGet;
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.until(1000);
+    let Reply::Described { target } = r.stage_step(Request::Describe {}) else {
+        panic!()
+    };
+    let Reply::Snapshot { target, .. } = r.stage_step(Request::Start {
+        target,
+        mode: Mode::Stage,
+        delay_ms: 45000,
+        anchor: Anchor::Held,
+    }) else {
+        panic!()
+    };
+    // Even for a window that claims to be private.
+    let no_live = || {
+        let private = || Some(VerifiedBinding::desk_private());
+        let live = r.pilot.reserve_live().unwrap();
+        let still = r.pilot.reserve_live_still().unwrap();
+        assert_eq!(r.pilot.serve_live(LiveGet::Init, live, private), Err(403));
+        assert_eq!(r.pilot.serve_live_still(still, private, || {}), Err(403));
+    };
+    no_live();
+    src.until(8000);
+    let played = r.stage_step(Request::Play { target });
+    let Reply::Snapshot {
+        configured_delay_ms,
+        ..
+    } = played
+    else {
+        panic!("{played:?}")
+    };
+    // The interval that was complete at the press ended at 1,000 ms, or began there.
+    assert!((6000..=7000).contains(&configured_delay_ms));
+    let (_, plan) = stage_ready(played);
+    assert_eq!(plan.planned_target_ms, 8000 - configured_delay_ms);
+    no_live();
+}
+#[test]
+fn any_delay_that_fits_the_buffer_starts() {
+    for delay in [3999, 45001] {
+        assert!(matches!(
+            Rig::new().held_start(delay),
+            Reply::Rejected {
+                reason: Reject::InvalidDelay
+            }
+        ));
+    }
+    for delay in [4000, 7321, 20000, 45000] {
+        let r = Rig::new();
+        let mut src = Program::new(&r, 0, 30);
+        let Reply::Snapshot { target, .. } = r.held_start(delay) else {
+            panic!()
+        };
+        // The first interval ends at 1,000 ms, and the wait counts from there.
+        src.until(delay + 1100);
+        let reply = r.desk(Request::Query { target });
+        assert!(
+            matches!(reply, Reply::Snapshot { configured_delay_ms, .. } if configured_delay_ms == delay)
+        );
+        stage_ready(reply);
+    }
+    // The countdown on a mirrored screen takes any delay as well, with its reserve of 10 seconds and one more.
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.until(17000);
+    let Reply::Snapshot {
+        target,
+        state: State::Warming { required_ms, .. },
+        ..
+    } = r.stage_start(7000)
+    else {
+        panic!()
+    };
+    assert_eq!(required_ms, 18000);
+    src.until(18100);
+    let (_, plan) = stage_ready(r.stage_step(Request::Query { target }));
+    assert_eq!(plan.planned_target_ms, 11100);
+}
+
+/// The size of every picture, in the order of the video.
+fn live_samples(bytes: &[u8]) -> Vec<(u32, u32)> {
+    let at = bytes.windows(4).position(|w| w == b"trun").unwrap() + 8;
+    let word = |i: usize| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+    (0..word(at) as usize)
+        .map(|i| (word(at + 8 + i * 12), word(at + 12 + i * 12)))
+        .collect()
+}
+#[test]
+fn live_video_has_the_pictures_of_the_unfinished_second() {
+    use super::live::LiveGet::{Frames, Init};
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    let desk = || Some(VerifiedBinding::desk_private());
+    let get = |what| r.pilot.serve_live(what, r.pilot.reserve_live()?, desk);
+    assert_eq!(get(Init), Err(404)); // No video yet.
+    src.until(500);
+    // Nobody asked before, so these pictures were not kept. The next keyframe comes at 1,000 ms.
+    let init = get(Init).unwrap();
+    assert!(init.codec.as_deref().unwrap().starts_with("avc1."));
+    assert_eq!(&init.bytes[4..8], b"ftyp");
+    let run = init.run;
+    src.until(900);
+    assert!(get(Frames { run, after: 0 }).unwrap().bytes.is_empty());
+    src.until(1200);
+    // 1,000 to 1,200 ms are seven pictures. The newest one waits for the next.
+    let first = get(Frames { run, after: 0 }).unwrap();
+    let samples = live_samples(&first.bytes);
+    assert_eq!(samples.len(), 6);
+    assert_eq!(samples.iter().map(|s| s.0).sum::<u32>(), 200 * 90);
+    assert_eq!(first.last, 6);
+    let run_again = Frames {
+        run,
+        after: first.last,
+    };
+    assert!(get(run_again).unwrap().bytes.is_empty());
+    src.until(1300);
+    let second = get(run_again).unwrap();
+    assert_eq!(live_samples(&second.bytes).len(), 3);
+    assert_eq!(second.last, 9);
+    // Nothing was lost across a keyframe.
+    src.until(2100);
+    assert_eq!(
+        live_samples(&get(Frames { run, after: 9 }).unwrap().bytes).len(),
+        24
+    );
+    // A place that is long gone, and another run of the source.
+    src.until(6000);
+    assert_eq!(get(Frames { run, after: 9 }), Err(410));
+    let other = super::live::Run {
+        generation: run.generation + 1,
+        ..run
+    };
+    assert_eq!(
+        get(Frames {
+            run: other,
+            after: 0
+        }),
+        Err(409)
+    );
+}
+#[test]
+fn live_video_keeps_nothing_while_nobody_asks_and_never_blocks_the_delayed_video() {
+    use super::live::LiveGet::{Frames, Init};
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    let desk = || Some(VerifiedBinding::desk_private());
+    let get = |what| r.pilot.serve_live(what, r.pilot.reserve_live()?, desk);
+    src.until(100);
+    let run = get(Init).unwrap().run;
+    // The delayed video has the media permit, and the live video still answers. It takes no permit of the others.
+    let media = r.pilot.reserve().unwrap();
+    src.until(1100);
+    assert!(!get(Frames { run, after: 0 }).unwrap().bytes.is_empty());
+    drop(media);
+    let one = r.pilot.reserve_live().unwrap();
+    assert!(matches!(r.pilot.reserve_live(), Err(503)));
+    assert!(r.pilot.reserve().is_ok());
+    drop(one);
+    // Nobody asks for two seconds, so nothing is kept until the next question.
+    r.clock.0.store(2000, SeqCst);
+    src.until(3500);
+    assert!(get(Frames { run, after: 0 }).unwrap().bytes.is_empty());
+}
+#[test]
+fn live_video_is_only_for_a_private_screen() {
+    use super::live::LiveGet::{Frames, Init};
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    let private = std::cell::Cell::new(true);
+    let screen = || {
+        Some(if private.get() {
+            VerifiedBinding::desk_private()
+        } else {
+            VerifiedBinding::main()
+        })
+    };
+    let get = |what| r.pilot.serve_live(what, r.pilot.reserve_live()?, screen);
+    src.until(100);
+    for refused in [
+        None,
+        Some(VerifiedBinding::main()),
+        Some(VerifiedBinding::stage()),
+        Some(VerifiedBinding::denied()),
+    ] {
+        assert_eq!(
+            r.pilot
+                .serve_live(Init, r.pilot.reserve_live().unwrap(), || refused.clone()),
+            Err(403)
+        );
+    }
+    let run = get(Init).unwrap().run;
+    // The screen changes while it runs. One good answer counts for less than 250 ms.
+    private.set(false);
+    if cfg!(target_os = "linux") {
+        r.clock.0.store(249, SeqCst);
+        assert!(get(Frames { run, after: 0 }).is_ok());
+        r.clock.0.store(250, SeqCst);
+    }
+    // Other systems do not tell about a change, so there not even the next request gets a picture.
+    assert_eq!(get(Frames { run, after: 0 }), Err(403));
+    private.set(true);
+    assert!(get(Frames { run, after: 0 }).is_ok());
+    // The delayed video starts on a mirrored screen, and the answer from before no longer counts.
+    let Reply::Snapshot { target, .. } = r.stage_start(12000) else {
+        panic!()
+    };
+    assert_eq!(get(Frames { run, after: 0 }), Err(403));
+    r.stage_step(Request::Stop { target });
+    assert!(get(Frames { run, after: 0 }).is_ok());
+    r.pilot.detach();
+    assert_eq!(get(Init), Err(403));
+}
+/// Asking the system about its screens can take 250 ms. Nothing else may wait for it.
+#[test]
+fn a_slow_look_at_the_screens_holds_up_nothing() {
+    use super::live::LiveGet::Init;
+    use super::save_wire;
+    let folder = tempfile::tempdir().unwrap();
+    let r = save_tests::rig(folder.path());
+    let mut src = Program::new(&r, 0, 30);
+    src.until(24000);
+    let pilot = &r.pilot;
+    std::thread::scope(|s| {
+        let (looking, looks) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        let answer = s.spawn(move || {
+            pilot.serve_live(Init, pilot.reserve_live().unwrap(), || {
+                looking.send(()).unwrap();
+                // A look that ends only when everything else is through, or after two seconds.
+                let free = finished.recv_timeout(std::time::Duration::from_secs(2));
+                assert!(free.is_ok(), "something waited for the look at the screens");
+                Some(VerifiedBinding::desk_private())
+            })
+        });
+        looks.recv().unwrap();
+        let hold = CaptureHoldRegistry::new();
+        let desk = |request| {
+            pilot.step(
+                request,
+                || Some(VerifiedBinding::desk_stage()),
+                &hold,
+                || {},
+            )
+        };
+        let Reply::Described { target } = desk(Request::Describe {}) else {
+            panic!()
+        };
+        // A start, the delayed video, a Save, a stop and the end of the window.
+        let (target, plan) = stage_ready(desk(Request::Start {
+            target,
+            mode: Mode::Stage,
+            delay_ms: 12000,
+            anchor: Anchor::Buffered,
+        }));
+        let first = route(&target, &plan, Track::V, None);
+        let window = || Some(VerifiedBinding::desk_stage());
+        let video = pilot.serve(first, pilot.reserve().unwrap(), window, || {});
+        assert!(video.is_ok(), "{video:?}");
+        let clip = save_tests::intent(&target, plan.plan_id, 5000, 8000);
+        let saved = pilot.save_step(save_wire::Request::Save(clip), &window().unwrap());
+        assert!(matches!(saved, save_wire::Reply::Saved { .. }), "{saved:?}");
+        desk(Request::Stop { target });
+        pilot.sample_edge();
+        pilot.screens_changed();
+        pilot.detach();
+        done.send(()).unwrap();
+        // And the look from before all that counts for nothing.
+        assert!(answer.join().unwrap().is_err());
+    });
+}
+#[test]
+fn a_change_of_the_screens_ends_the_live_picture_before_the_next_look() {
+    use super::live::LiveGet::{Frames, Init};
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.until(100);
+    let looks = std::cell::Cell::new(0);
+    let private = std::cell::Cell::new(true);
+    let screen = || {
+        looks.set(looks.get() + 1);
+        private.get().then(VerifiedBinding::desk_private)
+    };
+    let get = |what| r.pilot.serve_live(what, r.pilot.reserve_live()?, screen);
+    let run = get(Init).unwrap().run;
+    assert!(get(Frames { run, after: 0 }).is_ok());
+    // The second answer still counted on the first look, except where every request looks again.
+    assert_eq!(looks.get(), if cfg!(target_os = "linux") { 1 } else { 2 });
+    private.set(false);
+    r.pilot.screens_changed();
+    assert_eq!(get(Frames { run, after: 0 }), Err(403));
+    // The screens change while somebody looks. What was seen may be from before.
+    let during = || {
+        r.pilot.screens_changed();
+        Some(VerifiedBinding::desk_private())
+    };
+    let permit = r.pilot.reserve_live().unwrap();
+    assert_eq!(r.pilot.serve_live(Init, permit, during), Err(503));
+    assert_eq!(get(Init), Err(403));
+}
+#[test]
+fn a_high_bitrate_only_limits_how_long_a_moment_can_be_held() {
+    // 30 pictures of 110 KB are 26 Mbit in a second: too much for 45 seconds, enough for a shorter delay.
+    const PICTURE: usize = 110_000;
+    let r = Rig::new();
+    let mut src = Program::heavy(&r, PICTURE);
+    src.until(1000);
+    let Reply::Snapshot { target, .. } = r.held_start(45000) else {
+        panic!()
+    };
+    src.until(8000);
+    // The text on the screen names the time that is really left.
+    let Reply::Snapshot {
+        state: State::Warming { required_ms, .. },
+        ..
+    } = r.desk(Request::Query {
+        target: target.clone(),
+    })
+    else {
+        panic!()
+    };
+    assert!((10_000..40_000).contains(&required_ms), "{required_ms}");
+    // Nobody presses, so it starts by itself then, and it keeps that delay.
+    let mut at = 8000;
+    let delay = loop {
+        at += 250;
+        src.until(at);
+        match r.desk(Request::Query {
+            target: target.clone(),
+        }) {
+            Reply::Snapshot {
+                state: State::Warming { .. },
+                ..
+            } => assert!(at < 60_000),
+            Reply::Snapshot {
+                state: State::Ready { .. },
+                configured_delay_ms,
+                ..
+            } => break configured_delay_ms,
+            other => panic!("{other:?}"),
         }
-    ));
+    };
+    assert!(delay.abs_diff(required_ms) < 1000);
+    // A person who presses earlier is not refused either.
+    let r = Rig::new();
+    let mut src = Program::heavy(&r, PICTURE);
+    src.until(1000);
+    let Reply::Snapshot { target, .. } = r.held_start(45000) else {
+        panic!()
+    };
+    src.until(8000);
+    stage_ready(r.desk(Request::Play { target }));
+}
+/// The bitrate can rise while a moment is held. Playback still begins with that moment, never seconds after it.
+#[test]
+fn a_rising_bitrate_never_skips_the_held_moment() {
+    for (calm, press) in [(12_000, false), (12_000, true), (24_000, false)] {
+        let r = Rig::new();
+        let mut src = Program::new(&r, 0, 30);
+        src.until(1000);
+        let Reply::Snapshot { target, .. } = r.held_start(45000) else {
+            panic!()
+        };
+        let query = || {
+            r.desk(Request::Query {
+                target: target.clone(),
+            })
+        };
+        src.until(calm);
+        assert!(matches!(
+            query(),
+            Reply::Snapshot {
+                state: State::Warming { .. },
+                ..
+            }
+        ));
+        src.filler = 110_000;
+        let mut at = calm;
+        let reply = loop {
+            at += 250;
+            src.until(at);
+            if press && at == calm + 1500 {
+                break r.desk(Request::Play {
+                    target: target.clone(),
+                });
+            }
+            match query() {
+                reply @ Reply::Snapshot {
+                    state: State::Ready { .. },
+                    ..
+                } => break reply,
+                Reply::Snapshot {
+                    state: State::Warming { .. },
+                    ..
+                } => assert!(at < 45_000),
+                other => panic!("{other:?}"),
+            }
+        };
+        let Reply::Snapshot {
+            configured_delay_ms,
+            edge_pts_ms: Some(edge),
+            ..
+        } = &reply
+        else {
+            panic!()
+        };
+        // The held second ended at 1,000 ms. The first picture that plays is the one right after it.
+        assert_eq!(edge - configured_delay_ms, 1000, "{calm} {press}");
+        assert_eq!(stage_ready(reply).1.planned_target_ms, 1000);
+    }
+}
+#[test]
+fn live_routes_are_exact() {
+    use super::live::{LiveGet, Run};
+    use crate::protocol::pilot::{live_response, parse_route, PilotRoute};
+    use tauri::http::{HeaderValue, Request as Http};
+    let ask = |path: &str, origin: &str| {
+        parse_route(
+            "main",
+            &Http::builder()
+                .uri(format!("rfcache://localhost{path}"))
+                .header("origin", origin)
+                .body(vec![])
+                .unwrap(),
+        )
+    };
+    let ours = super::playhead::ORIGIN;
+    let run = Run {
+        generation: 1,
+        publisher: 2,
+        codec: 0,
+    };
+    assert_eq!(
+        ask("/live/v1/init", ours),
+        Ok(PilotRoute::Live(LiveGet::Init))
+    );
+    assert_eq!(
+        ask("/live/v1/frames/1/2/0/7", ours),
+        Ok(PilotRoute::Live(LiveGet::Frames { run, after: 7 }))
+    );
+    for path in [
+        "/live/v1/",
+        "/live/v1/init/",
+        "/live/v1/frames/1/2/0",
+        "/live/v1/frames/1/2/0/07",
+        "/live/v1/frames/1/2/0/7/1",
+        "/live/v1/init?x=1",
+    ] {
+        assert_eq!(ask(path, ours), Err(400), "{path}");
+    }
+    assert_eq!(ask("/live/v1/init", "null"), Err(403));
+    let origin = HeaderValue::from_static(ours);
+    let part = super::live::LivePart {
+        run,
+        last: 7,
+        codec: None,
+        bytes: vec![],
+    };
+    let empty = live_response(Some(&origin), Ok(part.clone()));
+    assert_eq!(
+        (empty.status().as_u16(), &empty.headers()["x-rf-last"]),
+        (204, &HeaderValue::from(7))
+    );
+    let full = live_response(
+        Some(&origin),
+        Ok(super::live::LivePart {
+            bytes: vec![1],
+            ..part
+        }),
+    );
+    assert_eq!(full.status(), 200);
+    assert_eq!(full.headers()["x-rf-run"], "1/2/0");
+    // The page refuses an answer without a length, and it can only read the headers that are named here.
+    assert_eq!(full.headers()["content-length"], "1");
+    let named = full.headers()["access-control-expose-headers"]
+        .to_str()
+        .unwrap();
+    for header in [
+        "content-length",
+        "x-rf-proto",
+        "x-rf-run",
+        "x-rf-last",
+        "x-rf-codec",
+    ] {
+        assert!(named.split(", ").any(|h| h == header), "{header}");
+    }
+    assert_eq!(full.headers()["cache-control"], "no-store");
 }
 #[test]
 fn missing_anchor_defaults_to_buffered_and_keeps_23s() {

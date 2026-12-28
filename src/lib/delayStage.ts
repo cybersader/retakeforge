@@ -1,5 +1,5 @@
 import { pageEvent } from "../logger";
-import { MIN_PLAY_MS, type Anchor } from "../types/delayLoop";
+import { MAX_PLAY_MS, MIN_PLAY_MS, type Anchor } from "../types/delayLoop";
 import { stageBytes, stageHealth, type DelayPort, type StageTransport } from "../ipc/delayLoop";
 import type { Plan, Presented, Reject, Reply, StagePlan, StageRow, Target, TraceEvent } from "../types/delayLoop";
 import { computeDriftCorrection, sameTarget } from "./delayLoopController";
@@ -27,11 +27,13 @@ const steadyMs = 500;
 export const LINGER_MS = 80;
 export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
 export type StageReporter = (status: StageStatus, detail?: string) => void;
-export type StageDelay = 12000 | 45000;
+/** Whole milliseconds from `MIN_PLAY_MS` to `MAX_PLAY_MS`. */
+export type StageDelay = number;
+export const validDelay = (ms: number) => Number.isInteger(ms) && ms >= MIN_PLAY_MS && ms <= MAX_PLAY_MS;
 const startRejection: Record<Reject, string> = {
   invalid_mode: "Display not ready. Keep this window visible. For Room TV, mirror two displays and use fullscreen.",
   denied: "Live Delay was denied for this window.",
-  invalid_delay: "Choose a 12-second or 45-second delay.",
+  invalid_delay: "This delay is not possible. It can be 4 to 45 seconds.",
   stale_view: "The display changed. Check the window and try again.",
   stale_plan: "The video source changed. Try starting Live Delay again.",
   busy: "Live Delay is busy. Try again in a moment.",
@@ -667,8 +669,7 @@ type Boot = { clock: Clock } & ({ snapshot: Snapshot; sent: number } | { release
 export function createStageFromReplay(port: DelayPort, snapshot: Snapshot, delay_ms: number, io: StageIO,
   show: StageReporter, clock: Clock, sent: number, ceiling?: StageDelay) {
   requireStage(clock.qualified && snapshot.target.reader !== null && snapshot.configured_delay_ms === delay_ms);
-  const resolvedCeiling: StageDelay = ceiling ?? (delay_ms === 12000 ? 12000 : 45000);
-  return stageController(port, snapshot.target, delay_ms, io, show, snapshot.anchor_seq != null ? "held" : "buffered", { snapshot, clock, sent }, resolvedCeiling);
+  return stageController(port, snapshot.target, delay_ms, io, show, snapshot.anchor_seq != null ? "held" : "buffered", { snapshot, clock, sent }, ceiling);
 }
 /** Live Delay again after a switch to or from Look-Back failed. It begins with a wait, without a reader. */
 export function createStageAfterFailure(port: DelayPort, from: Target, released: Promise<Released>, delay_ms: number,
@@ -683,7 +684,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   let cancelLease: Cancel | undefined, stopping: Promise<boolean> | undefined;
   let retryAfter = 0, signalLost = false;
   let playRequested = false;
-  const ceiling: StageDelay = ceilingOverride ?? (delay_ms === 12000 ? 12000 : 45000);
+  let ceiling: StageDelay = ceilingOverride ?? delay_ms;
   // An early Play chose a shorter delay than the ceiling. A held restart has to reach it again.
   let chosen = anchor === "held" && delay_ms < ceiling ? delay_ms : undefined;
   let cancelAim: Cancel | undefined;
@@ -832,7 +833,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   async function step(own: number) {
     const current = () => !life.signal.aborted && turn === own;
     if (!clock) {
-      requireStage(expected.reader === null && (ceiling === 12000 || ceiling === 45000));
+      requireStage(expected.reader === null && validDelay(ceiling));
       await probePlatform(io, life.signal);
       warmMediaSource(io.supports);
     }
@@ -870,17 +871,26 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     }
     if (play && reply.kind === "snapshot" && reply.anchor_seq != null) {
       requireStage(reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms <= ceiling);
-      delay_ms = reply.configured_delay_ms;
-      chosen ??= delay_ms;
+      settle(reply.configured_delay_ms);
     }
     accept(reply, sent);
+  }
+  /** From here on the delay is what it is. Every later start of the reader or the player gets the same one. */
+  function settle(ms: number) {
+    delay_ms = ceiling = ms;
+    chosen = undefined;
   }
   function accept(reply: Reply, sent: number) {
     // Another poll was still running. If this goes on, the read lease ends playback.
     if (reply.kind === "rejected" && reply.reason === "busy") return;
     requireOwner(reply, owned!);
-    requireStage(reply.kind === "snapshot" && reply.mode === "stage" &&
-      reply.configured_delay_ms === delay_ms && io.now() - sent < 1000);
+    requireStage(reply.kind === "snapshot" && reply.mode === "stage" && io.now() - sent < 1000);
+    if (reply.configured_delay_ms !== delay_ms) {
+      // At a high bitrate the buffer holds less, and then a held moment plays by itself earlier.
+      requireStage(!decoder && reply.anchor_seq != null &&
+        reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms < delay_ms);
+      settle(reply.configured_delay_ms);
+    }
     // One bad interval can still roll out of the buffer, so invalid media keeps
     // retrying. Name the cause only before first playback, when it is most likely
     // the source settings rather than a passing glitch. A limit always means the settings.

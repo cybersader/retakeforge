@@ -124,6 +124,7 @@ pub(crate) mod pilot {
     pub(crate) use crate::delay::review::ReviewGet;
     use crate::delay::review::{MediaError, ReviewRange};
     use crate::delay::{
+        live::{LiveGet, LivePart, Run},
         media::Get,
         playhead::{trusted_document, PlayheadId, VerifiedBinding, ORIGIN},
         thumb::{LiveStill, LiveStillTicket, ThumbGet, Ticket, LIVE_STILL_MAX_BYTES},
@@ -171,6 +172,7 @@ pub(crate) mod pilot {
         Media(Get),
         Thumb(ThumbGet),
         LiveStill,
+        Live(LiveGet),
         Review(ReviewGet),
     }
     #[cfg(test)]
@@ -178,7 +180,10 @@ pub(crate) mod pilot {
         match parse_route(label, req)? {
             PilotRoute::Health => Ok(None),
             PilotRoute::Media(get) => Ok(Some(get)),
-            PilotRoute::Thumb(_) | PilotRoute::LiveStill | PilotRoute::Review(_) => Err(400),
+            PilotRoute::Thumb(_)
+            | PilotRoute::LiveStill
+            | PilotRoute::Live(_)
+            | PilotRoute::Review(_) => Err(400),
         }
     }
     pub(crate) fn parse_route(label: &str, req: &Request<Vec<u8>>) -> Result<PilotRoute, u16> {
@@ -228,7 +233,7 @@ pub(crate) mod pilot {
         if uri.path() == "/health" {
             return Ok(PilotRoute::Health);
         }
-        if uri.path() == "/live/v1/still" {
+        if let Some(path) = uri.path().strip_prefix("/live/v1/") {
             if !req
                 .headers()
                 .get(header::ORIGIN)
@@ -236,7 +241,20 @@ pub(crate) mod pilot {
             {
                 return Err(403);
             }
-            return Ok(PilotRoute::LiveStill);
+            return match path.split('/').collect::<Vec<_>>()[..] {
+                ["still"] => Ok(PilotRoute::LiveStill),
+                ["init"] => Ok(PilotRoute::Live(LiveGet::Init)),
+                ["frames", generation, publisher, codec, after] => {
+                    let run = Run {
+                        generation: counter(generation)?,
+                        publisher: counter(publisher)?,
+                        codec: counter(codec)?,
+                    };
+                    let after = counter(after)?;
+                    Ok(PilotRoute::Live(LiveGet::Frames { run, after }))
+                }
+                _ => Err(400),
+            };
         }
         let mut path = uri.path().split('/');
         let root = (path.next(), path.next(), path.next());
@@ -448,6 +466,43 @@ pub(crate) mod pilot {
         headers.insert("x-rf-pts-ms", HeaderValue::from(still.pts_ms));
         res
     }
+    /// 204 means that there is no newer picture yet.
+    pub(crate) fn live_response(
+        origin: Option<&HeaderValue>,
+        result: Result<LivePart, u16>,
+    ) -> Response<Vec<u8>> {
+        let part = match result {
+            Ok(part) => part,
+            Err(code) => return response(origin, None, Err(code)),
+        };
+        let status = if part.bytes.is_empty() {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::OK
+        };
+        let length = part.bytes.len();
+        let mut res = pilot_response(origin, status, part.bytes);
+        let headers = res.headers_mut();
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("content-length, x-rf-proto, x-rf-run, x-rf-last, x-rf-codec"),
+        );
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+        let Run {
+            generation,
+            publisher,
+            codec,
+        } = part.run;
+        let run = format!("{generation}/{publisher}/{codec}");
+        for (name, value) in [("x-rf-run", Some(run)), ("x-rf-codec", part.codec)] {
+            if let Some(value) = value.and_then(|v| HeaderValue::from_str(&v).ok()) {
+                headers.insert(name, value);
+            }
+        }
+        headers.insert("x-rf-last", HeaderValue::from(part.last));
+        res
+    }
     pub(crate) fn handle(
         app: AppHandle,
         label: &str,
@@ -460,6 +515,7 @@ pub(crate) mod pilot {
             Media(Get, OwnedSemaphorePermit),
             Thumb(ThumbGet, Ticket),
             LiveStill(LiveStillTicket),
+            Live(LiveGet, OwnedSemaphorePermit),
             Review(ReviewGet, OwnedSemaphorePermit),
             ReviewError(u16, OwnedSemaphorePermit),
         }
@@ -485,6 +541,7 @@ pub(crate) mod pilot {
                 PilotRoute::Review(get) => Work::Review(get, pilot.reserve_review()?),
                 PilotRoute::Thumb(get) => Work::Thumb(get, pilot.reserve_thumb()?),
                 PilotRoute::LiveStill => Work::LiveStill(pilot.reserve_live_still()?),
+                PilotRoute::Live(get) => Work::Live(get, pilot.reserve_live()?),
             })
         };
         let work = match prepare() {
@@ -529,6 +586,9 @@ pub(crate) mod pilot {
                                 .is_some_and(|url| trusted_document(&url))
                         };
                         thumb_response(origin, get, pilot.serve_thumb(get, ticket, document, || {}))
+                    }
+                    Work::Live(get, permit) => {
+                        live_response(origin, pilot.serve_live(get, permit, private_caller))
                     }
                     Work::LiveStill(ticket) => live_still_response(
                         origin,

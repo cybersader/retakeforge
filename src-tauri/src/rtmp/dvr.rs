@@ -117,8 +117,54 @@ pub fn slept_since(before: u64, now: u64) -> bool {
     now.saturating_sub(before) >= crate::host_sleep::MIN_SLEEP_MS
 }
 
+/// How long the newest pictures are kept after the last question for them.
+const LIVE_WANTED: u64 = 1500;
+
+pub struct LiveFrame {
+    pub n: u64,
+    pub ms: u64,
+    pub idr: bool,
+    /// The FLV packet, as in [`MediaFrame`].
+    pub data: Vec<u8>,
+}
+/// The newest pictures one by one, also those whose interval is not complete yet. Only the live picture on a
+/// private screen reads them. Nothing is kept while nobody asks.
+#[derive(Default)]
+struct Live {
+    until: MonoMs,
+    generation: u64,
+    last: u64,
+    frames: VecDeque<Arc<LiveFrame>>,
+}
+impl Live {
+    fn push(&mut self, now: MonoMs, generation: u64, ms: u64, data: &[u8]) {
+        if now >= self.until || generation != self.generation {
+            self.frames.clear();
+            self.generation = generation;
+        }
+        let idr = data.first() == Some(&0x17);
+        if now >= self.until || (self.frames.is_empty() && !idr) {
+            return;
+        }
+        if idr {
+            // A reader can still be in the interval before this one, but never further back.
+            let previous = self.frames.iter().rposition(|f| f.idr).unwrap_or(0);
+            self.frames.drain(..previous);
+        }
+        self.last += 1;
+        self.frames.push_back(Arc::new(LiveFrame {
+            n: self.last,
+            ms,
+            idr,
+            data: data.to_vec(),
+        }));
+    }
+}
+
 pub struct DvrFeed {
     ring: RingBuffer,
+    /// Locked after `head`, or alone.
+    live: Mutex<Live>,
     head: Mutex<Head>,
     clock: Arc<dyn Clock>,
     notify: Option<Box<dyn Fn(FeedNotice) + Send + Sync>>,
@@ -278,6 +324,7 @@ impl DvrFeed {
                 },
                 source,
             ),
+            live: Mutex::default(),
             head: Mutex::new(head),
             clock,
             notify: None,
@@ -298,6 +345,9 @@ impl DvrFeed {
             view.rotate(SignalLost)?;
         }
         Ok(view)
+    }
+    pub fn now(&self) -> MonoMs {
+        self.clock.now()
     }
     /// Compare two readings with [`slept_since`].
     pub fn slept(&self) -> u64 {
@@ -345,6 +395,35 @@ impl DvrFeed {
             }
         }
         Ok(view)
+    }
+    /// The pictures after number `after`, or from the newest keyframe on if that place is gone. The newest picture
+    /// is always among them. Asking keeps the next ones available for a moment.
+    pub fn live_frames(&self, generation: u64, now: MonoMs, after: u64) -> Vec<Arc<LiveFrame>> {
+        let Ok(mut live) = self.live.lock() else {
+            return Vec::new();
+        };
+        if now >= live.until {
+            live.frames.clear();
+        }
+        live.until = now.saturating_add(LIVE_WANTED);
+        if live.generation != generation {
+            return Vec::new();
+        }
+        let next = live.frames.iter().position(|f| f.n == after + 1);
+        let from = match next.filter(|_| after > 0) {
+            Some(at) => at,
+            None if after > 0 && after == live.last => return Vec::new(),
+            None => match live.frames.iter().rposition(|f| f.idr) {
+                Some(at) => at,
+                None => return Vec::new(),
+            },
+        };
+        live.frames.iter().skip(from).cloned().collect()
+    }
+    fn offer_live(&self, now: MonoMs, generation: u64, ms: u64, data: &[u8]) {
+        if let Ok(mut live) = self.live.lock() {
+            live.push(now, generation, ms, data);
+        }
     }
     pub fn reset(&self) -> Result<(), ReadError> {
         self.lock()?.rotate(Cleared)
@@ -672,6 +751,10 @@ impl DvrPublisher {
                 view.head.edge = reopen.map(|t| (t, arrival));
                 view.head.unsealed_since = reopen.map(|_| arrival);
                 self.generation = view.generation();
+                drop(view);
+                if let Some(ms) = reopen {
+                    feed.offer_live(arrival, self.generation, ms, data);
+                }
                 return Ok(());
             }
         };
@@ -708,6 +791,10 @@ impl DvrPublisher {
                 next_video_ms: s.end,
                 next_audio_ms: s.audio_end,
             }));
+        }
+        drop(view);
+        if let Some(ms) = edge {
+            feed.offer_live(arrival, self.generation, ms, data);
         }
         Ok(())
     }

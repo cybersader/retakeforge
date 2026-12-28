@@ -153,7 +153,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     shortcut = undefined; target = handoff = undefined;
     // In one step. "Returning" without anybody on the way to Live would open and close the clip chooser for ever.
     batch(() => { setJoin(false); setPaused(false); setRate(1); setMode("live"); });
-    stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, delay);
+    stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, configuredDelay());
     setShield(false);
     if (lost) stage.setSignalLost(true);
   }
@@ -287,7 +287,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         if (r.kind !== "snapshot" || r.mode !== "stage" || r.configured_delay_ms !== configuredDelay()) return void stop();
         snapshot = r; liveReady = false;
         show("warming"); setShield(false);
-        stage = createStageFromReplay(livePort, r, configuredDelay(), io, status, handoff!.clock, sent, delay);
+        stage = createStageFromReplay(livePort, r, configuredDelay(), io, status, handoff!.clock, sent, configuredDelay());
         target = handoff = undefined;
         setMode("live");
         if (lost) stage.setSignalLost(true);

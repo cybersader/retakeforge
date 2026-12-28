@@ -1121,6 +1121,8 @@ function warmSession() {
     binding_epoch: "1",
   });
   let report!: StageReporter;
+  /** The delay that a person chose while a moment was held. */
+  const picked: { delay?: number } = {};
   let hidden = false;
   const stageEvents: { op: string; delay?: StageDelay; revision?: string }[] = [];
   const sleep = { slept_ms: 0, dark: false, timers: [] as (() => void)[], reports: [] as boolean[],
@@ -1152,6 +1154,7 @@ function warmSession() {
       stageEvents.push({ op: "stage_start", delay, revision: t.revision });
       let stopped = false;
       return {
+        get delay() { return picked.delay ?? delay; },
         async tick() {},
         resume() {},
         setSignalLost() {},
@@ -1174,6 +1177,7 @@ function warmSession() {
   return {
     ...f,
     sleep,
+    picked,
     sim,
     captureCalls,
     stageEvents,
@@ -1351,6 +1355,22 @@ describe("DelayStage background-ingest parking and warm Live Delay return", () =
 
       report("playing");
       expect(s.canReviewPlaying()).toBe(true);
+    } finally { s.stop(); }
+  });
+
+  test("a chosen delay is the same after Saved clips, and after a sleep that follows", async () => {
+    const { s, sleep, picked, stageEvents, report } = warmSession();
+    const delays = () => stageEvents.filter(e => e.op === "stage_start").map(e => e.delay);
+    try {
+      await s.camera().refresh(); await s.refreshReview(); await s.start(45000);
+      picked.delay = 7250; report("playing");
+      await s.openReviewPlaying(); await settle(); expect(s.reviewing()).toBe(true);
+      await s.backToCamera(); expect(delays()).toEqual([45000, 7250]);
+      report("playing"); await settle();
+      sleep.slept_ms += 3_600_000;
+      for (const fire of sleep.timers.splice(0)) fire();
+      for (let i = 0; i < 10; i++) await settle();
+      expect(delays()).toEqual([45000, 7250, 7250]);
     } finally { s.stop(); }
   });
 

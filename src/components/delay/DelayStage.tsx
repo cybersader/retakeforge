@@ -279,6 +279,9 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (next === "playing") {
         wake.playing();
         setAfterWake(false);
+        // Whatever the delay became, it stays that way: after Saved clips, after a sleep and on the phone.
+        const settled = stage?.delay;
+        if (settled !== undefined && settled !== lastDelay()) { setLastDelay(settled); keepRunning(current, settled); }
       } else if (next === "unsupported" && message === videoFormatRejected) wake.forget();
       else if (next === "unsupported" || next === "stopped") {
         // Right after a wake the computer can be too busy for a first try.
@@ -777,9 +780,16 @@ export function DelayStage(props: {
   /** Start now was used for this start, so its button does not come back. */
   const [startedNow, setStartedNow] = createSignal(false);
   /** The player has taken the press, and its delay is fixed. Before that, nothing is promised. */
-  const accepted = () => (player()?.delay ?? 0) < (lastDelay() ?? 0);
+  const accepted = () => hasPlayed() || (player()?.delay ?? 0) < (lastDelay() ?? 0);
+  /** Once it has played, the delay is what it is, also when the video has to begin again. */
+  const [hasPlayed, setHasPlayed] = createSignal(false);
+  createEffect(() => {
+    const now = status();
+    if (now === "playing") setHasPlayed(true);
+    else if (now === "identify" || now === "stopped" || now === "unsupported") setHasPlayed(false);
+  });
   /** The words over the picture that stands still. */
-  const countsDown = () => arriving() && (timing() !== "manual" || startedNow() || accepted() || elapsed() >= 40000);
+  const countsDown = () => arriving() && (timing() !== "manual" || startedNow() || accepted() || left() <= 5000);
   const holdTitle = () => !arriving() ? warming().label
     : countsDown() ? `The delayed video starts in about ${seconds(left())}` : "Press Start now when you want to begin";
   const holdMore = () => !arriving() ? warming().sub

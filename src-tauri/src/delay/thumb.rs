@@ -364,6 +364,7 @@ impl Pilot {
     }
     pub(super) fn clear_live_still(&self) {
         self.live_still_cancel.fetch_add(1, SeqCst);
+        self.live_pass.forget();
         if let Ok(mut slot) = self.live_still.lock() {
             slot.cached = None;
         }

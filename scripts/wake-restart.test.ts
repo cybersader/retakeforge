@@ -34,14 +34,15 @@ function bench(options: { display?: DisplayEvidence | null; legacy?: boolean } =
     return sim.port.step(request);
   } };
   let revision = 0;
-  const player = { delay: 12000 };
+  /** Set when a person picked another delay than the one it started with. */
+  const player: { delay?: number } = {};
   const awake = { reports: [] as boolean[], refuse: false, fail: false };
   const session = createDelaySession({ async step() {
     return { kind: "described", target: { ...idle, revision: String(++revision), reader: host.reader } };
   } }, idle, port, (target, delay, show, _, playNowAt) => {
     const run = { target, delay, playNowAt, show, stopped: false };
     starts.push(run);
-    return { get delay() { return player.delay; }, async tick() {}, resume() {}, setSignalLost() {},
+    return { get delay() { return player.delay ?? delay; }, async tick() {}, resume() {}, setSignalLost() {},
       async stop() { if (!run.stopped) { run.stopped = true; show("stopped"); } return true; } };
   }, () => host.hidden, undefined, { io: { now: () => clock.time, timer }, port: { async read() {
     if (host.failReads) throw new Error("no answer");
@@ -130,7 +131,7 @@ describe("after the computer slept", () => {
     try {
       b.player.delay = 7250;
       await b.play(); await b.sleep();
-      expect(b.starts[1]).toMatchObject({ delay: 12000, playNowAt: 7250 });
+      expect(b.starts[1]).toMatchObject({ delay: 7250 });
     } finally { b.session.stop(); }
   });
 
