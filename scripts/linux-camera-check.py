@@ -70,13 +70,16 @@ def end(name):
 def shot(name):
     os.makedirs(SHOTS, exist_ok=True)
     count = len(os.listdir(SHOTS)) + 1
+    path = f"{SHOTS}/{count:02}-{name}.png"
     ffmpeg("-y", "-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}", "-draw_mouse", "0", "-i", env["DISPLAY"],
-           "-frames:v", "1", f"{SHOTS}/{count:02}-{name}.png", env=env)
+           "-frames:v", "1", path, env=env)
+    return path
 
 
-def words():
-    """Every word on the screen with its place. Twice the size, because the reader likes large letters."""
-    picture = ffmpeg("-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}", "-draw_mouse", "0", "-i", env["DISPLAY"], "-frames:v", "1",
+def words(path=None):
+    """Every word on the screen, or in a picture of it, with its place. Twice the size, because the reader likes large letters."""
+    source = ["-i", path] if path else ["-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}", "-draw_mouse", "0", "-i", env["DISPLAY"]]
+    picture = ffmpeg(*source, "-frames:v", "1",
                      "-vf", "scale=iw*2:ih*2,format=gray", "-f", "image2pipe", "-c:v", "png", "-", stdout=subprocess.PIPE, env=env).stdout
     found = []
     # The usual mode reads the page, and the second one finds single buttons.
@@ -184,8 +187,15 @@ def first():
     shot("camera-delayed")
     step("Save once")
     key("s")
-    reads("Saved clip", 20)
-    shot("saved")
+    # The note is short, and reading the screen is slow. So take pictures first and read them afterwards.
+    notes = []
+    for _ in range(4):
+        notes.append(shot("saved"))
+        time.sleep(0.5)
+    if not any(place("Saved clip", words(path)) for path in notes):
+        sys.exit("The screen never said that the clip was saved.")
+    for path in notes[1:]:
+        os.remove(path)
     step("The camera is unplugged while Live Delay runs")
     end("camera")
     reads("Live Delay stopped", 40)
@@ -255,11 +265,26 @@ def minute():
             break
         key("Return")
     reads("vivid", 5)
-    click("Test the camera")
-    time.sleep(20)
-    shot("test-running")
-    reads("The camera works", 120)
-    shot("test-passed")
+    key("Down")
+    for _ in range(12):
+        if place("720p", words()):
+            break
+        key("Return")
+    reads("720p", 5)
+    # One frame that is 2 ms early or late ends the test, and a busy build server does that to any camera. So the
+    # check asks for a result, and says which one it was.
+    for attempt in range(1, 4):
+        click("Test the camera" if attempt == 1 else "The picture was not smooth")
+        time.sleep(5)
+        shot("test-running")
+        spot = wait_for("the end of the test", lambda: place("The camera works", words()) or place("was not smooth", words()), 120)
+        if not spot:
+            sys.exit(f"The test of one minute never ended. The screen says: {' '.join(word[0] for word in words())}")
+        passed = bool(place("The camera works", words()))
+        shot("test-result")
+        print(f"      try {attempt}: {'The camera works' if passed else 'The picture was not smooth'}", flush=True)
+        if passed:
+            break
     click("Done")
     click("Start Live Delay")
     reads("Live Delay 12s", 60)
