@@ -2,8 +2,9 @@ import type { Bounds } from "../types/delayLoop";
 
 export const MIN_SAVE_MS = 1000;
 export const MAX_SAVE_MS = 12_000;
-/** How much recent video the range strip shows at most. */
-export const STRIP_MS = 30_000;
+/** How much recent video the range strip shows at most. It is all that the buffer holds, so the strip always ends
+ * at the newest video and keeps its scale, however far back someone looks. */
+export const STRIP_MS = 60_000;
 /** A little more than one frame at 25 frames a second. Stop here to stay on the last frame of a part. */
 export const LAST_FRAME_MS = 40;
 /** Twelve one-second groups can add up to a few milliseconds more than 12 seconds. The request is
@@ -32,7 +33,7 @@ export function selectableFrom(bounds: Limits): number {
   return bounds.oldest_ms + Math.max(0, Math.min(1500, bounds.wall_ms - bounds.oldest_ms - 8000));
 }
 
-/** The stretch of video the strip shows: the newest 30 seconds that can be saved, or an older
+/** The stretch of video the strip shows: everything that can be saved, or an older
  * stretch around the chosen part when that lies further back. */
 export function stripView(bounds: Limits, span: Span): Span {
   const from = Math.min(span.start_ms, bounds.keys.find(k => k.start_ms >= selectableFrom(bounds))?.start_ms ?? span.start_ms);

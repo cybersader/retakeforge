@@ -357,6 +357,7 @@ describe("the phone page", () => {
       [{ mode: "idle" }, "Off", "Live Delay is not on the TV now."],
       [{ signal_lost: true }, "12s", "Waiting for video that the TV can play."],
       [{ mode: "warming" }, "12s", "Buffering delayed video"],
+      [{ mode: "look_back", lookback_offset_ms: 31_240 }, "31 s back", "Behind Live Delay"],
     ] as const) {
       await p.send("state", { ...state, ...change });
       expect(p.text("timeLabel")).toBe(time); expect(p.text("ctxLabel")).toBe(context);

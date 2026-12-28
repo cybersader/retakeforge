@@ -138,7 +138,7 @@ function render(){
   $("station").textContent=s.station_label;
   $("modeLabel").textContent=isLb?"Look-Back":"Live Delay";
   $("modeLabel").className="mode"+(isLb?" lb":"");
-  $("timeLabel").textContent=isLb?"-"+(s.lookback_offset_ms/1000).toFixed(1)+"s":on?Math.round(s.configured_delay_ms/1000)+"s":"Off";
+  $("timeLabel").textContent=isLb?Math.round(s.lookback_offset_ms/1000)+" s back":on?Math.round(s.configured_delay_ms/1000)+"s":"Off";
   $("ctxLabel").textContent=conn==="lost"?"Replay does not answer. If it was restarted, scan the code on its screen again.":!online?"Trying to reach Replay again.":s.signal_lost?"Waiting for video that the TV can play.":isLb?"Behind Live Delay":live?"Behind the camera":on?"Buffering delayed video":"Live Delay is not on the TV now.";
   const off=!online||!s.can_control;
   $("btnRew").disabled=$("btnPlay").disabled=$("btnLive").disabled=off;

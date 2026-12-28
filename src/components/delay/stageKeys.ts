@@ -44,7 +44,7 @@ export function nearestBox(from: Box, boxes: readonly Box[], arrow: Arrow): numb
 export function createStageKeys(options: {
   /** False where the screen is only a part of a page, so it never takes the keys of the rest. */
   whole: boolean;
-  /** Names what is on the screen. `playing` is the picture alone, `clips` is not ours, `empty` shows nothing yet. */
+  /** Names what is on the screen. `playing` is the picture alone, `returning` the same until Live is back, `clips` is not ours, `empty` shows nothing yet. */
   screen: () => string;
   /** Left or right on the start button. Returns false when there is nothing to pick. */
   pickDelay: (arrow: "left" | "right") => boolean;
@@ -65,7 +65,7 @@ export function createStageKeys(options: {
   let walkedTo: Element | undefined;
   let mouse: { x: number; y: number } | undefined;
 
-  const ours = () => !["playing", "clips", "empty"].includes(screen());
+  const ours = () => !["playing", "returning", "clips", "empty"].includes(screen());
   /** Any window over the stage: the settings, the camera, the phone, sharing, Updates and the problem report. */
   const topWindow = () => root && [...root.querySelectorAll<HTMLElement>(WINDOW)].pop();
   const settled = () => performance.now() - since >= OK_GUARD_MS;
