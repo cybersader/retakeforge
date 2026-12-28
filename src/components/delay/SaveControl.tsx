@@ -7,7 +7,7 @@ import {
   keepAskingFrozenIntent,
   saveFrozenIntent,
   saveRange,
-  saveText,
+  saveText, saveFault,
   type SaveBasis,
   type SaveSource,
   type SaveState,
@@ -57,6 +57,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   onMount(() => void saver.describe());
   onCleanup(saver.close);
   function miss(text: { message: string; hint: string }) {
+    saveFault(text.message);
     clearTimeout(forget); setMissed(text);
     // The message has told about a clip that was saved as well.
     forget = setTimeout(() => { setMissed(undefined); if (state().kind === "saved") saver.dismiss(); }, 10_000);

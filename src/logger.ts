@@ -105,8 +105,9 @@ export const log = {
 
 // The page never forwards exception text, arguments, URLs or stack traces.
 const recent = new Map<string, number>();
+let host: Window | undefined;
 export function pageEvent(message: string, fault = false, line?: number, operation?: string) {
-  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  if (!host || typeof window === "undefined" || host !== window) return;
   const now = performance.now();
   if (fault && now - (recent.get(message) ?? -Infinity) < 5000) return;
   if (fault) recent.set(message, now);
@@ -114,6 +115,8 @@ export function pageEvent(message: string, fault = false, line?: number, operati
 }
 
 export function watchPage() {
+  if (host === window || !("__TAURI_INTERNALS__" in window) || !window.addEventListener) return;
+  host = window;
   window.addEventListener("error", e => pageEvent("page_error", true, e.lineno));
   window.addEventListener("unhandledrejection", () => pageEvent("unhandled_rejection", true));
 }
@@ -133,4 +136,24 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
     pageEvent(command, true);
     throw error;
   }
+}
+
+/** Map the camera prompts that have no native rejection. Never send the prompt. */
+export function cameraMessage(write: (message: string) => void, reasons: Record<string, string>) {
+  const prefixes: Record<string, string> = {
+    "The cameras do not answer": "list_timeout", "The cameras could not": "list_failed",
+    "It is not certain": "probe_cancel", "Could not confirm": "stop_failed",
+    "The camera test ended": "probe_empty", "The camera test could": "probe_timeout",
+    "The camera stopped": "preview_lost", "Video stopped": "stream_stopped",
+    "The camera did not open": "open_failed", "Video disconnected": "disconnected",
+    "Could not check": "status_failed",
+  };
+  return (message: string) => {
+    if (message) {
+      const code = Object.keys(reasons).find(key => reasons[key] === message)
+        ?? Object.entries(prefixes).find(([prefix]) => message.startsWith(prefix))?.[1];
+      pageEvent(`camera_${code ?? "unavailable"}`, true);
+    }
+    write(message);
+  };
 }

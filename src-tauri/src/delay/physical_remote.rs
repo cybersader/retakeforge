@@ -30,7 +30,11 @@ struct StoredPreference {
 
 fn read_preference(dir: &Path) -> bool {
     const MAX_BYTES: u64 = 4096;
-    let Ok(file) = fs::File::open(dir.join(PREFERENCE_FILE)) else {
+    let Ok(file) = fs::File::open(dir.join(PREFERENCE_FILE)).inspect_err(|e| {
+        if e.kind() != io::ErrorKind::NotFound {
+            tracing::warn!(name: "rf.shortcut_read", code=?e.kind());
+        }
+    }) else {
         return false;
     };
     let mut json = String::new();
@@ -39,9 +43,11 @@ fn read_preference(dir: &Path) -> bool {
         || json.len() as u64 > MAX_BYTES
         || !json.trim_start().starts_with('{')
     {
+        tracing::warn!(name: "rf.shortcut_read", code="invalid_content");
         return false;
     }
     serde_json::from_str::<StoredPreference>(&json)
+        .inspect_err(|_| tracing::warn!(name: "rf.shortcut_read", code="invalid_json"))
         .is_ok_and(|p| p.version == PREFERENCE_VERSION && p.global_remote_enabled)
 }
 

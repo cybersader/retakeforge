@@ -365,7 +365,11 @@ impl CaptureService {
                     .filter(|d| unique(&catalog.devices, &d.dto.device_id).is_ok())
                     .map(|d| d.dto.clone())
                     .collect();
-                tracing::info!(name: "rf.camera_list", count=devices.len(), ffmpeg=?ffmpeg);
+                if ffmpeg == ffmpeg::Ffmpeg::Ready {
+                    tracing::info!(name: "rf.camera_list", count=devices.len(), ffmpeg=?ffmpeg);
+                } else {
+                    tracing::warn!(name: "rf.camera_list", count=devices.len(), ffmpeg=?ffmpeg);
+                }
                 Ok(CaptureReply::Devices {
                     catalog_epoch,
                     devices,

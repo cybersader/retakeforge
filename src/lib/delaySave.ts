@@ -380,6 +380,10 @@ export const saveText = {
   unconfirmed: { message: "Could not confirm the clip. Check your saved clips.",
     hint: "Replay could not confirm this clip. Look for it in your saved clips. You can press Save again." },
 } as const;
+export function saveFault(message: string) {
+  const code = Object.entries(saveText).find(([, text]) => text.message === message)?.[0];
+  pageEvent(`save_${code ?? "off"}`, true);
+}
 type SaveText = typeof saveText[keyof typeof saveText];
 export type SaveStep = (request: SaveRequest) => Promise<unknown>;
 type SaveRecord = { wire: SaveIntent; continuity: string; began: number | undefined };
@@ -396,6 +400,7 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
   let askNow: (() => void) | undefined;
   function set(next: SaveState) {
     if (closed) return;
+    if (next.kind === "failed") saveFault(next.message);
     state = next;
     show(next);
   }
@@ -504,7 +509,7 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
       if (closed) return;
       pageEvent("save_press", false, undefined, operation_id);
       return await settle({ wire: Object.freeze({ op: "save", operation_id, ...fields }), continuity, began });
-    } catch { pageEvent("save_refused", true); set({ kind: "failed", source_id, continuity, ...saveText.refused }); }
+    } catch { set({ kind: "failed", source_id, continuity, ...saveText.refused }); }
   }
   return { describe, save,
     /** Ask about a running Save now instead of after the pause, for example when the computer wakes up. */

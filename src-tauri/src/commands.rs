@@ -1596,6 +1596,11 @@ pub async fn log_frontend(
 ) -> Result<(), String> {
     if matches!(level.as_str(), "event" | "fault") {
         const CODES: &str = "page_error unhandled_rejection display_unavailable freeze drift decoder_restart
+            save_gone save_tooLarge save_otherCamera save_stopped save_waiting save_unsureStopped save_off save_unconfirmed
+            camera_list_timeout camera_list_failed camera_probe_cancel camera_stop_failed camera_probe_empty
+            camera_probe_timeout camera_preview_lost camera_stream_stopped camera_open_failed camera_disconnected
+            camera_status_failed camera_denied camera_stale_catalog camera_stale_run camera_device_unavailable
+            camera_unsupported_mode camera_unsupported_platform camera_busy camera_unavailable
             format_rejected picture_lost start_failed save_press save_refused playback_warming playback_gesture
             playback_playing playback_stopped playback_unsupported playback_identify playback_parked playback_waking
             capture_step delay_step save_step review_step meta_step review_thumb_step pack_step remote_control

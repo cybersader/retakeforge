@@ -133,6 +133,7 @@ impl Code {
     }
 
     pub fn reject(self) -> Reply {
+        tracing::warn!(name: "rf.meta_refused", code=?self);
         Reply::Rejected {
             code: self,
             message: self.message(),

@@ -1297,7 +1297,7 @@ impl Store {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     verify_object(&dest, &media.object_sha256, media.bytes)?
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(Code::from(e)),
             }
             crash_point();
             flush_new_name(&file)?;
