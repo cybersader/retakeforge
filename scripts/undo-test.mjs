@@ -287,6 +287,20 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
     return { PASS: Object.values(seen).every(m => m === "Live Delay") && undone === "Look-Back", seen, undone };
   });
 
+  await run("twoBacksOnPurposeAreUndoAndLaterTheMenu", async () => {
+    const mode = () => page.evaluate(() => document.querySelector(".lb-badge-mode")?.textContent), modeIs = text => until(t => document.querySelector(".lb-badge-mode")?.textContent === t, 9000, text);
+    const menu = () => page.evaluate(() => !!document.querySelector("[data-rf-live-menu]"));
+    await open(); await hold(); await play(7300); await advance(20_000); await fixture("freezeClock", false); await plays(); await sleep(1500);
+    await page.keyboard.press("ArrowLeft"); await modeIs("Look-Back"); await sleep(1100);
+    // One second apart: the first leaves Look-Back, and the second takes that back. The menu never opens in between.
+    await page.keyboard.press("Escape"); await modeIs("Live Delay"); await canUndo(); await sleep(1000);
+    await page.keyboard.press("Escape"); await modeIs("Look-Back"); await sleep(1000); const undone = await mode(), early = await menu();
+    // Back to Live again. Once the offer is over, Back opens the menu, after it has hidden the controls if they are there.
+    await page.keyboard.press("Escape"); await modeIs("Live Delay"); await until(() => !document.querySelector('[data-rf-undo][data-on="true"]'), 12_000);
+    let presses = 0; while (!await menu() && presses < 3) { presses++; await page.keyboard.press("Escape"); await sleep(1000); }
+    return { PASS: undone === "Look-Back" && !early && await menu() && presses <= 2 && (await state()).readerMode === "live", undone, early, presses };
+  });
+
   await run("quickPressesNeverUndoTheUndo", async () => {
     await open(); await hold(); await play(7300); await canUndo();
     await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await isHeld(); await sleep(700);
