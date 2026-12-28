@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Use the phone remote of a running RetakeForge Replay like a coach with a phone, and print what the phone showed.
 //   node scripts/phone-remote-live.mjs http://192.168.1.20:41234 ABC123 [folder for pictures]
-// The address and the code are in Replay under "Pair phone". Live Delay must be playing. This saves up to four clips
+// The address and the code are in Replay under "Use a phone as the remote". Live Delay must be playing. This saves up to four clips
 // in the library of that Replay. It opens no window. Exit code 1 means that a step did not go as it should.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";

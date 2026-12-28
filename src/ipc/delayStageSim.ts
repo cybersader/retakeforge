@@ -366,6 +366,8 @@ export interface CaptureWorld {
   releaseReply(): void;
   /** Refuse the next switches into Look-Back. Live Delay keeps running. */
   refuseLookBack(times: number): void;
+  /** Start now is answered with "busy" this many times. */
+  refusePlay(times: number): void;
   setSignalLost(lost: boolean): void;
   /** Break the current video player, as a decoder error would. */
   failPlayer(): void;
@@ -478,7 +480,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
   const plansById = new Map<string, StoredPlan>();
   let thumbRequests = 0, thumbDelayMs = 0, mediaMs = 0, mediaBusy = false, seekStall = false;
-  let heldOp: Request["op"] | undefined, letGo: (() => void) | undefined, refusals = 0;
+  let heldOp: Request["op"] | undefined, letGo: (() => void) | undefined, refusals = 0, playRefusals = 0;
   const thumbCache = new Map<string, Uint8Array>();
   let liveStillRequests = 0;
   let lastLiveStillAt: number | undefined;
@@ -896,6 +898,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       case "play": {
         if (surface !== "desk") return { kind: "rejected", reason: "denied" };
         if (readerMode !== "live" || !held || held.locked || liveOriginSeq !== undefined) return { kind: "rejected", reason: "invalid_mode" };
+        if (playRefusals > 0) { playRefusals--; log("delay.play_refused", "busy"); return { kind: "rejected", reason: "busy" }; }
         if (signalLost) return { kind: "rejected", reason: "stale_plan" };
         if (!held.row || edgePtsMs - held.row.v_end_ms < MIN_PLAY_MS) return { kind: "rejected", reason: "invalid_delay" };
         configuredDelayMs = Math.min(configuredDelayMs, edgePtsMs - held.row.v_end_ms);
@@ -1712,6 +1715,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     setSeekStall(stalled) { seekStall = stalled; },
     holdReply(op) { heldOp = op; },
     releaseReply() { heldOp = undefined; letGo?.(); letGo = undefined; },
+    refusePlay(times) { playRefusals = Math.max(0, times); },
     refuseLookBack(times) { refusals = Math.max(0, times); },
     failPlayer() {
       currentPlayer?.dispatchEvent(new Event("error"));

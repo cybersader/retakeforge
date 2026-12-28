@@ -854,7 +854,11 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     const reply = restart ? await bounded(io, life.signal, 1000, start) :
       await port.step({ op: play ? "play" : "query", target: owned! });
     if (!current() || restart) return;
-    if (play && reply.kind === "rejected" && ["invalid_delay", "invalid_mode", "busy", "stale_plan"].includes(reply.reason)) return;
+    if (play && reply.kind === "rejected" && ["invalid_delay", "invalid_mode", "busy", "stale_plan"].includes(reply.reason)) {
+      // Refused for a moment only, so the press is tried again. The other reasons need a new press.
+      playRequested = reply.reason === "busy" || reply.reason === "stale_plan";
+      return;
+    }
     if (play && reply.kind === "snapshot" && reply.anchor_seq != null) {
       requireStage(reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms <= ceiling);
       delay_ms = reply.configured_delay_ms;

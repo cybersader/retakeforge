@@ -38,12 +38,12 @@ export function RemoteShareSheet(props: RemoteShareSheetProps) {
         <section
           role="dialog"
           aria-modal="true"
-          aria-label="RetakeForge Remote Sharing"
+          aria-label="Share clips"
           class="flex max-h-[86vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-border bg-surface text-left text-text-primary shadow-xl"
         >
           <header class="flex items-center justify-between border-b border-border px-4 py-3">
             <div>
-              <h2 class="text-sm font-semibold text-text-primary">Remote Sharing</h2>
+              <h2 class="text-sm font-semibold text-text-primary">Share clips</h2>
               <p class="text-xs text-text-secondary">
                 Enroll recipient devices with a 6-digit safety code, manage E2EE releases, and inspect the audit chain.
               </p>
@@ -51,7 +51,7 @@ export function RemoteShareSheet(props: RemoteShareSheetProps) {
             <button
               type="button"
               onClick={props.onClose}
-              aria-label="Close remote sharing"
+              aria-label="Close share clips"
               class="rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-hover hover:text-text-primary"
             >
               Close

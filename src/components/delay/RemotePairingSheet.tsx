@@ -109,12 +109,12 @@ export function RemotePairingSheet(props: RemotePairingSheetProps) {
           class="rf-pair-sheet"
         >
           <header class="rf-pair-head">
-            <h2 id="rf-pair-sheet-title" class="rf-pair-title">Pair phone</h2>
+            <h2 id="rf-pair-sheet-title" class="rf-pair-title">Use a phone as the remote</h2>
             <button
               ref={closeBtn}
               type="button"
               class="rf-pair-close"
-              aria-label="Close pair phone"
+              aria-label="Close the phone remote window"
               onClick={props.onClose}
             >
               Close

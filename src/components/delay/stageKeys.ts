@@ -14,7 +14,7 @@ const TEXT = `textarea, input:not([type="checkbox"], [type="radio"]), [contented
 
 type Arrow = "left" | "right" | "up" | "down";
 const arrows: Record<string, Arrow> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
-export type Selected = "start" | "clips" | "choice" | "stop" | "other";
+export type Selected = "start" | "clips" | "camera" | "stop" | "other";
 
 interface Box { left: number; right: number; top: number; bottom: number }
 const apart = (a0: number, a1: number, b0: number, b1: number) => Math.max(0, b0 - a1, a0 - b1);
@@ -66,7 +66,7 @@ export function createStageKeys(options: {
   let mouse: { x: number; y: number } | undefined;
 
   const ours = () => screen() !== "playing" && screen() !== "clips";
-  /** Any window over the stage: the settings, Pair phone, Remote sharing, Updates and the issue report. */
+  /** Any window over the stage: the settings, the camera, the phone, sharing, Updates and the problem report. */
   const topWindow = () => root && [...root.querySelectorAll<HTMLElement>(WINDOW)].pop();
   const settled = () => performance.now() - since >= OK_GUARD_MS;
   const inUse = (el: Element | null) => !!el && el !== document.body && el.isConnected && !el.matches(":disabled") && !el.closest("[inert]");
@@ -79,6 +79,10 @@ export function createStageKeys(options: {
   function later(ms: number) {
     clearTimeout(wait);
     wait = setTimeout(() => { wait = undefined; keep(true); }, ms);
+  }
+  /** The selection moved by itself from one button to another, so an OK that is on its way was not meant for it. */
+  function changedUnderTheFinger() {
+    if (came) { since = performance.now(); seen = false; }
   }
   function keepInside(area: HTMLElement) {
     const active = document.activeElement, inside = !!active && area.contains(active) && inUse(active);
@@ -115,12 +119,13 @@ export function createStageKeys(options: {
     const first = root.querySelector<HTMLElement>("[data-rf-first]:not(:disabled)");
     if (first) {
       clearTimeout(wait); wait = stopgap = undefined;
+      if (first !== active) changedUnderTheFinger();
       focus(first);
     } else if (inUse(active)) return;
     else if (!late) { if (!wait) later(STOPGAP_MS); }
     else {
       const other = [...root.querySelectorAll<HTMLElement>(TARGETS)].find(el => visible(el) && !el.closest(".rf-cap-top-actions"));
-      if (other) { stopgap = other; focus(other); }
+      if (other) { changedUnderTheFinger(); stopgap = other; focus(other); }
     }
   }
   function move(arrow: Arrow, area: ParentNode) {
@@ -223,7 +228,7 @@ export function createStageKeys(options: {
     if (active?.closest(WINDOW) && !active.matches(TARGETS)) queueMicrotask(() => keep());
     if (active instanceof HTMLElement && !active.closest(`${WINDOW}, [data-rf-live-menu], .rf-cap-more-popover`)) came = active;
     setSelected(!active ? "other" : active.matches("[data-rf-start-delay]") ? "start" : active.matches("[data-rf-review-clips]") ? "clips"
-      : active.matches("[data-rf-stop]") ? "stop" : active === walkedTo && active instanceof HTMLSelectElement ? "choice" : "other");
+      : active.matches("[data-rf-stop]") ? "stop" : active.matches("[data-rf-change-camera]") ? "camera" : "other");
   }
 
   createEffect(on(screen, (now, before) => {

@@ -1250,7 +1250,7 @@ test("preview-to-Start handover reuses the camera run", async () => {
   } finally { session.stop(); }
 });
 
-test("preview loss stays in identify with Camera stopped", async () => {
+test("preview loss stays in identify and says what to do", async () => {
   const { session, capture } = previewSession();
   try {
     await session.camera().refresh();
@@ -1258,7 +1258,7 @@ test("preview loss stays in identify with Camera stopped", async () => {
     capture.setSignalLost(true);
     await session.checkCamera();
     expect(session.status()).toBe("identify");
-    expect(session.camera().message()).toBe("Camera stopped");
+    expect(session.camera().message()).toContain("The camera stopped. Check its cable at both ends");
     expect(session.camera().canStart()).toBeTrue();
     expect(capture.getActiveRun()).toBeUndefined();
   } finally { session.stop(); }
@@ -1295,6 +1295,40 @@ test("preview stop acknowledgement fences probe and camera replacement", async (
       if (action === "obs") expect(camera.backup()).toBeTrue();
     } finally { ack(); await camera.stop(); }
   }
+});
+
+test("quick presses run in their order while the picture before the start is still closing", async () => {
+  type Camera = ReturnType<typeof createCameraSetup>;
+  async function pressing(presses: (camera: Camera) => unknown[]) {
+    const capture = createCaptureSim(), ops: string[] = [];
+    let ack!: () => void;
+    const stopped = new Promise<void>(resolve => { ack = resolve; });
+    const camera = createCameraSetup({ async step(request) {
+      ops.push(request.op);
+      if (request.op === "stop") await stopped;
+      return capture.port.step(request);
+    } });
+    await camera.refresh();
+    await camera.startPreview();
+    const waiting = presses(camera);
+    await settle();
+    ack();
+    await Promise.all(waiting);
+    const [a, b] = camera.catalog()!.devices;
+    const now = { device: camera.device() === a ? "A" : camera.device() === b ? "B" : "none", obs: camera.backup(), automatic: camera.automatic(),
+      ready: camera.canStart(), line: camera.line(), tests: ops.filter(op => op === "probe_start").length };
+    await camera.stop();
+    return now;
+  }
+  const devices = (camera: Camera) => camera.catalog()!.devices, other = (camera: Camera, at = 0) => devices(camera)[at].modes[1];
+  expect(await pressing(c => [c.setMode(other(c)), c.selectDevice(devices(c)[1])])).toMatchObject({ device: "B", automatic: true, ready: true });
+  // The list still showed the qualities of A, which mean nothing for B.
+  expect(await pressing(c => [c.selectDevice(devices(c)[1]), c.setMode(other(c))])).toMatchObject({ device: "B", automatic: true, ready: true });
+  expect(await pressing(c => [c.selectDevice(devices(c)[1]), c.setBackup(true), c.selectDevice(devices(c)[0])])).toMatchObject({ device: "A", obs: false, ready: true });
+  expect(await pressing(c => [c.selectDevice(devices(c)[1]), c.setBackup(true)])).toMatchObject({ obs: true, line: "Video from OBS" });
+  // The window closes before the test had its turn. The test is dropped, and the choice before it stays.
+  expect(await pressing(c => [c.setMode(other(c)), c.startProbe(), c.stopTest()])).toMatchObject({ device: "A", automatic: false, ready: true, tests: 0 });
+  expect(await pressing(c => [c.startProbe(), c.stopTest(), c.startProbe()])).toMatchObject({ tests: 1 });
 });
 
 test("Play accepts only the active target, not client-supplied delay or sequence", () => {

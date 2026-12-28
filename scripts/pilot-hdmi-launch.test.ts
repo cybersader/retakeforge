@@ -52,11 +52,11 @@ test("HDMI pilot help is non-launching and the script has no dot separators", ()
 
 test("read-only preflight describes OBS and the manual Stage selection", () => {
   const output = check(["--check-only"], 0);
-  for (const hint of ["Start 12-second delay", "rtmp://127.0.0.1:1935/live", "key retake", "1080p30 CFR",
+  for (const hint of ["12 seconds late", "Start Live Delay", "rtmp://127.0.0.1:1935/live", "key retake", "1080p30 CFR",
     "zerolatency", "30 frames", "0 B-frames", "AAC-LC 48 kHz stereo 160 kbps", "HDMI", "ffmpeg", "ffprobe"]) {
     expect(output).toContain(hint);
   }
-  expect(check(["--delay", "45", "--check-only"], 0)).toContain("Start 45-second delay");
+  expect(check(["--delay", "45", "--check-only"], 0)).toContain("45 seconds late");
 });
 
 test("preflight refuses busy or uncheckable RTMP ports and missing builds", () => {
@@ -104,16 +104,16 @@ test("Direct Camera checks need neither OBS nor a free or verifiable backup port
   writeFileSync(ffmpeg, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
   try {
     const output = preflight("direct", "busy", 0);
-    for (const hint of ["Direct Camera", "Display 1 on the TV", "USB webcam", "HDMI capture card", "OBS backup",
-      "Check camera (60s)", "Start 12-second delay", "Look-Back", "-10s", "0.25x", "0.5x", "Frames", "Live",
+    for (const hint of ["Direct Camera", "start screen on the TV", "USB webcam", "HDMI capture card", "video from OBS",
+      "Change camera", "Test the camera", "Start Live Delay", "12 seconds late", "Look-Back", "-10s", "0.25x", "0.5x", "Frames", "Live",
       "Advisory: TCP port 1935 is busy", "/dev/dri/renderD128", "No app started"]) {
       expect(output).toContain(hint);
     }
-    expect(output).toMatch(/Video node \/dev\/video\d+:|Plug in a USB camera or use OBS backup/);
+    expect(output).toMatch(/Video node \/dev\/video\d+:|Plug in a USB camera or use the video from OBS/);
     expect(output).not.toContain("OBS Program:");
     const longer = preflight("direct", "unknown", 0, ["--delay", "45"]);
     expect(longer).toContain("Advisory: Cannot check TCP port 1935");
-    expect(longer).toContain("Start 45-second delay");
+    expect(longer).toContain("45 seconds late");
     expect(preflight("direct", "free", 1, ["--binary", "missing"])).toContain("No executable desktop build");
   } finally {
     unlinkSync(ffmpeg);

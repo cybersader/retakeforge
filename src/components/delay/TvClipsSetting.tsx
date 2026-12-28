@@ -39,19 +39,19 @@ export function TvClipsRows(props: { setting: ReturnType<typeof createTvClips> }
     <For each={choices}>{([value, label]) =>
       <button type="button" aria-pressed={props.setting.allowed() === value} data-rf-tv-clips-choice={value ? "on" : "off"}
         onClick={() => void props.setting.set(value)}>
-        {label}<span aria-hidden="true">{props.setting.allowed() === value ? "✓" : ""}</span>
+        <span>{label}</span>
       </button>}
     </For>
     <Show when={props.setting.failed()}>
-      <p role="alert" ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))} class="text-sm text-media-text-secondary">This choice could not be saved on this computer. Please try again.</p>
+      <p role="alert" ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))} class="rf-window-note">This choice could not be saved on this computer. Please try again.</p>
     </Show>
   </section>;
 }
 
-/** Stands where "Review saved clips" would be. It names no clip and no number of clips. */
+/** Stands where "Saved clips" would be. It names no clip and no number of clips. */
 export function TvClipsNote(props: { open: () => void }) {
   return <div class="grid justify-items-center gap-3" data-rf-tv-clips-note="true">
-    <p class="max-w-prose text-base text-media-text-secondary">{tvClipsClosed} You can allow them in the settings.</p>
+    <p class="rf-cap-note max-w-prose">{tvClipsClosed} You can allow them in the settings.</p>
     <button type="button" class="rf-cap-btn rf-cap-btn--quiet" data-rf-tv-clips-open="true" onClick={() => props.open()}>
       Open this setting
     </button>

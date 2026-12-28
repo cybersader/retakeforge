@@ -684,8 +684,8 @@ export async function remoteShareUiTest(page, base) {
 
     // 2. Room TV live privacy revocation immediately closes an open RemoteShareSheet
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=setup`);
-    await waitFor(page, () => document.body.innerText.includes("Review saved clips (4)"), 10_000);
-    await clickButtonByText(page, "Review saved clips (4)");
+    await waitFor(page, () => document.body.innerText.includes("Saved clips (4)"), 10_000);
+    await clickButtonByText(page, "Saved clips (4)");
     await openLibraryClipExportTab(page, "44444444444444444444444444444444");
     await page.click('[data-rf-library-share-remote="true"]');
     await waitFor(
@@ -761,7 +761,7 @@ export async function remoteShareUiTest(page, base) {
       contain: [
         '[data-rf-remote-share-sheet="true"] section[role="dialog"]',
         '[data-rf-remote-share-sheet="true"] header',
-        '[data-rf-remote-share-sheet="true"] header button[aria-label="Close remote sharing"]',
+        '[data-rf-remote-share-sheet="true"] header button',
       ],
       overflowRoots: [
         '[data-rf-remote-share-sheet="true"] section[role="dialog"]',
@@ -780,7 +780,7 @@ export async function remoteShareUiTest(page, base) {
         const headerLayout = await assertDisjointRects(p, {
           targets: {
             headerTitle: '[data-rf-remote-share-sheet="true"] header h2',
-            closeBtn: '[data-rf-remote-share-sheet="true"] header button[aria-label="Close remote sharing"]',
+            closeBtn: '[data-rf-remote-share-sheet="true"] header button',
           },
           order: [["headerTitle", "leftOf", "closeBtn"]],
           contain: "viewport",

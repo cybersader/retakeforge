@@ -694,9 +694,9 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
       await waitFor(page, sel => !!document.querySelector(sel), 10_000, button); await page.click(button);
     }
     await waitFor(page, () => !!document.querySelector("[data-rf-start-settings]"), 6000);
-    await page.evaluate(() => [...document.querySelectorAll('[aria-label="Let people adjust clips on the TV"] button')][1].scrollIntoView({ block: "center" }));
-    const before = await page.evaluate(() => document.querySelector('[aria-label="Let people adjust clips on the TV"] [aria-pressed="true"]').textContent);
-    await page.evaluate(() => [...document.querySelectorAll('[aria-label="Let people adjust clips on the TV"] button')][1].click());
+    await page.evaluate(() => [...document.querySelectorAll('[aria-label="Saving a clip on the TV"] button')][1].scrollIntoView({ block: "center" }));
+    const before = await page.evaluate(() => document.querySelector('[aria-label="Saving a clip on the TV"] [aria-pressed="true"]').textContent);
+    await page.evaluate(() => [...document.querySelectorAll('[aria-label="Saving a clip on the TV"] button')][1].click());
     await snap("16-setting-1920x1080");
     try {
       await navigate(page, `${base}/?fixture=capture&chrome=0&state=live&history=55&${TV}`);
@@ -712,7 +712,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
       // A private Desk screen has no audience, so the TV setting leaves it alone.
       await open(1920, 1080);
       const desk = await plain();
-      return { PASS: before.startsWith("On") && !tv.strip && !tv.handles && tv.buttons.includes("Frames") && !keys.strip && !keys.handles &&
+      return { PASS: before === "People can choose which part to save" && !tv.strip && !tv.handles && tv.buttons.includes("Frames") && !keys.strip && !keys.handles &&
         stillLive.includes("Live Delay") && saved.commits.length === 1 && desk.strip, before, tv, keys, saved, desk };
     } finally { await page.evaluate(() => localStorage.removeItem("rf.delay.adjustOnTv")); }
   });

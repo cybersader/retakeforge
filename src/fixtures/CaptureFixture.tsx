@@ -84,6 +84,8 @@ function CloseIcon() {
   );
 }
 
+interface CameraManners { listMs: number; stopMs: number; testStops: boolean }
+
 export interface CaptureFixtureHandle {
   getState(): ReturnType<ReturnType<typeof createCaptureWorld>["getState"]> & {
     preset: CapturePreset;
@@ -106,6 +108,7 @@ export interface CaptureFixtureHandle {
   holdReply(op: Request["op"]): void;
   releaseReply(): void;
   refuseLookBack(times: number): void;
+  refusePlay(times: number): void;
   setSignalLost(lost: boolean): void;
   failPlayer(): void;
   sleep(ms: number): void;
@@ -113,6 +116,8 @@ export interface CaptureFixtureHandle {
   setAwakeRefused(refused: boolean): void;
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
+  /** A slow or stubborn camera: how long a search and a stop take, and whether a test can be stopped. */
+  setCameraManners(manners: Partial<CameraManners>): void;
   advance(ms: number): void;
   freezeClock(frozen: boolean): void;
   applyPreset(preset: CapturePreset): Promise<void>;
@@ -151,6 +156,8 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
   const initialPreset = parsePreset(props.params.get("state"));
   // Seconds of video already in the buffer.
   const history = (Number(props.params.get("history")) || 28) * 1000;
+  /** `stored=1` leaves the start settings to this browser, as in the app. */
+  const stored = props.params.get("stored") === "1";
   const chromeHidden = props.params.get("chrome") === "0";
   const explicitRoomTv = props.params.get("surface") === "room_tv" || props.params.get("surface") === "tv";
 
@@ -164,18 +171,24 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
 
   if (props.params.get("clock") === "manual") world.freezeClock(true);
   const remoteShare = createFixtureRemoteShare();
+  const manners: CameraManners = { listMs: 0, stopMs: 0, testStops: true };
   const delayHost: DelayHost = {
     stillTransport: () => {
       const { windows, fetch } = world.canvasStage(stageWrapRef);
       return { windows, fetch };
     },
-    capture: world.capturePort,
+    capture: { async step(request) {
+      const wait = request.op === "list" ? manners.listMs : request.op === "stop" ? manners.stopMs : 0;
+      if (wait) await new Promise(done => setTimeout(done, wait));
+      if (request.op === "probe_cancel" && !manners.testStops) throw new Error("The camera does not answer");
+      return world.capturePort.step(request);
+    } },
     review: world.reviewPort,
     save: world.saveStep,
     sleep: world.sleepPort,
     tvClips: world.tvClipsPort,
     remoteShare: remoteShare.port,
-    // Only for the Pair phone window. Without it the window closes at once, as in a browser.
+    // Only for the phone window. Without it the window closes at once, as in a browser.
     updater: props.params.get("updates") === "1" ? createFixtureUpdater() : undefined,
     remote: props.params.get("phone") === "1" ? createRemoteSim().hostPort : undefined,
     stage: host => world.canvasStage(host),
@@ -320,7 +333,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
 
     if (nextPreset === "library") {
       const reviewBtn = await waitForCondition(
-        () => findButton(text => text.startsWith("Review saved clips")),
+        () => findButton(text => text.startsWith("Saved clips (")),
         runId,
         4000,
       );
@@ -465,6 +478,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       holdReply: world.holdReply,
       releaseReply: world.releaseReply,
       refuseLookBack: world.refuseLookBack,
+      refusePlay: world.refusePlay,
       setSignalLost,
       failPlayer: () => world.failPlayer(),
       sleep: world.sleep,
@@ -475,6 +489,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
         world.setLegacyDisabled(disabled);
         remountStage();
       },
+      setCameraManners: next => { Object.assign(manners, next); },
       freezeClock: world.freezeClock,
       advance: ms => {
         world.advance(ms);
@@ -513,10 +528,10 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
               port={world.delayPort}
               expected={expectedTarget()}
               host={delayHost}
-              startView={startView}
-              previewBeforeStart={props.params.get("preview") === "off" ? "off" : "desk"}
-              startMode={timing === "manual" || timing === "early_play" ? timing : "auto"}
-              onStartViewChange={setStartView}
+              startView={stored ? undefined : startView}
+              previewBeforeStart={stored ? undefined : props.params.get("preview") === "off" ? "off" : "desk"}
+              startMode={stored ? undefined : timing === "manual" || timing === "early_play" ? timing : "auto"}
+              onStartViewChange={stored ? undefined : setStartView}
               adjustClips={props.params.get("adjust") === "off" ? false : undefined}
             />
           )}
@@ -587,21 +602,21 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
 
               <Show when={surface() === "desk"}>
                 <div class="rf-demo-field">
-                  <span class="rf-demo-field-label">Start view</span>
-                  <div class="rf-demo-seg rf-demo-seg--stack" role="group" aria-label="Start view">
+                  <span class="rf-demo-field-label">While it gets ready</span>
+                  <div class="rf-demo-seg rf-demo-seg--stack" role="group" aria-label="While it gets ready">
                     <button
                       type="button"
                       aria-pressed={startView() === "ring"}
                       onClick={() => setStartView("ring")}
                     >
-                      Ring only
+                      Countdown
                     </button>
                     <button
                       type="button"
                       aria-pressed={startView() === "held_frame"}
                       onClick={() => setStartView("held_frame")}
                     >
-                      Held frame with live corner
+                      Camera picture
                     </button>
                   </div>
                 </div>
@@ -646,7 +661,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
                     class="rf-demo-row"
                     onClick={() => void applyPreset("obs")}
                   >
-                    OBS backup
+                    Video from OBS
                   </button>
                   <button
                     type="button"

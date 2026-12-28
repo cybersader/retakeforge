@@ -81,17 +81,17 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
   await run("deskSetupAndStrictRoomTv", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=setup`);
-    await waitFor(page, () => document.body.innerText.includes("Review saved clips (4)"));
+    await waitFor(page, () => document.body.innerText.includes("Saved clips (4)"));
     await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
     await snap(page, "01-setup-desk-1440.png");
 
     const desk = await page.evaluate(() => ({
       heading: document.querySelector("h1")?.textContent?.trim(),
-      hasCameraSelect: !!document.querySelector('select[aria-label="Camera"]'),
-      hasModeSelect: !!document.querySelector('select[aria-label="Video setting"]'),
+      cameraLine: document.querySelector("[data-rf-camera-line]")?.textContent,
+      quiet: !document.querySelector("main select, [data-rf-camera-check]"),
       hasStart12: !!document.querySelector('[data-rf-delay-ms="12000"]'),
       hasStart45: !!document.querySelector('[data-rf-delay-ms="45000"]'),
-      hasReview: document.body.innerText.includes("Review saved clips (4)"),
+      hasReview: document.body.innerText.includes("Saved clips (4)"),
       noDiving: !/\b105B\b|Diving Forge|By dive/i.test(document.body.innerText),
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     }));
@@ -110,6 +110,8 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
 
     const roomTv = await page.evaluate(() => ({
       heading: document.querySelector("h1")?.textContent?.trim(),
+      cameraLine: document.querySelector("[data-rf-camera-line]")?.textContent,
+      canChange: document.querySelector("[data-rf-change-camera]")?.disabled === false,
       hasStart12: !!document.querySelector('[data-rf-delay-ms="12000"]'),
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     }));
@@ -117,9 +119,9 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
 
     return {
       PASS:
-        desk.heading === "Watch what you just did" &&
-        desk.hasCameraSelect &&
-        desk.hasModeSelect &&
+        desk.heading === "This screen shows the camera 12 seconds late" &&
+        desk.cameraLine === "Studio Camera A, without sound" && desk.quiet &&
+        roomTv.cameraLine === desk.cameraLine && roomTv.canChange &&
         desk.hasStart12 &&
         desk.hasStart45 &&
         desk.hasReview &&
@@ -127,7 +129,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
         desk.overflowX === 0 &&
         deskA11y.PASS &&
         deskBorders.PASS &&
-        roomTv.heading === "Watch what you just did" &&
+        roomTv.heading === "This screen shows the camera 12 seconds late" &&
         roomTv.hasStart12 &&
         roomTv.overflowX === 0 &&
         roomTvPrivacy.PASS,
@@ -625,8 +627,8 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await fixture("setSignalLost", true);
     await waitFor(page, () => document.body.innerText.includes("Video disconnected. Reconnecting"), 10_000);
     await clickButtonByText(page, "Stop");
-    await waitFor(page, () => document.body.innerText.includes("Review saved clips (4)"), 10_000);
-    await clickButtonByText(page, "Review saved clips (4)");
+    await waitFor(page, () => document.body.innerText.includes("Saved clips (4)"), 10_000);
+    await clickButtonByText(page, "Saved clips (4)");
     const clips = n => waitFor(page, want => document.querySelectorAll("button[data-take-id]").length === want &&
       !!document.querySelector('button[data-take-id][aria-current="true"]'), 10_000, n);
     const watched = () => page.evaluate(() => document.querySelector('button[data-take-id][aria-current="true"]').dataset.takeId);
@@ -671,7 +673,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
       await press(named("Start again"));
       await press(() => document.querySelector("[data-rf-start-delay]"));
     });
-    await waitFor(page, () => document.body.innerText.includes("Starts in"), 5_000);
+    await waitFor(page, () => document.body.innerText.includes("The delayed video starts in about"), 5_000);
     const atOnce = await receipt();
     await page.evaluate(() => new Promise(done => setTimeout(done, 4000)));
     const later = await receipt();
@@ -687,15 +689,15 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.setSignalLost(true));
     await waitFor(page, () => document.body.innerText.includes("Video disconnected. Reconnecting"), 10_000);
     const lost = await page.evaluate(() => ({
-      hasSwitch: [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Switch camera"),
+      hasSwitch: [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Change camera"),
       hasRing: !!document.querySelector(".rf-ring--indeterminate"),
     }));
 
-    // Return to setup via Switch camera, open Library, verify cold-open posters, then revoke via Room TV switch
+    // Return to setup via Change camera, open Library, verify cold-open posters, then revoke via Room TV switch
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.setSignalLost(false));
-    await clickButtonByText(page, "Switch camera");
-    await waitFor(page, () => document.body.innerText.includes("Review saved clips (4)"), 10_000);
-    await clickButtonByText(page, "Review saved clips (4)");
+    await clickButtonByText(page, "Change camera");
+    await waitFor(page, () => document.body.innerText.includes("Saved clips (4)"), 10_000);
+    await clickButtonByText(page, "Saved clips (4)");
     await waitFor(
       page,
       () => document.querySelectorAll('button[data-take-id] img[src^="data:image/jpeg;base64,"]').length === 4,
@@ -749,7 +751,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     const stopped = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "delay.stop").length);
 
     return {
-      PASS: during.picture === 0 && during.buttons.includes("Stop") && during.buttons.includes("Switch camera") &&
+      PASS: during.picture === 0 && during.buttons.includes("Stop") && during.buttons.includes("Change camera") &&
         during.overflowX === 0 && returned.picture > 0 && phone.picture === 0 && phone.overflowX === 0 && stopped === 2,
       during,
       returned,
@@ -1029,16 +1031,18 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
   await run("cameraProbeMorphInPlace", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=setup`);
+    await waitFor(page, () => document.querySelector("[data-rf-change-camera]")?.disabled === false);
+    await page.click("[data-rf-change-camera]");
     await waitFor(page, () => {
       const btn = document.querySelector('[data-rf-camera-check="true"]');
-      return document.body.innerText.includes("Review saved clips (4)") && btn?.getAttribute("data-view") === "idle";
+      return document.body.innerText.includes("Saved clips (4)") && btn?.getAttribute("data-view") === "idle";
     });
     await page.evaluate(() => document.fonts.ready);
 
     const probeTargets = {
       btn: '[data-rf-camera-check="true"]',
       h1: "h1",
-      cam: 'select[aria-label="Camera"]',
+      cam: "[data-rf-camera-source]",
     };
 
     const readProbe = () =>
@@ -1052,7 +1056,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
           startDisabled: !!start?.disabled,
           hasCopyReport: document.body.innerText.includes("Copy report"),
           hasCancelCheck: document.body.innerText.includes("Cancel check"),
-          hasProgressBar: !!document.querySelector('[role="progressbar"][aria-label="Camera check progress"]'),
+          hasProgressBar: !!document.querySelector('[role="progressbar"][aria-label="Camera test progress"]'),
           overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         };
       });
@@ -1128,7 +1132,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     return {
       PASS:
         idle.view === "idle" &&
-        idle.text === "Check camera (60s)" &&
+        idle.text === "Test the camera" &&
         running.view === "running" &&
         running.fill > 0 &&
         running.fill < 1 &&
@@ -1137,7 +1141,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
         !running.hasCancelCheck &&
         runningJitter.PASS &&
         ready.view === "ready" &&
-        ready.text.includes("Camera ready") &&
+        ready.text.includes("The camera works") &&
         !ready.startDisabled &&
         !ready.hasCopyReport &&
         readyJitter.PASS &&
@@ -1157,7 +1161,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
   await run("demoControlsCleanAndPrivate", async () => {
     await page.setViewport({ width: 1440, height: 900 });
     await navigate(page, `${base}/?fixture=capture`);
-    await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Watch what you just did");
+    await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "This screen shows the camera 12 seconds late");
     await snap(page, "11-demo-default-clean-1440.png");
 
     const initial = await page.evaluate(() => ({
@@ -1244,7 +1248,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
 
     await page.setViewport({ width: 390, height: 844 });
     await navigate(page, `${base}/?fixture=capture`);
-    await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Watch what you just did");
+    await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "This screen shows the camera 12 seconds late");
     await snap(page, "13-demo-phone-390.png");
     const phoneClosed = await page.evaluate(() => ({
       railOpen: window.__RF_CAPTURE_FIXTURE__?.getState().railOpen,
@@ -1327,7 +1331,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
         insetText: inset?.textContent?.trim() ?? "",
         hasHideDuringWarming: !!hideBtn,
         holding: !!document.querySelector('[data-rf-holding]'),
-        hasCountdown: document.body.innerText.includes("Starts in"),
+        hasCountdown: document.body.innerText.includes("The delayed video starts in about"),
         requests: window.__RF_CAPTURE_FIXTURE__?.getState().liveStillRequests ?? 0,
       };
     });
@@ -1549,7 +1553,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await waitFor(page, () => !!document.querySelector("[data-rf-holding]") && !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq);
     return pressed;
   }
-  const expectElapsed = text => waitFor(page, value => document.querySelector("[data-rf-elapsed]")?.textContent === value, 5000, text);
+  const expectElapsed = text => waitFor(page, value => document.querySelector("[data-rf-elapsed]")?.dataset.rfElapsed === value, 5000, text);
   const expectPlaying = label => waitFor(page, value => document.querySelector(".lb-badge")?.textContent?.includes(value), 6000, label);
   await run("deskPreviewAnchorsPressedFrame", async () => {
     const pressed = await hold("auto");
@@ -1564,26 +1568,28 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
   await run("delayModeBoundaries", async () => {
     await hold();
     await advance(3900);
-    await expectElapsed("3.9s");
+    await expectElapsed("3900");
     const disabled = await page.evaluate(() => document.querySelector("[data-rf-play-now]").disabled &&
-      document.body.innerText.includes("Available in 0.1s"));
+      document.querySelector("[data-rf-play-now]").textContent === "You can start in 1 second" &&
+      document.body.innerText.includes("Press Start now when you want to begin"));
     await advance(100);
-    await expectElapsed("4.0s");
+    await expectElapsed("4000");
     const enabled = await page.evaluate(() => !document.querySelector("[data-rf-play-now]").disabled);
     await advance(3300);
-    await expectElapsed("7.3s");
+    await expectElapsed("7300");
+    const named = await page.evaluate(() => document.querySelector("[data-rf-play-now]").textContent);
     await page.click("[data-rf-play-now]");
     await expectPlaying("Live Delay 7.3s");
     const custom = await state();
     await hold();
     await advance(40000);
-    await waitFor(page, () => document.body.innerText.includes("Starts at 45s"));
+    await waitFor(page, () => document.body.innerText.includes("The delayed video starts in about 5 seconds"));
     await advance(5000);
     await expectPlaying("Live Delay 45s");
     await hold("early_play");
     await advance(4000);
-    await expectElapsed("4.0s");
-    const countdown = await page.evaluate(() => document.body.innerText.includes("Starts in 8.0s"));
+    await expectElapsed("4000");
+    const countdown = await page.evaluate(() => document.body.innerText.includes("The delayed video starts in about 8 seconds"));
     await page.click("[data-rf-play-now]");
     await expectPlaying("Live Delay 4s");
     await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&startView=ring&state=buffering`);
@@ -1592,46 +1598,60 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await waitFor(page, () => !!document.querySelector('[role="progressbar"][aria-valuenow="22"]'));
     await advance(100);
     await expectPlaying("Live Delay 12s");
-    return { PASS: disabled && enabled && countdown && custom.configuredDelayMs === 7300, disabled, enabled, countdown };
+    return { PASS: disabled && enabled && countdown && named === "Start now, about 7 seconds late" && custom.configuredDelayMs === 7300, disabled, enabled, countdown, named };
   });
   await run("holdingTransportStable", async () => {
     await hold("early_play");
     const checks = [];
-    for (const [delta, before, after] of [[3900, "3.9s", "4.0s"], [5900, "9.9s", "10.0s"]]) {
+    // Each step changes the number of digits in the line, the words on the button, the digits on the button, or
+    // "seconds" to "second" in the line. Nothing may move.
+    for (const [delta, before, after] of [[1900, "1900", "2000"], [900, "2900", "3000"], [900, "3900", "4000"], [5400, "9400", "9500"], [1400, "10900", "11000"]]) {
       await advance(delta);
       await expectElapsed(before);
+      const says = () => page.evaluate(() => [document.querySelector("[data-rf-elapsed]").innerText.trim(), document.querySelector("[data-rf-play-now]").textContent,
+        document.querySelector("[data-rf-elapsed] > span").getBoundingClientRect().left]);
+      const from = await says();
       const result = await assertNoLayoutJitter(page, {
-        targets: { elapsed: "[data-rf-elapsed]", play: "[data-rf-play-now]", stop: "[data-rf-hold-stop]" },
-        requireSameNode: ["elapsed", "play", "stop"], tolerancePx: 1,
+        targets: { line: "[data-rf-elapsed]", play: "[data-rf-play-now]", stop: "[data-rf-hold-stop]" },
+        requireSameNode: ["line", "play", "stop"], tolerancePx: 1,
         action: async () => { await advance(100); await expectElapsed(after); },
       });
-      checks.push(result.metrics);
+      checks.push({ from, to: await says(), metrics: result.metrics });
     }
-    return { PASS: true, checks };
+    const [a, b, c, d, e] = checks, digits = text => text.match(/\d+/)?.[0].length;
+    return { PASS: checks.every(step => Math.abs(step.from[2] - step.to[2]) <= 1) && a.from[0] !== a.to[0] && digits(b.from[0]) === 2 && digits(b.to[0]) === 1 && c.from[1].startsWith("You can") && c.to[1].startsWith("Start now") &&
+      digits(d.from[1]) === 1 && digits(d.to[1]) === 2 && /seconds$/.test(e.from[0]) && /second$/.test(e.to[0]), checks };
   });
   await run("previewProbeExclusiveOwnership", async () => {
     await setup();
     await waitFor(page, () => !!document.querySelector("[data-rf-live-preview]"));
+    await page.click("[data-rf-change-camera]");
+    await waitFor(page, () => !!document.querySelector("[data-rf-camera-window]"));
     await page.click("[data-rf-camera-check]");
     await waitFor(page, () => !!document.querySelector('[data-rf-camera-check][data-view="running"]'));
     const checking = await state();
     const order = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().map(e => e.category));
     await waitFor(page, () => Number(document.querySelector("[data-rf-camera-check]")?.dataset.rfProbeFill) > 0);
-    await page.click("[data-rf-camera-check]");
-    await waitFor(page, () => !!document.querySelector("[data-rf-live-preview]"));
-    await page.click("[data-rf-obs-stream]");
-    await waitFor(page, () => !!document.querySelector("[data-rf-obs-panel]") && !document.querySelector("[data-rf-live-preview]"));
+    // Closing the window stops the test, and the picture comes back.
+    await page.keyboard.press("Escape");
+    await waitFor(page, () => !document.querySelector("[data-rf-camera-window]") && !!document.querySelector("[data-rf-live-preview]"));
+    await page.click("[data-rf-change-camera]");
+    await waitFor(page, () => document.querySelector("[data-rf-camera-source]")?.disabled === false);
+    await page.select("[data-rf-camera-source]", "Video from OBS");
+    await page.keyboard.press("Escape");
+    await waitFor(page, () => document.querySelector("[data-rf-camera-line]")?.textContent === "Video from OBS" && !document.querySelector("[data-rf-live-preview]"));
     return { PASS: !checking.activeCaptureRunId && !checking.previewActive && !(await state()).activeCaptureRunId &&
       order.indexOf("world.capture_stop") >= 0 && order.indexOf("world.capture_stop") < order.indexOf("capture.probe_start"), order };
   });
   await run("startDelaySettingsIsolation", async () => {
     await setup("preview=off");
     await waitFor(page, () => !!document.querySelector("[data-rf-more-trigger]"));
-    const isolated = await page.evaluate(() => !/Start view|Playback starts|Live corner|Live preview before Start|Let people adjust|Show saved clips when/.test(document.body.innerText));
+    const isolated = await page.evaluate(() => !/While the delayed video gets ready|When does the delayed video start|live picture stay in the corner|Show the live camera before|Saving a clip on the TV|Show saved clips when/.test(document.body.innerText));
     await page.click("[data-rf-more-trigger]");
     await page.click("[data-rf-start-settings-trigger]");
     const selector = "[data-rf-start-settings]";
-    await waitFor(page, () => document.querySelectorAll("[data-rf-start-settings] [aria-pressed=true]").length === 6);
+    await waitFor(page, () => document.querySelectorAll("[data-rf-start-settings] [aria-pressed=true]").length === 5 &&
+      document.querySelectorAll("[data-rf-start-settings] [role=switch]").length === 1);
     const borders = await assertZeroNestedBorders(page, { root: selector });
     const theme = await assertThemeMediaInvariance(page, { surfaces: { settings: { selector, property: "backgroundColor" } } });
     const contrast = await assertMediaOverlayContrast(page, { selectors: [selector] });
@@ -1774,7 +1794,7 @@ export async function backAndStartAgainTest(page, base) {
       const small = await look();
       await snap(page, `08-stopped-${source}-1280.png`);
       await clickButtonByText(page, "Start again");
-      await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "Watch what you just did");
+      await waitFor(page, () => document.querySelector("h1")?.textContent?.trim() === "This screen shows the camera 12 seconds late");
       await startDelay();
       const again = await look();
       return { PASS: !/restart/i.test(stopped.text) && stopped.fits && small.fits && again.samePage && again.badge.includes("Live Delay 12s"),
@@ -1815,8 +1835,8 @@ export async function backAndStartAgainTest(page, base) {
     await waitFor(page, () => document.body.innerText.includes("Review closed."));
     const shared = await page.evaluate(() => ({ dialog: !!document.querySelector("dialog"), title: document.body.innerText.includes("Good entry") }));
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSurface("desk", { remount: false }));
-    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => !b.disabled && /^Review saved clips/.test(b.textContent?.trim() ?? "")));
-    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => /^Review saved clips/.test(b.textContent?.trim() ?? "")).click());
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => !b.disabled && /^Saved clips \(/.test(b.textContent?.trim() ?? "")));
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => /^Saved clips \(/.test(b.textContent?.trim() ?? "")).click());
     await waitFor(page, () => document.querySelector("dialog")?.open);
     await snap(page, "09-unsaved-still-here-1440.png");
     await page.setViewport({ width: 1280, height: 720 });
