@@ -173,6 +173,8 @@ stop_app() {
 }
 
 if [[ -n $camera ]]; then
+  # On a real desktop, the person at the screen may use the cameras.
+  for container in "$tools" "$app"; do "$engine" exec "$container" chmod 666 "$node"; done
   person() { "$engine" exec --user 1000:1000 -e HOME=/rf -e PYTHONDONTWRITEBYTECODE=1 "$tools" timeout -s KILL 600 python3 /camera.py "$1"; }
   steps() {
     person camera && start_app && person first &&
@@ -185,7 +187,7 @@ if [[ -n $camera ]]; then
   "$engine" cp "$app:/rf/app.log" "$out/app.log" >/dev/null 2>&1 || true
   # One Save made one clip, and FFmpeg can play it from the first to the last picture.
   "$engine" exec "$app" bash -c '
-    cd /rf/.local/share/retakeforge/dvr-library
+    cd /rf/.local/share/retakeforge/dvr-library || exit 1
     mapfile -t clips < <(find . -name "*.mp4")
     [[ ${#clips[@]} -eq 1 ]] || { find . ; echo "Expected one clip, found ${#clips[@]}."; exit 1; }
     ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames:format=duration -of compact "${clips[0]}"

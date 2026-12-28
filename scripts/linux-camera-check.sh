@@ -18,8 +18,8 @@ node=/dev/video10
 # With exclusive_caps, it is a camera only while a picture is sent, like the one from OBS.
 plug_in() {
   sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Test camera" exclusive_caps=1
-  for _ in {1..50}; do [[ -c $node ]] && break; sleep 0.1; done
-  sudo chmod 666 "$node"
+  for _ in {1..50}; do [[ -c $node ]] && return; sleep 0.1; done
+  return 1
 }
 unplug() { sudo modprobe -r v4l2loopback; }
 
