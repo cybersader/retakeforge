@@ -118,7 +118,9 @@ export async function startHoldTest(page, base) {
         return { start: n("startMs"), end: n("endMs"), view: n("viewMs"), endAt: left(".lb-range-end"), arrow: left(".lb-range-head"), whole: parseFloat(document.querySelector(".lb-range-whole")?.style.width),
           save: document.querySelector(".lb-save")?.textContent.trim(), saveOff: !!document.querySelector('.lb-save:is(:disabled, [aria-disabled="true"])'), last: [...document.querySelectorAll(".lb-range-axis span")].at(-1)?.textContent };
       });
-      const first = await at(); await snap(`12-first-second-${ms}`); await advance(6000); await sleep(1200); seen[ms] = { first, later: await at() };
+      const first = await at(); await snap(`12-first-second-${ms}`);
+      await fixture("freezeClock", false); await sleep(7000); await playing(); await page.mouse.move(700, 300); await page.mouse.move(690, 312); await until(() => !!document.querySelector(".lb-range-end"), 8000);
+      seen[ms] = { first, later: await at() }; await snap(`13-after-seconds-${ms}`);
     }
     // One scale from the start, the arrow at the end, and the button names exactly the part that is marked.
     const fits = s => s.view === 60_000 && s.arrow === 100 && s.last === "Now" && (s.saveOff || (s.endAt <= 100.01 && Math.abs(s.whole - (s.end - s.start) / 600) < 0.2 && s.save === `Save ${String(Math.round((s.end - s.start) / 100) / 10)}s`));
