@@ -30,7 +30,7 @@ import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
 import { AudioMutedGlyph, CameraButton, CameraChoices, CameraNeeds, createCameraSetup, type CameraMemory } from "./CameraSetup";
 import { createLiveVideo, type LiveState } from "../../lib/liveVideo";
-import { logPress, logScreen, sourceOf, type PressSource, type StartScreen } from "../../lib/startLog";
+import { logBegan, logLive, logPress, logScreen, logUndo, logUndoFailed, sourceOf, type LiveOff, type PressSource, type StartScreen } from "../../lib/startLog";
 import { seconds, StartBar } from "./StartBar";
 import { undoTime, type Before } from "../../lib/undo";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
@@ -801,6 +801,11 @@ export function DelayStage(props: {
   const liveOn = createMemo(() => beforeStart() ? camera().fromObs() || camera().previewing()
     : (status() === "warming" || status() === "playing") && deskPrivate() && !liveUnsupported() && !reviewing() && visible() &&
       !camera().reconnecting() && corner() !== "gone");
+  const liveOff = (): LiveOff => !visible() ? "hidden" : !deskPrivate() ? "shared" : liveUnsupported() ? "unsupported"
+    : reviewing() ? "clips" : status() === "identify" ? liveBefore() ? "camera" : "setting"
+    : camera().reconnecting() ? "camera" : corner() !== "gone" ? "ended"
+    : status() === "warming" ? "recovery" : settings.get("liveCorner") === "buffering_only" ? "setting" : "time";
+  createEffect(on(liveOn, (now, before) => { if (now !== !!before) logLive(now ? undefined : untrack(liveOff)); }));
   const elapsed = () => {
     const progress = player()?.warmup();
     return typeof progress === "object" ? progress.bufferedMs : progress === "waiting" ? 0 : player()?.delay ?? 0;
@@ -862,19 +867,23 @@ export function DelayStage(props: {
     noUndo();
     setPressedEarly(false);
     logPress("undo", pressFrom(event), at, before.screen === "held" ? before.latest : before.screen === "playing" ? before.delay : 0);
+    logUndo(at, before.screen);
     if (settings.get("delaySeconds") !== before.delaySeconds) settings.set("delaySeconds", before.delaySeconds);
     if (before.screen === "live") void toStart();
     else if (before.screen === "look_back") setLookBackWanted(before);
     else {
       const held = before.screen === "held";
+      if (held) pressedPlay = false;
       const gone = () => {
         logPress("undo", "itself", screenNow(), 0, "gone");
+        logUndoFailed("gone");
         setHeldPicture(undefined);
         tell(held ? "The camera has started again, so that moment is gone. A new one is held." : "The camera has started again, so Live Delay begins again.");
       };
       void goOn(held ? before.latest : before.delay, { ...before.moment, play: !held, gone }).then(done => {
         if (done) return void setCorner(held || before.corner ? "on" : "gone");
         logPress("undo", "itself", screenNow(), 0, "camera");
+        logUndoFailed("camera");
         setHeldPicture(undefined);
         tell("The camera is not there any more, so this could not be undone.");
         void toStart();
@@ -908,6 +917,7 @@ export function DelayStage(props: {
     logPress(press, sourceOf(event), screenNow(), latest, ready ? "none" : "not_ready");
     if (!ready) return;
     offerUndo({ screen: "live" });
+    pressedPlay = false;
     batch(() => {
       setHeldPicture(undefined);
       holdPicture();
@@ -916,8 +926,10 @@ export function DelayStage(props: {
       void start(latest);
     });
   }
+  let pressedPlay = false;
   function play(event?: Event) {
     if (pressedEarly()) return;
+    pressedPlay = true;
     const early = !arriving() || elapsed() < MIN_PLAY_MS;
     logPress("play", sourceOf(event), screenNow(), elapsed(), early ? "too_early" : "none");
     const before = current();
@@ -1288,6 +1300,7 @@ export function DelayStage(props: {
     if (s === "playing") {
       // A start that hides its picture again returns to the plain waiting screen, not to a blurred still.
       const settled = setTimeout(() => setHadFrame(true), 1000);
+      if (untrack(heldReader)) logBegan(pressedPlay, untrack(() => player()?.delay));
       setHeldReader(false); // From here on Live Delay returns to the chosen delay by itself, without buttons.
       onCleanup(() => clearTimeout(settled));
       setHeldPicture(undefined);

@@ -56,6 +56,9 @@ test("every page event and wrapped native command has a named code in Rust", () 
   }
   const union = (path: string, type: string) => src(path).split(`type ${type} = `)[1].split(";")[0];
   collect(union("lib/delayStage.ts", "StageStatus") + union("components/delay/DelayStage.tsx", "SessionStatus"), /"(\w+)"/g, "playback_");
+  collect(src("lib/startLog.ts").split("const presses = {")[1].split("}")[0].replace(/undo: \d+,/, ""), /(\w+):/g, "press_");
+  for (const way of ["undo_from_", "undo_to_"]) collect(src("lib/startLog.ts").split("const screens = {")[1].split("}")[0].replace(way === "undo_to_" ? /, other: \d+/ : /$^/, ""), /(\w+):/g, way);
+  collect(union("lib/startLog.ts", "LiveOff"), /"(\w+)"/g, "live_off_");
   collect(union("lib/wakeRestart.ts", "WakeProblem"), /"(\w+)"/g, "wake_");
   collect(src("ipc/updater.ts"), /kind: "(\w+)"/g, "update_");
   collect(src("lib/delaySave.ts").split("const saveText = {")[1].split("} as const")[0], /^  (\w+):/gm, "save_");

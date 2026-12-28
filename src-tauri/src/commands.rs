@@ -1594,6 +1594,7 @@ pub fn log_frontend(
     message: String,
     line: Option<u32>,
     operation: Option<String>,
+    ms: Option<u32>,
 ) -> Result<(), String> {
     if matches!(level.as_str(), "event" | "fault") {
         const CODES: &str = "page_error unhandled_rejection display_unavailable freeze drift decoder_restart
@@ -1602,6 +1603,11 @@ pub fn log_frontend(
             camera_probe_timeout camera_preview_lost camera_stream_stopped camera_open_failed camera_disconnected
             camera_status_failed camera_denied camera_stale_catalog camera_stale_run camera_device_unavailable
             camera_unsupported_mode camera_unsupported_platform camera_busy camera_unavailable
+            press_start press_same press_play press_stop press_back_to_live press_refused moment_held delay_playing delay_by_itself
+            undo_from_live undo_from_held undo_from_playing undo_from_look_back undo_from_other
+            undo_to_live undo_to_held undo_to_playing undo_to_look_back undo_moment_gone undo_no_camera
+            live_on live_off_shared live_off_hidden live_off_setting live_off_time live_off_recovery live_off_camera
+            live_off_clips live_off_unsupported live_off_ended
             wake_screen wake_screen_changed wake_screen_unknown wake_camera wake_video
             delay_session_start delay_session_stop delay_session_query get_delay_target_seq get_stream_stats
             save_busy save_checking format_rejected picture_lost start_failed save_press save_refused playback_warming playback_gesture
@@ -1628,10 +1634,12 @@ pub fn log_frontend(
         crate::local_log::playback(code);
         if level == "fault" && save.is_some() && code.starts_with("save_") {
             tracing::warn!(name: "rf.save_failed", target: "frontend", code, save);
+        } else if level == "fault" && code.starts_with("undo_") {
+            tracing::warn!(name: "rf.undo_failed", target: "frontend", code);
         } else if level == "fault" {
             tracing::error!(name: "rf.page_fault", target: "frontend", code, line);
         } else {
-            tracing::info!(name: "rf.page", target: "frontend", code, save);
+            tracing::info!(name: "rf.page", target: "frontend", code, save, ms);
         }
         return Ok(());
     }

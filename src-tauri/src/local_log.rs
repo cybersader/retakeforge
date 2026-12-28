@@ -30,19 +30,32 @@ pub static BUFFER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 // session through relocks, an undo, temporary review and wake recovery.
 pub fn playback(code: &str) {
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    // Undo of a Stop goes on with the session that the Stop ended.
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static AGAIN: AtomicU64 = AtomicU64::new(0);
     match code {
+        "undo_to_held" | "undo_to_playing" if SESSION.load(Relaxed) == 0 => {
+            AGAIN.store(LAST.load(Relaxed), Relaxed);
+        }
+        "undo_no_camera" => AGAIN.store(0, Relaxed),
         "playback_warming" | "playback_playing" | "playback_gesture" | "playback_waking"
             if SESSION.load(Relaxed) == 0 =>
         {
             BUFFER.store(0, Relaxed);
-            SESSION.store(NEXT.fetch_add(1, Relaxed), Relaxed);
-            tracing::info!(name: "rf.delay_start", reason=code);
+            let again = AGAIN.swap(0, Relaxed);
+            if again != 0 {
+                SESSION.store(again, Relaxed);
+                tracing::info!(name: "rf.delay_again", reason="undo");
+            } else {
+                SESSION.store(NEXT.fetch_add(1, Relaxed), Relaxed);
+                tracing::info!(name: "rf.delay_start", reason=code);
+            }
         }
         "playback_stopped" | "playback_identify" | "playback_unsupported"
             if SESSION.load(Relaxed) != 0 =>
         {
             tracing::info!(name: "rf.delay_end", reason=code);
-            SESSION.store(0, Relaxed);
+            LAST.store(SESSION.swap(0, Relaxed), Relaxed);
         }
         _ => (),
     }
@@ -350,10 +363,25 @@ mod tests {
         let text = secrets.join(" ");
         tracing::warn!(target: "retakeforge::rtmp", key=%text, "{}", text);
         for level in ["fault", "event", "warn", "error", "debug", "info"] {
-            crate::commands::log_frontend(level.into(), text.clone(), None, Some(text.clone()))
-                .unwrap();
+            crate::commands::log_frontend(
+                level.into(),
+                text.clone(),
+                None,
+                Some(text.clone()),
+                None,
+            )
+            .unwrap();
         }
-        crate::commands::log_frontend("fault".into(), "page_error".into(), Some(32), None).unwrap();
+        crate::commands::log_frontend("fault".into(), "page_error".into(), Some(32), None, None)
+            .unwrap();
+        crate::commands::log_frontend(
+            "event".into(),
+            "delay_playing".into(),
+            None,
+            None,
+            Some(7250),
+        )
+        .unwrap();
         #[cfg(target_os = "linux")]
         {
             let code = crate::capture::supervisor::ffmpeg_code(
@@ -376,6 +404,7 @@ mod tests {
             assert!(!log.contains(secret));
         }
         assert!(log.contains("event=page_fault at=commands.rs:") && log.contains("page_error"));
+        assert!(log.contains("code=\"delay_playing\" ms=7250"));
         assert!(log.contains("event=end"));
         assert!(log.lines().all(|s| s.contains("program=replay")
             && s.contains(" run=")
@@ -438,6 +467,32 @@ mod tests {
             assert_eq!(SESSION.load(Relaxed), 0);
             playback("playback_warming");
             assert!(SESSION.load(Relaxed) > first);
+        }
+        // Stop and Undo: the same session. A start after it, or after an Undo that failed: a new one.
+        for back in ["undo_to_held", "undo_to_playing"] {
+            let before = SESSION.load(Relaxed);
+            for code in ["playback_identify", back, "playback_warming"] {
+                playback(code);
+            }
+            assert_eq!(SESSION.load(Relaxed), before);
+            for code in ["playback_warming", back, "playback_playing"] {
+                playback(code);
+            }
+            assert_eq!(SESSION.load(Relaxed), before);
+            for code in ["playback_identify", "playback_warming"] {
+                playback(code);
+            }
+            let next = SESSION.load(Relaxed);
+            assert!(next > before);
+            for code in [
+                "playback_identify",
+                back,
+                "undo_no_camera",
+                "playback_warming",
+            ] {
+                playback(code);
+            }
+            assert!(SESSION.load(Relaxed) > next);
         }
         playback("playback_identify");
     }
