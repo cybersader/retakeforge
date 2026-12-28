@@ -38,7 +38,7 @@ export async function lookBackStateTest(page, base, title = "look-back-state", w
       const left = s => parseFloat($(s)?.style.left ?? "NaN"), whole = $(".lb-range-whole");
       // Where a place on the strip lies in the video, worked out from the marked part.
       const at = percent => end + (percent - left(".lb-range-end")) / 100 * view;
-      const lamp = $(".lb-badge .lb-lamp"), stage = [...document.querySelectorAll("canvas[data-rf-stage-canvas]")].at(-1);
+      const lamp = $(".lb-badge .lb-lamp"), stage = [...document.querySelectorAll("canvas[data-rf-stage-canvas]")].filter(el => !el.closest("[data-rf-live-host]")).at(-1);
       const holding = !!held && !held.hidden;
       return {
         at: Math.round(performance.now()), badge: $(".lb-badge-mode")?.textContent, delay: $(".lb-badge")?.textContent.includes("12s"),
