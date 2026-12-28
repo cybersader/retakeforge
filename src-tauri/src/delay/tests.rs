@@ -3904,9 +3904,11 @@ fn live_video_is_only_for_a_private_screen() {
 #[test]
 fn a_slow_look_at_the_screens_holds_up_nothing() {
     use super::live::LiveGet::Init;
-    let r = Rig::new();
+    use super::save_wire;
+    let folder = tempfile::tempdir().unwrap();
+    let r = save_tests::rig(folder.path());
     let mut src = Program::new(&r, 0, 30);
-    src.until(2000);
+    src.until(24000);
     let pilot = &r.pilot;
     std::thread::scope(|s| {
         let (looking, looks) = std::sync::mpsc::channel();
@@ -3933,14 +3935,20 @@ fn a_slow_look_at_the_screens_holds_up_nothing() {
         let Reply::Described { target } = desk(Request::Describe {}) else {
             panic!()
         };
-        let Reply::Snapshot { target, .. } = desk(Request::Start {
+        // A start, the delayed video, a Save, a stop and the end of the window.
+        let (target, plan) = stage_ready(desk(Request::Start {
             target,
             mode: Mode::Stage,
             delay_ms: 12000,
-            anchor: Anchor::Held,
-        }) else {
-            panic!()
-        };
+            anchor: Anchor::Buffered,
+        }));
+        let first = route(&target, &plan, Track::V, None);
+        let window = || Some(VerifiedBinding::desk_stage());
+        let video = pilot.serve(first, pilot.reserve().unwrap(), window, || {});
+        assert!(video.is_ok(), "{video:?}");
+        let clip = save_tests::intent(&target, plan.plan_id, 5000, 8000);
+        let saved = pilot.save_step(save_wire::Request::Save(clip), &window().unwrap());
+        assert!(matches!(saved, save_wire::Reply::Saved { .. }), "{saved:?}");
         desk(Request::Stop { target });
         pilot.sample_edge();
         pilot.screens_changed();
