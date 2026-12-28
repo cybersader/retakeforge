@@ -10,10 +10,8 @@ const shotsDir = process.env.START_SETTINGS_SHOTS_DIR || "";
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 
 const CHOICES = [
-  ["startView", "held_frame", "Show the camera picture"],
-  ["startMode", "manual", "When I press Start now"],
-  ["liveCorner", "stay_up", "Until I hide it"],
-  ["previewBeforeStart", "desk", "Show the live camera before the start"],
+  ["liveBeforeStart", "off", "Show the camera before the start"],
+  ["liveCorner", "stay_up", "Keep the live picture in the corner"],
   ["adjustOnTv", "off", "Save always keeps the last 6 seconds"],
 ];
 
@@ -73,10 +71,9 @@ export async function startSettingsTest(page, base) {
     window.__pictures = [];
     window.__tooEarly = [];
     const look = () => {
-      const stage = document.querySelector("main.rf-capture"), title = stage?.querySelector("h1");
-      if (title) {
-        const now = [title.textContent, stage.querySelector('[data-rf-duration] [aria-pressed="true"]')?.textContent ?? "no choice",
-          stage.querySelector("[data-rf-preview-frame]") ? "picture" : "no picture"].join(", ");
+      const stage = document.querySelector("main.rf-capture"), bar = stage?.querySelector("[data-rf-start]");
+      if (bar) {
+        const now = [bar.querySelector("[data-rf-same]")?.textContent ?? "no length", bar.querySelector("[data-rf-why]")?.textContent ?? "no reason"].join(", ");
         if (window.__pictures.at(-1) !== now) window.__pictures.push(now);
       } else if (stage && !window.__pictures.length && (stage.innerText.trim() || stage.querySelector("button"))) window.__tooEarly.push(stage.innerText);
       requestAnimationFrame(look);
@@ -122,85 +119,66 @@ export async function startSettingsTest(page, base) {
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   await page.setViewport({ width: 1280, height: 900 });
 
+  const dark = "Others may see this screen, so the live picture stays off.", connecting = "Connecting to the camera";
   await run("everyChoiceIsSetAgainAfterClosing", async () => {
     reset();
     const first = await start(), untouched = native.read().chosen;
-    // The choice on the start screen, through closing and opening.
-    await page.click('[data-rf-delay-ms="45000"]');
-    await arrived("delaySeconds", "45");
-    const late = await start(); await snap("01-forty-five");
     await openSettings();
-    await press("Show the camera picture");
-    const before = await chosen();
-    for (const [, , text] of CHOICES.slice(1)) await press(text);
+    const before = await chosen(); await snap("01-settings");
+    for (const [, , text] of CHOICES) await press(text);
     for (const [name, value] of CHOICES) await arrived(name, value);
     const inPage = await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("rf.delay.")));
-    const again = await start(); await snap("02-second-start");
+    const again = await start();
     await openSettings();
-    const after = await chosen(); await snap("03-second-start-settings");
-    // Back to the countdown, so 12 or 45 seconds can be chosen again. It is still 45.
-    await press("Show a countdown");
-    await arrived("startView", "ring");
-    const back = await start();
-    const usual = ["Show the camera picture", "By itself", "10 seconds longer", "People can choose which part to save", "Off, the clips stay closed"];
-    return { PASS: JSON.stringify(untouched) === JSON.stringify(usualChoices()) && first.pictures.join() === "This screen shows the camera 12 seconds late, 12 seconds late, no picture" &&
-      late.pictures.join() === "This screen shows the camera 45 seconds late, 45 seconds late, no picture" &&
-      JSON.stringify(before) === JSON.stringify(usual) && CHOICES.every(([, , text]) => after.includes(text)) && inPage.length === 0 &&
-      again.pictures.join() === "This screen shows the camera with a delay, no choice, picture" && back.pictures.join() === late.pictures.join(),
-      untouched, before, after, first, late, again, back, inPage };
+    const after = await chosen(); await snap("02-settings-after-closing");
+    // The length of the last time, from a file of the version before and from a newer one with parts of a second.
+    const lengths = {};
+    for (const value of ["12", "45", "7.321"]) { reset(stored({ delaySeconds: value, liveBeforeStart: "off" })); lengths[value] = (await start()).pictures.join(";"); }
+    return { PASS: JSON.stringify(untouched) === JSON.stringify(usualChoices()) && first.pictures[0] === `no length, ${connecting}` &&
+      before.join() === "Show the camera before the start,People can choose which part to save,Off, the clips stay closed" &&
+      after.join() === "Keep the live picture in the corner,Save always keeps the last 6 seconds,Off, the clips stay closed" && inPage.length === 0 &&
+      again.pictures.join() === "no length, no reason" && lengths["12"] === "Same as before, 12 seconds late, no reason" &&
+      lengths["45"] === "Same as before, 45 seconds late, no reason" && lengths["7.321"] === "Same as before, 7 seconds late, no reason",
+      untouched, before, after, first, again, lengths, inPage };
   });
 
   await run("theFirstPictureIsAlreadyRight", async () => {
-    const seen = {}, picture = stored({ startView: "held_frame", startMode: "manual", previewBeforeStart: "desk" });
+    const seen = {};
     // The computer needs a moment to say who sees this screen.
-    reset(stored({ delaySeconds: "45" }), { screenMs: 400 });
-    seen.countdown = await start();
-    reset(picture, { screenMs: 400 });
-    seen.picture = await start();
-    // Everybody sees a mirrored TV, so the countdown is right there.
-    host.shared = true;
-    seen.tv = await start();
+    reset(undefined, { screenMs: 400 }); seen.desk = await start();
+    host.shared = true; seen.tv = await start();
+    reset(stored({ liveBeforeStart: "off" }), { screenMs: 400 }); seen.off = await start();
     // An answer that never comes does not keep the screen empty.
-    Object.assign(host, { shared: false, screenMs: 60_000 });
-    seen.slow = await start();
-    const only = (name, text) => seen[name].pictures.length === 1 && seen[name].pictures[0] === text && !seen[name].tooEarly.length;
-    return { PASS: only("countdown", "This screen shows the camera 45 seconds late, 45 seconds late, no picture") &&
-      only("picture", "This screen shows the camera with a delay, no choice, picture") &&
-      only("tv", "This screen shows the camera 12 seconds late, 12 seconds late, no picture") && seen.slow.took < 3000, seen };
+    reset(undefined, { screenMs: 60_000 }); seen.slow = await start();
+    const only = (name, text) => seen[name].pictures[0] === `no length, ${text}` && !seen[name].tooEarly.length;
+    return { PASS: only("desk", connecting) && only("tv", dark) && seen.tv.pictures.length === 1 && only("off", "no reason") && seen.off.pictures.length === 1 &&
+      only("slow", dark) && seen.slow.took < 3000, seen };
   });
 
-  await run("thePictureOnlyComesForACamera", async () => {
-    const seen = {}, desk = stored({ startView: "held_frame", previewBeforeStart: "desk" });
-    for (const [name, now] of Object.entries({ camera: { listMs: 300 }, obs: { obs: "arriving", listMs: 300 }, none: { noCamera: true, listMs: 300 } })) {
-      reset(desk, now); seen[name] = await start();
-    }
-    // A list that never comes does not keep the screen empty either.
-    reset(desk, { listMs: 60_000 }); await load();
+  await run("withoutAnAnswerFromTheCamerasTheScreenStillComes", async () => {
+    reset(undefined, { listMs: 60_000 }); await load();
     const began = performance.now();
-    await waitFor(page, () => !!document.querySelector("h1"), 5000);
+    await waitFor(page, () => !!document.querySelector("[data-rf-start]"), 5000);
     const slow = { took: performance.now() - began, line: await page.evaluate(() => document.querySelector("[data-rf-camera-line]").textContent) };
     await waitFor(page, () => document.querySelector("[data-rf-start-delay]")?.disabled === false, 5000);
     const words = await page.evaluate(() => document.querySelector("[data-rf-camera-help]").innerText);
-    const title = "This screen shows the camera 12 seconds late, 12 seconds late, ";
-    const only = (name, text) => seen[name].pictures.join("; ") === title + text && !seen[name].tooEarly.length;
-    return { PASS: only("camera", "picture") && only("obs", "no picture") && only("none", "no picture") &&
-      slow.took < 2000 && slow.line === "Looking for cameras" && /The cameras have not answered yet/.test(words), seen, slow, words };
+    return { PASS: slow.took < 2000 && slow.line === "Looking for cameras" && /The cameras have not answered yet/.test(words), slow, words };
   });
 
   await run("theEmptyScreenTakesNoKeys", async () => {
     const early = {};
     for (const key of ["Enter", "Space", "ArrowRight", "Tab"]) {
-      reset(stored({ startView: "held_frame", startMode: "manual" }), { screenMs: 800 });
+      reset(stored({ liveBeforeStart: "off" }), { screenMs: 800 });
       await load();
       await waitFor(page, () => !!document.querySelector("main.rf-capture"));
-      const empty = await page.evaluate(() => !document.querySelector("h1"));
+      const empty = await page.evaluate(() => !document.querySelector("[data-rf-start]"));
       await page.keyboard.press(key); await page.keyboard.press("ArrowRight"); await page.keyboard.press("Enter");
       await waitFor(page, () => !!document.querySelector("[data-rf-start-delay]:not(:disabled)"));
       await page.waitForFunction(() => document.activeElement?.matches("[data-rf-start-delay]"));
       // An OK that was meant for the screen before arrives right after the start screen appeared.
       await page.keyboard.press("Enter");
       await new Promise(done => setTimeout(done, 150));
-      early[key] = { empty, starts: host.starts, writes: [...native.writes], still: await page.evaluate(() => !!document.querySelector("h1")) };
+      early[key] = { empty, starts: host.starts, writes: [...native.writes], still: await page.evaluate(() => !!document.querySelector("[data-rf-start]")) };
     }
     await new Promise(done => setTimeout(done, 1000));
     await page.keyboard.press("Enter");
@@ -221,39 +199,34 @@ export async function startSettingsTest(page, base) {
     reset(stored({ adjustOnTv: "on" }), { silent: true });
     const silent = await start(); await openSettings();
     const unsure = await chosen();
-    return { PASS: said.includes("could not read") && limited.includes("Save always keeps the last 6 seconds") && limited.includes("Show a countdown") &&
+    return { PASS: said.includes("could not read") && limited.includes("Save always keeps the last 6 seconds") && limited.includes("Show the camera before the start") &&
       unsure.includes("Save always keeps the last 6 seconds") && silent.took < 4500, said, limited, unsure, silent };
   });
 
   await run("aChoiceThatCannotBeStoredSaysSoRightThere", async () => {
     reset(); native.full = true;
     await start();
-    await page.click('[data-rf-delay-ms="45000"]');
-    await waitFor(page, () => !!document.querySelector(".rf-cap-setup [data-rf-not-stored]"));
-    const onStart = await complaints(); await snap("06-not-stored-start-screen");
     await openSettings();
     const said = {};
     for (const [name, , text] of CHOICES) {
       const count = (await complaints()).length;
       await press(text);
-      // "When I press Start now" hides 12 and 45 seconds, and with them the words about them.
-      await waitFor(page, (n, hides) => document.querySelectorAll("[data-rf-not-stored]").length === n + (hides ? 0 : 1), 3000, count, name === "startMode");
+      await waitFor(page, n => document.querySelectorAll("[data-rf-not-stored]").length === n + 1, 3000, count);
       said[name] = await complaints();
     }
     await snap("07-not-stored-settings");
-    const hidden = !said.adjustOnTv.includes("start screen");
     // Space is free again. One more choice stores everything.
     native.full = false;
-    await press("10 seconds longer");
+    await press("People can choose which part to save");
     await waitFor(page, () => !document.querySelector("[data-rf-not-stored]"));
     // What could not be saved really is gone after closing.
     native.full = true;
-    await press("Show a countdown");
+    await press("Keep the live picture in the corner");
     await waitFor(page, () => !!document.querySelector("[data-rf-not-stored]"));
     await start(); await openSettings();
     const next = await chosen();
-    return { PASS: onStart.join() === "start screen" && hidden && said.startView.includes("While the delayed video gets ready") &&
-      said.adjustOnTv.includes("Saving a clip on the TV") && next.includes("Show the camera picture"), onStart, said, next };
+    return { PASS: said.liveBeforeStart.includes("Live picture") && said.liveCorner.length === 2 &&
+      said.adjustOnTv.includes("Saving a clip on the TV") && next.includes("Keep the live picture in the corner"), said, next };
   });
 
   await run("theRemoteSaysExactlyWhatTheNextStartWouldUse", async () => {
