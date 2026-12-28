@@ -31,12 +31,8 @@ import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeI
 import { AudioMutedGlyph, CameraButton, CameraChoices, CameraNeeds, createCameraSetup, type CameraMemory } from "./CameraSetup";
 import { createLiveVideo, type LiveState } from "../../lib/liveVideo";
 import { onScreensChanged } from "../../ipc/screens";
-<<<<<<< HEAD
 import { logBegan, logLive, logPress, logScreen, logUndo, logUndoFailed, sourceOf, type LiveOff, type PressSource, type StartScreen } from "../../lib/startLog";
-=======
-import { logBegan, logLive, logPress, logScreen, sourceOf, type LiveOff, type StartScreen } from "../../lib/startLog";
 import { Rehearsal } from "./Rehearsal";
->>>>>>> feat/start-by-holding
 import { seconds, StartBar } from "./StartBar";
 import { undoTime, type Before } from "../../lib/undo";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
@@ -1584,12 +1580,8 @@ export function DelayStage(props: {
     >
     <main ref={stageKeys.attach} data-rf-keys={stageKeys.keys() ? "true" : undefined} class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
       <div class="absolute inset-0" ref={host} />
-<<<<<<< HEAD
-      <Show when={still()} keyed>{picture => picture}</Show>
-=======
       <Show when={holding()}><Rehearsal /></Show>
-      <Show when={holding() && deskPrivate() && heldPicture()}>{picture => picture()}</Show>
->>>>>>> feat/start-by-holding
+      <Show when={still()} keyed>{picture => picture}</Show>
       <div class="rf-live-room"><div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
         data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
         data-offset={topRightOccupied() ? "true" : undefined} data-receipt={receiptActive() ? "true" : undefined}>
