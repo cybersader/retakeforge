@@ -27,11 +27,14 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
   let submitted: Span | undefined, cancelSettle: (() => void) | undefined;
   let early: { part: SpanPart; direction: -1 | 1; times: number }[] = [];
 
-  const bounds = () => player.mode() === "live" ? quick()?.bounds ?? player.bounds() : player.bounds() ?? quick()?.bounds;
+  let known: Bounds | undefined;
+  /** Without a chosen part, the strip shows the buffer as it was for the picture on the screen. The last answer still
+   * places the marks until the next one comes. */
+  const bounds = () => known = (span() ? player.bounds() ?? quick()?.bounds : quick()?.bounds ?? player.bounds()) ?? known;
   const shown = () => span() ?? quick()?.span;
   const shownView = () => {
     const s = shown(), b = bounds();
-    return view() ?? (s && b && stripView(b, s));
+    return view() ?? (b && stripView(b, s ?? { start_ms: b.wall_ms, end_ms: b.wall_ms }));
   };
   function stopSettle() { cancelSettle?.(); cancelSettle = undefined; }
   /** Let go of a chosen range, so the strip follows the picture again. */

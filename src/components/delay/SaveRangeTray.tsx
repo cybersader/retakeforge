@@ -17,6 +17,10 @@ const FILM_MS = 200;
 export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave; hidden: boolean;
   /** Live Delay has played steadily for a while, so thumbnails may load. */
   steady: boolean;
+  /** Live is on its way back, so there is nothing to change. */
+  off: boolean;
+  /** Where the picture on the screen is, if it is not the newest. */
+  head: number | undefined;
   onPointer: () => void;
   /** Look back to a moment by pressing or dragging the film outside the marked part. */
   onScrub: (ms: number, done: boolean) => void }) {
@@ -38,18 +42,21 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
     const b = c.bounds();
     return c.span() && b ? pct(b.keys.find(k => k.start_ms >= selectableFrom(b))?.start_ms ?? b.oldest_ms) : 0;
   };
-  /** Seconds before the newest video. A chosen part keeps its place while time goes on, so then the marks move. */
+  const newest = () => c.bounds()?.keys.at(-1)?.end_ms ?? 0;
+  const ago = (ms: number) => (newest() - ms) / 1000;
+  /** A chosen part keeps its place while time goes on, so then the marks move. */
   const marks = createMemo(() => {
-    const v = c.shownView(), newest = c.bounds()?.keys.at(-1)?.end_ms;
-    if (!v || newest === undefined) return [];
+    const v = c.shownView();
+    if (!v || !newest()) return [];
     const step = spanMs(v) > 16_000 ? 10_000 : 5000, out: { at: number; label: string }[] = [];
-    if (newest - v.end_ms < 1500) out.push({ at: 100, label: "Now" });
-    for (let ms = newest - step; ms >= v.start_ms; ms -= step) if (ms <= v.end_ms) out.push({ at: pct(ms), label: `${(newest - ms) / 1000} s` });
+    if (newest() - v.end_ms < 1500) out.push({ at: 100, label: "Now" });
+    for (let ms = newest() - step; ms >= v.start_ms; ms -= step) if (ms <= v.end_ms) out.push({ at: pct(ms), label: `${ago(ms)} s` });
     return out;
   });
   function down(part: SpanPart, e: PointerEvent) {
     if (!e.isPrimary || e.button !== 0) return;
     e.preventDefault(); e.stopPropagation(); props.onPointer();
+    if (props.off) return;
     handles[part].focus({ preventScroll: true });
     handles[part].setPointerCapture(e.pointerId);
     early = { part, id: e.pointerId, x: e.clientX };
@@ -87,7 +94,7 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
   }
   function pressFilm(e: PointerEvent) {
     const view = c.shownView();
-    if (!e.isPrimary || e.button !== 0 || c.span() || !view) return;
+    if (!e.isPrimary || e.button !== 0 || c.span() || !view || props.off) return;
     strip.setPointerCapture(e.pointerId);
     scrub = { id: e.pointerId, view };
     film(e);
@@ -150,10 +157,6 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
   });
   createEffect(() => c.saveChanged(kind(), room.writing()));
 
-  const ago = (ms: number) => {
-    const v = c.shownView();
-    return v ? (v.end_ms - ms) / 1000 : 0;
-  };
   const time = (part: SpanPart, s: Span) => part === "end" ? s.end_ms : s.start_ms;
   function place(part: SpanPart) {
     const s = c.shown();
@@ -172,11 +175,11 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
         <i class="lb-range-shade" style={{ right: "0", width: `${100 - pct(s().end_ms)}%` }} />
       </>}</Show>
       <Show when={gone() > 0}><i class="lb-range-gone" style={{ width: `${gone()}%` }} /></Show>
-      <Show when={c.shown()}><i class="lb-range-head" style={{ left: `${p.mode() === "replay" || p.mode() === "entering" ? pct(p.cursor()) : 100}%` }} /></Show>
+      <Show when={c.shownView()}><i class="lb-range-head" style={{ left: `${props.head === undefined ? 100 : pct(props.head)}%` }} /></Show>
       <For each={parts}>{part =>
         <div ref={el => { handles[part] = el; }} class={`lb-range-${part}`} role="slider" tabindex="0"
-          aria-label={partLabel[part]} aria-orientation="horizontal" aria-disabled={!c.shown() || locked()}
-          aria-valuemin={c.shownView() ? -Math.round(spanMs(c.shownView()!) / 100) / 10 : undefined} aria-valuemax={0}
+          aria-label={partLabel[part]} aria-orientation="horizontal" aria-disabled={!c.shown() || c.locked()}
+          aria-valuemin={c.shownView() ? -Math.round(ago(c.shownView()!.start_ms) * 10) / 10 : undefined} aria-valuemax={0}
           aria-valuenow={c.shown() ? -Math.round(ago(time(part, c.shown()!)) * 10) / 10 : undefined}
           aria-valuetext={c.shown() ? `${ago(time(part, c.shown()!)).toFixed(1)} seconds before the newest video. The clip is ${length()} seconds long.` : undefined}
           style={place(part)}
@@ -194,7 +197,7 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
 /** Messages, hints and Save, at the end of the usual controls. The place for the text is always there, mostly empty. */
 export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave;
   /** The last input was a key or a remote, so hints name keys. */
-  byKeys: boolean; focus: SpanPart | "save" | "other" | undefined;
+  byKeys: boolean; focus: SpanPart | "save" | "other" | undefined; live: boolean;
   hidden: boolean; steady: boolean; ready: boolean; press: () => void }) {
   const { chooser: c, player: p, room } = props;
   const saving = () => room.state().kind === "saving" || room.state().kind === "retry";
@@ -207,7 +210,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
       case "whole": return "Left or right moves the whole clip, OK goes to Save.";
       case "save": return `OK saves this${length()}. Up changes it.`;
       case "other": return "OK presses the outlined button. Left or right picks another.";
-      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes the clip, down goes to Save. ${p.mode() === "live" ? "Back twice opens the menu." : "Back returns to Live."}`;
+      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes the clip, down goes to Save. ${props.live ? "Back twice opens the menu." : "Back returns to Live."}`;
     }
   };
   const tip = () => {

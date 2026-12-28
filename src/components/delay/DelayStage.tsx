@@ -854,15 +854,17 @@ export function DelayStage(props: {
     forgetLookBack = setTimeout(() => setLeftLookBack(false), 1000);
   });
   const backToLive = () => status() === "warming" && leftLookBack() && !camera().reconnecting() && !retryText();
-  /** The last picture and the controls stay on the way back to Live, and in its first seconds, in which a slow computer
-   * can lose the new picture again. After ten seconds without one, the waiting screen says what is going on. */
+  /** After a press on Live, the last picture and the controls stay until Live plays, for a few seconds at most. From then
+   * on, and as soon as nothing arrives any more, the waiting screen says what is going on, as it always does. */
   const [comingBack, setComingBack] = createSignal(false);
   createEffect(() => {
-    if (player()?.mode() === "returning") setComingBack(true);
+    const mode = player()?.mode(), now = status();
+    if (mode === "returning") setComingBack(true);
+    else if (now !== "warming" || camera().reconnecting() || retryText() || player()?.warmup() === "waiting") setComingBack(false);
+  });
+  createEffect(() => {
     if (!comingBack()) return;
-    const now = status();
-    if ((now !== "playing" && now !== "warming") || camera().reconnecting() || retryText()) { setComingBack(false); return; }
-    const timer = setTimeout(() => setComingBack(false), now === "playing" && player()?.mode() === "live" ? 3000 : 10_000);
+    const timer = setTimeout(() => setComingBack(false), 4000);
     onCleanup(() => clearTimeout(timer));
   });
   const onStage = () => status() === "playing" || (status() === "warming" && comingBack() && !camera().reconnecting() && !retryText());
@@ -883,6 +885,7 @@ export function DelayStage(props: {
       : "Saved clips are private, so they do not open on this screen.";
   const menuPress = createMenuPress();
   let lookBackBack: (() => boolean) | undefined;
+  let waitForLive: ((run: () => void) => void) | undefined;
   const stageKeys = createStageKeys({
     whole: !props.contained,
     screen: createMemo(() => {
@@ -1403,7 +1406,7 @@ export function DelayStage(props: {
             setMenuWanted(false);
             return true;
           }
-          if (status() === "playing" && player()) {
+          if (onStage() && player()) {
             // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
             // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
             const second = menuPress.isSecondForm(form);
@@ -1477,6 +1480,7 @@ export function DelayStage(props: {
             adjust={mayAdjust}
             audioLabel={camera().audioLabel()}
             bindBack={handler => { lookBackBack = handler; }}
+            bindWait={wait => { waitForLive = wait; }}
             menuOpen={menuOpen}
             startByKeys={stageKeys.pressed()}
             onChromeHiddenChange={setChromeHidden}
@@ -1502,7 +1506,7 @@ export function DelayStage(props: {
               type="button"
               data-rf-saved-clips="true"
               class="rf-stage-action-btn"
-              onClick={openReviewPlaying}
+              onClick={() => waitForLive?.(() => void openReviewPlaying())}
             >
               Saved clips
             </button>

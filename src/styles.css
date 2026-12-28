@@ -1979,6 +1979,9 @@ label[for] {
   background: var(--token-media-live);
   flex: none;
 }
+.lb-lamp.off {
+  background: var(--token-media-text-tertiary);
+}
 .lb-lamp.replay {
   background: transparent;
   box-shadow: inset 0 0 0 2px var(--token-media-lookback);
@@ -2191,7 +2194,7 @@ label[for] {
   mask-image: none;
 }
 .lb-tray--range {
-  width: min(calc(100% - 24px), max(912px, 62vw));
+  width: min(calc(100% - 24px), max(1040px, 62vw));
 }
 .lb-panel {
   pointer-events: auto;
@@ -2374,7 +2377,7 @@ label[for] {
 .lb-range-tip {
   flex: 1 1 0;
   min-width: 0;
-  height: 2.6em; /* Two lines. A longer text reaches over the edge, and nothing moves. */
+  height: 3.9em; /* Three lines, enough for the longest message, so nothing ever moves. */
   margin: 0 8px 0 14px;
   display: flex;
   align-items: center;
@@ -2382,7 +2385,7 @@ label[for] {
   font-size: clamp(13.5px, 0.95vw, 18px);
   line-height: 1.3;
 }
-@media (max-width: 900px) {
+@media (max-width: 1064px) {
   .lb-tray--range .lb-dock {
     flex-wrap: wrap;
     justify-content: center;

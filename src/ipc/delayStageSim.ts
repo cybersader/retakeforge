@@ -1366,6 +1366,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         const absPtsMs = this.originMs + Math.round(mediaTime * 1000);
         if (this.ctx) {
           paintScene(this.ctx, absPtsMs);
+          this.canvas!.dataset.pts = String(absPtsMs);
         }
         const cb = this.frameCb;
         this.frameCb = undefined;

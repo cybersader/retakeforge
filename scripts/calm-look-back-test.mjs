@@ -21,14 +21,16 @@ export async function calmLookBackTest(page, base) {
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   const fixture = (name, ...args) => page.evaluate((n, a) => window.__RF_CAPTURE_FIXTURE__[n](...a), name, args);
   const commits = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").map(e => e.detail));
-  const mode = want => waitFor(page, w => document.querySelector(".lb-badge")?.dataset.mode === w, 8000, want);
+  const mode = want => waitFor(page, w => document.querySelector(".lb-badge")?.dataset.mode === w && !document.querySelector(".lb-badge .off"), 8000, want);
   const where = () => page.evaluate(() => document.querySelector(".lb-where")?.textContent);
   const secondsBack = text => Number(/^(\d+) s back$/.exec(text ?? "")?.[1] ?? NaN);
+  /** Always inside the picture, so a small screen notices it too. */
+  const wake = async width => { await page.mouse.move(width / 3, 200); await page.mouse.move(width / 3 + 20, 210); };
   async function open(width, height, query = "") {
     await page.setViewport({ width, height });
     await navigate(page, `${base}/?fixture=capture&chrome=0&state=live&history=58&surface=room_tv&startView=ring${query}`);
     await waitFor(page, () => document.querySelector(".lb-badge")?.textContent.includes("Live Delay"), 15_000);
-    await page.mouse.move(400, 200); await page.mouse.move(420, 210);
+    await wake(width);
     await waitFor(page, () => /\d/.test(document.querySelector(".lb-save")?.textContent ?? "") && !document.querySelector(".lb-panel").hasAttribute("data-hidden"), 8000);
     await sleep(500);
   }
@@ -48,7 +50,9 @@ export async function calmLookBackTest(page, base) {
         for (const name of new Set([...Object.keys(first), ...Object.keys(boxes)])) if (first[name] !== boxes[name]) seen.moved[name] ??= [first[name], boxes[name] ?? "gone"];
         const panel = document.querySelector(".lb-panel"), save = document.querySelector(".lb-save");
         if (!panel || panel.hasAttribute("data-hidden") || document.querySelector(".rf-capture-slate")) seen.gone++;
-        if (save && getComputedStyle(save).opacity < 0.99) seen.pale++;
+        // Save is off on the way to Live, and only then.
+        if (document.querySelector('.lb-badge[data-mode="going"]')) seen.going = performance.now();
+        if (save && getComputedStyle(save).opacity < 0.99 && !(performance.now() - seen.going < 250)) seen.pale++;
         const text = `${document.querySelector(".lb-badge")?.textContent.trim() ?? "no badge"} | ${document.querySelector(".lb-where")?.textContent ?? "no place"}`;
         if (seen.texts.at(-1) !== text) seen.texts.push(text);
         if (seen.on) requestAnimationFrame(look);
@@ -94,7 +98,7 @@ export async function calmLookBackTest(page, base) {
       await step("normal", () => page.click(rate(1)));
       await step("arrow", () => page.keyboard.press("ArrowLeft"));
       await step("live", () => page.click(".lb-live"), 2000);
-      await page.mouse.move(420, 220); await page.mouse.move(400, 210); await sleep(300);
+      await wake(width); await sleep(300);
       await step("three", async () => { for (let i = 0; i < 3; i++) { await page.click(rewind); await sleep(90); } }); await snap(`back-31-${name}`);
       await step("liveAgain", () => page.click(".lb-live"), 2000);
       const at = Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, secondsBack(v.where)]));

@@ -108,7 +108,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
         paused: document.querySelector(".lb-play")?.getAttribute("aria-label") === "Play",
         notice: document.querySelector(".lb-notice")?.textContent,
         covered: !!document.querySelector(".lb .bg-media-hold") && (!held || held.hidden),
-        players: canvases.length,
+        players: canvases.length, holding: !!held && !held.hidden,
         onScreen: canvases.some(r => r.top === 0 && r.left === 0 && r.height > 0),
       };
       seen.push(now);
@@ -368,7 +368,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
   });
 
   await run("aPressWhileLookBackOpensCounts", async () => {
-    // Press Save in the first moment it exists, before Replay knows which part it would keep.
+    // Press Save in the first moment it exists. It works from then on.
     const { identifier } = await page.evaluateOnNewDocument(() => {
       const watch = () => {
         const save = document.querySelector("[data-range-save]");
@@ -390,7 +390,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
         tries.push({ when, early: await page.evaluate(() => window.__early), saved: (await state()).commits.length, tip: (await state()).tip });
       }
     } finally { await page.removeScriptToEvaluateOnNewDocument(identifier); }
-    return { PASS: tries.some(t => t.early) && tries.every(t => t.saved === 1 ||
+    return { PASS: tries.every(t => !t.early) && tries.every(t => t.saved === 1 ||
       (t.when === "before" && t.saved === 0 && /Nothing was saved/.test(t.tip))), tries };
   });
 
@@ -590,7 +590,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
       PASS: near.start === chosen.start && last.end === chosen.end && new Set(replay.map(s => s.start)).size >= 6 &&
         // Nothing but the last second or two may be left when it gives up.
         last.end - last.start <= 2000 && seen.at(-1).badge.includes("Live Delay") &&
-        replay.every(s => !s.covered && (!Number.isFinite(s.head) || s.head >= s.from - 0.5)) &&
+        replay.every(s => !s.covered && (s.holding || !Number.isFinite(s.head) || s.head >= s.from - 0.5)) &&
         after.commits.length === 1 && keeps(pressed, after.commits[0]) && live.every(s => s.onScreen && !s.covered),
       chosen, near, pressed, last, commits: after.commits, covered: replay.filter(s => s.covered).length,
       early: replay.filter(s => s.head < s.from - 0.5).length, leftAt: seen.at(-1), live: live.at(-1),
