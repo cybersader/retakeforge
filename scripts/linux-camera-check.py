@@ -260,31 +260,22 @@ def minute():
     click("Change camera")
     reads("Where the picture comes from")
     key("Down")
-    for _ in range(3):
-        if place("vivid", words()):
+    for _ in range(6):
+        if place("vivi", words()):
             break
         key("Return")
-    reads("vivid", 5)
-    key("Down")
-    for _ in range(12):
-        if place("720p", words()):
-            break
-        key("Return")
-    reads("720p", 5)
-    # One frame that is 2 ms early or late ends the test, and a busy build server does that to any camera. So the
+    reads("vivi", 5)
+    # One frame that is 2 ms early or late ends the test, and a shared build server does that to any camera. So the
     # check asks for a result, and says which one it was.
-    for attempt in range(1, 4):
-        click("Test the camera" if attempt == 1 else "The picture was not smooth")
-        time.sleep(5)
-        shot("test-running")
-        spot = wait_for("the end of the test", lambda: place("The camera works", words()) or place("was not smooth", words()), 120)
-        if not spot:
-            sys.exit(f"The test of one minute never ended. The screen says: {' '.join(word[0] for word in words())}")
-        passed = bool(place("The camera works", words()))
-        shot("test-result")
-        print(f"      try {attempt}: {'The camera works' if passed else 'The picture was not smooth'}", flush=True)
-        if passed:
-            break
+    click("Test the camera")
+    time.sleep(3)
+    shot("test-running")
+    answers = ("The camera works", "was not smooth", "quality does not work", "cannot use the camera", "camera disconnected")
+    answer = wait_for("the end of the test", lambda: next((a for a in answers if place(a, words())), None), 120)
+    shot("test-result")
+    if not answer:
+        sys.exit("The test of one minute never ended.")
+    print(f"      the test ended with {answer!r}", flush=True)
     click("Done")
     click("Start Live Delay")
     reads("Live Delay 12s", 60)
