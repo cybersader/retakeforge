@@ -3426,7 +3426,7 @@ impl Rig {
     fn held_start(&self, delay_ms: u64) -> Reply {
         self.desk(Request::Start {
             from: None,
-            target: self.target(),
+            target: self.desk_target(),
             mode: Mode::Stage,
             delay_ms,
             anchor: Anchor::Held,
@@ -3571,9 +3571,22 @@ fn play_after_the_screen_became_a_mirror_is_denied() {
     ));
 }
 impl Rig {
-    fn go_on(&self, seq: u64, play: bool, delay_ms: u64, axis: &super::fenced::StreamAxis) -> Reply {
+    /// The same window again. Any other one would end what runs in this one.
+    fn desk_target(&self) -> Target {
+        let Reply::Described { target } = self.desk(Request::Describe {}) else {
+            panic!()
+        };
+        target
+    }
+    fn go_on(
+        &self,
+        seq: u64,
+        play: bool,
+        delay_ms: u64,
+        axis: &super::fenced::StreamAxis,
+    ) -> Reply {
         self.desk(Request::Start {
-            target: self.target(),
+            target: self.desk_target(),
             mode: Mode::Stage,
             delay_ms,
             anchor: Anchor::Held,
