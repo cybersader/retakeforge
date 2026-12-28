@@ -54,7 +54,7 @@ function Controls(props: { gone: boolean }) {
     ctx.drawImage(tile, 10, 10, 170, 90, 0, 0, 107, 60);
     ctx.restore();
   };
-  return <div class="rf-capture">
+  return <div class="rf-capture absolute inset-0">
     <div class="lb">
       <div class="lb-badge rf-num"><i class="lb-lamp" /><span class="lb-badge-mode">Live Delay</span> <span class="lb-badge-value">1234567890s</span></div>
       <div class="lb-tray lb-tray--range"><div class="lb-panel" data-hidden={props.gone ? "hidden" : undefined}>
