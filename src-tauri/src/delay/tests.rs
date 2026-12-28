@@ -3557,7 +3557,7 @@ fn play_invalid_mode_when_ready_buffered_or_probe() {
     }
 }
 #[test]
-fn play_under_mirrored_binding_is_denied() {
+fn play_after_the_screen_became_a_mirror_is_denied() {
     let r = Rig::new();
     let (_src, target) = r.held_program();
     assert!(matches!(
@@ -3566,6 +3566,47 @@ fn play_under_mirrored_binding_is_denied() {
             reason: Reject::Denied
         }
     ));
+}
+#[test]
+fn a_mirrored_screen_plays_from_the_held_moment_and_gets_no_live_picture() {
+    use super::live::LiveGet;
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    src.until(1000);
+    let Reply::Described { target } = r.stage_step(Request::Describe {}) else {
+        panic!()
+    };
+    let Reply::Snapshot { target, .. } = r.stage_step(Request::Start {
+        target,
+        mode: Mode::Stage,
+        delay_ms: 45000,
+        anchor: Anchor::Held,
+    }) else {
+        panic!()
+    };
+    // Even for a window that claims to be private.
+    let no_live = || {
+        let private = || Some(VerifiedBinding::desk_private());
+        let live = r.pilot.reserve_live().unwrap();
+        let still = r.pilot.reserve_live_still().unwrap();
+        assert_eq!(r.pilot.serve_live(LiveGet::Init, live, private), Err(403));
+        assert_eq!(r.pilot.serve_live_still(still, private, || {}), Err(403));
+    };
+    no_live();
+    src.until(8000);
+    let played = r.stage_step(Request::Play { target });
+    let Reply::Snapshot {
+        configured_delay_ms,
+        ..
+    } = played
+    else {
+        panic!("{played:?}")
+    };
+    // The interval that was complete at the press ended at 1,000 ms, or began there.
+    assert!((6000..=7000).contains(&configured_delay_ms));
+    let (_, plan) = stage_ready(played);
+    assert_eq!(plan.planned_target_ms, 8000 - configured_delay_ms);
+    no_live();
 }
 #[test]
 fn any_delay_that_fits_the_buffer_starts() {

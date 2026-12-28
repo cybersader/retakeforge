@@ -671,9 +671,6 @@ impl Pilot {
                 Ok(Reply::Stopped { target })
             }
             Request::Play { target } => {
-                if binding.is_hdmi_mirror() {
-                    return Err(Denied);
-                }
                 let active = reg.active.as_mut().ok_or(InvalidMode)?;
                 let Floor::Held {
                     ceiling,
@@ -726,10 +723,9 @@ impl Pilot {
                 };
                 let mut active = Playhead::new(binding, mode, delay_ms);
                 let history = self.history(&target)?;
+                // Also on a mirrored screen. What plays from the held moment is late, and `serve_live` and
+                // `serve_live_still` refuse everything that is not.
                 if anchor == wire::Anchor::Held && matches!(active.mode, ReaderMode::Stage) {
-                    if active.binding.is_hdmi_mirror() {
-                        return Err(Denied);
-                    }
                     let row = history
                         .coverage(&history.axis())
                         .ok()
