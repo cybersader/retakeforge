@@ -1,4 +1,5 @@
-//! Capture wire v1. The picker supplies catalog keys, never paths, commands or options.
+//! Capture wire v2. The picker supplies catalog keys, never paths, commands or options.
+use super::ffmpeg::{Ffmpeg, System};
 use crate::{
     delay::{playhead::VerifiedBinding, wire::decimal},
     AppState,
@@ -16,6 +17,8 @@ use std::borrow::Cow;
 )]
 pub(crate) enum CaptureRequest {
     List {},
+    /// Cheap enough to ask every second. Opens no camera and waits for none.
+    Look {},
     Start {
         #[serde(with = "decimal")]
         catalog_epoch: u64,
@@ -75,14 +78,12 @@ impl<'de> Deserialize<'de> for CaptureRequest {
 pub(crate) enum SourceKind {
     #[default]
     Direct,
-    ObsBackup,
 }
 impl TryFrom<String> for SourceKind {
     type Error = &'static str;
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.as_str() {
             "direct" => Ok(Self::Direct),
-            "obs_backup" => Ok(Self::ObsBackup),
             _ => Err("invalid capture SourceKind"),
         }
     }
@@ -175,7 +176,13 @@ pub(crate) enum CaptureReply {
         #[serde(with = "decimal")]
         catalog_epoch: u64,
         devices: Vec<CaptureDeviceDto>,
-        obs_backup_available: bool,
+        ffmpeg: Ffmpeg,
+        system: System,
+    },
+    Seen {
+        obs: ObsVideo,
+        /// Changes when a camera is plugged in or pulled out. Absent where nobody can tell cheaply.
+        cameras: Option<String>,
     },
     Status(Status),
     Probe(ProbeStatusDto),
@@ -191,6 +198,15 @@ impl From<Reject> for CaptureReply {
             detail: None,
         }
     }
+}
+
+#[cfg_attr(test, derive(Deserialize))]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ObsVideo {
+    None,
+    Arriving,
+    PortBusy,
 }
 
 #[cfg_attr(test, derive(Deserialize))]

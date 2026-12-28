@@ -65,7 +65,7 @@ Clean Output File (.mp4) + Chapter Metadata
 1. Direct Capture reads a camera through V4L2 on Linux, DirectShow on Windows, or AVFoundation on macOS. It accepts 30 fps and 29.97 fps NTSC modes up to 1920x1080.
 2. The encoder produces H.264 in groups of about one second. Replay tests the available hardware encoders with the camera before it chooses one.
 3. Live Delay plays from the rolling buffer. Look-Back moves the playback position for a while without saving anything.
-4. On Linux, Save writes the chosen range to local storage. Saving is not available on Windows or macOS yet. Footage that nobody saves rolls out of the buffer.
+4. Save writes the chosen range to local storage. Footage that nobody saves rolls out of the buffer.
 5. The Private Library opens only after Replay confirms that the display is not mirrored to a shared TV. Linux, Windows, and macOS each use their own display check, and an uncertain result keeps the Library closed.
 
 The Windows and macOS capture, encoder, and display paths still need testing on physical hardware. Wired HDMI timing still needs to be measured on every system.

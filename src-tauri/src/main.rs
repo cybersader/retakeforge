@@ -134,7 +134,7 @@ pub struct AppState {
     /// projection over the ring buffer/spool that never touches `is_paused` or `assignment_started`.
     pub delay_session: std::sync::Mutex<Option<delay::DelaySession>>,
     pub pilot: Option<delay::playhead::Pilot>,
-    // Opt-in only. Never linked to the creator buffer, pause or project lifecycle.
+    // Replay only. Never linked to the creator buffer, pause or project lifecycle.
     capture: Option<Arc<capture::CaptureService>>,
     /// Capture-safety hold registry for heavy transcript work. Every route that
     /// starts capture assignment or a Delay Loop session calls `begin_hold`, which latches a
@@ -798,9 +798,10 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
     window.fullscreen = delay::should_start_fullscreen();
     window.resizable = true;
     let config = window.clone();
-    let dvr_source = match std::env::var("RETAKEFORGE_DVR_SOURCE").as_deref() {
-        Ok("direct") => Some("direct"),
-        Ok("obs") | Err(std::env::VarError::NotPresent) => None,
+    // Only the pilot script sets this. `obs` leaves the cameras out, and `direct` is what everybody gets.
+    let cameras = match std::env::var("RETAKEFORGE_DVR_SOURCE").as_deref() {
+        Ok("direct") | Err(std::env::VarError::NotPresent) => true,
+        Ok("obs") => false,
         _ => return Err("Unknown DVR source".into()),
     };
     // The window may load its page once, so nothing in the page can move it somewhere else.
@@ -892,7 +893,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
             });
             let mut state =
                 AppState::new_pilot(data_dir, clip_library::ClipFolders::for_app(app.path()))?;
-            if dvr_source == Some("direct") {
+            if cameras {
                 let pilot = state.pilot.as_ref().ok_or("Missing pilot feed")?;
                 state.capture = Some(Arc::new(capture::CaptureService::new(
                     pilot.feed.clone(),
@@ -945,15 +946,16 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
                     }
                 });
             }
-            if app.state::<AppState>().capture.is_some() {
-                return Ok(()); // The picker alone may start a producer, including OBS backup.
-            }
-            let server = app.state::<AppState>().rtmp_server.clone();
-            let handle = app.handle().clone();
+            // OBS can always connect. While a camera runs, the server keeps OBS waiting.
+            let state = app.state::<AppState>();
+            let (server, stats) = (state.rtmp_server.clone(), state.stats.clone());
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = server.start().await {
-                    eprintln!("DVR receiver unavailable: {error}");
-                    handle.exit(1);
+                // Another program can hold the port, for example Creator Mode. A camera works without it.
+                while let Err(error) = server.start().await {
+                    if !stats.rtmp_bind_failed.swap(true, Ordering::SeqCst) {
+                        eprintln!("OBS cannot connect yet: {error}");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 }
             });
             Ok(())
@@ -1024,6 +1026,14 @@ fn main() {
             retakeforge::diag::schema::LauncherKind::Studio
         },
     );
+
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = retakeforge::host_command::with_homebrew(&path);
+        // SAFETY: no other thread has started yet.
+        unsafe { std::env::set_var("PATH", path) };
+    }
 
     let context = || tauri::generate_context!();
     if profile.is_replay() {

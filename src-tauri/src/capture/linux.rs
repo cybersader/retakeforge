@@ -2,7 +2,9 @@
 use super::{ipc::*, recipe, Device};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::hash_map::DefaultHasher,
     fs::{self, File, OpenOptions},
+    hash::{Hash, Hasher},
     os::{
         fd::AsRawFd,
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
@@ -270,7 +272,10 @@ fn identity(
     cap: &Capability,
 ) -> Option<(String, String, Option<UsbIdentity>)> {
     // The physical port/interface path and per-interface index survive videoN renumbering.
-    let port = fs::canonicalize(sys.join("device")).ok()?;
+    // A virtual camera belongs to no device, so its own entry has to do.
+    let port = fs::canonicalize(sys.join("device"))
+        .or_else(|_| fs::canonicalize(sys))
+        .ok()?;
     let index = fs::read_to_string(sys.join("index")).ok()?;
     // Stop at the nearest USB device. A hub's serial is not the camera's serial.
     let usb = port
@@ -369,6 +374,21 @@ fn describe(sys: &Path) -> Option<(Device, File)> {
     ))
 }
 
+/// Reads names only. No camera is opened.
+pub(super) fn plugged_in() -> Option<String> {
+    let mut entries: Vec<_> = fs::read_dir("/sys/class/video4linux")
+        .into_iter()
+        .flatten()
+        .flatten()
+        // A camera that was pulled out and plugged in again gets a new entry under its old name.
+        .map(|e| (e.file_name(), fs::metadata(e.path()).map_or(0, |m| m.ino())))
+        .collect();
+    entries.sort();
+    let mut hash = DefaultHasher::new();
+    entries.hash(&mut hash);
+    Some(hash.finish().to_string())
+}
+
 pub(super) fn inventory(_selected: Option<&Device>) -> Result<Vec<Device>, Reject> {
     let entries = match fs::read_dir("/sys/class/video4linux") {
         Ok(entries) => entries,
@@ -393,4 +413,26 @@ pub(super) fn pin(device: &Device) -> Result<File, Reject> {
 
 pub(super) fn verify(device: &Device) -> bool {
     pin(device).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_virtual_camera_without_a_device_has_an_identity_that_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |name: &str| {
+            let sys = dir.path().join(name);
+            fs::create_dir(&sys).unwrap();
+            fs::write(sys.join("index"), "0\n").unwrap();
+            let id = || identity(&sys, Path::new("/dev/none"), &Capability::default());
+            let (first, slot, usb) = id().expect("a virtual camera is a camera");
+            assert!(usb.is_none());
+            assert_eq!(id().unwrap().0, first);
+            (first, slot)
+        };
+        let (one, other) = (entry("video10"), entry("video11"));
+        assert!(one.0 != other.0 && one.1 != other.1);
+    }
 }

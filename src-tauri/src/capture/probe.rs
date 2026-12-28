@@ -11,10 +11,12 @@ use crate::{
     buffer::SourceId,
     delay::required_buffer_seconds_for_delay,
     rtmp::{
+        dvr::RowEvidence,
         dvr::{ReadError, MAX_BYTES, MAX_ROWS},
         DvrFeed,
     },
     stitcher::fmp4::stage,
+    video::MediaFrame,
 };
 use std::{
     cell::Cell,
@@ -180,6 +182,8 @@ fn report(s: &ProbeStatusDto, mode: &CaptureModeDto) -> String {
 /// A fresh, bounded two-track feed for each candidate. Only count a GOP when
 /// both successors have arrived, not merely when the next IDR appears.
 struct ProbeEvaluator {
+    /// The camera's own stream reaches the player as it is. Everything else is timed evenly first.
+    copy: bool,
     reader: FlvReader,
     sink: SilenceInjector,
     feed: Arc<DvrFeed>,
@@ -191,7 +195,7 @@ struct ProbeEvaluator {
 }
 
 impl ProbeEvaluator {
-    fn new() -> Result<Self, ReadError> {
+    fn new(copy: bool) -> Result<Self, ReadError> {
         let sealed = Arc::new(AtomicBool::new(false));
         let flag = sealed.clone();
         let source = SourceId::mint().map_err(|_| ReadError::Unavailable)?;
@@ -203,6 +207,7 @@ impl ProbeEvaluator {
             }),
         );
         Ok(Self {
+            copy,
             reader: FlvReader::video_only(),
             sink: SilenceInjector::new(feed.clone(), AudioMode::SilentSynthetic)?,
             feed,
@@ -246,6 +251,11 @@ impl ProbeEvaluator {
             });
         }
         let target = u64::from(s.target_secs) * 1000;
+        let frame_ms = if self.copy {
+            recipe::FRAME_MS
+        } else {
+            recipe::ARRIVAL_MS
+        };
         let result = self.reader.push(bytes, |tag| {
             if self.duration_ms >= target {
                 return Ok(());
@@ -266,7 +276,7 @@ impl ProbeEvaluator {
                 // a row exists. Don't label a missing keyframe as an unplug.
                 if err == ReadError::Gap && tag.data[1] == 1 {
                     if let Some((delta, span)) = pending {
-                        if !recipe::FRAME_MS.contains(&u64::from(delta)) {
+                        if !frame_ms.contains(&u64::from(delta)) {
                             s.dropped_or_gap_events += 1;
                             s.issues.push(FrameRateDrop);
                         } else if u64::from(span) > recipe::MAX_GOP_MS {
@@ -300,24 +310,39 @@ impl ProbeEvaluator {
                 .video_ms
                 .iter()
                 .zip(row.video_ms.iter().skip(1).chain([&row.next_video_ms]))
-                .filter(|(a, b)| !recipe::FRAME_MS.contains(&b.saturating_sub(**a)))
+                .filter(|(a, b)| !frame_ms.contains(&b.saturating_sub(**a)))
                 .count() as u32;
             s.dropped_or_gap_events += gaps;
-            if gaps != 0 || !recipe::steady_rate(row.video_ms.len() as u64, ms.into()) {
+            let count = row.video_ms.len();
+            // Evenly timed, a faster camera would not fit either.
+            let too_fast = !self.copy && u64::from(ms) < *recipe::FRAME_MS.start() * count as u64;
+            if gaps != 0 || too_fast || !recipe::steady_rate(count as u64, ms.into()) {
                 s.issues.push(FrameRateDrop);
             }
-            if u64::from(ms) < recipe::MIN_GOP_MS {
+            // Pictures that arrive unevenly move the ends of an interval, so count them instead.
+            let (short, long) = if self.copy {
+                let ms = u64::from(ms);
+                (ms < recipe::MIN_GOP_MS, ms > recipe::MAX_GOP_MS)
+            } else {
+                (count < recipe::GOP_FRAMES, count > recipe::GOP_FRAMES)
+            };
+            if short {
                 s.issues.push(GopTooShort);
             }
-            if u64::from(ms) > recipe::MAX_GOP_MS {
+            if long {
                 s.issues.push(GopTooLong);
             }
             let origin = row
                 .next_video_ms
                 .checked_sub(measured_ms)
                 .ok_or(ReadError::Gap)?;
+            let even = (!self.copy).then(|| evenly(row, &item.gop.frames));
+            let (played, frames) = match &even {
+                Some((row, frames)) => (row, frames),
+                None => (row.as_ref(), &item.gop.frames),
+            };
             for track in [stage::Track::Video, stage::Track::Audio] {
-                stage::fragment(track, s.sealed_gops, origin, row, &item.gop.frames)?;
+                stage::fragment(track, s.sealed_gops, origin, played, frames)?;
             }
             self.admitted_gops += 1;
             if !s.issues.is_empty() {
@@ -349,6 +374,24 @@ impl ProbeEvaluator {
             })
         })
     }
+}
+
+/// The same interval with the times that `-fps_mode cfr` gives it in Live Delay.
+fn evenly(row: &RowEvidence, frames: &[MediaFrame]) -> (RowEvidence, Vec<MediaFrame>) {
+    let mut row = row.clone();
+    let (start, count) = (row.video_ms[0], row.video_ms.len() as u64);
+    let length = row.next_video_ms - start;
+    for (time, i) in row.video_ms.iter_mut().zip(0..) {
+        *time = start + (i * length + count / 2) / count;
+    }
+    let mut times = row.video_ms.iter();
+    let mut frames = frames.to_vec();
+    for frame in frames.iter_mut().filter(|f| f.is_video) {
+        if let Some(time) = times.next() {
+            frame.timestamp_ms = *time as u32;
+        }
+    }
+    (row, frames)
 }
 
 /// Selection and the sustained test use the same window. Don't restart a
@@ -390,7 +433,7 @@ fn evaluate_candidates(
         };
         run.publish(status);
         let mut admitted_gops = 0;
-        let result = ProbeEvaluator::new()
+        let result = ProbeEvaluator::new(encoder == "copy")
             .map_err(|_| StreamInterrupted)
             .and_then(|mut eval| {
                 let outcome = attempt(encoder, &mut eval, status);

@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""The steps of a person with a camera, for linux-camera-check.sh.
+
+The test picture carries the time in a row of black and white squares, so a screenshot shows which
+moment is visible. Words and buttons are found on the screen by reading it, never by asking the app.
+"""
+
+import csv
+import io
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/")
+from check import HEIGHT, WIDTH, env, ffmpeg, grab, wait_for  # noqa: E402  (linux-playback-check.py)
+
+CAMERA = "/dev/video10"
+SHOTS = "/rf/shots"
+STATE = "/rf/writers"
+BITS, SQUARE, LEFT, TOP = 10, 60, 280, 330
+# Live Delay is set to 12 seconds. The upper limit leaves room for a slow shared runner.
+MIN_LAG, MAX_LAG = 9.0, 22.0
+
+
+def squares(obs):
+    """White, black, a square that tells OBS from the camera, then the half seconds in binary."""
+    box = "drawbox=x={}:y={}:w={}:h={}:t=fill:color={}"
+    parts = [box.format(LEFT, TOP, SQUARE * (BITS + 3), SQUARE, "black"), box.format(LEFT, TOP, SQUARE, SQUARE, "white")]
+    if obs:
+        parts.append(box.format(LEFT + 2 * SQUARE, TOP, SQUARE, SQUARE, "white"))
+    for bit in range(BITS):
+        parts.append(box.format(LEFT + (3 + bit) * SQUARE, TOP, SQUARE, SQUARE, "white")
+                     + f":enable='gte(mod(t*2/{2 ** bit},2),1)'")
+    return ",".join(parts)
+
+
+def begin(name, *output, sound=()):
+    """Start sending, and remember when, so a later step knows which moment should be visible."""
+    os.makedirs(STATE, exist_ok=True)
+    picture = ["-re", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30"]
+    with open(f"{STATE}/{name}.log", "w", encoding="utf-8") as log:
+        writer = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", *picture, *sound, "-vf", squares(name == "obs"), *output],
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    with open(f"{STATE}/{name}", "w", encoding="ascii") as state:
+        state.write(f"{writer.pid} {time.time()}")
+    time.sleep(2)
+    if writer.poll() is not None:
+        with open(f"{STATE}/{name}.log", encoding="utf-8") as log:
+            sys.exit(f"The test picture for {name} did not start: {log.read()}")
+
+
+def camera_on():
+    begin("camera", "-pix_fmt", "yuyv422", "-f", "v4l2", CAMERA)
+
+
+def obs_on():
+    begin("obs", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-bf", "0", "-g", "30",
+          "-c:a", "aac", "-ar", "48000", "-ac", "2", "-f", "flv", "rtmp://127.0.0.1:1935/live/retake",
+          sound=("-f", "lavfi", "-i", "sine=r=48000"))
+
+
+def end(name):
+    with open(f"{STATE}/{name}", encoding="ascii") as state:
+        pid = state.read().split()[0]
+    subprocess.run(["kill", "-KILL", pid], check=False)
+    time.sleep(1)
+
+
+def shot(name):
+    os.makedirs(SHOTS, exist_ok=True)
+    count = len(os.listdir(SHOTS)) + 1
+    path = f"{SHOTS}/{count:02}-{name}.png"
+    ffmpeg("-y", "-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}", "-draw_mouse", "0", "-i", env["DISPLAY"],
+           "-frames:v", "1", path, env=env)
+    return path
+
+
+def words(path=None):
+    """Every word on the screen, or in a picture of it, with its place. Twice the size, because the reader likes large letters."""
+    source = ["-i", path] if path else ["-f", "x11grab", "-video_size", f"{WIDTH}x{HEIGHT}", "-draw_mouse", "0", "-i", env["DISPLAY"]]
+    picture = ffmpeg(*source, "-frames:v", "1",
+                     "-vf", "scale=iw*2:ih*2,format=gray", "-f", "image2pipe", "-c:v", "png", "-", stdout=subprocess.PIPE, env=env).stdout
+    found = []
+    # The usual mode reads the page, and the second one finds single buttons.
+    for mode in ("3", "11"):
+        table = subprocess.run(["tesseract", "-", "-", "--psm", mode, "tsv"], input=picture, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, check=True).stdout.decode("utf-8", "replace")
+        for row in csv.DictReader(io.StringIO(table), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if (row["text"] or "").strip():
+                found.append((row["text"].strip(), int(row["left"]) / 2, int(row["top"]) / 2, int(row["width"]) / 2, int(row["height"]) / 2))
+    return found
+
+
+def place(text, seen):
+    wanted = text.split()
+    for at in range(len(seen) - len(wanted) + 1):
+        part = seen[at:at + len(wanted)]
+        if all(word.lower() in got[0].lower() for word, got in zip(wanted, part)):
+            right = part[-1]
+            return (part[0][1] + right[1] + right[3]) / 2, (part[0][2] + right[2] + right[4]) / 2
+    return None
+
+
+def reads(text, seconds=20):
+    spot = wait_for(f"the words {text!r}", lambda: place(text, words()), seconds)
+    if not spot:
+        shot("not-found")
+        sys.exit(f"The screen never said {text!r}. It said: {' '.join(word[0] for word in words())}")
+    print(f"      the screen says {text!r}", flush=True)
+    return spot
+
+
+def click(text, seconds=20):
+    x, y = reads(text, seconds)
+    subprocess.run(["xdotool", "mousemove", str(round(x)), str(round(y)), "click", "1"], check=True, env=env)
+    time.sleep(1)
+
+
+def key(name):
+    subprocess.run(["xdotool", "key", name], check=True, env=env)
+    time.sleep(0.6)
+
+
+def visible(frame):
+    """(is it OBS, moment in seconds) from the squares, or None."""
+    scale = min(WIDTH / 1280, HEIGHT / 720)
+    left, top = (WIDTH - 1280 * scale) / 2, (HEIGHT - 720 * scale) / 2
+
+    def bright(at):
+        x, y = int(left + (LEFT + (at + 0.5) * SQUARE) * scale), int(top + (TOP + SQUARE / 2) * scale)
+        total = 0
+        for row in range(y - 8, y + 8):
+            total += sum(frame[(row * WIDTH + x - 8) * 3:(row * WIDTH + x + 8) * 3])
+        return total / (16 * 16 * 3)
+
+    if bright(0) < 170 or bright(1) > 70:
+        return None
+    return bright(2) > 120, sum(2 ** bit for bit in range(BITS) if bright(3 + bit) > 120) / 2
+
+
+def delayed(name, seconds=75):
+    """The picture of this source moves on the screen at normal speed, 12 seconds late."""
+    with open(f"{STATE}/{name}", encoding="ascii") as state:
+        began = float(state.read().split()[1])
+    good, deadline = [], time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        now, seen = time.time(), visible(grab())
+        lag = now - began - seen[1] if seen and seen[0] == (name == "obs") else None
+        if lag is not None and MIN_LAG <= lag <= MAX_LAG:
+            good.append((now, lag))
+            if now - good[0][0] >= 6 and max(l for _, l in good) - min(l for _, l in good) <= 2:
+                print(f"      delayed picture from {name}, {min(l for _, l in good):.1f} to {max(l for _, l in good):.1f} seconds late", flush=True)
+                return
+        else:
+            good = []
+        time.sleep(0.5)
+    shot("no-delayed-picture")
+    sys.exit(f"The delayed picture from {name} did not appear. Last seen: {visible(grab())}")
+
+
+def step(text):
+    print(f"{time.strftime('%H:%M:%S')}  {text}", flush=True)
+
+
+def back_to_start():
+    """Escape opens the menu over the delayed picture. The first one may only hide the controls."""
+    for _ in range(6):
+        key("Escape")
+        spot = place("Stop", [w for w in words() if w[0] == "Stop"])
+        if spot:
+            subprocess.run(["xdotool", "mousemove", str(round(spot[0])), str(round(spot[1])), "click", "1"], check=True, env=env)
+            if wait_for("the start screen", lambda: place("Change camera", words()), 12):
+                return
+            # Live Delay closes the menu when the picture is gone for a moment, and reading the screen takes seconds.
+            print("      NOTE: the menu was gone before the click, so it is opened again", flush=True)
+        time.sleep(1)
+    shot("no-menu")
+    sys.exit("The menu with Stop did not open.")
+
+
+def first():
+    step("Replay was started from its menu entry while the camera was already plugged in")
+    reads("Test camera, without sound", 75)
+    shot("camera-selected")
+    step("Start Live Delay")
+    time.sleep(1.5)
+    click("Start Live Delay")
+    delayed("camera")
+    shot("camera-delayed")
+    step("Save once")
+    key("s")
+    # The note is short, and reading the screen is slow. So take pictures first and read them afterwards.
+    notes = []
+    for _ in range(4):
+        notes.append(shot("saved"))
+        time.sleep(0.5)
+    if not any(place("Saved clip", words(path)) for path in notes):
+        sys.exit("The screen never said that the clip was saved.")
+    for path in notes[1:]:
+        os.remove(path)
+    step("The camera is unplugged while Live Delay runs")
+    end("camera")
+    reads("Live Delay stopped", 40)
+    shot("camera-unplugged")
+
+
+def gone():
+    step("The camera is still gone, so Replay offers the video from OBS and says what to do")
+    click("Start again")
+    reads("Video from OBS")
+    reads("No camera was found")
+    shot("no-camera")
+
+
+def back():
+    step("The camera is plugged in again, and nobody touches the computer")
+    reads("Test camera, without sound", 30)
+    shot("camera-back")
+    time.sleep(1.5)
+    click("Start Live Delay")
+    delayed("camera")
+    shot("camera-back-delayed")
+    back_to_start()
+    click("Change camera")
+    reads("Where the picture comes from")
+    shot("camera-window")
+    step("Change camera, to the video from OBS")
+    click("Test camera")
+    key("Down")
+    key("Return")
+    reads("Press Start Live Delay, then press Start Streaming")
+    shot("obs-chosen")
+    click("Done")
+    reads("Video from OBS")
+    obs_on()
+    reads("Video is arriving from OBS")
+    shot("obs-arriving")
+    click("Start Live Delay")
+    delayed("obs")
+    shot("obs-delayed")
+    back_to_start()
+    step("And back to the camera, while OBS goes on sending")
+    click("Change camera")
+    click("Video from OBS")
+    key("Up")
+    key("Return")
+    reads("Picture quality")
+    click("Done")
+    reads("Test camera, without sound")
+    click("Start Live Delay")
+    delayed("camera")
+    shot("camera-after-obs")
+    end("obs")
+
+
+def minute():
+    """The picture of `camera` comes from a program and stutters. This one has its own clock, as real cameras do."""
+    step("A second camera is plugged in. It is chosen and tested for one minute")
+    back_to_start()
+    reads("Test camera, without sound")
+    time.sleep(4)
+    click("Change camera")
+    reads("Where the picture comes from")
+    key("Down")
+    # Its name is hard to read in some fonts, but only this camera has 1080p.
+    for _ in range(3):
+        if place("1080p", words()):
+            break
+        key("Return")
+    reads("1080p", 5)
+    shot("second-camera-chosen")
+    click("Test the camera")
+    time.sleep(3)
+    shot("test-running")
+    passed = wait_for("the end of the test", lambda: place("The camera works", words()) or place("Copy details", words()), 120)
+    path = shot("test-result")
+    print(f"      the test says: {' '.join(word[0] for word in words(path))}", flush=True)
+    if not passed or not place("The camera works", words(path)):
+        if passed:
+            click("Copy details")
+            print(subprocess.run(["xclip", "-selection", "clipboard", "-o"], stdout=subprocess.PIPE, env=env, timeout=10, check=False).stdout.decode())
+        sys.exit("The test of one minute did not pass.")
+    click("Done")
+    click("Start Live Delay")
+    reads("Live Delay 12s", 60)
+    shot("second-camera-delayed")
+
+
+STEPS = {"camera": camera_on, "first": first, "gone": gone, "back": back, "minute": minute}
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in STEPS:
+        sys.exit(f"usage: linux-camera-check.py {'|'.join(STEPS)}")
+    STEPS[sys.argv[1]]()

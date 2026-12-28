@@ -23,7 +23,7 @@ export async function startSettingsTest(page, base) {
   let native, host;
   const reset = (file, next = {}) => {
     native = new NativeStartSettings(file);
-    host = { silent: false, screenMs: 0, shared: false, remote: false, remoteFails: false, remoteFull: false, starts: 0, ...next };
+    host = { silent: false, screenMs: 0, shared: false, remote: false, remoteFails: false, remoteFull: false, starts: 0, obs: "none", listMs: 0, noCamera: false, ...next };
   };
   const stored = choices => JSON.stringify({ version: 1, settings: { ...usualChoices(), ...choices } });
   reset();
@@ -36,8 +36,10 @@ export async function startSettingsTest(page, base) {
       return { value: host.shared ? { kind: "blocked", code: "mirrored_display", message: "", only_tv: false }
         : { kind: "ready", saved_count: 0, min_trim_ms: 500, library_ready: true, only_tv: false } };
     }
-    if (command === "capture_step" && request?.op === "list") return { value: { kind: "devices", catalog_epoch: "1", obs_backup_available: true,
-      devices: [{ device_id: "a", name: "Studio Camera A", subtitle: "", modes: [{ mode_id: "m", label: "1080p30", width: 1920, height: 1080,
+    if (command === "capture_step" && request?.op === "look") return { value: { kind: "seen", obs: host.obs, cameras: "1" } };
+    if (command === "capture_step" && request?.op === "list") await new Promise(done => setTimeout(done, host.listMs));
+    if (command === "capture_step" && request?.op === "list") return { value: { kind: "devices", catalog_epoch: "1", ffmpeg: "ready", system: "debian",
+      devices: host.noCamera ? [] : [{ device_id: "a", name: "Studio Camera A", subtitle: "", modes: [{ mode_id: "m", label: "1080p30", width: 1920, height: 1080,
         fps_num: 30, fps_den: 1, pixel_format: "h264", copy_eligible: true, supported: true, unsupported_reason: null }] }] } };
     if (command === "capture_step" && request?.op === "start") host.starts++;
     if (command === "tv_clips_step") return { value: { allowed: false, saved: true } };
@@ -165,6 +167,24 @@ export async function startSettingsTest(page, base) {
     return { PASS: only("countdown", "This screen shows the camera 45 seconds late, 45 seconds late, no picture") &&
       only("picture", "This screen shows the camera with a delay, no choice, picture") &&
       only("tv", "This screen shows the camera 12 seconds late, 12 seconds late, no picture") && seen.slow.took < 3000, seen };
+  });
+
+  await run("thePictureOnlyComesForACamera", async () => {
+    const seen = {}, desk = stored({ startView: "held_frame", previewBeforeStart: "desk" });
+    for (const [name, now] of Object.entries({ camera: { listMs: 300 }, obs: { obs: "arriving", listMs: 300 }, none: { noCamera: true, listMs: 300 } })) {
+      reset(desk, now); seen[name] = await start();
+    }
+    // A list that never comes does not keep the screen empty either.
+    reset(desk, { listMs: 60_000 }); await load();
+    const began = performance.now();
+    await waitFor(page, () => !!document.querySelector("h1"), 5000);
+    const slow = { took: performance.now() - began, line: await page.evaluate(() => document.querySelector("[data-rf-camera-line]").textContent) };
+    await waitFor(page, () => document.querySelector("[data-rf-start-delay]")?.disabled === false, 5000);
+    const words = await page.evaluate(() => document.querySelector("[data-rf-camera-help]").innerText);
+    const title = "This screen shows the camera 12 seconds late, 12 seconds late, ";
+    const only = (name, text) => seen[name].pictures.join("; ") === title + text && !seen[name].tooEarly.length;
+    return { PASS: only("camera", "picture") && only("obs", "no picture") && only("none", "no picture") &&
+      slow.took < 2000 && slow.line === "Looking for cameras" && /The cameras have not answered yet/.test(words), seen, slow, words };
   });
 
   await run("theEmptyScreenTakesNoKeys", async () => {

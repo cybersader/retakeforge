@@ -183,6 +183,7 @@ export HOME="$pilot" TMPDIR="$pilot"
 export XDG_CONFIG_HOME="$pilot/config" XDG_DATA_HOME="$pilot/data"
 export XDG_CACHE_HOME="$pilot/cache" XDG_STATE_HOME="$pilot/state"
 unset RETAKEFORGE_LAUNCHER
+# direct is what the installed app does. obs leaves the cameras out.
 export RETAKEFORGE_DVR_PILOT=1 RETAKEFORGE_DVR_SOURCE="$source" RETAKEFORGE_RTMP_PORT=1935
 
 proof_hint() {

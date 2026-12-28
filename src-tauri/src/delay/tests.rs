@@ -3700,52 +3700,6 @@ fn live_still_without_reader_desk_200_and_non_private_403() {
     }
     assert!(r.target().reader.is_none());
 }
-#[cfg(target_os = "linux")]
-#[test]
-fn probe_start_while_capture_running_is_busy() {
-    use crate::capture::{
-        ipc::{AudioMode, CaptureRequest, Reject as CaptureReject, SourceKind},
-        CaptureService,
-    };
-    let state = app_state();
-    let feed = state.pilot.as_ref().unwrap().feed.clone();
-    let server = Arc::new(
-        crate::rtmp::RtmpServer::new(
-            0,
-            state.buffer.clone(),
-            state.stats.clone(),
-            state.is_paused.clone(),
-        )
-        .with_dvr(feed.clone()),
-    );
-    let service = CaptureService::new(feed, server);
-    let empty = || Ok(Vec::new());
-    service.dispatch(CaptureRequest::List {}, empty).unwrap();
-    service
-        .dispatch(
-            CaptureRequest::Start {
-                catalog_epoch: 1,
-                device_id: String::new(),
-                mode_id: String::new(),
-                source_kind: SourceKind::ObsBackup,
-                audio_mode: AudioMode::RealPaired,
-            },
-            empty,
-        )
-        .unwrap();
-    let result = service.dispatch(
-        CaptureRequest::ProbeStart {
-            catalog_epoch: 1,
-            device_id: "camera".into(),
-            mode_id: "mode".into(),
-            duration_secs: 60,
-        },
-        empty,
-    );
-    service.step(CaptureRequest::Stop { run_id: 1 }).unwrap();
-    assert_eq!(result.unwrap_err(), CaptureReject::Busy);
-}
-
 #[test]
 fn stage_admits_1001ms_ntsc_gops_and_rejects_1002ms_gops() {
     use super::fenced::History;

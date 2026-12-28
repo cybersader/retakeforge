@@ -1,6 +1,8 @@
-//! Opt-in pilot producer. Creator and the default OBS pilot never instantiate this service.
+//! The cameras of Replay. Creator Mode never creates this service. The video from OBS does not go through it: the
+//! RTMP server always listens, and only makes room while a camera runs.
 #[cfg(test)]
 mod adapter_tests;
+mod ffmpeg;
 pub(crate) mod flv;
 pub(crate) mod ipc;
 #[cfg(target_os = "linux")]
@@ -92,10 +94,6 @@ impl<B: Eq> Catalog<B> {
         if self.epoch == 0 || expected != self.epoch {
             return Err(Reject::StaleCatalog);
         }
-        // OBS has no camera selection. Never open DirectShow drivers for it.
-        if id.is_empty() {
-            return Ok(());
-        }
         let selected = unique(&self.devices, id)?;
         if inventory(Some(selected))? != std::slice::from_ref(selected) {
             // A partial inventory cannot replace the picker. Invalidate the old
@@ -128,6 +126,7 @@ pub(crate) struct CaptureService {
     catalog: Mutex<Catalog>,
     session: Mutex<Session>,
     closed: AtomicBool,
+    ffmpeg_ready: AtomicBool,
 }
 impl CaptureService {
     pub fn new(feed: Arc<DvrFeed>, server: Arc<RtmpServer<RingBuffer>>) -> Self {
@@ -137,6 +136,7 @@ impl CaptureService {
             catalog: Mutex::default(),
             session: Mutex::default(),
             closed: AtomicBool::new(false),
+            ffmpeg_ready: AtomicBool::new(false),
         }
     }
     pub fn is_active(&self) -> bool {
@@ -234,6 +234,17 @@ impl CaptureService {
             _ => Err(Reject::StaleRun),
         }
     }
+    /// A program that was found stays found. One that is missing may be installed while Replay is open.
+    fn ffmpeg(&self) -> ffmpeg::Ffmpeg {
+        if self.ffmpeg_ready.load(Ordering::Relaxed) {
+            return ffmpeg::Ffmpeg::Ready;
+        }
+        let answer = ffmpeg::check();
+        self.ffmpeg_ready
+            .store(answer == Some(ffmpeg::Ffmpeg::Ready), Ordering::Relaxed);
+        // It is there but slow. Starting the camera will tell, and the next list asks again.
+        answer.unwrap_or(ffmpeg::Ffmpeg::Ready)
+    }
     fn available(&self) -> Result<MutexGuard<'_, Session>, Reject> {
         let session = self.session.try_lock().map_err(|_| Reject::Busy)?;
         let session = self.reap(session, false)?;
@@ -293,6 +304,16 @@ impl CaptureService {
             catalog.refresh(inventory(None)?, selection.map(|(epoch, _)| epoch))
         };
         match request {
+            CaptureRequest::Look {} => Ok(CaptureReply::Seen {
+                obs: if self.server.obs_is_here() {
+                    ObsVideo::Arriving
+                } else if self.server.port_busy() {
+                    ObsVideo::PortBusy
+                } else {
+                    ObsVideo::None
+                },
+                cameras: platform::plugged_in(),
+            }),
             CaptureRequest::ProbeStatus {} => self
                 .session
                 .lock()
@@ -336,6 +357,7 @@ impl CaptureService {
             CaptureRequest::List {} => {
                 let mut catalog = self.catalog.try_lock().map_err(|_| Reject::Busy)?;
                 let catalog_epoch = refresh(&mut catalog, None)?;
+                let ffmpeg = self.ffmpeg();
                 let devices = catalog
                     .devices
                     .iter()
@@ -345,7 +367,8 @@ impl CaptureService {
                 Ok(CaptureReply::Devices {
                     catalog_epoch,
                     devices,
-                    obs_backup_available: true,
+                    ffmpeg,
+                    system: ffmpeg::system(),
                 })
             }
             CaptureRequest::Start {
@@ -359,43 +382,36 @@ impl CaptureService {
                 refresh(&mut catalog, Some((catalog_epoch, &device_id)))?;
                 let mut session = self.available()?;
                 let serial = session.serial.checked_add(1).ok_or(Reject::Unavailable)?;
-                let mut status = Status {
+                if audio_mode != AudioMode::SilentSynthetic {
+                    return Err(Reject::UnsupportedMode);
+                }
+                let device = unique(&catalog.devices, &device_id)?;
+                let mode = device
+                    .dto
+                    .modes
+                    .iter()
+                    .find(|m| m.mode_id == mode_id && m.supported)
+                    .ok_or(Reject::UnsupportedMode)?;
+                let control = Arc::new(supervisor::Control::new(Status {
                     run_id: Some(serial.to_string()),
                     state: Phase::Opening,
                     source_kind: Some(source_kind),
                     audio_provenance: Some(audio_mode),
+                    device_name: Some(device.dto.name.clone()),
+                    mode_label: Some(mode.label.clone()),
+                    detail: Some("No camera audio".into()),
                     ..Default::default()
-                };
-                let source = match source_kind {
-                    SourceKind::ObsBackup
-                        if device_id.is_empty()
-                            && mode_id.is_empty()
-                            && audio_mode == AudioMode::RealPaired =>
-                    {
-                        status.device_name = Some("OBS".into());
-                        supervisor::Source::Obs(self.server.clone())
-                    }
-                    SourceKind::Direct if audio_mode == AudioMode::SilentSynthetic => {
-                        let device = unique(&catalog.devices, &device_id)?;
-                        let mode = device
-                            .dto
-                            .modes
-                            .iter()
-                            .find(|m| m.mode_id == mode_id && m.supported)
-                            .ok_or(Reject::UnsupportedMode)?;
-                        status.device_name = Some(device.dto.name.clone());
-                        status.mode_label = Some(mode.label.clone());
-                        status.detail = Some("No camera audio".into());
-                        supervisor::Source::Direct {
-                            device: device.clone(),
-                            mode: mode.clone(),
-                            reconnect: platform::can_reconnect(device, &catalog.devices),
-                        }
-                    }
-                    _ => return Err(Reject::UnsupportedMode),
-                };
-                let control = Arc::new(supervisor::Control::new(status));
-                let worker = supervisor::spawn(source, control.clone(), self.feed.clone())?;
+                }));
+                let worker = supervisor::spawn(
+                    supervisor::Camera {
+                        device: device.clone(),
+                        mode: mode.clone(),
+                        reconnect: platform::can_reconnect(device, &catalog.devices),
+                    },
+                    self.server.camera_turn(),
+                    control.clone(),
+                    self.feed.clone(),
+                )?;
                 session.serial = serial;
                 session.control = control;
                 session.worker = Some(worker);

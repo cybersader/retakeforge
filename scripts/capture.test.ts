@@ -14,10 +14,9 @@ const unsupported = { ...mode, mode_id: "m0", fps_num: 30000, fps_den: 1001, sup
   unsupported_reason: "Unsupported V4L2 cadence" };
 const device = { device_id: "d1", name: "Front camera", subtitle: "/dev/video9", modes: [unsupported,
   { ...mode, mode_id: "m1", width: 1280, height: 720 }, mode] };
-const catalog = { kind: "devices", catalog_epoch: max, devices: [device], obs_backup_available: true } as const satisfies CaptureReply;
+const catalog = { kind: "devices", catalog_epoch: max, devices: [device], ffmpeg: "ready", system: "debian" } as const satisfies CaptureReply;
 const direct = { op: "start", catalog_epoch: max, device_id: "d1", mode_id: "m2",
   audio_mode: "silent_synthetic", source_kind: "direct" } as const;
-const backup = { ...direct, device_id: "", mode_id: "", source_kind: "obs_backup", audio_mode: "real_paired" } as const;
 const running = { kind: "status", run_id: "9007199254740993", state: "opening", source_kind: "direct", device_name: null,
   mode_label: null, audio_provenance: "silent_synthetic", encoder: null, detail: null } as const;
 const idle = { ...running, run_id: null, source_kind: null, audio_provenance: "none", state: "idle" } as const;
@@ -37,7 +36,9 @@ function fixture(state: ProbeState): ProbeReply {
 function setup(...responses: (CaptureReply | Promise<CaptureReply> | Error)[]) {
   const calls: CaptureRequest[] = [];
   const port: CapturePort = { async step(request) {
-    calls.push(parseCaptureRequest(request));
+    // Every search looks at OBS first. scripts/camera-source.test.ts is about that.
+    if (parseCaptureRequest(request).op === "look") return { kind: "seen", obs: "none", cameras: null };
+    calls.push(request);
     const reply = responses.shift();
     if (reply instanceof Error) throw reply;
     return parseCaptureReply(await reply);
@@ -90,11 +91,10 @@ describe("capture_step v1", () => {
   });
   test("all tags, explicit nulls, optional source and exact unsigned decimal identities", () => {
     const { source_kind, ...implicit } = direct;
-    for (const request of [list, direct, implicit, backup, { op: "status" }, stop, { ...stop, run_id: "0" }]) {
+    for (const request of [list, { op: "look" }, direct, implicit, { op: "status" }, stop, { ...stop, run_id: "0" }]) {
       expect(parseCaptureRequest(request)).toBe(request);
     }
-    for (const reply of [disabled, catalog, idle, running, stale, { ...running, source_kind: "obs_backup",
-      audio_provenance: "real_paired", device_name: "OBS", mode_label: "1080p", encoder: "hardware", detail: "ready" }]) {
+    for (const reply of [disabled, catalog, idle, running, stale, { kind: "seen", obs: "arriving", cameras: max }, { ...running, device_name: "Front", mode_label: "1080p", encoder: "hardware", detail: "ready" }]) {
       expect(parseCaptureReply(reply)).toBe(reply);
     }
     for (const state of ["idle", "opening", "warming", "streaming", "lost", "stopped"]) {
@@ -119,7 +119,7 @@ describe("capture_step v1", () => {
       { ...list, extra: true }, { op: "stop" }, { op: "status", run_id: null }, { ...direct, device_id: null },
       { ...direct, mode_id: 2 }, { ...direct, audio_mode: "none" }, { ...direct, source_kind: undefined },
       { ...direct, source_kind: null }, { ...direct, source_kind: { direct: null } },
-      { ...direct, audio_mode: { silent_synthetic: null } }, { ...direct, source_kind: "obs" }]) {
+      { ...direct, audio_mode: { silent_synthetic: null } }, { ...direct, source_kind: "obs_backup" }]) {
       expect(() => parseCaptureRequest(bad)).toThrow("Invalid capture_step request");
     }
   });
@@ -128,7 +128,7 @@ describe("capture_step v1", () => {
     for (const bad of [null, [], Object.values(running), Object.assign([], disabled), { kind: "started" },
       { ...disabled, detail: null }, { ...catalog, devices: {} }, { ...catalog, devices: Array(2) },
       { ...catalog, devices: [Object.values(device)] }, { ...catalog, devices: [{ ...device, subtitle: null }] },
-      { ...catalog, obs_backup_available: 1 }, nested(Object.values(mode)), nested({ ...mode, extra: true }),
+      { ...catalog, ffmpeg: true }, { ...catalog, system: "beos" }, { kind: "seen", obs: "live", cameras: null }, { kind: "seen", obs: "none", cameras: 1 }, nested(Object.values(mode)), nested({ ...mode, extra: true }),
       nested({ ...mode, width: -1 }), nested({ ...mode, height: 0 }), nested({ ...mode, fps_num: 29.97 }),
       nested({ ...mode, fps_den: 0 }), nested({ ...mode, width: Infinity }), nested({ ...mode, fps_num: NaN }),
       nested({ ...mode, width: 2 ** 32 }), nested({ ...mode, supported: "yes" }), nested({ ...mode, copy_eligible: 0 }),
@@ -175,11 +175,15 @@ describe("Identify camera selection and ownership", () => {
     expect(slow.camera.searchHelps()).toBe(false);
     const other = setup({ ...catalog, devices: [{ ...device, modes: [unsupported] }] }).camera;
     await other.refresh();
+    expect(other.line()).toBe("Video from OBS");
+    expect(other.help()[1]).toBe("Live Delay cannot use Front camera. To use another camera, plug it in and choose “Look for cameras again”.");
+    await other.selectDevice(other.catalog()!.devices[0]);
     expect(other.line()).toBe("Live Delay cannot use Front camera");
     expect(other.searchHelps()).toBe(true);
     const broken = setup(new Error("no answer")).camera;
     await broken.refresh();
-    expect(broken.line()).toBe("No camera is ready");
+    expect(broken.message()).toBe("The cameras could not be listed. Choose “Look for cameras again”.");
+    expect(broken.line()).toBe("Video from OBS");
     expect(broken.searchHelps()).toBe(true);
     const legacy = setup(disabled).camera;
     await legacy.refresh();
@@ -277,35 +281,16 @@ describe("Identify camera selection and ownership", () => {
     await camera.stop();
     expect(calls).toEqual([list, direct, list, { ...direct, catalog_epoch: "1", device_id: "new" }, stop]);
   });
-  test("empty list requires deliberate OBS backup with paired audio and no camera IDs", async () => {
-    const { camera, calls } = setup({ ...catalog, devices: [] },
-      { ...running, source_kind: "obs_backup", audio_provenance: "real_paired" }, idle);
-    await camera.refresh();
-    expect(camera.line()).toBe("No camera was found");
-    expect(camera.emptyMessage()).toBe("Plug in a camera and choose “Look for cameras again”, or choose the video from OBS under “Change camera”.");
-    expect(await camera.start()).toBe(false);
-    camera.setBackup(true);
-    expect(camera.emptyMessage()).toBe("");
-    expect(camera.line()).toBe("Video from OBS");
-    expect(await camera.start()).toBe(true);
-    expect(camera.audioLabel()).toBe("");
-    await camera.stop();
-    expect(calls).toEqual([list, backup, stop]);
-  });
-  test("unavailable backup is not offered; only explicit disabled bypasses capture", async () => {
-    const { camera, calls } = setup(new Error("/dev/video0"), { ...catalog, devices: [], obs_backup_available: false }, disabled);
+  test("only an explicit answer that there are no cameras here hides them, and an error names no path", async () => {
+    const { camera, calls } = setup(new Error("/dev/video0"), disabled);
     await camera.refresh();
     expect(camera.message()).not.toContain("/dev/");
-    expect(await camera.start()).toBe(false);
-    await camera.refresh();
-    expect(camera.emptyMessage()).not.toContain("OBS");
-    camera.setBackup(true);
-    expect(await camera.start()).toBe(false);
+    expect(camera.legacy()).toBe(false);
     await camera.refresh();
     expect(camera.legacy()).toBe(true);
     expect(await camera.start()).toBe(true);
     await camera.stop();
-    expect(calls).toEqual([list, list, list]);
+    expect(calls).toEqual([list, list]);
   });
   test("status cannot grant ownership of a successor, even if stop says stale", async () => {
     const { camera, calls } = setup(catalog, running, { ...running, state: "streaming" },
@@ -686,7 +671,8 @@ describe("in-place Live Delay camera recovery", () => {
     expect(await checking).toBe(false);
     await switching;
     expect(s.status()).toBe("identify");
-    expect(s.camera().device()?.device_id).toBe("rear");
+    // Someone who tested a camera wants that one, so another one does not take its place.
+    expect(s.camera().line()).toBe("Front camera is not connected");
     expect(s.calls).toEqual([list, probeStart, probeCancel, list]);
     s.stop();
   });

@@ -1776,7 +1776,8 @@ export async function backAndStartAgainTest(page, base) {
     await run(`startsAgainWithoutRestart_${source}`, async () => {
       await page.setViewport({ width: 1440, height: 900 });
       await open("setup");
-      if (source === "obs") await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setLegacyDisabled(true));
+      if (source === "obs") await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setObs("arriving"));
+      if (source === "obs") await waitFor(page, () => document.querySelector("[data-rf-camera-line]")?.textContent === "Video from OBS");
       const startDelay = async () => {
         await waitFor(page, () => document.querySelector('[data-rf-start-delay="true"]')?.disabled === false);
         await page.click('[data-rf-start-delay="true"]');

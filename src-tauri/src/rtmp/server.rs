@@ -12,13 +12,13 @@ use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
 use rml_rtmp::sessions::{
     ServerSession, ServerSessionConfig, ServerSessionEvent, ServerSessionResult,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, watch, Mutex};
 use tracing::{debug, error, info, warn};
 
 #[derive(Debug, Error)]
@@ -86,6 +86,69 @@ pub struct RtmpServer<B: GopBuffer + Send + Sync + 'static> {
     /// RetakeForge has one global ring/codec timeline, so only one publisher may own it at a time.
     active_publisher: Arc<AtomicBool>,
     dvr: Option<Arc<DvrFeed>>,
+    /// True while a camera owns the feed. OBS has to wait then.
+    camera_turn: watch::Sender<bool>,
+    /// Connections from OBS that wait for the camera.
+    waiting: Arc<AtomicUsize>,
+}
+
+/// While this exists, a camera owns the feed and OBS cannot send into it.
+pub struct CameraTurn(watch::Sender<bool>);
+impl Drop for CameraTurn {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
+}
+
+/// How long OBS is kept waiting for a camera that is about to stop, before it is turned away.
+const TURN_WAIT: Duration = Duration::from_secs(3);
+
+/// How long one that waited goes on asking. Another one that waited may have left without a word.
+const LEASE_WAIT: Duration = Duration::from_secs(1);
+
+/// What one connection knows about the camera.
+struct Turn {
+    camera: watch::Receiver<bool>,
+    waiting: Arc<AtomicUsize>,
+}
+
+struct Waiting<'a>(&'a AtomicUsize);
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Turn {
+    async fn camera_starts(&mut self) {
+        if self.camera.wait_for(|camera| *camera).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// OBS gives up at its first refusal, so it waits for a camera that is about to stop. It holds no lease
+    /// meanwhile, or one that has already left would keep out the next one.
+    async fn acquire(&mut self, lease: &mut PublisherLease) -> Result<bool, RtmpError> {
+        if !*self.camera.borrow() {
+            return Ok(lease.try_acquire());
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Waiting(&self.waiting);
+        if tokio::time::timeout(TURN_WAIT, self.camera.wait_for(|camera| !*camera))
+            .await
+            .is_err()
+        {
+            return Err(RtmpError::Session("a camera is in use".into()));
+        }
+        let until = tokio::time::Instant::now() + LEASE_WAIT;
+        while !lease.try_acquire() {
+            if tokio::time::Instant::now() >= until {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(true)
+    }
 }
 
 impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
@@ -107,12 +170,37 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
             event_apply_transaction: Arc::new(Mutex::new(())),
             active_publisher: Arc::new(AtomicBool::new(false)),
             dvr: None,
+            camera_turn: watch::Sender::new(false),
+            waiting: Arc::default(),
         }
     }
 
     pub fn with_dvr(mut self, feed: Arc<DvrFeed>) -> Self {
         self.dvr = Some(feed);
         self
+    }
+
+    /// Ends a connection from OBS that is open now, and keeps new ones waiting until this is dropped.
+    pub fn camera_turn(&self) -> CameraTurn {
+        self.camera_turn.send_replace(true);
+        CameraTurn(self.camera_turn.clone())
+    }
+
+    fn turn(&self) -> Turn {
+        Turn {
+            camera: self.camera_turn.subscribe(),
+            waiting: self.waiting.clone(),
+        }
+    }
+
+    /// OBS sends video, or waits for a camera to stop.
+    pub fn obs_is_here(&self) -> bool {
+        self.active_publisher.load(Ordering::SeqCst) || self.waiting.load(Ordering::SeqCst) > 0
+    }
+
+    /// Another program uses the port, so OBS cannot reach this one.
+    pub fn port_busy(&self) -> bool {
+        self.stats.rtmp_bind_failed.load(Ordering::SeqCst)
     }
 
     pub async fn lock_ingest_transaction(&self) -> tokio::sync::OwnedMutexGuard<()> {
@@ -134,9 +222,9 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
     pub async fn start(&self) -> Result<(), RtmpError> {
         // Bind the RTMP listener, falling back through consecutive ports if the configured
         // port is busy (for example, a stale or stuck socket on 1935), and report the actual
-        // bound port in `stats.rtmp_port` so the UI shows where to point OBS. SO_REUSEADDR
-        // allows rebinding over stale non-exclusive sockets where permitted by the OS, while
-        // the single-instance guard prevents live double-binds.
+        // bound port in `stats.rtmp_port` so the UI shows where to point OBS. On Unix,
+        // SO_REUSEADDR only skips the wait after an old connection. On Windows it would share a
+        // port that another program uses, and nobody would notice.
         const PORT_TRIES: u16 = 6;
         let mut bound: Option<(TcpListener, u16)> = None;
         let mut last_err: Option<std::io::Error> = None;
@@ -160,6 +248,7 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                     continue;
                 }
             };
+            #[cfg(unix)]
             let _ = socket.set_reuseaddr(true);
             if let Err(e) = socket.bind(sockaddr) {
                 tracing::warn!("RTMP port {} busy ({}); trying next port", port, e);
@@ -219,6 +308,7 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                     let ingest_transaction = Arc::clone(&self.ingest_transaction);
                     let active_publisher = Arc::clone(&self.active_publisher);
                     let dvr = self.dvr.clone();
+                    let turn = self.turn();
                     tokio::spawn(async move {
                         if let Err(e) = handle_client(
                             stream,
@@ -229,6 +319,7 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                             ingest_transaction,
                             active_publisher,
                             dvr,
+                            turn,
                         )
                         .await
                         {
@@ -521,6 +612,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
     ingest_transaction: Arc<Mutex<()>>,
     active_publisher: Arc<AtomicBool>,
     dvr: Option<Arc<DvrFeed>>,
+    mut turn: Turn,
 ) -> Result<(), RtmpError> {
     // Perform RTMP handshake
     let mut handshake = Handshake::new(PeerType::Server);
@@ -613,6 +705,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                             &event_tx,
                             &ingest_transaction,
                             &mut publisher_lease,
+                            &mut turn,
                         )
                         .await?;
                     }
@@ -631,7 +724,13 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
         }
 
         loop {
-            let bytes_read = stream.read(&mut session_buf).await?;
+            let bytes_read = tokio::select! {
+                _ = turn.camera_starts(), if publisher_lease.is_held() => {
+                    info!("A camera starts, so the video from OBS ends");
+                    break;
+                }
+                read = stream.read(&mut session_buf) => read?,
+            };
             if bytes_read == 0 {
                 info!("Client disconnected");
                 finish_publisher(
@@ -675,6 +774,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                             &event_tx,
                             &ingest_transaction,
                             &mut publisher_lease,
+                            &mut turn,
                         )
                         .await?;
                     }
@@ -746,6 +846,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
     event_tx: &broadcast::Sender<RtmpEvent>,
     ingest_transaction: &Arc<Mutex<()>>,
     publisher_lease: &mut PublisherLease,
+    turn: &mut Turn,
 ) -> Result<(), RtmpError> {
     match event {
         ServerSessionEvent::ConnectionRequested {
@@ -776,7 +877,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
             mode: _,
         } => {
             info!("Publish requested: app={}, key={}", app_name, stream_key);
-            if !publisher_lease.try_acquire() {
+            if !turn.acquire(publisher_lease).await? {
                 warn!(
                     "Rejecting RTMP publisher app={} key={}: another publisher is active",
                     app_name, stream_key
@@ -1068,6 +1169,7 @@ mod tests {
                     &server.event_tx,
                     &server.ingest_transaction,
                     &mut lease,
+                    &mut server.turn(),
                 )
                 .await
                 .unwrap();
@@ -1096,6 +1198,7 @@ mod tests {
                     &server.event_tx,
                     &server.ingest_transaction,
                     &mut lease,
+                    &mut server.turn(),
                 )
                 .await
                 .unwrap();
@@ -1136,14 +1239,16 @@ mod tests {
         assert_eq!(StreamStats::new().rtmp_port.load(SeqCst), 0);
     }
 
-    /// On Windows, SO_REUSEADDR can share a port that is in use, so it is not busy there.
-    #[cfg(not(windows))]
     #[tokio::test]
     async fn a_port_that_becomes_free_clears_the_warning() {
         use crate::buffer::RingBuffer;
         use std::sync::atomic::Ordering::SeqCst;
         // Six ports in a row, as the server tries them. One that is already in use is just as busy.
-        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // The other program allows sharing, as RetakeForge itself did. On Windows that is what let a second one in.
+        let first = TcpSocket::new_v4().unwrap();
+        first.set_reuseaddr(true).unwrap();
+        first.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let first = first.listen(1).unwrap();
         let port = first.local_addr().unwrap().port();
         let _rest: Vec<_> = (1..6)
             .filter_map(|n| std::net::TcpListener::bind(("127.0.0.1", port.saturating_add(n))).ok())
@@ -1155,7 +1260,26 @@ mod tests {
             stats.clone(),
             Arc::new(AtomicBool::new(false)),
         ));
-        assert!(server.start().await.is_err());
+        let tried = tokio::time::timeout(Duration::from_secs(5), server.start()).await;
+        assert!(matches!(tried, Ok(Err(_))), "it shared a busy port");
+        // Replay tells people one address for OBS, so it never moves to the next port.
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let after_busy = free.local_addr().unwrap().port();
+        drop(free);
+        let busy = std::net::TcpListener::bind(("127.0.0.1", after_busy.saturating_sub(1)));
+        if let Ok(busy) = busy {
+            let source = crate::buffer::SourceId::mint().unwrap();
+            let feed = DvrFeed::new(source, Arc::new(std::time::Instant::now())).unwrap();
+            let replay = RtmpServer::new(
+                busy.local_addr().unwrap().port(),
+                Arc::new(RingBuffer::with_defaults()),
+                Arc::new(StreamStats::new()),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .with_dvr(Arc::new(feed));
+            let tried = tokio::time::timeout(Duration::from_secs(2), replay.start()).await;
+            assert!(matches!(tried, Ok(Err(_))), "it took another port");
+        }
         // The app sets this and calls `start` again a few seconds later.
         stats.rtmp_bind_failed.store(true, SeqCst);
         drop(first);

@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
     <key>NSCameraUsageDescription</key>
-    <string>RetakeForge uses the selected camera for local video capture and replay.</string>
+    <string>RetakeForge Replay shows the camera that you start or test, with a delay. It keeps a clip only when you press Save.</string>
 </dict>
 </plist>

@@ -79,9 +79,43 @@ fn restore(command: &mut Command, var: impl Fn(&str) -> Option<OsString>) {
     command.current_dir(folder.unwrap_or_else(|| PathBuf::from("/")));
 }
 
+/// An app opened from the Finder does not get the folders of Homebrew, where FFmpeg usually is.
+/// An empty or relative entry would mean the current folder, so only absolute ones stay.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub fn with_homebrew(path: &OsStr) -> OsString {
+    let homebrew = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+    let mut folders: Vec<_> = std::env::split_paths(path)
+        .filter(|folder| folder.is_absolute())
+        .collect();
+    for folder in homebrew {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    std::env::join_paths(folders).unwrap_or_else(|_| path.into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_search_path_never_contains_the_current_folder() {
+        for (before, after) in [
+            ("", "/opt/homebrew/bin:/usr/local/bin"),
+            (
+                ":/usr/bin::bin:./x:/bin:",
+                "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin",
+            ),
+            (
+                "/usr/local/bin:/usr/bin",
+                "/usr/local/bin:/usr/bin:/opt/homebrew/bin",
+            ),
+        ] {
+            assert_eq!(with_homebrew(OsStr::new(before)), after, "{before:?}");
+        }
+    }
     use std::collections::HashMap;
 
     fn changes(vars: &[(&str, &str)]) -> (HashMap<String, Option<String>>, Option<PathBuf>) {

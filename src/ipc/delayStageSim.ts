@@ -27,6 +27,7 @@ import { createCaptureSim, type CaptureSim, type CaptureSurface } from "./captur
 import type { DelayPort } from "./delayLoop";
 import type { ReviewPort } from "./review";
 import type { TvClipsPort } from "./tvClips";
+import type { FfmpegState, ObsVideo } from "../types/capture";
 import { createReviewSim, type ReviewSim } from "./reviewSim";
 
 /** `busy` and `unconfirmed` last until the mode changes. `lost` writes the clip, but its first answer never arrives. */
@@ -377,6 +378,8 @@ export interface CaptureWorld {
   setDisplay(display: "same" | "other" | "missing"): void;
   setAwakeRefused(refused: boolean): void;
   setNoDevices(noDevices: boolean): void;
+  setObs(obs: ObsVideo): void;
+  setFfmpeg(ffmpeg: FfmpegState): void;
   setLegacyDisabled(disabled: boolean): void;
   setPrewarmMs(ms: number): void;
   resetRing(prewarmMs?: number): void;
@@ -1751,6 +1754,14 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     setNoDevices(next) {
       captureSim.setNoDevices(next);
       log("world.no_devices", String(next));
+    },
+    setObs(next) {
+      captureSim.setObs(next);
+      log("world.obs", next);
+    },
+    setFfmpeg(next) {
+      captureSim.setFfmpeg(next);
+      log("world.ffmpeg", next);
     },
     setLegacyDisabled(next) {
       captureSim.setLegacyDisabled(next);

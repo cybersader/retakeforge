@@ -77,7 +77,7 @@ Download the file for your computer from the [Releases page](https://github.com/
 
 The installers do not include these two free programs:
 
-- [FFmpeg](https://ffmpeg.org/download.html) is needed to export video, and to use a camera in Replay without OBS.
+- [FFmpeg](https://ffmpeg.org/download.html) is needed to export video, and to use a camera in Replay without OBS. A camera needs version 5.1 or later.
 - [OBS Studio](https://obsproject.com/) 28 or newer is needed to record with RetakeForge. It is optional for Replay.
 
 Windows and macOS will show a warning the first time, because the installers are not signed by Microsoft or Apple yet. The [installation guide](docs-site/src/content/docs/getting-started/installation.md) explains how to open the app, how to install FFmpeg on each system, and how to start Replay if you see only one app icon.
@@ -98,6 +98,7 @@ Known problems and limits:
 - Nobody has measured the delay on a TV connected by HDMI yet.
 - Physical remotes and the phone remote have not been tried at a real venue yet.
 - Clip sharing has only been tested on a single computer so far, never between two. It is turned off by default. The installers do not include the option to send a clip directly from one computer to another.
+- Replay can use a camera that is plugged into the computer, without OBS. The installed app has been tried with a virtual camera on Linux only, not yet with a real camera, and not on Windows or a Mac.
 - When Replay uses a camera without OBS, the recording has no sound.
 
 The [alpha status page](docs-site/src/content/docs/early-access.md) has the full list, and the [roadmap](ROADMAP.md) shows what comes next.

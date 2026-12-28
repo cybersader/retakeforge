@@ -269,6 +269,8 @@ export function createStageKeys(options: {
     /** Someone really pressed a key last. */
     pressed,
     selected,
+    /** What a press does has just changed by itself, so the next second belongs to the guard. */
+    changed: changedUnderTheFinger,
     /** False for the first second of a screen. */
     settled,
   };

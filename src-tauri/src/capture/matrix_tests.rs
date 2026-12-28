@@ -246,6 +246,44 @@ fn exposure_drop_mid_window_is_not_masked_by_an_encoder_retry() {
     assert!(!cmd.get_args().any(|a| a == "cfr"));
 }
 
+/// A camera whose pictures this computer encodes. Every encoder but the last is missing.
+fn encoded(target_secs: u32, bytes: &[u8]) -> ProbeStatusDto {
+    let mode = recipe::mode("mjpeg", 160, 96, 30, 1);
+    let missing = ["h264_vaapi", "h264_qsv", "h264_nvenc", "libopenh264"];
+    evaluate(&mode, target_secs, bytes, &missing)
+}
+
+#[test]
+fn pictures_that_arrive_a_little_early_or_late_pass_the_whole_minute() {
+    // Up to 15 ms late in no order that repeats with the keyframes, as from a busy computer.
+    let late = |most: u32| move |i: u32| thirty(i) + (i * 7919 % 104_729) % (most + 1);
+    for most in [1, 2, 8, 15] {
+        let status = encoded(60, &stream(1804, 30, late(most)));
+        assert_eq!(status.verdict, Some(ProbeVerdict::Fallback), "{status:?}");
+        assert_eq!((status.sealed_gops, status.dropped_or_gap_events), (60, 0));
+        assert!((2990..=3010).contains(&status.measured_fps_x100.unwrap()));
+    }
+    // The camera's own stream reaches the player as it is, so it has to be even.
+    failed(
+        evaluate(&mode(), 60, &stream(1804, 30, late(8)), &[]),
+        FrameRateDrop,
+    );
+}
+
+#[test]
+fn a_dropped_picture_or_a_slow_camera_still_fails_when_this_computer_encodes() {
+    let dropped = |i: u32| thirty(if i < 70 { i } else { i + 1 });
+    let status = encoded(5, &stream(152, 30, dropped));
+    assert_eq!(status.dropped_or_gap_events, 1);
+    failed(status, FrameRateDrop);
+    // 20, 24, 28 and 15 pictures a second, all with even steps, and 40 for one that is too fast.
+    for step in [50, 42, 36, 67, 25] {
+        failed(encoded(5, &stream(302, 30, |i| i * step)), FrameRateDrop);
+    }
+    failed(encoded(5, &stream(152, 15, thirty)), GopTooShort);
+    failed(encoded(5, &stream(152, 31, thirty)), GopTooLong);
+}
+
 #[test]
 fn legal_frame_deltas_alone_do_not_prove_29_fps() {
     let status = evaluate(&mode(), 5, &stream(152, 28, |i| i * 35), &[]);
@@ -271,7 +309,7 @@ fn video_only_gets_six_byte_silent_audio_without_cumulative_rounding() {
         evaluate(&mode(), 8, &video_only, &[]).state,
         ProbePhase::Passed
     );
-    let mut eval = ProbeEvaluator::new().unwrap();
+    let mut eval = ProbeEvaluator::new(true).unwrap();
     eval.push(&video_only, &mut status).unwrap();
     assert_eq!(status.sealed_gops, 8);
     let view = eval.feed.view().unwrap();
@@ -490,7 +528,11 @@ fn software_fallback_and_exhaustion_keep_actual_candidate_order() {
             assert!(attempt.reason.is_some());
         }
     }
+    // The FFmpeg of Debian and Ubuntu has no libopenh264.
     unavailable.push("libopenh264");
+    let status = evaluate(&mode, 5, &bytes, &unavailable);
+    assert_eq!(status.selected_encoder.as_deref(), Some("libx264"));
+    unavailable.push("libx264");
     failed(evaluate(&mode, 5, &bytes, &unavailable), EncoderUnavailable);
 }
 
@@ -713,6 +755,54 @@ fn slow_cancel_keeps_ownership_without_blocking_status_or_close() {
     service.close();
     release.send(()).unwrap();
     assert!(cancel.join().unwrap().is_ok());
+}
+
+#[test]
+fn a_test_waits_for_a_running_camera_and_a_stale_stop_cannot_end_its_successor() {
+    let s = service();
+    let control = Arc::new(Control::new(Status::default()));
+    let run = control.clone();
+    {
+        let mut session = s.session.lock().unwrap();
+        session.serial = 2;
+        session.control = control;
+        session.worker = Some(thread::spawn(move || {
+            while !run.stopped() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }));
+    }
+    assert!(s.is_active());
+    assert_eq!(
+        s.dispatch(start(5), || panic!("busy camera enumerated"))
+            .unwrap_err(),
+        Reject::Busy
+    );
+    assert_eq!(
+        s.step(CaptureRequest::Stop { run_id: 1 }).unwrap_err(),
+        Reject::StaleRun
+    );
+    assert!(s.is_active());
+    let CaptureReply::Status(status) = s.step(CaptureRequest::Stop { run_id: 2 }).unwrap() else {
+        panic!()
+    };
+    assert_eq!(status.state, Phase::Stopped);
+    assert!(!s.is_active());
+}
+
+#[test]
+fn a_driver_that_hangs_while_listing_does_not_hold_up_the_look() {
+    let s = service();
+    let hanging = s.catalog.lock().unwrap();
+    assert_eq!(s.step(CaptureRequest::List {}).unwrap_err(), Reject::Busy);
+    assert!(matches!(
+        s.step(CaptureRequest::Look {}),
+        Ok(CaptureReply::Seen {
+            obs: ObsVideo::None,
+            ..
+        })
+    ));
+    drop(hanging);
 }
 
 #[test]

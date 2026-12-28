@@ -1,3 +1,4 @@
+import type { FfmpegState, ObsVideo } from "../types/capture";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { DelayStage, type DelayHost, type StartViewMode } from "../components/delay/DelayStage";
 import type { CaptureSurface } from "../ipc/captureSim";
@@ -115,6 +116,9 @@ export interface CaptureFixtureHandle {
   setDisplay(display: "same" | "other" | "missing"): void;
   setAwakeRefused(refused: boolean): void;
   setNoDevices(noDevices: boolean): void;
+  /** What OBS does, and whether FFmpeg is there. The start screen notices the first within a second. */
+  setObs(obs: ObsVideo): void;
+  setFfmpeg(ffmpeg: FfmpegState): void;
   setLegacyDisabled(disabled: boolean): void;
   /** A slow or stubborn camera: how long a search and a stop take, and whether a test can be stopped. */
   setCameraManners(manners: Partial<CameraManners>): void;
@@ -485,6 +489,8 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setDisplay: world.setDisplay,
       setAwakeRefused: world.setAwakeRefused,
       setNoDevices,
+      setObs: world.setObs,
+      setFfmpeg: world.setFfmpeg,
       setLegacyDisabled: disabled => {
         world.setLegacyDisabled(disabled);
         remountStage();
