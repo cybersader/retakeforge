@@ -34,7 +34,7 @@ RetakeForge Replay has its own desktop launcher, separate from the RetakeForge c
 
 ### Hands-free Live Delay
 
-Set your delay (for example, 12 seconds or 45 seconds) and walk away. Athletes finish an attempt, look at the Room TV, and watch it replay automatically with no operator required.
+Press **Start the delay**, wait as long as the picture should be late, and press **Play from here**. Any time from 4 to 45 seconds works. The next time, **Same as before** starts with the same length by itself. Athletes finish an attempt, look at the Room TV and watch it, and nobody has to press anything.
 
 </div>
 <div class="rf-feature-card">
@@ -92,7 +92,7 @@ Press **Save** once to keep a Take on your computer without waking menus or brea
 - **Windows and macOS software has caught up:** Replay can now check whether a display is mirrored before opening the Private Library, and it can try hardware H.264 encoders on both systems. If it cannot confirm that the display is private, the Private Library stays closed. Both systems remain experimental until we test them on physical hardware.
 - **Saving clips works on all three systems:** On Windows and macOS, Save and Private Review have passed automated tests on GitHub's computers, but nobody has tried it on a physical Windows PC or Mac yet. Exporting a copy and Domain Packs still work on Linux only.
 - **OBS needs matching settings:** Live Delay accepts 30 or 29.97 fps, 1-second keyframes, no B-frames, and 48 kHz stereo audio. See [OBS settings for Live Delay](../getting-started/obs-setup/#replay-live-delay).
-- **A camera works without OBS:** Plug it in and open Replay. If video is already arriving from OBS, Replay uses OBS. If Live Delay last showed the video from OBS, it starts with OBS again and waits for it. Otherwise it uses the camera. **Change camera** on the start screen switches between them, and Replay keeps the camera you choose until you close it. A camera needs [FFmpeg 5.1 or later](../getting-started/installation/), and its recording has no sound.
+- **A camera works without OBS:** Plug it in and open Replay. If video is already arriving from OBS, Replay uses OBS. If Live Delay last showed the video from OBS, it starts with OBS again and waits for it. Otherwise it uses the camera. The name of the camera at the bottom of the start screen opens the camera choices, and Replay keeps the camera you choose until you close it. A camera needs [FFmpeg 5.1 or later](../getting-started/installation/), and its recording has no sound.
 - **No real camera has been tried in the installed app yet:** We tried it with a virtual camera on Linux only. Windows and macOS have not been tried.
 - **Windows and macOS decide who may use the camera:** macOS asks when you start or test a camera for the first time. If the camera does not open, check **System Settings > Privacy & Security > Camera** on a Mac, or **Settings > Privacy & security > Camera** on Windows.
 - **Common camera rates work:** Replay accepts 30 fps and 29.97 fps (NTSC) camera modes up to 1920x1080.

@@ -1,6 +1,6 @@
 import { batch, createSignal } from "solid-js";
 import type { DelayPort } from "../ipc/delayLoop";
-import { sameAxis, type Anchor, type Bounds, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
+import { sameAxis, type Anchor, type Bounds, type Moment, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
 import {
   bounded, createStage, createStageAfterFailure, createStageFromReplay, lostDisplay, releaseReader,
   type Released, type StageDelay, type StageIO, type StageReporter, type StageStatus,
@@ -36,7 +36,7 @@ function successor(before: Target, after: Target) {
  * A single reader changes hands by CAS. Metadata polls and describe never confer
  * ownership. During a switch the predecessor and nonce are the cleanup handle. */
 export function createPublicPlayback(port: DelayPort, expected: Target, delay: StageDelay, io: StageIO,
-  show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number) {
+  show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number, from?: Moment) {
   const [configuredDelay, setConfiguredDelay] = createSignal<number>(delay);
   const [mode, setMode] = createSignal<Mode>("live");
   const [paused, setPaused] = createSignal(false);
@@ -64,6 +64,8 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let queuedEntry: (() => void) | undefined, seeks = 0, coveredUntil = -Infinity, uncover: (() => void) | undefined;
   let beforeCover = () => {};
   function cover(set: (on: boolean) => void) { beforeCover(); set(true); }
+  /** The held moment, once the desktop side has one, also while it plays. */
+  const [held, setHeld] = createSignal<{ axis: Moment["axis"]; seq: string } | undefined>(undefined, { equals: (a, b) => !!a && !!b && a.seq === b.seq && sameAxis(a.axis, b.axis) });
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
@@ -71,6 +73,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
       if (!stopped && mode() === "live" && reply.kind === "snapshot") {
         snapshot = reply;
         setConfiguredDelay(reply.configured_delay_ms);
+        if (reply.anchor_seq != null && reply.anchor_axis) setHeld({ axis: reply.anchor_axis, seq: reply.anchor_seq });
         if (reply.state.kind === "warming") {
           setWarmup({ bufferedMs: reply.state.buffered_ms, requiredMs: Math.min(reply.state.required_ms, stage.aim() ?? Infinity) });
         } else if (reply.state.kind === "waiting_for_source") {
@@ -96,7 +99,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (next === "unsupported" || next === "stopped") stopped = true;
     show(next, detail);
   }
-  let stage = createStage(livePort, expected, delay, io, status, anchor, playNowAt);
+  let stage = createStage(livePort, expected, delay, io, status, anchor, playNowAt, from);
   function stopIdle() { warn?.(); idle?.(); }
   function activity() {
     stopIdle(); hideNotice?.(); setNotice("");
@@ -153,7 +156,8 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     shortcut = undefined; target = handoff = undefined;
     // In one step. "Returning" without anybody on the way to Live would open and close the clip chooser for ever.
     batch(() => { setJoin(false); setPaused(false); setRate(1); setMode("live"); });
-    stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, configuredDelay());
+    stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, configuredDelay(),
+      snapshot?.anchor_seq != null && snapshot.anchor_axis ? { axis: snapshot.anchor_axis, seq: snapshot.anchor_seq, play: true } : undefined);
     setShield(false);
     if (lost) stage.setSignalLost(true);
   }
@@ -287,7 +291,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         if (r.kind !== "snapshot" || r.mode !== "stage" || r.configured_delay_ms !== configuredDelay()) return void stop();
         snapshot = r; liveReady = false;
         show("warming"); setShield(false);
-        stage = createStageFromReplay(livePort, r, configuredDelay(), io, status, handoff!.clock, sent, configuredDelay());
+        stage = createStageFromReplay(livePort, r, configuredDelay(), io, status, handoff!.clock, sent);
         target = handoff = undefined;
         setMode("live");
         if (lost) stage.setSignalLost(true);
@@ -426,6 +430,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     /** Someone asked for Look-Back, and it opens as soon as it can. */
     leaving: () => mode() !== "live" && join(),
     entryWaits: () => mode() === "live" && !!queuedEntry,
+    heldMoment: held,
     tile: tiles.tile,
     /** Called while the last picture is still there, before a new one takes its place. */
     beforeCover(run: () => void) { beforeCover = run; return () => { beforeCover = () => {}; }; },

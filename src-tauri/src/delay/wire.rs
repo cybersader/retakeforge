@@ -170,6 +170,21 @@ impl Anchor {
         *self == Self::Buffered
     }
 }
+/// A moment that was held before. It can go on only while exactly that video is still in the buffer.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct Moment {
+    pub axis: StreamAxis,
+    #[serde(with = "decimal")]
+    pub seq: U64,
+    /// It played already, with `delay_ms`. Otherwise it is still held.
+    pub play: bool,
+}
+object_only!(Moment);
+/// For a field that may be missing but is never null.
+fn some<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reject {
@@ -462,6 +477,12 @@ pub enum Request {
         mode: Mode,
         #[serde(deserialize_with = "ms")]
         delay_ms: Ms,
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        from: Option<Moment>,
     },
     Query {
         target: Target,
@@ -534,6 +555,13 @@ pub enum Reply {
             skip_serializing_if = "Option::is_none"
         )]
         anchor_seq: Option<U64>,
+        /// Which video the held moment belongs to.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        anchor_axis: Option<StreamAxis>,
         mode: Mode,
         #[serde(deserialize_with = "ms")]
         configured_delay_ms: Ms,

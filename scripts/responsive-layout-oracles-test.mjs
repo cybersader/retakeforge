@@ -220,8 +220,8 @@ export async function responsiveLayoutOraclesTest(page, base) {
 
     const setupMatrix = await assertViewportMatrix(page, {
       cases: MOBILE_VIEWPORTS,
-      contain: [".rf-cap-header h1", '[data-rf-start-delay="true"]'],
-      overflowRoots: [".rf-capture-slate"],
+      contain: ["[data-rf-change-camera]", '[data-rf-start-delay="true"]'],
+      overflowRoots: [".rf-start"],
       check: async p => {
         const overlaps = await assertNoInteractiveOverlaps(p, {
           root: "main.rf-capture",
@@ -229,7 +229,7 @@ export async function responsiveLayoutOraclesTest(page, base) {
         const topClear = await assertDisjointRects(p, {
           targets: {
             topActions: ".rf-cap-top-actions",
-            heading: ".rf-cap-header h1",
+            camera: "[data-rf-change-camera]",
             startBtn: '[data-rf-start-delay="true"]',
           },
           optional: ["topActions"],
@@ -246,33 +246,33 @@ export async function responsiveLayoutOraclesTest(page, base) {
     const liveMatrix = await assertViewportMatrix(page, {
       cases: MOBILE_VIEWPORTS,
       prepare: async p => {
-        await navigate(p, `${base}/?fixture=capture&chrome=0&surface=desk&state=live`);
+        await navigate(p, `${base}/?fixture=capture&chrome=0&surface=desk&state=live&corner=stay`);
         await waitFor(
           p,
           () =>
             Boolean(
               document.querySelector(".lb-badge")?.textContent?.includes("Live Delay") &&
                 document.querySelector('[data-rf-stage-actions="true"]') &&
-                document.querySelector('[data-rf-live-inset="true"]'),
+                document.querySelector('[data-rf-live-host][data-showing="true"] .rf-live-picture'),
             ),
           10_000,
         );
       },
-      contain: [".lb-badge", '[data-rf-stage-actions="true"]', '[data-rf-live-inset="true"]', ".lb-dock"],
+      contain: [".lb-badge", '[data-rf-stage-actions="true"]', ".rf-live-picture", ".lb-dock"],
       overflowRoots: ["main.rf-capture"],
       check: async p => {
         // Keep HUD awake during check
         await p.mouse.move(10, 10);
         await waitFor(p, () => !document.querySelector(".lb-dock")?.hasAttribute("inert"), 4_000);
         await waitForSettledLayout(p, {
-          selectors: [".lb-badge", '[data-rf-stage-actions="true"]', '[data-rf-live-inset="true"]', ".lb-dock"],
+          selectors: [".lb-badge", '[data-rf-stage-actions="true"]', ".rf-live-picture", ".lb-dock"],
         });
 
         const liveDisjoint = await assertDisjointRects(p, {
           targets: {
             badge: ".lb-badge",
             actions: '[data-rf-stage-actions="true"]',
-            inset: '[data-rf-live-inset="true"]',
+            inset: ".rf-live-picture",
             dock: ".lb-dock",
           },
           order: [
@@ -286,41 +286,16 @@ export async function responsiveLayoutOraclesTest(page, base) {
           root: "main.rf-capture",
         });
 
-        // Hide live inset so both "Show live" and "Saved clips" appear in top-right actions
-        await p.click(".rf-live-inset-hide");
-        await waitFor(p, () => Boolean(document.querySelector('[data-rf-live-show="true"]')), 4_000);
-        await waitForSettledLayout(p, { selectors: [".lb-badge", '[data-rf-stage-actions="true"]', ".lb-dock"] });
-
-        const topBarWithShowLive = await assertDisjointRects(p, {
-          targets: {
-            badge: ".lb-badge",
-            actions: '[data-rf-stage-actions="true"]',
-            dock: ".lb-dock",
-          },
-          order: [
-            ["dock", "below", "badge"],
-            ["dock", "below", "actions"],
-          ],
-          contain: "viewport",
-        });
-        const showLiveOverlaps = await assertNoInteractiveOverlaps(p, {
-          root: "main.rf-capture",
-        });
-
-        // Restore live inset for next viewport
-        await p.click('[data-rf-live-show="true"]');
-        await waitFor(p, () => Boolean(document.querySelector('[data-rf-live-inset="true"]')), 4_000);
-
         // Trigger Save 6s and verify receipt stays clear of badge, live inset, and dock
         await p.click(".lb-save");
         await waitFor(p, () => Boolean(document.querySelector(".rf-save-receipt")), 4_000);
         await waitForSettledLayout(p, { selectors: [".lb-badge", ".rf-save-receipt", ".lb-dock"] });
-        const hasInsetDuringReceipt = await p.evaluate(() => Boolean(document.querySelector('[data-rf-live-inset="true"]')));
+        const hasInsetDuringReceipt = await p.evaluate(() => Boolean(document.querySelector('[data-rf-live-host][data-showing="true"] .rf-live-picture')));
         const receiptDisjoint = await assertDisjointRects(p, {
           targets: {
             badge: ".lb-badge",
             receipt: ".rf-save-receipt",
-            ...(hasInsetDuringReceipt ? { inset: '[data-rf-live-inset="true"]' } : {}),
+            ...(hasInsetDuringReceipt ? { inset: ".rf-live-picture" } : {}),
             dock: ".lb-dock",
           },
           contain: "viewport",
@@ -328,15 +303,14 @@ export async function responsiveLayoutOraclesTest(page, base) {
 
         return {
           liveDisjoint: liveDisjoint.PASS,
-          topBarWithShowLive: topBarWithShowLive.PASS,
           receiptDisjoint: receiptDisjoint.PASS,
-          checkedControls: Math.max(liveOverlaps.metrics.checkedElements, showLiveOverlaps.metrics.checkedElements),
+          checkedControls: liveOverlaps.metrics.checkedElements,
         };
       },
     });
 
     // 3. Look-Back with filmstrip drawer open (?fixture=capture&chrome=0&surface=desk&state=lookback)
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=lookback&adjust=off`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=lookback&adjust=off&corner=stay`);
     await waitFor(
       page,
       () =>
@@ -359,12 +333,12 @@ export async function responsiveLayoutOraclesTest(page, base) {
           selectors: [".lb-badge", ".lb-drawer", ".lb-dock"],
         });
 
-        const hasInset = await p.evaluate(() => Boolean(document.querySelector('[data-rf-live-inset="true"]')));
+        const hasInset = await p.evaluate(() => Boolean(document.querySelector('[data-rf-live-host][data-showing="true"] .rf-live-picture')));
         const lookbackDisjoint = await assertDisjointRects(p, {
           targets: {
             badge: ".lb-badge",
             actions: '[data-rf-stage-actions="true"]',
-            ...(hasInset ? { inset: '[data-rf-live-inset="true"]' } : {}),
+            ...(hasInset ? { inset: ".rf-live-picture" } : {}),
             drawer: ".lb-drawer",
             dock: ".lb-dock",
           },
@@ -381,32 +355,8 @@ export async function responsiveLayoutOraclesTest(page, base) {
           root: "main.rf-capture",
         });
 
-        // Also check top bar in Look-Back when both "Show live" and "Saved clips" are visible
-        let lookbackShowLiveOk = true;
-        if (hasInset) {
-          await p.click(".rf-live-inset-hide");
-          await waitFor(p, () => Boolean(document.querySelector('[data-rf-live-show="true"]')), 4_000);
-          await waitForSettledLayout(p, { selectors: [".lb-badge", '[data-rf-stage-actions="true"]', ".lb-drawer"] });
-          const topBarCheck = await assertDisjointRects(p, {
-            targets: {
-              badge: ".lb-badge",
-              actions: '[data-rf-stage-actions="true"]',
-              drawer: ".lb-drawer",
-            },
-            order: [
-              ["drawer", "below", "badge"],
-              ["drawer", "below", "actions"],
-            ],
-            contain: "viewport",
-          });
-          lookbackShowLiveOk = topBarCheck.PASS;
-          await p.click('[data-rf-live-show="true"]');
-          await waitFor(p, () => Boolean(document.querySelector('[data-rf-live-inset="true"]')), 4_000);
-        }
-
         return {
           lookbackDisjoint: lookbackDisjoint.PASS,
-          lookbackShowLiveOk,
           checkedControls: overlaps.metrics.checkedElements,
         };
       },

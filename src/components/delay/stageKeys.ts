@@ -46,8 +46,6 @@ export function createStageKeys(options: {
   whole: boolean;
   /** Names what is on the screen. `playing` is the picture alone, `returning` the same until Live is back, `clips` is not ours, `empty` shows nothing yet. */
   screen: () => string;
-  /** Left or right on the start button. Returns false when there is nothing to pick. */
-  pickDelay: (arrow: "left" | "right") => boolean;
 }) {
   const { screen } = options;
   // Before the first press nobody knows whether this is a remote, so the selection shows until a mouse moves.
@@ -130,13 +128,18 @@ export function createStageKeys(options: {
   }
   function move(arrow: Arrow, area: ParentNode) {
     const active = inUse(document.activeElement) ? document.activeElement : came?.isConnected ? came : null;
-    const all = [...area.querySelectorAll<HTMLElement>(TARGETS)].filter(el => el !== active && visible(el) &&
-      // The start button picks the delay with left and right, so these are not stops on the way.
-      !el.closest("[data-rf-duration]"));
+    const all = [...area.querySelectorAll<HTMLElement>(TARGETS)].filter(el => el !== active && visible(el));
     if (!active || !area.contains(active)) {
       const first = all.find(el => el.matches("[data-rf-first]")) ?? all[0];
       if (first) focus(first);
       return;
+    }
+    // The buttons of one row stay in their order, also when a narrow window puts some of them on the next line.
+    const row = active.closest("[data-rf-row]"), side = arrow === "left" ? -1 : arrow === "right" ? 1 : 0;
+    if (row && side) {
+      const inRow = [...row.querySelectorAll<HTMLElement>(TARGETS)].filter(el => el === active || visible(el));
+      const beside = inRow[inRow.indexOf(active as HTMLElement) + side];
+      if (beside) { walkedTo = beside; stopgap = undefined; return focus(beside); }
     }
     const next = all[nearestBox(active.getBoundingClientRect(), all.map(el => el.getBoundingClientRect()), arrow)];
     if (!next) return;
@@ -189,7 +192,6 @@ export function createStageKeys(options: {
     }
     if (!arrow) return;
     take();
-    if ((arrow === "left" || arrow === "right") && active?.matches("[data-rf-start-delay]") && options.pickDelay(arrow)) return;
     move(arrow, root);
   }
   /** The same in every window: the selection stays inside, the arrows move it, OK presses, and Back closes. */

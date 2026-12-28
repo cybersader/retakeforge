@@ -27,11 +27,10 @@ describe("the picture that Start uses without a choice", () => {
   test("a camera only: that camera", async () => {
     const b = bench();
     await b.camera.refresh();
-    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    expect(b.camera.line()).toBe("Studio Camera A");
     expect(b.camera.canStart()).toBe(true);
-    // Nobody chose it, so the way to OBS is there. It goes away with a choice.
     expect(b.camera.help(true)).toEqual([]);
-    expect(said(b)).toBe("To use OBS instead, press Start Streaming there first.");
+    expect(said(b)).toBe(""); // Nothing has to be done, so nothing is said.
     await b.camera.selectDevice(b.camera.catalog()!.devices[0]);
     expect(said(b)).toBe("");
   });
@@ -40,7 +39,8 @@ describe("the picture that Start uses without a choice", () => {
     const b = bench({ noDevices: true, obs: "arriving" });
     await b.camera.refresh();
     expect(b.camera.line()).toBe("Video from OBS");
-    expect(said(b)).toBe("Video is arriving from OBS. Sound from OBS is included.");
+    expect(said(b)).toBe("");
+    expect(b.camera.help(true)[0]).toBe("Video is arriving from OBS. Sound from OBS is included.");
     expect(await b.camera.start()).toBe(true);
     expect(b.world.steps).not.toContain("start");
     expect(b.camera.audioLabel()).toBe("");
@@ -58,7 +58,7 @@ describe("the picture that Start uses without a choice", () => {
     await b.camera.refresh();
     expect(b.camera.line()).toBe("Video from OBS");
     expect(b.camera.canStart()).toBe(true);
-    expect(said(b)).toContain("press Start Streaming in OBS");
+    expect(said(b)).toContain("Press Start Streaming there");
     expect(said(b)).toContain("No camera was found. To use one, plug it in");
     expect(b.camera.searchHelps()).toBe(true);
   });
@@ -68,10 +68,10 @@ describe("the picture that Start uses without a choice", () => {
     await b.camera.refresh();
     expect(b.camera.line()).toBe("Video from OBS");
     await b.camera.selectDevice(b.camera.catalog()!.devices[0]);
-    expect(b.camera.line()).toBe("OBS Virtual Camera, without sound");
+    expect(b.camera.line()).toBe("OBS Virtual Camera");
     const both = bench({ names: ["OBS Virtual Camera", "Front"] });
     await both.camera.refresh();
-    expect(both.camera.line()).toBe("Front, without sound");
+    expect(both.camera.line()).toBe("Front");
   });
 
   test("another program holds the connection of OBS", async () => {
@@ -104,7 +104,7 @@ describe("something arrives while the start screen is open", () => {
     expect(b.world.steps.filter(op => op === "list")).toHaveLength(listed); // Looking opens no camera.
     const before = b.camera.moves();
     b.sim.setNoDevices(false); await look(b);
-    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    expect(b.camera.line()).toBe("Studio Camera A");
     await look(b, 4); // The list is read again to be sure, but the picture for Start changed only once.
     expect(b.camera.moves()).toBe(before + 1);
     b.sim.setNoDevices(true); await look(b);
@@ -117,16 +117,16 @@ describe("something arrives while the start screen is open", () => {
     await b.camera.refresh();
     await b.camera.selectDevice(b.camera.catalog()!.devices[1]);
     b.sim.setObs("arriving"); await look(b);
-    expect(b.camera.line()).toBe("Desk Angle B, without sound");
+    expect(b.camera.line()).toBe("Desk Angle B");
     b.camera = b.open();
     await b.camera.refresh(); await look(b);
-    expect(b.camera.line()).toBe("Desk Angle B, without sound");
+    expect(b.camera.line()).toBe("Desk Angle B");
     // It is gone. Nothing takes its place, and it is chosen again when it comes back.
     b.sim.setNoDevices(true); await look(b);
     expect(b.camera.line()).toBe("Desk Angle B is not connected");
     expect(b.camera.canStart()).toBe(false);
     b.sim.setNoDevices(false); await look(b);
-    expect(b.camera.line()).toBe("Desk Angle B, without sound");
+    expect(b.camera.line()).toBe("Desk Angle B");
     await b.camera.setBackup(true);
     b.sim.setObs("none"); await look(b); await b.camera.refresh();
     expect(b.camera.line()).toBe("Video from OBS");
@@ -137,7 +137,7 @@ describe("something arrives while the start screen is open", () => {
     await b.camera.refresh();
     expect(await b.camera.start()).toBe(true);
     b.sim.setObs("arriving"); await look(b);
-    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    expect(b.camera.line()).toBe("Studio Camera A");
     const o = bench({ noDevices: true });
     await o.camera.refresh();
     expect(await o.camera.start()).toBe(true);
@@ -161,7 +161,7 @@ describe("a list of cameras that is read again while one is used", () => {
     expect(b.camera.device()).toBe(b.camera.catalog()!.devices[0]);
     expect(b.camera.mode()?.mode_id).toBe(quality.mode_id);
     expect(await b.camera.stopTest()).toBe(true);
-    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    expect(b.camera.line()).toBe("Studio Camera A");
     expect(b.camera.canStart()).toBe(true);
   });
 
@@ -254,11 +254,11 @@ describe("OBS was used last time", () => {
     expect(b.camera.line()).toBe("Video from OBS");
     await b.camera.refresh(); await settle();
     expect(b.camera.line()).toBe("Video from OBS");
-    expect(said(b)).toBe("Press Start Live Delay, then press Start Streaming in OBS. Sound from OBS is included.");
+    expect(said(b)).toBe("No video is coming from OBS yet. Press Start Streaming there.");
     await b.camera.selectDevice(b.camera.catalog()!.devices[0]);
-    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    expect(b.camera.line()).toBe("Studio Camera A");
     await look(b, 2);
-    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    expect(b.camera.line()).toBe("Studio Camera A");
   });
 });
 
@@ -362,10 +362,10 @@ describe("nothing is left without a way on", () => {
       expect(b.camera.help(true)[1]).toBe("Looking for cameras");
       jest.advanceTimersByTime(2000); await settle();
       expect(b.camera.help(true)[1]).toBe("The cameras have not answered yet.");
-      expect(b.camera.help()).toHaveLength(1);
+      expect(b.camera.help()).toHaveLength(0); // OBS sends, so nobody has to do anything.
       b.sim.setNoDevices(true); b.world.answer!(); await settle();
       expect(b.camera.help(true)[1]).toContain("No camera was found");
-      expect(b.camera.help()).toHaveLength(1);
+      expect(b.camera.help()).toHaveLength(0); // OBS sends, so nobody has to do anything.
     } finally { jest.clearAllTimers(); jest.useRealTimers(); }
   });
 });
@@ -418,7 +418,7 @@ describe("a list of cameras that never answers", () => {
     expect(said(b)).toContain("The cameras have not answered yet.");
     const before = b.camera.moves();
     b.world.answer!(); await settle();
-    expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    expect(b.camera.line()).toBe("Studio Camera A");
     expect(b.camera.moves()).toBe(before + 1);
   });
 });

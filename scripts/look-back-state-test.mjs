@@ -38,7 +38,7 @@ export async function lookBackStateTest(page, base, title = "look-back-state", w
       const left = s => parseFloat($(s)?.style.left ?? "NaN"), whole = $(".lb-range-whole");
       // Where a place on the strip lies in the video, worked out from the marked part.
       const at = percent => end + (percent - left(".lb-range-end")) / 100 * view;
-      const lamp = $(".lb-badge .lb-lamp"), stage = [...document.querySelectorAll("canvas[data-rf-stage-canvas]")].at(-1);
+      const lamp = $(".lb-badge .lb-lamp"), stage = [...document.querySelectorAll("canvas[data-rf-stage-canvas]")].filter(el => !el.closest("[data-rf-live-host]")).at(-1);
       const holding = !!held && !held.hidden;
       return {
         at: Math.round(performance.now()), badge: $(".lb-badge-mode")?.textContent, delay: $(".lb-badge")?.textContent.includes("12s"),
@@ -130,11 +130,12 @@ export async function lookBackStateTest(page, base, title = "look-back-state", w
       if (what === "player") await open();
       else {
         await page.setViewport({ width: 1440, height: 900 });
-        await navigate(page, `${base}/?fixture=capture&chrome=0&surface=tv&state=setup&startView=ring&history=55`);
+        await navigate(page, `${base}/?fixture=capture&chrome=0&surface=tv&state=setup&history=55`);
         await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__, 8000);
         await fixture("setLegacyDisabled", true);
-        await waitFor(page, () => document.activeElement?.textContent.trim().startsWith("Start Live Delay"), 8000);
-        await sleep(1100); await page.keyboard.press("Enter"); await sleep(500); await fixture("advance", 30_000);
+        await waitFor(page, () => document.activeElement?.textContent.trim().startsWith("Start the delay"), 8000);
+        await sleep(1100); await page.keyboard.press("Enter"); await sleep(500); await fixture("advance", 12_000);
+        await waitFor(page, () => document.querySelector("[data-rf-play-now]")?.textContent.match(/1[2-5] seconds/), 8000); await page.keyboard.press("Enter"); await sleep(500); await fixture("advance", 18_000);
         await liveIs(); await wake(); await sleep(1000);
       }
       await click(rewind); await backIs(); await sleep(500);

@@ -10,7 +10,7 @@ import type { PhysicalRemoteEvent } from "../../ipc/physicalRemote";
 import { flightRecorder } from "../../lib/flightRecorder";
 import type { TrackedSaveRange } from "../../lib/delaySave";
 import type { PublicPlayback } from "../../lib/publicPlayback";
-import type { ReplayRate } from "../../types/delayLoop";
+import { wholeSeconds, type ReplayRate } from "../../types/delayLoop";
 import { createSaveChooser, type QuickSave } from "../../lib/saveChooser";
 import { keptSpan, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
 import { AudioMutedGlyph } from "./CameraSetup";
@@ -534,7 +534,7 @@ export function LookBackOverlay(props: {
       <span class="lb-badge-mode">{view().going ? "Going to Live" : view().at === "live" ? "Live Delay" : "Look-Back"}</span>{" "}
       {/* In Look-Back the bar says how far back, so the badge only does while the bar is away. */}
       <Show when={!view().going && (view().at === "live" || (hidden() && position()))}>
-        <span class="lb-badge-value">{view().at === "live" ? `${p.delay % 1000 ? (p.delay / 1000).toFixed(1) : p.delay / 1000}s` : position()}</span>
+        <span class="lb-badge-value">{view().at === "live" ? `${wholeSeconds(p.delay)}s` : position()}</span>
       </Show>
       <Show when={props.audioLabel}>
         <span class="lb-badge-audio" role="img" aria-label={props.audioLabel} title={props.audioLabel}>

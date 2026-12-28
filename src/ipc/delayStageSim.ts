@@ -518,6 +518,8 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     liveStillCache = undefined;
     ringGeneration++;
     publisherEpoch++;
+    // As on the node: what played from the video before ends, and a held moment of it means nothing any more.
+    if (target.reader !== null && readerMode === "live") { pendingDiscontinuity = "publisher_changed"; held = held && { locked: false }; }
     liveOriginSeq = undefined;
     liveOriginMs = undefined;
     lastLivePlannedMs = 0;
@@ -719,7 +721,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       pendingDiscontinuity = undefined;
     } else if (signalLost || ring.length === 0 || completedStart === null) {
       state = { kind: "waiting_for_source" };
-    } else if (held?.row && !ring.includes(held.row)) {
+    } else if (held?.row && !held.locked && !ring.includes(held.row)) { // Once it plays, its start may leave the buffer.
       state = { kind: "discontinuity", reason: "evicted" };
     } else if (held && !held.locked && elapsed < configuredDelayMs) {
       state = { kind: "warming", buffered_ms: elapsed, required_ms: configuredDelayMs };
@@ -785,6 +787,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       mode: "stage",
       configured_delay_ms: configuredDelayMs,
       anchor_seq: held?.row?.seq ?? null,
+      ...(held?.row ? { anchor_axis: currentAxis() } : {}),
       buffer_sufficient: sufficient && state.kind === "ready",
       completed_start_ms: completedStart,
       edge_pts_ms: signalLost ? null : edgePtsMs,
@@ -915,6 +918,15 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         if (request.delay_ms < MIN_PLAY_MS || request.delay_ms > MAX_PLAY_MS) {
           return { kind: "rejected", reason: "invalid_delay" };
         }
+        const moment = request.from, first = ring[0];
+        let row: RingRow | undefined;
+        if (moment) {
+          row = ring.find(r => r.seq === moment.seq) ?? (moment.play && first && BigInt(first.seq) > BigInt(moment.seq) ? first : undefined);
+          if (signalLost || !sameAxis(moment.axis, currentAxis()) || !row || moment.play !== (edgePtsMs - row.v_end_ms >= request.delay_ms)) {
+            log("delay.start_refused", "stale_plan");
+            return { kind: "rejected", reason: "stale_plan" };
+          }
+        }
         target = {
           ...target,
           reader: `${READER_HEX}-${++readerSerial}`,
@@ -922,7 +934,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         };
         readerMode = "live";
         configuredDelayMs = request.delay_ms;
-        held = request.anchor === "held" ? { row: signalLost ? undefined : ring.at(-1), locked: false } : undefined;
+        held = moment ? { row, locked: moment.play } : request.anchor === "held" ? { row: signalLost ? undefined : ring.at(-1), locked: false } : undefined;
         liveOriginSeq = undefined;
         liveOriginMs = undefined;
         lastLivePlannedMs = 0;
@@ -1195,6 +1207,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
   let currentPlayer: EventTarget | undefined;
   function canvasStage(host: HTMLElement): StageIO {
+    const live = !!host.closest?.("[data-rf-live-host]");
     class SyntheticSourceBuffer extends EventTarget {
       updating = false;
       mode: AppendMode = "segments";
@@ -1344,6 +1357,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
       get buffered(): TimeRanges {
         const buffers = this.source.sourceBuffers;
+        if (live && buffers.length === 1) return buffers[0].buffered; // The live picture has no sound.
         if (buffers.length < 2) return makeTimeRanges(0, 0);
         const [v, a] = buffers;
         if (!v.buffered.length || !a.buffered.length) return makeTimeRanges(0, 0);
@@ -1478,7 +1492,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       },
       create() {
         const video = new SyntheticVideoElement();
-        currentPlayer = video;
+        if (!live) currentPlayer = video;
         return {
           video: video as unknown as HTMLVideoElement,
           source: video.source as unknown as MediaSource,
@@ -1496,6 +1510,30 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           return new Response(null, { status: 204, headers: protoHeaders });
         }
 
+        const liveAt = url.indexOf("/live/v1/");
+        if (liveAt >= 0 && !url.endsWith("/still")) {
+          const headers = { ...protoHeaders, "cache-control": "no-store" };
+          liveStillRequests++;
+          if (surface !== "desk") {
+            log("live.refused", "room_tv");
+            return new Response(null, { status: 403, headers });
+          }
+          syncRing();
+          if (signalLost || !ring.length) return new Response(null, { status: 404, headers });
+          const run = `${ringGeneration}/${publisherEpoch}/0`, [kind, ...rest] = url.slice(liveAt + "/live/v1/".length).split("/");
+          if (kind === "init") {
+            log("live.init", run);
+            const bytes = encodeInitPayload(0);
+            return new Response(bytes, { headers: { ...headers, "content-length": String(bytes.byteLength), "x-rf-run": run, "x-rf-last": "0", "x-rf-codec": VIDEO_CODEC } });
+          }
+          if (rest.slice(0, 3).join("/") !== run) return new Response(null, { status: 409, headers });
+          // A clock that stands still in a test still shows the camera, as a person in front of it would see.
+          const edge = Math.floor((frozen ? edgePtsMs + nodeNowMs() - ringAnchorNodeMs : edgePtsMs) * 30 / 1000), after = Number(rest[3]);
+          const from = after > 0 && edge - after < 60 ? after : Math.floor(edge / 30) * 30;
+          if (edge - from < 1) return new Response(null, { status: 204, headers: { ...headers, "x-rf-run": run, "x-rf-last": String(after) } });
+          const bytes = encodeFragPayload(from / 30, edge / 30);
+          return new Response(bytes, { headers: { ...headers, "content-length": String(bytes.byteLength), "x-rf-run": run, "x-rf-last": String(edge) } });
+        }
         if (url.endsWith("/live/v1/still")) {
           liveStillRequests++;
           if (surface !== "desk") {

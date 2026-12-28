@@ -45,7 +45,7 @@ export async function tvClipsTest(page, base) {
   const pressOk = async () => { await new Promise(done => setTimeout(done, 1_100)); await page.keyboard.press("Enter"); };
   const start = async (query = "&onlyScreen=tv") => {
     await page.setViewport({ width: 1280, height: 720 });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=ring&preview=off${query}`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&preview=off${query}`);
     await until("the simulator", () => Boolean(window.__RF_CAPTURE_FIXTURE__));
   };
   const allow = async () => { await act("setTvClips", true); await openReview(); };

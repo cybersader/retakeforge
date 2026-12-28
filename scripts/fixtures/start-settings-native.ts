@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 
 const values: Record<string, string[]> = JSON.parse(readFileSync(new URL("./replay-settings.json", import.meta.url), "utf8"));
+/** As in start_settings.rs, "delaySeconds" also takes every other possible length. */
+const fits = (name: string, value: string) => !!values[name]?.includes(value) ||
+  (name === "delaySeconds" && /^\d{1,6}(\.\d{1,3})?$/.test(value) && Number(value) >= 4 && Number(value) <= 45);
 type Choices = Record<string, string>;
 export const usualChoices = (): Choices => Object.fromEntries(Object.entries(values).map(([name, all]) => [name, all[0]]));
 
@@ -22,7 +25,7 @@ export class NativeStartSettings {
     let settings: Record<string, unknown> | undefined;
     try { settings = JSON.parse(this.file ?? "").settings; } catch { /* Damaged, or nothing there. */ }
     const next: Choices = { ...usualChoices(), ...(this.file === undefined ? {} : { adjustOnTv: "off" }) };
-    for (const [name, value] of Object.entries(settings ?? {})) if (values[name]?.includes(value as string)) next[name] = value as string;
+    for (const [name, value] of Object.entries(settings ?? {})) if (fits(name, value as string)) next[name] = value as string;
     this.revision = 0;
     this.readable = this.file === undefined || !!settings;
     this.chosen = next;
@@ -31,7 +34,7 @@ export class NativeStartSettings {
   read() { return { revision: this.revision, chosen: { ...this.chosen }, stored: { ...this.stored }, readable: this.readable }; }
   set(name: string, value: string) {
     this.revision++;
-    if (values[name]?.includes(value) && (name !== "adjustOnTv" || value === "off" || this.private)) {
+    if (fits(name, value) && (name !== "adjustOnTv" || value === "off" || this.private)) {
       this.writes.push(`${name}=${value}`);
       this.chosen[name] = value;
       if (!this.full) {

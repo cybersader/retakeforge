@@ -7,7 +7,7 @@ import type { LibrarySource } from "../../lib/librarySource";
 import { LibraryShell } from "../library/LibraryShell";
 import { capturePortLive, type CapturePort } from "../../ipc/capture";
 import { diagPortLive, hasTauriDiagHost } from "../../ipc/diag";
-import { pilotFullscreen, StageHttpError, stageLiveStill, stillTransport, type DelayPort, type StageTransport } from "../../ipc/delayLoop";
+import { pilotFullscreen, type DelayPort } from "../../ipc/delayLoop";
 import { remoteHostPortLive } from "../../ipc/remote";
 import type { RemoteSharePort } from "../../ipc/remoteShare";
 import type { UpdaterPort } from "../../ipc/updater";
@@ -24,11 +24,17 @@ import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { UpdateSheet } from "../shared/UpdateSheet";
 import { sleepPortLive, type SleepPort } from "../../ipc/sleep";
 import { tvClipsPortLive, type TvClipsPort } from "../../ipc/tvClips";
-import { browserStartSettings, rememberVideo, type SettingValue, type StartSettings } from "../../ipc/startSettings";
+import { browserStartSettings, delayFrom, rememberDelay, rememberVideo, type SettingValue, type StartSettings } from "../../ipc/startSettings";
 import { createTvClips, TvClipsNote, TvClipsRows } from "./TvClipsSetting";
 import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
-import { AudioMutedGlyph, CameraChoices, CameraLine, createCameraSetup, type CameraMemory } from "./CameraSetup";
+import { AudioMutedGlyph, CameraButton, CameraChoices, CameraNeeds, createCameraSetup, type CameraMemory } from "./CameraSetup";
+import { createLiveVideo, type LiveState } from "../../lib/liveVideo";
+import { onScreensChanged } from "../../ipc/screens";
+import { logBegan, logLive, logPress, logScreen, sourceOf, type LiveOff, type StartScreen } from "../../lib/startLog";
+import { Rehearsal } from "./Rehearsal";
+import { createHint } from "../../lib/hint";
+import { seconds, StartBar } from "./StartBar";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
 import { createMenuPress, LiveMenu } from "./LiveMenu";
 import { createStageKeys } from "./stageKeys";
@@ -38,26 +44,26 @@ import { createRoomSave, currentSaveRange, receiptMessage, SaveReceipt, saveStep
 import { browserStage, retryNotice, videoFormatRejected, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
 import { streamRun, wholeRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
-import { MIN_PLAY_MS, type Target } from "../../types/delayLoop";
+import { MAX_PLAY_MS, MIN_PLAY_MS, type Target } from "../../types/delayLoop";
 import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
 import { closedOnTv, confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewReply } from "../../types/review";
 import { libraryProblemMessage } from "../../lib/clipLibrary";
 
 const RING_CIRCUMFERENCE = 339.29;
-const LIVE_STILL_POLL_MS = 700;
-const LIVE_STILL_TTL_MS = 1800;
-const LIVE_INSET_AUTOHIDE_MS = 10_000;
+/** The live picture leaves the corner this long after the delayed video began. */
+const CORNER_MS = 10_000;
+/** If the delayed video was lost, the live picture comes back after it has played this long without a break. */
+const CORNER_WAITS_MS = 5000;
+/** If the video is lost again this soon after that, the live picture may be the reason. Then it stays away until the next start. */
+const CORNER_PROVES_MS = 10_000;
+const CORNER_FADES_MS = 400;
 
-type PreviewSetting = SettingValue<"previewBeforeStart">;
-type StartMode = SettingValue<"startMode">;
 type AdjustSetting = SettingValue<"adjustOnTv">;
-export type StartViewMode = SettingValue<"startView">;
-export type LiveCornerLifetime = SettingValue<"liveCorner">;
 
 /** Stands where the person made the choice. */
-function NotStored(props: { when: boolean; onStartScreen?: boolean }) {
+function NotStored(props: { when: boolean }) {
   return <Show when={props.when}>
-    <p role="alert" data-rf-not-stored="true" class={props.onStartScreen ? "rf-cap-note" : "rf-window-note"} ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))}>
+    <p role="alert" data-rf-not-stored="true" class="rf-window-note" ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))}>
       This choice works now, but it could not be saved on this computer. Replay will forget it when you close it.
     </p>
   </Show>;
@@ -110,7 +116,6 @@ export interface DelayHost {
   sleep?: SleepPort;
   tvClips?: TvClipsPort;
   stage(host: HTMLElement): StageIO;
-  stillTransport?(): StageTransport;
   fullscreen(action: "read" | "toggle"): Promise<boolean | undefined>;
   library?: LibrarySource;
 }
@@ -197,15 +202,13 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       });
     },
     restart,
+    // Whatever the delay became, it comes back after exactly that time.
+    playNowAt: () => status() === "playing" ? stage?.delay : undefined,
     waiting: problem => { setDetail(waitingFor[problem]); },
     giveUp(problem) {
       pageEvent(`wake_${problem}`, true);
       stopRun();
       setDetail(gaveUp(problem));
-    },
-    playNowAt: () => {
-      const chosen = stage?.delay, ceiling = lastDelay();
-      return status() === "playing" && chosen !== undefined && ceiling !== undefined && chosen < ceiling ? chosen : undefined;
     },
   }, sleep.io);
   const idle = () => status() === "identify" || status() === "stopped" || status() === "parked";
@@ -261,7 +264,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     target = ready;
     forgetDesk(); // The screen was dark for a moment, so what was seen then does not count.
     if (!lens.fromObs()) cameraPoll = setInterval(checkCamera, 1000);
-    launchStage(lens, kept.delay, false, kept.playNowAt);
+    launchStage(lens, kept.delay, false, kept.playNowAt ?? kept.delay);
   }
   function keepRunning(current: ReturnType<typeof createCameraSetup>, delay: StageDelay) {
     const identity = current.identity();
@@ -464,6 +467,12 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     setDeskPrivate(false);
     setDeskReviewEligible(false);
   }
+  /** The screens changed. If this one is private again, everything for a private screen comes back, also during Live Delay. */
+  function lookAgain() {
+    if (idle() || reviewing()) return void refreshReview(true);
+    deskChecked = false;
+    ensureDeskPrivate();
+  }
   function revokeDeskPrivate() {
     setDeskPrivate(false);
     setDeskReviewEligible(false);
@@ -652,7 +661,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
   return { screenAsked, onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
-    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
+    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips };
 }
 
@@ -660,13 +669,11 @@ export function DelayStage(props: {
   port: DelayPort;
   expected: Target;
   host?: Partial<DelayHost>;
-  previewBeforeStart?: PreviewSetting;
-  startMode?: StartMode;
+  /** Fixtures only: these choices count here, and nothing is stored. */
+  fixed?: Parameters<typeof browserStartSettings>[0];
   contained?: boolean;
-  startView?: () => StartViewMode;
   /** Fixtures only: overrides the setting and the private Desk check. */
   adjustClips?: boolean;
-  onStartViewChange?: (mode: StartViewMode) => void;
   /** What was chosen before. Without it, this browser keeps the choices. */
   settings?: StartSettings;
 }) {
@@ -681,63 +688,55 @@ export function DelayStage(props: {
   /** The newest player and where its video comes from. */
   const [shows, setShows] = createSignal<{ playback: PublicPlayback; from: SettingValue<"videoFrom"> }>();
   const [heldReader, setHeldReader] = createSignal(false);
-  const [stageTransport, setStageTransport] = createSignal<StageTransport>();
   const [hadFrame, setHadFrame] = createSignal(false);
   // A fixture that fixes a choice does not store it either.
-  const settings = props.settings ?? browserStartSettings({ previewBeforeStart: props.previewBeforeStart, startMode: props.startMode },
-    props.startView ? ["liveCorner", "videoFrom"] : []);
-  const previewSetting = () => settings.get("previewBeforeStart");
-  const startMode = () => settings.get("startMode");
+  const settings = props.settings ?? browserStartSettings(props.fixed, props.fixed ? ["liveBeforeStart", "liveCorner", "videoFrom"] : []);
   // Nobody else watches a private Desk screen, so the TV setting does not limit it.
   const mayAdjust = () => props.adjustClips ?? ((deskPrivate() && !onlyTv()) || settings.get("adjustOnTv") === "on");
-  const duration = (): StageDelay => settings.get("delaySeconds") === "45" ? 45000 : 12000;
-  function chooseDuration(ms: 12000 | 45000) {
-    if (ms !== duration() || settings.notStored("delaySeconds")) settings.set("delaySeconds", ms === 45000 ? "45" : "12");
-  }
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [cameraOpen, setCameraOpen] = createSignal(false);
   const [visible, setVisible] = createSignal(!document.hidden);
   let moreTrigger: HTMLButtonElement | undefined;
-  const activeStartView = () => props.startView ? props.startView() : settings.get("startView");
-  function updateStartView(next: StartViewMode) {
-    if (props.onStartViewChange) props.onStartViewChange(next);
-    else settings.set("startView", next);
-  }
-  const liveCornerLifetime = () => settings.get("liveCorner");
-  const [heldStill, setHeldStill] = createSignal<{ url: string; seq: string; ptsMs: number }>();
-  const [liveStill, setLiveStill] = createSignal<{ url: string; seq: string; ptsMs: number; blob: Blob }>();
-  const [liveInsetHidden, setLiveInsetHidden] = createSignal(false);
-  const [liveStillUnsupported, setLiveStillUnsupported] = createSignal(false);
+  let liveHost!: HTMLDivElement;
+  const [liveState, setLiveState] = createSignal<LiveState>("none");
+  /** This computer cannot play the live picture. The player asks again by itself, because OBS can change its video. */
+  const liveUnsupported = () => liveState() === "unsupported";
+  /** The live picture is on its way out of the corner, or it has left. `lost` means that it may come back, and
+   * `away` that somebody has put it away until they want it again. */
+  const [corner, setCorner] = createSignal<"on" | "leaving" | "gone" | "lost" | "away">("on");
+  /** When its time in the corner is over, and when it last came back. */
+  let cornerEnds: number | undefined, cornerBack = -Infinity;
+  let heldClosed = false;
+  /** Somebody who keeps the live picture in the corner can put it away for the moment. Undefined if there is nothing to put away. */
+  const putAway = () => settings.get("liveCorner") !== "stay_up" || !deskPrivate() ? undefined : corner() === "away" ? "away" : corner() === "on" ? "shown" : undefined;
+  function toggleLive() { setCorner(now => now === "away" ? "on" : "away"); }
+  /** The picture of the held moment. */
+  const [heldPicture, setHeldPicture] = createSignal<HTMLCanvasElement>();
+  /** Play was pressed before there was enough video for it. */
+  const [pressedEarly, setPressedEarly] = createSignal(false);
   const [chromeHidden, setChromeHidden] = createSignal(false);
-  function clearHeldStill() {
-    const prev = heldStill();
-    if (prev) {
-      setHeldStill(undefined);
-      URL.revokeObjectURL(prev.url);
-    }
-  }
-  function clearLiveStill() {
-    const prev = liveStill();
-    if (prev) {
-      setLiveStill(undefined);
-      URL.revokeObjectURL(prev.url);
-    }
-  }
-  function clearAllLiveStills() {
-    clearHeldStill();
-    clearLiveStill();
+  /** What the live picture shows right now stands still behind the button. */
+  function holdPicture() {
+    const now = liveHost.lastElementChild;
+    if (liveState() !== "showing" || !(now instanceof HTMLVideoElement || now instanceof HTMLCanvasElement)) return;
+    const [width, height] = now instanceof HTMLVideoElement ? [now.videoWidth, now.videoHeight] : [now.width, now.height];
+    if (!width || !height) return;
+    const picture = document.createElement("canvas");
+    Object.assign(picture, { width, height, className: "rf-held-frame" });
+    picture.setAttribute("aria-hidden", "true");
+    picture.dataset.rfHeldFrame = "true";
+    picture.getContext("2d")?.drawImage(now, 0, 0, width, height);
+    setHeldPicture(picture);
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
     () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked");
   const { screenAsked, onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
-    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
+    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips } = createDelaySession(
     props.port, props.expected, capturePort,
     (target, delay, show, freshStart, playNowAt) => {
       const io = openStageIO(host);
-      setStageTransport(io);
-      setHeldReader(freshStart && heldMode());
-      setStartedNow(false);
+      setHeldReader(freshStart);
       const playback = createPublicPlayback(room.playbackPort, target, delay, io, show,
         () => !!camera().audioLabel(), heldReader() || playNowAt !== undefined ? "held" : "buffered", playNowAt);
       setPlayer(playback);
@@ -750,61 +749,82 @@ export function DelayStage(props: {
     const now = shows();
     if (now && (status() === "playing" || (status() === "warming" && typeof now.playback.warmup() === "object"))) rememberVideo(settings, now.from);
   });
-  const heldMode = () => deskPrivate() && activeStartView() === "held_frame";
-  const timing = () => heldMode() ? startMode() : "auto";
-  // The camera picture is only for a screen that nobody else sees. Until that is known, a start screen that
-  // depends on it is not drawn yet, because it would show something else first and then jump.
+  // The picture of the camera is only for a screen that nobody else sees. Until that is known, nothing is drawn,
+  // because it would show something else first and then jump.
   const [waited, setWaited] = createSignal(false);
   const waitTimer = setTimeout(() => setWaited(true), 1000);
   onCleanup(() => clearTimeout(waitTimer));
-  // The live picture before the start is also only there for a camera, so it waits for the first search as well.
-  const screenEmpty = () => !props.startView && !waited() && status() === "identify" && activeStartView() === "held_frame" &&
-    ((!screenAsked() && (startMode() === "manual" || previewSetting() === "desk")) ||
-      (previewSetting() === "desk" && deskPrivate() && !camera().searched()));
-  const previewEligible = () => status() === "identify" && previewSetting() === "desk" && heldMode() &&
-    !!camera().choice() && !camera().probing() &&
-    !switching() && !reviewing() && visible() && !liveStillUnsupported();
-  const previewActive = () => previewEligible() && camera().previewing();
+  const liveBefore = () => settings.get("liveBeforeStart") === "on";
+  const screenEmpty = () => !waited() && status() === "identify" && (!screenAsked() || !camera().searched());
+  const beforeStart = () => status() === "identify" && liveBefore() && deskPrivate() &&
+    !switching() && !reviewing() && visible();
+  /** The camera opens before the start. OBS needs nothing like that. */
+  const previewEligible = () => beforeStart() && !!camera().choice() && !camera().probing();
+  /** Somebody may see the camera as it is now, and there is a place for it. The desktop side checks the screen as well. */
+  const liveOn = createMemo(() => beforeStart() ? camera().fromObs() || camera().previewing()
+    : (status() === "warming" || status() === "playing") && deskPrivate() && !reviewing() && visible() &&
+      !camera().reconnecting() && corner() !== "gone" && corner() !== "lost" && corner() !== "away");
+  const liveOff = (): LiveOff => !visible() ? "hidden" : !deskPrivate() ? "shared"
+    : reviewing() ? "clips" : status() === "identify" ? liveBefore() ? "camera" : "setting"
+    : camera().reconnecting() ? "camera" : corner() === "on" || corner() === "leaving" ? "ended"
+    : corner() === "lost" || status() === "warming" ? "recovery" : corner() === "away" ? "press" : "time";
+  createEffect(on(liveOn, (now, before) => { if (now !== !!before) logLive(now ? undefined : untrack(liveOff)); }));
   const elapsed = () => {
     const progress = player()?.warmup();
     return typeof progress === "object" ? progress.bufferedMs : progress === "waiting" ? 0 : player()?.delay ?? 0;
   };
-  const seconds = (ms: number) => { const n = Math.max(1, Math.ceil(ms / 1000)); return `${n} ${n === 1 ? "second" : "seconds"}`; };
+  /** When a held moment starts by itself. At a high bitrate the buffer holds less, and then this is earlier. */
+  const latest = () => {
+    const progress = player()?.warmup(), most = lastDelay() ?? MAX_PLAY_MS;
+    return typeof progress === "object" && !pressedEarly() ? Math.min(most, progress.requiredMs) : most;
+  };
   /** False while the camera or OBS sends nothing. Then there is nothing to count. */
   const arriving = () => player()?.warmup() !== "waiting";
-  /** Counts to the delay that a person has already chosen with Start now, if the video had to begin again. */
-  const left = () => {
-    const progress = player()?.warmup();
-    return typeof progress === "object" ? progress.requiredMs - progress.bufferedMs : 0;
-  };
-  /** Start now was used for this start, so its button does not come back. */
-  const [startedNow, setStartedNow] = createSignal(false);
-  /** The player has taken the press, and its delay is fixed. Before that, nothing is promised. */
-  const accepted = () => hasPlayed() || (player()?.delay ?? 0) < (lastDelay() ?? 0);
-  /** Once it has played, the delay is what it is, also when the video has to begin again. */
-  const [hasPlayed, setHasPlayed] = createSignal(false);
-  createEffect(() => {
-    const now = status();
-    if (now === "playing") setHasPlayed(true);
-    else if (now === "identify" || now === "stopped" || now === "unsupported") setHasPlayed(false);
-  });
-  /** The words over the picture that stands still. */
-  const countsDown = () => arriving() && (timing() !== "manual" || startedNow() || accepted() || left() <= 5000);
-  const holdTitle = () => !arriving() ? warming().label
-    : countsDown() ? `The delayed video starts in about ${seconds(left())}` : "Press Start now when you want to begin";
-  const holdMore = () => !arriving() ? warming().sub
-    : heldStill() ? "This is the first picture. It starts to move when the delayed video begins." : "";
-  function beginDelay() {
-    if (screenEmpty() || !camera().canStart() || switching() || document.hidden) return;
+  const screenNow = (): StartScreen => status() === "identify" ? "live" : holding() ? "held"
+    : status() === "playing" ? player()?.mode() === "live" ? "playing" : "look_back" : "other";
+  createEffect(on(screenNow, (now, before) => { if (before) logScreen(before, now, untrack(() => player()?.delay)); }));
+  /** Holds this moment. It plays when somebody presses, or by itself after `latest`. */
+  function hold(press: "start" | "same", latest: number, event?: Event) {
+    const ready = !screenEmpty() && camera().canStart() && !switching() && !document.hidden;
+    logPress(press, sourceOf(event), screenNow(), latest, ready ? "none" : "not_ready");
+    if (!ready) return;
+    pressedPlay = false;
+    heldClosed = !deskPrivate(); // A screen that becomes private later has no picture of this moment.
     batch(() => {
-      const still = previewActive() && liveStill();
-      if (still) {
-        // Transfer the displayed URL, not the next network response, to the frozen canvas.
-        setHeldStill(still);
-        setLiveStill({ ...still, url: URL.createObjectURL(still.blob) });
-      }
-      void start(timing() === "manual" ? 45000 : duration());
+      setHeldPicture(undefined);
+      holdPicture();
+      setPressedEarly(false);
+      setSameTime(press === "same");
+      setCorner("on");
+      void start(latest);
     });
+  }
+  /** "Same as before" was pressed, so it starts by itself at a time that somebody knows. */
+  const [sameTime, setSameTime] = createSignal(false);
+  /** No video has arrived yet, so there is no moment to play from. The first answer always takes a little. */
+  const [noMoment, setNoMoment] = createSignal(false);
+  createEffect(() => {
+    if (!holding() || (arriving() && player()?.heldMoment())) return void setNoMoment(false);
+    const timer = setTimeout(() => setNoMoment(true), 400);
+    onCleanup(() => clearTimeout(timer));
+  });
+  let pressedPlay = false;
+  /** Teaches the second press, for a few seconds and until somebody has done it once. */
+  const playHint = createHint("Press when you are ready to watch", 6000);
+  const playNote = playHint.during(() => holding() && arriving() && !pressedEarly());
+  function play(event?: Event) {
+    if (pressedEarly() || !player()?.heldMoment()) return;
+    pressedPlay = true;
+    playHint.learned();
+    const early = !arriving() || elapsed() < MIN_PLAY_MS;
+    logPress("play", sourceOf(event), screenNow(), elapsed(), early ? "too_early" : "none");
+    setPressedEarly(early);
+    player()?.playNow();
+  }
+  function stopHere(event?: Event) {
+    logPress("stop", sourceOf(event), screenNow(), player()?.delay);
+    // Someone who holds a moment by mistake wants the live picture back, not a page that says it stopped.
+    if (holding()) void stopToStart(); else stop();
   }
   const tvClips = createTvClips(props.host ? props.host.tvClips : tvClipsPortLive, () => { screenChanged(); void refreshReview(); });
   createEffect(() => { if (settingsOpen()) void tvClips.read(); });
@@ -885,14 +905,11 @@ export function DelayStage(props: {
   const clipsButton = createMemo<boolean>(before => onStage() && status() !== "playing" ? before : canReviewPlaying(), false);
   const [menuWanted, setMenuWanted] = createSignal(false);
   const [menuRefused, setMenuRefused] = createSignal(false);
-  /** Set after Stop in the menu, so the start screen can say what happened. */
-  const [justStopped, setJustStopped] = createSignal(false);
   /** The menu only lies over the delayed picture. A phone that looks back, or a lost picture, closes it. */
   const menuFits = () => status() === "playing" && !reviewing() && player()?.mode() === "live" &&
     !issueSheetOpen() && !pairingSheetOpen() && !shareSheetOpen() && !settingsOpen();
   const menuOpen = () => menuWanted() && menuFits();
   createEffect(() => { if (menuWanted() && !menuFits()) setMenuWanted(false); });
-  createEffect(() => { if (status() !== "stopped" && status() !== "identify") setJustStopped(false); });
   const clipsNote = () => offersClips() && !menuRefused() ? undefined
     : review.closedOnTv() ? "Saved clips stay closed while a TV is the only screen. You can allow them in the settings on the start screen."
     : deskPrivate() ? (review.libraryProblem() && libraryProblemMessage[review.libraryProblem()!]) || "Saved clips cannot open right now."
@@ -912,11 +929,6 @@ export function DelayStage(props: {
       if (now === "warming" && onStage()) return "returning";
       return now === "waking" ? "warming" : now === "unsupported" ? "stopped" : now;
     }),
-    pickDelay(arrow) {
-      if (timing() === "manual") return false;
-      chooseDuration(arrow === "left" ? 12000 : 45000);
-      return true;
-    },
   });
   async function clipsFromMenu() {
     await openReviewPlaying();
@@ -924,9 +936,9 @@ export function DelayStage(props: {
     if (menuOpen()) setMenuRefused(true);
   }
   function stopFromMenu() {
+    logPress("stop", "keys", screenNow(), player()?.delay);
     setMenuWanted(false);
     void stopToStart();
-    setJustStopped(status() === "stopped");
   }
   /** The last picture stays while another one loads, so a press then counts too. */
   const canUsePhysicalInput = () => onStage() && !!player() && !reviewing() && !(
@@ -1068,7 +1080,7 @@ export function DelayStage(props: {
     const nextState: PublicRemoteState = {
       station_label: "Display 1",
       mode,
-      configured_delay_ms: p?.delay ?? lastDelay() ?? 12_000,
+      configured_delay_ms: p?.delay ?? lastDelay() ?? MAX_PLAY_MS,
       lookback_offset_ms: lookbackOffsetMs,
       paused: p?.paused() ?? false,
       speed: p?.speed() ?? 1,
@@ -1169,7 +1181,7 @@ export function DelayStage(props: {
       const ratio = Math.max(0, Math.min(1, progress.bufferedMs / progress.requiredMs));
       return { indeterminate: false, need, have, ratio,
         left, label: `Live Delay starts in about ${left} ${left === 1 ? "second" : "seconds"}`,
-        sub: `The video is arriving. It will play ${(player()?.delay ?? 12000) / 1000} seconds late, and a little extra is collected first so it runs smoothly.` };
+        sub: `The video is arriving. It will play ${Math.round((player()?.delay ?? MAX_PLAY_MS) / 1000)} seconds late${progress.requiredMs > (player()?.delay ?? 0) ? ", and a little extra is collected first so it runs smoothly" : ""}.` };
     }
     if (progress === "waiting") {
       return {
@@ -1186,46 +1198,41 @@ export function DelayStage(props: {
   createEffect(() => {
     const s = status();
     if (s === "playing") {
-      if (untrack(heldReader)) setStartedNow(untrack(accepted));
       // A start that hides its picture again returns to the plain waiting screen, not to a blurred still.
-      const settled = setTimeout(() => {
-        setHadFrame(true);
-        setHeldReader(false); // From here on Live Delay returns to the chosen delay by itself.
-      }, 1000);
+      const settled = setTimeout(() => setHadFrame(true), 1000);
+      if (untrack(heldReader)) logBegan(pressedPlay, untrack(() => player()?.delay));
+      setHeldReader(false); // From here on Live Delay returns to the chosen delay by itself, without buttons.
       onCleanup(() => clearTimeout(settled));
-      clearHeldStill();
-      if (liveCornerLifetime() === "buffering_only") {
-        setLiveInsetHidden(true);
-        clearLiveStill();
-      } else if (liveCornerLifetime() === "hide_10s" && !liveInsetHidden()) {
-        const timer = setTimeout(() => {
-          setLiveInsetHidden(true);
-          clearLiveStill();
-        }, LIVE_INSET_AUTOHIDE_MS);
-        onCleanup(() => clearTimeout(timer));
-      }
+      setHeldPicture(undefined);
+      const late = untrack(() => player()?.delay);
+      if (late) untrack(() => rememberDelay(settings, late));
+      const stays = untrack(() => settings.get("liveCorner"));
+      const now = performance.now(), place = untrack(corner);
+      cornerEnds ??= stays === "stay_up" ? Infinity : now + CORNER_MS;
+      const left = cornerEnds - now;
+      const back = place === "lost" && left > CORNER_WAITS_MS ? setTimeout(() => { cornerBack = performance.now(); setCorner("on"); }, CORNER_WAITS_MS) : undefined;
+      const leave = place !== "gone" && left < Infinity ? setTimeout(() => setCorner(now => now === "on" ? "leaving" : "gone"), Math.max(0, left)) : undefined;
+      onCleanup(() => { clearTimeout(back); clearTimeout(leave); });
     } else if (s === "warming") {
       if (!untrack(onStage)) setChromeHidden(false);
       ensureDeskPrivate();
+      // The delayed video comes first. If it was lost with a second picture on the screen, it comes back alone.
+      if (untrack(hadFrame) && !untrack(onStage) && untrack(corner) !== "gone" && untrack(corner) !== "away")
+        setCorner(performance.now() - cornerBack < CORNER_PROVES_MS ? "gone" : "lost");
     } else if (s === "identify" || s === "stopped" || s === "parked" || s === "unsupported" || s === "waking") {
       setHadFrame(false);
       setChromeHidden(false);
-      untrack(clearAllLiveStills);
-      setLiveInsetHidden(false);
-      setLiveStillUnsupported(false);
-      setStageTransport(undefined);
+      setHeldPicture(undefined);
+      setPressedEarly(false);
+      setCorner("on");
+      cornerEnds = undefined; cornerBack = -Infinity;
     }
   });
   createEffect(() => {
-    if (camera().reconnecting()) untrack(clearAllLiveStills);
+    if (corner() !== "leaving") return;
+    const gone = setTimeout(() => setCorner("gone"), CORNER_FADES_MS);
+    onCleanup(() => clearTimeout(gone));
   });
-  const liveCornerEligible = () =>
-    deskPrivate() &&
-    activeStartView() === "held_frame" &&
-    !reviewing() &&
-    !liveStillUnsupported() &&
-    !camera().reconnecting() &&
-    (status() === "warming" || status() === "playing");
   createEffect(() => {
     const current = camera();
     if (!previewEligible()) {
@@ -1244,73 +1251,30 @@ export function DelayStage(props: {
     }
   });
   createEffect(() => {
-    const preview = previewActive();
-    const transport = preview ? (props.host?.stillTransport ?? stillTransport)() : stageTransport();
-    const eligible = preview || liveCornerEligible();
-    const hiddenNow = status() === "playing" && liveInsetHidden();
-    const shouldPoll = !!transport && eligible && !hiddenNow;
-    if (!eligible) untrack(clearAllLiveStills);
-    else if (hiddenNow) clearLiveStill();
-    if (!shouldPoll) return;
-    const ac = new AbortController();
-    let inFlight = false;
-    let lastFreshAt = performance.now();
-    function enforceFreshness() {
-      if (performance.now() - lastFreshAt > LIVE_STILL_TTL_MS) {
-        clearLiveStill();
-      }
-    }
-    async function pollOnce() {
-      if (ac.signal.aborted) return;
-      if (inFlight) {
-        enforceFreshness();
-        return;
-      }
-      inFlight = true;
-      try {
-        const still = await stageLiveStill(transport!, ac.signal);
-        if (ac.signal.aborted) return;
-        lastFreshAt = performance.now();
-        const blob = new Blob([still.bytes.slice()], { type: "image/jpeg" });
-        if (status() === "warming" && heldReader() && !heldStill()) {
-          setHeldStill({ url: URL.createObjectURL(blob), seq: still.seq, ptsMs: still.ptsMs });
-        }
-        const prev = liveStill();
-        if (!prev || prev.seq !== still.seq || prev.ptsMs !== still.ptsMs) {
-          const nextUrl = URL.createObjectURL(blob);
-          setLiveStill({ url: nextUrl, seq: still.seq, ptsMs: still.ptsMs, blob });
-          if (prev) URL.revokeObjectURL(prev.url);
-        }
-      } catch (error) {
-        if (ac.signal.aborted) return;
-        if (error instanceof StageHttpError) {
-          if (error.status === 403) {
-            revokeDeskPrivate();
-            clearAllLiveStills();
-            return;
-          }
-          if (error.status === 422) {
-            setLiveStillUnsupported(true);
-            clearAllLiveStills();
-            return;
-          }
-          if (error.status === 404 || error.status === 409) {
-            clearLiveStill();
-            return;
-          }
-        }
-        enforceFreshness();
-      } finally {
-        inFlight = false;
-      }
-    }
-    void pollOnce();
-    const timer = setInterval(() => void pollOnce(), LIVE_STILL_POLL_MS);
-    onCleanup(() => {
-      clearInterval(timer);
-      ac.abort();
+    if (!liveOn()) return;
+    const live = createLiveVideo(openStageIO(liveHost), next => {
+      setLiveState(next);
+      if (next === "denied") revokeDeskPrivate();
     });
+    onCleanup(() => { live.stop(); setLiveState("none"); });
   });
+  // The camera was not open before the start, so the held moment has no picture until the first one arrives.
+  createEffect(() => { if (holding() && deskPrivate() && liveState() === "showing" && !heldClosed && !untrack(heldPicture)) untrack(holdPicture); });
+  /** The held picture is gone for good. A later one would not show the held moment. */
+  function closeHeldPicture() {
+    heldClosed = true;
+    setHeldPicture(undefined);
+  }
+  createEffect(() => { if (!deskPrivate()) closeHeldPicture(); });
+  // The live player empties itself then. Nothing that was drawn from it may stay either.
+  onCleanup(onScreensChanged(closeHeldPicture));
+  // It can take a moment until the system knows all about a change.
+  let looks: ReturnType<typeof setTimeout>[] = [];
+  onCleanup(onScreensChanged(() => {
+    looks.forEach(clearTimeout);
+    looks = [200, 1000, 3000].map(ms => setTimeout(lookAgain, ms));
+  }));
+  onCleanup(() => looks.forEach(clearTimeout));
   // Not while the camera window is open, because a person is choosing there.
   createEffect(() => {
     const current = camera();
@@ -1324,28 +1288,20 @@ export function DelayStage(props: {
   const keyHint = () => {
     if (onStage() || screenEmpty() || !stageKeys.keys() || moreMenuOpen() || settingsOpen() || cameraOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || issueSheetOpen()) return "";
     const s = status(), on = stageKeys.selected();
-    if (s === "identify") {
-      const canStart = camera().canStart() && !switching();
-      const clips = canReview() && !camera().busy();
-      const down = canStart ? " Down goes back to Start." : clips ? " Down goes to the saved clips." : "";
-      if (on === "start") return `OK starts.${timing() === "manual" ? "" : " Left or right picks 12 or 45 seconds."}${camera().legacy() ? "" : " Up goes to the camera."}${clips ? " Down goes to the saved clips." : ""}`;
-      if (on === "clips") return `OK opens the saved clips.${canStart ? " Up goes back to Start." : camera().legacy() ? "" : " Up goes to the camera."}`;
-      if (on === "camera") return `OK opens the camera choices.${down}`;
-      return "OK presses the white button. The arrows go to another one.";
-    }
-    if ((s === "warming" || s === "waking") && on === "stop") return "You do not need to press anything. OK stops Live Delay.";
+    if ((s === "warming" || s === "waking") && !holding() && on === "stop") return "You do not need to press anything. OK stops Live Delay.";
     return "";
   };
   const receiptActive = () =>
     onStage() && !!receiptMessage(room.state(), room.continuity());
-  const topRightOccupied = () =>
-    onStage() && !chromeHidden() && !receiptActive() &&
-    (clipsButton() || (liveCornerEligible() && liveInsetHidden()));
+  /** One short sentence for a dark screen. Whatever somebody has to do stands above the buttons instead. */
+  const whyDark = () => !deskPrivate() ? "Others may see this screen, so the live picture stays off."
+    : liveUnsupported() ? "This computer cannot show the live picture."
+    : status() === "identify" && liveBefore() && !!camera().choice() && !camera().message() && liveState() !== "showing" ? "Connecting to the camera" : "";
   createEffect(on([status, reviewing], ([next, open], previous) => {
     if (!open && !(previous?.[1] && reviewRefused()) && !(next === "parked" && reviewRefused())) void refreshReview();
   }));
   createEffect(() => {
-    const dispose = watchReview(window, issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || previewEligible());
+    const dispose = watchReview(window, issueSheetOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || liveOn());
     if (dispose) onCleanup(dispose);
   });
   createEffect(on(room.state, state => saveStateChanged(state.kind)));
@@ -1467,10 +1423,29 @@ export function DelayStage(props: {
       stopDomWatch();
       clearTimeout(warmTimer);
       life.abort();
-      clearAllLiveStills();
       stop();
     });
   });
+  /** What somebody has to know while nothing runs. */
+  const idleNotes = () => <>
+    <Show when={idle() && reviewRefused() && !review.closedOnTv()}>
+      <p class="rf-cap-alert" role="alert">
+        <span class="rf-cap-alert-dot" aria-hidden="true" />
+        <span>Review closed. A private, idle display is required.</span>
+      </p>
+    </Show>
+    <Show when={deskPrivate() && idle() && review.closedOnTv()}><TvClipsNote open={openTvClipsSetting} /></Show>
+    <Show when={deskPrivate() && idle() && review.libraryProblem()}>{problem =>
+      <p class="max-w-prose text-sm text-media-text-secondary" data-rf-library-problem={problem()}>
+        {libraryProblemMessage[problem()]}
+      </p>
+    }</Show>
+    <Show when={awakeRefused() && (status() === "identify" || status() === "stopped")}>
+      <p class="max-w-prose text-sm text-media-text-secondary" data-rf-awake-refused="true">
+        Replay could not keep this screen on. Turn off screen blanking and sleep in the computer's settings.
+      </p>
+    </Show>
+  </>;
   return (
     <Show
       when={!reviewing() || !idle()}
@@ -1485,6 +1460,14 @@ export function DelayStage(props: {
     >
     <main ref={stageKeys.attach} data-rf-keys={stageKeys.keys() ? "true" : undefined} class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
       <div class="absolute inset-0" ref={host} />
+      <Show when={holding()}><Rehearsal /></Show>
+      <Show when={holding() && deskPrivate() && heldPicture()}>{picture => picture()}</Show>
+      <div class="rf-live-room"><div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
+        data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
+        data-receipt={receiptActive() ? "true" : undefined}>
+        <div class="rf-live-picture" ref={liveHost} />
+        <Show when={status() !== "identify" && liveState() === "showing"}><span class="rf-live-label">Live</span></Show>
+      </div></div>
       <Show when={onStage() && player()} keyed>
         {playback => (
           <LookBackOverlay
@@ -1505,17 +1488,10 @@ export function DelayStage(props: {
           />
         )}
       </Show>
-      <Show when={onStage() && !receiptActive() && (clipsButton() || (liveCornerEligible() && liveInsetHidden()))}>
+      <Show when={onStage() && !receiptActive() && (clipsButton() || !!putAway())}>
         <div class="rf-stage-actions" data-rf-stage-actions="true" inert={chromeHidden() || menuOpen()}>
-          <Show when={liveCornerEligible() && liveInsetHidden()}>
-            <button
-              type="button"
-              class="rf-stage-action-btn"
-              data-rf-live-show="true"
-              onClick={() => setLiveInsetHidden(false)}
-            >
-              Show live
-            </button>
+          <Show when={putAway()}>{now =>
+            <button type="button" data-rf-live-toggle="true" class="rf-stage-action-btn" onClick={toggleLive}>{now() === "shown" ? "Hide live" : "Show live"}</button>}
           </Show>
           <Show when={clipsButton()}>
             <button
@@ -1529,201 +1505,147 @@ export function DelayStage(props: {
           </Show>
         </div>
       </Show>
-      <Show when={!onStage() && !screenEmpty()}>
-        <Show when={holding() && heldStill()}>{still => (
-          <img
-            class="rf-held-frame"
-            src={still().url}
-            alt=""
-            aria-hidden="true"
-            data-rf-held-frame="true"
-            data-seq={still().seq}
-            data-pts-ms={String(still().ptsMs)}
-          />
-        )}</Show>
-        <div class="rf-capture-slate absolute inset-0 grid content-center-safe justify-items-center overflow-auto px-5 py-6 text-center sm:px-6 sm:py-8"
-          data-fr="rf-capture-slate"
-          data-preview={status() === "identify" && heldMode() && previewSetting() === "desk" && !camera().fromObs() ? "true" : undefined}
-          data-frame={hadFrame() && status() === "warming" && !camera().reconnecting() ? "true" : undefined}
-          data-held={holding() && !!heldStill() ? "true" : undefined}
-          role="status">
-          <Show when={
-            (status() === "identify" && fullscreen() !== undefined) ||
-            (deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message()))
-          }>
-            <div class="rf-cap-top-actions">
-              <Show when={status() === "identify" && fullscreen() !== undefined}>
-                <button
-                  type="button"
-                  class="rf-cap-fullscreen"
-                  aria-keyshortcuts="F11"
-                  title={fullscreen() ? "Exit fullscreen (F11)" : "Enter fullscreen (F11)"}
-                  onClick={toggleFullscreen}
-                >
-                  <svg class="rf-cap-fullscreen-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
-                    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <Show when={fullscreen()} fallback={
-                      <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
-                    }>
-                      <path d="M6 2.5V6H2.5M10 6V2.5M10 6h3.5M13.5 10H10v3.5M2.5 10H6v3.5" />
-                    </Show>
-                  </svg>
-                  <span>{fullscreen() ? "Exit fullscreen" : "Fullscreen"}</span>
-                </button>
-              </Show>
-              <Show when={deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message())}>
-                <div
-                  class="rf-cap-more"
-                  data-rf-more-menu="true"
-                  onKeyDown={e => {
-                    if (e.key !== "Escape" || !moreMenuOpen()) return;
-                    e.stopPropagation();
-                    setMoreMenuOpen(false);
-                  }}
-                >
+      <Show when={!screenEmpty() && !onStage() && (
+        (status() === "identify" && fullscreen() !== undefined) ||
+        (deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message())))
+      }>
+        <div class="rf-cap-top-actions">
+          <Show when={status() === "identify" && canReview()}>
+            <button type="button" class="rf-cap-fullscreen rf-num" data-rf-review-clips="true" disabled={camera().busy()} onClick={openReview}>
+              Saved clips ({review.savedCount()})
+            </button>
+          </Show>
+          <Show when={status() === "identify" && fullscreen() !== undefined}>
+            <button
+              type="button"
+              class="rf-cap-fullscreen"
+              aria-keyshortcuts="F11"
+              title={fullscreen() ? "Exit fullscreen (F11)" : "Enter fullscreen (F11)"}
+              onClick={toggleFullscreen}
+            >
+              <svg class="rf-cap-fullscreen-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <Show when={fullscreen()} fallback={
+                  <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" />
+                }>
+                  <path d="M6 2.5V6H2.5M10 6V2.5M10 6h3.5M13.5 10H10v3.5M2.5 10H6v3.5" />
+                </Show>
+              </svg>
+              <span>{fullscreen() ? "Exit fullscreen" : "Fullscreen"}</span>
+            </button>
+          </Show>
+          <Show when={deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message())}>
+            <div
+              class="rf-cap-more"
+              data-rf-more-menu="true"
+              onKeyDown={e => {
+                if (e.key !== "Escape" || !moreMenuOpen()) return;
+                e.stopPropagation();
+                setMoreMenuOpen(false);
+              }}
+            >
+              <button
+                type="button"
+                class="rf-cap-more-btn"
+                data-rf-more-trigger="true"
+                ref={moreTrigger}
+                aria-label="More options"
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen()}
+                title="More options"
+                onClick={() => setMoreMenuOpen(open => !open)}
+              >
+                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" class="rf-cap-more-icon">
+                  <circle cx="3.2" cy="8" r="1.25" />
+                  <circle cx="8" cy="8" r="1.25" />
+                  <circle cx="12.8" cy="8" r="1.25" />
+                </svg>
+              </button>
+              <Show when={moreMenuOpen()}>
+                <div class="rf-cap-more-popover" role="menu">
+                  <Show when={status() === "identify"}>
+                    <button type="button" role="menuitem" class="rf-cap-more-item" data-rf-start-settings-trigger="true"
+                      onClick={() => { setMoreMenuOpen(false); setSettingsOpen(true); }}>Settings</button>
+                  </Show>
                   <button
                     type="button"
-                    class="rf-cap-more-btn"
-                    data-rf-more-trigger="true"
-                    ref={moreTrigger}
-                    aria-label="More options"
-                    aria-haspopup="menu"
-                    aria-expanded={moreMenuOpen()}
-                    title="More options"
-                    onClick={() => setMoreMenuOpen(open => !open)}
+                    role="menuitem"
+                    class="rf-cap-more-item"
+                    data-rf-pair-phone-trigger="true"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      if (deskPrivate()) setPairingSheetOpen(true);
+                    }}
                   >
-                    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" class="rf-cap-more-icon">
-                      <circle cx="3.2" cy="8" r="1.25" />
-                      <circle cx="8" cy="8" r="1.25" />
-                      <circle cx="12.8" cy="8" r="1.25" />
-                    </svg>
+                    <span>Use a phone as the remote</span>
+                    <Show when={connectedRemotes() > 0}>
+                      <span class="rf-cap-more-shortcut rf-num">{connectedRemotes()}</span>
+                    </Show>
                   </button>
-                  <Show when={moreMenuOpen()}>
-                    <div class="rf-cap-more-popover" role="menu">
-                      <Show when={status() === "identify"}>
-                        <button type="button" role="menuitem" class="rf-cap-more-item" data-rf-start-settings-trigger="true"
-                          onClick={() => { setMoreMenuOpen(false); setSettingsOpen(true); }}>Settings</button>
-                      </Show>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="rf-cap-more-item"
-                        data-rf-pair-phone-trigger="true"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          if (deskPrivate()) setPairingSheetOpen(true);
-                        }}
-                      >
-                        <span>Use a phone as the remote</span>
-                        <Show when={connectedRemotes() > 0}>
-                          <span class="rf-cap-more-shortcut rf-num">{connectedRemotes()}</span>
-                        </Show>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="rf-cap-more-item"
-                        data-rf-report-issue-trigger="true"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          triggerIssueCapture();
-                        }}
-                      >
-                        <span>Report a problem</span>
-                        <span class="rf-cap-more-shortcut">Ctrl+Shift+I</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="rf-cap-more-item"
-                        data-rf-remote-share-trigger="true"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          if (deskPrivate()) setShareSheetOpen(true);
-                        }}
-                      >
-                        <span>Share clips</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="rf-cap-more-item"
-                        data-rf-updates-trigger="true"
-                        disabled={!idle()}
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          if (deskPrivate() && idle()) setUpdateSheetOpen(true);
-                        }}
-                      >
-                        <span>Updates</span>
-                      </button>
-                    </div>
-                  </Show>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="rf-cap-more-item"
+                    data-rf-report-issue-trigger="true"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      triggerIssueCapture();
+                    }}
+                  >
+                    <span>Report a problem</span>
+                    <span class="rf-cap-more-shortcut">Ctrl+Shift+I</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="rf-cap-more-item"
+                    data-rf-remote-share-trigger="true"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      if (deskPrivate()) setShareSheetOpen(true);
+                    }}
+                  >
+                    <span>Share clips</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="rf-cap-more-item"
+                    data-rf-updates-trigger="true"
+                    disabled={!idle()}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      if (deskPrivate() && idle()) setUpdateSheetOpen(true);
+                    }}
+                  >
+                    <span>Updates</span>
+                  </button>
                 </div>
               </Show>
             </div>
           </Show>
+        </div>
+      </Show>
+      <Show when={(status() === "identify" && !screenEmpty()) || holding()}>
+        <StartBar held={holding()} why={whyDark()} canStart={camera().canStart() && !switching()}
+          start={event => hold("start", MAX_PLAY_MS, event)}
+          last={delayFrom(settings.get("delaySeconds"))} same={event => hold("same", delayFrom(settings.get("delaySeconds"))!, event)}
+          waited={noMoment() ? undefined : arriving() ? elapsed() : 0} latest={latest()} hint={playNote()} sameTime={sameTime()}
+          waiting={camera().fromObs() ? "No video is coming from OBS yet. Press Start Streaming there." : "Waiting for the camera"}
+          pressed={pressedEarly()} play={play} stop={stopHere}
+          camera={<CameraButton setup={camera()} open={openCamera} />}
+          notes={<Show when={!holding()}>
+            <CameraNeeds setup={camera()} windowOpen={cameraOpen()} />
+            {idleNotes()}
+          </Show>} />
+      </Show>
+      <Show when={!onStage() && status() !== "identify" && !holding()}>
+        <div class="rf-capture-slate absolute inset-0 grid content-center-safe justify-items-center overflow-auto px-5 py-6 text-center sm:px-6 sm:py-8"
+          data-fr="rf-capture-slate"
+          data-frame={hadFrame() && status() === "warming" && !camera().reconnecting() ? "true" : undefined}
+          role="status">
           <div class="rf-cap-setup grid w-full max-w-xl min-w-0 justify-items-center gap-8">
           <Switch>
-            <Match when={status() === "identify"}>
-              <div class="rf-cap-header grid justify-items-center gap-2.5">
-                <h1 class="rf-cap-title">This screen shows the camera {timing() === "manual" ? "with a delay" : `${duration() / 1000} seconds late`}</h1>
-                <p class="rf-cap-lead">Do something in front of the camera, then look at the screen to see it.</p>
-                <p class="rf-cap-corner" data-rf-corner="true">If you can read this on the TV, the TV is connected.{justStopped() ? " Live Delay is stopped." : ""}</p>
-              </div>
-              <Show when={heldMode() && previewSetting() === "desk" && !camera().fromObs()}>
-                <div class="rf-live-preview-frame" data-rf-preview-frame="true">
-                  <Show
-                    when={previewActive() && liveStill()}
-                    fallback={
-                      <span class="rf-preview-placeholder">
-                        {!camera().choice() ? camera().line() : camera().message() ? "No picture is coming from the camera" : "Connecting to the camera"}
-                      </span>
-                    }
-                  >{still => (
-                    <>
-                      <img class="rf-live-preview" data-rf-live-preview="true" data-seq={still().seq}
-                        data-pts-ms={still().ptsMs} src={still().url} alt="Live camera" />
-                      <span class="rf-preview-label">
-                        <i class="rf-live-inset-dot" aria-hidden="true" />
-                        Live now
-                      </span>
-                    </>
-                  )}</Show>
-                </div>
-              </Show>
-              <Show when={camera()} keyed>{setup => <CameraLine setup={setup} open={openCamera} windowOpen={cameraOpen()} />}</Show>
-              <div class="rf-cap-start flex flex-wrap items-center justify-center gap-3">
-                <Show when={timing() !== "manual"}>
-                  <div class="rf-cap-seg" role="group" aria-label="How late the picture is" data-rf-duration="true">
-                    <For each={[12000, 45000] as const}>{ms =>
-                      <button type="button" data-rf-delay-ms={ms} aria-pressed={duration() === ms}
-                        onClick={() => chooseDuration(ms)}>{ms / 1000} seconds late</button>}
-                    </For>
-                  </div>
-                </Show>
-                <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-delay="true" data-rf-first="true"
-                  disabled={!camera().canStart() || switching()} onClick={beginDelay}>Start Live Delay</button>
-              </div>
-              <NotStored when={timing() !== "manual" && settings.notStored("delaySeconds")} onStartScreen />
-            </Match>
-            <Match when={holding() && heldMode() && (!!heldStill() || timing() !== "auto")}>
-              <div class="rf-holding" data-rf-holding="true">
-                <p class="rf-hold-title rf-num" data-rf-elapsed={Math.round(elapsed())}
-                  data-widest={countsDown() ? "The delayed video starts in about 45 seconds" : undefined}><span>{holdTitle()}</span></p>
-                <Show when={holdMore()}><p class="rf-hold-more">{holdMore()}</p></Show>
-                <div class="rf-hold-controls">
-                  <Show when={timing() !== "auto" && !startedNow()}>
-                    <button type="button" data-rf-play-now="true" class="rf-cap-btn rf-cap-btn--emphasis rf-num"
-                      disabled={elapsed() < MIN_PLAY_MS || !player()?.warmup()} onClick={() => player()?.playNow()}>{
-                      !arriving() ? "Start now" : elapsed() < MIN_PLAY_MS ? `You can start in ${seconds(MIN_PLAY_MS - elapsed())}`
-                        // The player fixes the delay when the press arrives there, a moment after this number was drawn.
-                        : `Start now, about ${Math.round(elapsed() / 1000)} seconds late`}</button>
-                  </Show>
-                  <button type="button" data-rf-hold-stop="true" data-rf-stop="true" data-rf-first="true" class="rf-cap-btn rf-cap-btn--quiet" onClick={stop}>Stop</button>
-                </div>
-              </div>
-            </Match>
             <Match when={status() === "warming" || status() === "waking"}>
               <div class="grid justify-items-center gap-5">
                 <div class="rf-ring" classList={{ "rf-ring--indeterminate": warming().indeterminate }}
@@ -1752,7 +1674,7 @@ export function DelayStage(props: {
                     <p class="rf-cap-sub rf-num text-media-text-secondary">{warming().sub}</p>
                   </Show>
                 </div>
-                <button class="rf-cap-btn rf-cap-btn--quiet" data-rf-stop="true" data-rf-first="true" onClick={stop}>Stop</button>
+                <button class="rf-cap-btn rf-cap-btn--quiet" data-rf-stop="true" data-rf-first="true" onClick={stopHere}>Stop</button>
               </div>
             </Match>
             <Match when={status() === "gesture"}>
@@ -1772,22 +1694,8 @@ export function DelayStage(props: {
                 <p class="text-base text-media-text-secondary">Resume Live Delay when you are ready, or stop the camera.</p>
               </div>
               <div class="flex flex-wrap justify-center gap-3">
-                <button
-                  class={lastDelay() === 45000 ? "rf-cap-btn rf-cap-btn--start" : "rf-cap-btn rf-cap-btn--emphasis"}
-                  data-rf-first={lastDelay() === 45000 ? undefined : "true"}
-                  disabled={switching()}
-                  onClick={() => start(12000)}
-                >
-                  Resume 12-second delay
-                </button>
-                <button
-                  class={lastDelay() === 45000 ? "rf-cap-btn rf-cap-btn--emphasis" : "rf-cap-btn rf-cap-btn--start"}
-                  data-rf-first={lastDelay() === 45000 ? "true" : undefined}
-                  disabled={switching()}
-                  onClick={() => start(45000)}
-                >
-                  Resume 45-second delay
-                </button>
+                <button class="rf-cap-btn rf-cap-btn--emphasis rf-num" data-rf-first="true" data-rf-go-on="true" disabled={switching()}
+                  onClick={() => start(lastDelay() ?? MAX_PLAY_MS)}>Go on, {seconds(lastDelay() ?? MAX_PLAY_MS)} late</button>
                 <button class="rf-cap-btn rf-cap-btn--quiet" disabled={switching()} onClick={stop}>
                   Stop camera
                 </button>
@@ -1805,27 +1713,11 @@ export function DelayStage(props: {
               <p class="text-2xl font-medium text-media-text">Live Delay stopped.</p>
             </Match>
           </Switch>
-          <Show when={idle() && reviewRefused() && !review.closedOnTv()}>
-            <p class="rf-cap-alert" role="alert">
-              <span class="rf-cap-alert-dot" aria-hidden="true" />
-              <span>Review closed. A private, idle display is required.</span>
-            </p>
-          </Show>
+          {idleNotes()}
           <Show when={canReview()}>
             <button class="rf-cap-btn rf-cap-btn--quiet rf-num" data-rf-review-clips="true" disabled={camera().busy()} onClick={openReview}>
               Saved clips ({review.savedCount()})
             </button>
-          </Show>
-          <Show when={deskPrivate() && idle() && review.closedOnTv()}><TvClipsNote open={openTvClipsSetting} /></Show>
-          <Show when={deskPrivate() && idle() && review.libraryProblem()}>{problem =>
-            <p class="max-w-prose text-sm text-media-text-secondary" data-rf-library-problem={problem()}>
-              {libraryProblemMessage[problem()]}
-            </p>
-          }</Show>
-          <Show when={awakeRefused() && (status() === "identify" || status() === "stopped")}>
-            <p class="max-w-prose text-sm text-media-text-secondary" data-rf-awake-refused="true">
-              Replay could not keep this screen on. Turn off screen blanking and sleep in the computer's settings.
-            </p>
           </Show>
           <Show when={canSwitch()}>
             <Show when={ended()} fallback={
@@ -1852,43 +1744,6 @@ export function DelayStage(props: {
           </div>
         </div>
       </Show>
-      <Show when={liveCornerEligible() && !liveInsetHidden() && liveStill()}>{still => (
-        <aside
-          class="rf-live-inset"
-          data-fr="rf-live-inset"
-          data-rf-live-inset="true"
-          ref={element => queueMicrotask(() => {
-            if (!element.isConnected || status() !== "warming" || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-            const rect = element.getBoundingClientRect();
-            const full = host.getBoundingClientRect();
-            element.animate([{ transform: `translate(${full.left - rect.left}px, ${full.top - rect.top}px) scale(${full.width / rect.width}, ${full.height / rect.height})` },
-              { transform: "none" }], { duration: 450, easing: "ease-out" });
-          })}
-          data-offset={topRightOccupied() ? "true" : undefined}
-          data-receipt={receiptActive() ? "true" : undefined}
-          data-quiet={onStage() && chromeHidden() ? "true" : undefined}
-          data-seq={still().seq}
-          data-pts-ms={String(still().ptsMs)}
-          aria-label="Live camera preview"
-        >
-          <img class="rf-live-inset-img" src={still().url} alt="Live camera" />
-          <div class="rf-live-inset-bar">
-            <span class="rf-live-inset-label">
-              <i class="rf-live-inset-dot" aria-hidden="true" />
-              Live now
-            </span>
-            <Show when={status() === "playing"}>
-              <button
-                type="button"
-                class="rf-live-inset-hide"
-                onClick={() => setLiveInsetHidden(true)}
-              >
-                Hide live
-              </button>
-            </Show>
-          </div>
-        </aside>
-      )}</Show>
       <Show when={deskPrivate() && settingsOpen()}>
         <StageWindow name="settings" label="Settings" close={closeSettings} opened={dialog => {
           // On the choice that is already set, so an OK too many changes nothing.
@@ -1897,27 +1752,14 @@ export function DelayStage(props: {
           <Show when={settings.unreadable()}>
             <p class="rf-window-note" data-rf-settings-unreadable="true">Replay could not read what you chose before, so it starts with the normal settings. Save always keeps the last 6 seconds until you choose something else below.</p>
           </Show>
-          <SettingRows<StartViewMode> label="While the delayed video gets ready" value={activeStartView()} change={updateStartView}
-            notStored={settings.notStored("startView")}
-            choices={[["ring", "Show a countdown"],
-              ["held_frame", "Show the camera picture", "The first picture stands still, and the live camera is in the corner."]]} />
-          {/* These three do nothing with the countdown. What was chosen stays stored and works again with the picture. */}
-          <Show when={activeStartView() === "held_frame"}>
-            <div class="rf-window-inner" data-rf-picture-settings="true">
-              <SettingRows<StartMode> label="When does the delayed video start?" value={startMode()} notStored={settings.notStored("startMode")}
-                change={value => settings.set("startMode", value)}
-                choices={[["auto", "By itself"], ["early_play", "By itself, or earlier when I press Start now"],
-                  ["manual", "When I press Start now", "The time you wait becomes the delay. It starts after 45 seconds at the latest."]]} />
-              <SettingRows<LiveCornerLifetime> label="How long does the live picture stay in the corner?" value={liveCornerLifetime()} change={value => settings.set("liveCorner", value)}
-                notStored={settings.notStored("liveCorner")}
-                choices={[["buffering_only", "Until the delayed video starts"], ["hide_10s", "10 seconds longer"], ["stay_up", "Until I hide it"]]} />
-              <section>
-                <SettingSwitch label="Show the live camera before the start" on={previewSetting() === "desk"}
-                  change={() => settings.set("previewBeforeStart", previewSetting() === "desk" ? "off" : "desk")} />
-                <NotStored when={settings.notStored("previewBeforeStart")} />
-              </section>
-            </div>
-          </Show>
+          <section aria-label="Live picture">
+            <SettingSwitch label="Show the camera before the start" more="Replay then opens the camera with its window. Others never see this picture."
+              on={liveBefore()} change={() => settings.set("liveBeforeStart", liveBefore() ? "off" : "on")} />
+            <NotStored when={settings.notStored("liveBeforeStart")} />
+            <SettingSwitch label="Keep the live picture in the corner" more="Otherwise it leaves a few seconds after the delayed video begins."
+              on={settings.get("liveCorner") === "stay_up"} change={() => settings.set("liveCorner", settings.get("liveCorner") === "stay_up" ? "hide_10s" : "stay_up")} />
+            <NotStored when={settings.notStored("liveCorner")} />
+          </section>
           <SettingRows<AdjustSetting> label="Saving a clip on the TV" value={settings.get("adjustOnTv")} notStored={settings.notStored("adjustOnTv")}
             change={value => settings.set("adjustOnTv", value)}
             choices={[["on", "People can choose which part to save"], ["off", "Save always keeps the last 6 seconds"]]} />
@@ -1982,7 +1824,7 @@ export function DelayStage(props: {
       </Show>
       <Show when={keyHint()}>{hint => <p class="rf-cap-keys" data-rf-key-hint="true">{hint()}</p>}</Show>
       <Show when={menuOpen()}>
-        <LiveMenu clipsNote={clipsNote()} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
+        <LiveMenu clipsNote={clipsNote()} live={putAway()} onLive={() => { toggleLive(); setMenuWanted(false); }} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
       </Show>
       <Show when={camera().obsWaited() && (status() === "warming" || status() === "playing")}>
         <p role="status" class="rf-obs-waited" data-rf-obs-waited="true">OBS wants to send its video. To use it, stop Live Delay, then press Start Streaming in OBS again.</p>

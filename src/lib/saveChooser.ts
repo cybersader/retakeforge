@@ -1,9 +1,9 @@
 import { batch, createSignal } from "solid-js";
 import type { Bounds } from "../types/delayLoop";
 import type { PublicPlayback } from "./publicPlayback";
-import { atLongest, keepSelectable, LAST_FRAME_MS, moveSpan, nudgeSpan, selectableFrom, stripView, type Span, type SpanPart } from "./saveSpan";
+import { atLongest, keepSelectable, LAST_FRAME_MS, moveSpan, nudgeSpan, selectableFrom, stripLength, stripView, type Span, type SpanPart } from "./saveSpan";
 
-type Player = Pick<PublicPlayback, "mode" | "paused" | "frames" | "bounds" | "cursor" | "shield" | "choosing" |
+type Player = Pick<PublicPlayback, "delay" | "mode" | "paused" | "frames" | "bounds" | "cursor" | "shield" | "choosing" |
   "toggleFrames" | "scrubTo" | "returnLive" | "choose" | "playPart" | "passed">;
 /** What one press of Save would keep right now, before anyone changes it. */
 export type QuickSave = { bounds: Bounds; span: Span };
@@ -27,6 +27,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
   let submitted: Span | undefined, cancelSettle: (() => void) | undefined;
   let early: { part: SpanPart; direction: -1 | 1; times: number }[] = [];
 
+  const least = () => stripLength(player.delay);
   let known: Bounds | undefined;
   /** Without a chosen part, the strip shows the buffer as it was for the picture on the screen. The last answer still
    * places the marks until the next one comes. */
@@ -34,7 +35,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
   const shown = () => span() ?? quick()?.span;
   const shownView = () => {
     const s = shown(), b = bounds();
-    return view() ?? (b && stripView(b, s ?? { start_ms: b.wall_ms, end_ms: b.wall_ms }));
+    return view() ?? (b && stripView(b, s ?? { start_ms: b.wall_ms, end_ms: b.wall_ms }, least()));
   };
   function stopSettle() { cancelSettle?.(); cancelSettle = undefined; }
   /** Let go of a chosen range, so the strip follows the picture again. */
@@ -63,7 +64,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
     if (span()) return true;
     const b = bounds(), s = shown(), next = b && s && keepSelectable(b, s);
     if (!next) return false;
-    batch(() => { setView(stripView(b, next)); setSpan(next); });
+    batch(() => { setView(stripView(b, next, least())); setSpan(next); });
     return true;
   }
   // One seek at a time. A quick drag skips frames instead of queueing them.

@@ -350,10 +350,25 @@ mod tests {
         let text = secrets.join(" ");
         tracing::warn!(target: "retakeforge::rtmp", key=%text, "{}", text);
         for level in ["fault", "event", "warn", "error", "debug", "info"] {
-            crate::commands::log_frontend(level.into(), text.clone(), None, Some(text.clone()))
-                .unwrap();
+            crate::commands::log_frontend(
+                level.into(),
+                text.clone(),
+                None,
+                Some(text.clone()),
+                None,
+            )
+            .unwrap();
         }
-        crate::commands::log_frontend("fault".into(), "page_error".into(), Some(32), None).unwrap();
+        crate::commands::log_frontend("fault".into(), "page_error".into(), Some(32), None, None)
+            .unwrap();
+        crate::commands::log_frontend(
+            "event".into(),
+            "delay_playing".into(),
+            None,
+            None,
+            Some(7250),
+        )
+        .unwrap();
         #[cfg(target_os = "linux")]
         {
             let code = crate::capture::supervisor::ffmpeg_code(
@@ -376,6 +391,7 @@ mod tests {
             assert!(!log.contains(secret));
         }
         assert!(log.contains("event=page_fault at=commands.rs:") && log.contains("page_error"));
+        assert!(log.contains("code=\"delay_playing\" ms=7250"));
         assert!(log.contains("event=end"));
         assert!(log.lines().all(|s| s.contains("program=replay")
             && s.contains(" run=")

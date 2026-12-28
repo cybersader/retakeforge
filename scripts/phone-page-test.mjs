@@ -241,7 +241,8 @@ export async function phoneMomentsTest(page, base) {
       await check(!(await station.state()).can_control, "the station still offers its buttons");
       await sleep(600); await check((await readPhone(hand)).off, "the buttons came back without a picture");
       said[name].push(s.context);
-      await back(); await phoneShows(hand, "Live Delay again", live, 30_000);
+      // Another run of the camera holds a new moment, so this takes the whole delay and a few seconds until Save has something.
+      await back(); await phoneShows(hand, "Live Delay again", live, 60_000);
     }
     const lastOff = Object.values(said).map(seen => seen.filter(e => /off$/.test(e.now)).at(0).at);
     return { PASS: lastOff.every(ms => ms <= 1400), lastOff, said };
@@ -345,11 +346,10 @@ export async function phoneStationTest(page, base) {
     await note("camera-gone", await phoneShows(hand, "that the camera is gone", s => s.context === "Waiting for video that the TV can play.", 15_000));
     await world("setSignalLost", false);
     await phoneShows(hand, "Live Delay again", live, 30_000);
-    // Stopped, and started again with the other delay.
+    // Stopped, and started again with a new held moment. Nobody presses Play, so it can become 45 seconds.
     await sleep(1200); await tv.keyboard.press("Escape"); await button("[data-rf-menu-stop]");
     await note("stopped", await phoneShows(hand, "that Live Delay is off", s => s.time === "Off" && s.context === "Live Delay is not on the TV now.", 8000));
     await tv.waitForSelector("[data-rf-start-delay]:not(:disabled)", { timeout: 8000 });
-    await tv.evaluate(() => [...document.querySelectorAll('[data-rf-remote-tv] button')].find(b => /^45\b/.test(b.textContent.trim())).click());
     await button("[data-rf-start-delay]:not(:disabled)");
     await note("starts-with-45", await phoneShows(hand, "45 seconds and that video is collected", s => s.time === "45s" && s.context === "Buffering delayed video" && s.off && s.saveOff, 15_000));
     return { PASS: true, said };

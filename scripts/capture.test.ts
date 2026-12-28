@@ -171,7 +171,7 @@ describe("Identify camera selection and ownership", () => {
     expect(slow.camera.line()).toBe("Looking for cameras");
     expect(slow.camera.searchHelps()).toBe(false);
     finish(catalog); await looking;
-    expect(slow.camera.line()).toBe("Front camera, without sound");
+    expect(slow.camera.line()).toBe("Front camera");
     expect(slow.camera.searchHelps()).toBe(false);
     const other = setup({ ...catalog, devices: [{ ...device, modes: [unsupported] }] }).camera;
     await other.refresh();
@@ -189,6 +189,11 @@ describe("Identify camera selection and ownership", () => {
     await legacy.refresh();
     expect(legacy.line()).toBe("Video from OBS");
   });
+  test("a name that the system says twice is said once", () => {
+    const named = (name: string) => cameraName({ device_id: "a", name, subtitle: "", modes: [] }, 0);
+    expect(["Desk Cam 2: Desk Cam", "HD Webcam: HD Webcam", "Webcam: Webcam C920", "Desk: Front", "Studio: ", "Plain"].map(named))
+      .toEqual(["Desk Cam 2", "HD Webcam", "Webcam C920", "Desk: Front", "Studio:", "Plain"]);
+  });
   test("cameras with the same name get a number in the order of the list, and others do not", async () => {
     const twin = (id: string, name = "USB Camera") => ({ ...device, device_id: id, name });
     const devices = [twin("a"), twin("b", "Front"), twin("c"), twin("d", "/dev/video0")];
@@ -196,9 +201,9 @@ describe("Identify camera selection and ownership", () => {
     const { camera } = setup({ ...catalog, devices });
     await camera.refresh();
     await camera.selectDevice(devices[2]);
-    expect(camera.line()).toBe("USB Camera (2), without sound");
+    expect(camera.line()).toBe("USB Camera (2)");
     await camera.selectDevice(devices[1]);
-    expect(camera.line()).toBe("Front, without sound");
+    expect(camera.line()).toBe("Front");
   });
   test("a press waits for the picture before the start to open and close, and is not lost", async () => {
     let opened!: (reply: CaptureReply) => void, closed!: (reply: CaptureReply) => void;

@@ -31,6 +31,9 @@ export function createMenuPress() {
 export function LiveMenu(props: {
   /** Undefined offers the saved clips. Otherwise it says why not, never how many there are. */
   clipsNote: string | undefined;
+  /** The live picture in the corner, if somebody keeps it there. */
+  live?: "shown" | "away";
+  onLive?: () => void;
   onKeep: () => void;
   onClips: () => void;
   onStop: () => void;
@@ -59,6 +62,9 @@ export function LiveMenu(props: {
             Saved clips
             <small>Live Delay leaves this screen while you watch them. The camera keeps running.</small>
           </button>
+        </Show>
+        <Show when={props.live}>{now =>
+          <button type="button" data-rf-menu-live="true" onClick={() => props.onLive?.()}>{now() === "shown" ? "Hide the live picture" : "Show the live picture"}</button>}
         </Show>
         <button type="button" data-rf-menu-stop="true" onClick={() => props.onStop()}>
           Stop Live Delay

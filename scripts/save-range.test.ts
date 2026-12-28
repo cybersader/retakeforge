@@ -5,7 +5,7 @@ import { chosenSaveRange, createSaveClient, saveRange, type SaveSource } from ".
 import { canControlPublicStage } from "../src/lib/delayRemoteKeys";
 import { createSaveChooser } from "../src/lib/saveChooser";
 import {
-  atLongest, keepSelectable, keptSpan, moveSpan, nudgeSpan, requestFor, selectableFrom, spanMs, stripView, type Span, type SpanPart,
+  atLongest, keepSelectable, keptSpan, moveSpan, nudgeSpan, requestFor, selectableFrom, spanMs, stripLength, stripView, type Span, type SpanPart,
 } from "../src/lib/saveSpan";
 import type { SaveIntent, SaveRequest } from "../src/types/save";
 
@@ -53,6 +53,8 @@ describe("limits", () => {
   test("the strip shows everything that can be saved, always up to the newest video", () => {
     expect(stripView(b, span(52_000, 58_000))).toEqual(span(12_000, 58_000));
     expect(stripView(buffer(44_000), span(52_000, 58_000)).start_ms).toBeGreaterThanOrEqual(44_000);
+    // The first second of a 7 second delay does not fill the strip, and later it has the same length.
+    expect(stripView(buffer(57_000), span(57_000, 58_000), stripLength(7000))).toEqual(span(8000, 58_000));
     const early = stripView(b, span(14_000, 20_000));
     expect(early.start_ms).toBeGreaterThanOrEqual(selectableFrom(b));
     expect(early.start_ms).toBeLessThanOrEqual(14_000);
@@ -165,7 +167,7 @@ function harness() {
   let fire: (() => void) | undefined;
   const c = createSaveChooser({
     mode: () => s.mode as "live", paused: () => s.paused, frames: () => s.frames, bounds: () => s.bounds, cursor: () => s.cursor,
-    shield: () => s.shield, choosing: () => s.choosing,
+    shield: () => s.shield, choosing: () => s.choosing, delay: 45_000,
     // The screen checks after every change, so neither order may look like a return to Live.
     toggleFrames() { if (!s.frames) expect(c.open()).toBe(false); s.frames = !s.frames; log.push("frames"); },
     scrubTo(ms) { s.mode = "replay"; s.shield = true; s.cursor = ms; log.push(`seek ${ms}`); },

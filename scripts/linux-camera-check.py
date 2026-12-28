@@ -13,13 +13,16 @@ import sys
 import time
 
 sys.path.insert(0, "/")
-from check import HEIGHT, WIDTH, env, ffmpeg, grab, wait_for  # noqa: E402  (linux-playback-check.py)
+from check import HEIGHT, WIDTH, env, ffmpeg, find_start_button, grab, wait_for  # noqa: E402  (linux-playback-check.py)
 
 CAMERA = "/dev/video10"
+# The live picture is only for a screen that nobody else sees. Without any real screen, Replay cannot know that.
+PRIVATE = os.environ.get("SCREEN") == "private"
 SHOTS = "/rf/shots"
 STATE = "/rf/writers"
 BITS, SQUARE, LEFT, TOP = 10, 60, 280, 330
-# Live Delay is set to 12 seconds. The upper limit leaves room for a slow shared runner.
+# The time between Start and Play is the delay. The upper limit leaves room for a slow shared runner.
+WAIT = 11.0
 MIN_LAG, MAX_LAG = 9.0, 22.0
 
 
@@ -139,8 +142,49 @@ def visible(frame):
     return bright(2) > 120, sum(2 ** bit for bit in range(BITS) if bright(3 + bit) > 120) / 2
 
 
+def white_button(what):
+    """Start and Play are the only white button, always in the same place. Dark words on white are hard to read here."""
+    spot = wait_for(f"the button {what!r}", lambda: find_start_button(grab()), 20)
+    if not spot:
+        shot("no-button")
+        sys.exit(f"There was no button {what!r}.")
+    subprocess.run(["xdotool", "mousemove", str(spot[0]), str(spot[1]), "click", "1",
+                    "mousemove", str(WIDTH - 1), str(HEIGHT - 1)], check=True, env=env)
+    time.sleep(1)
+
+
+def play():
+    """Watch from the held moment on."""
+    time.sleep(WAIT)
+    shot("held")
+    white_button("Play from here")
+
+
+def start():
+    time.sleep(1.5)
+    white_button("Start the delay")
+    play()
+
+
+def live(name, seconds=30):
+    """The camera is on the start screen as it is now, not the moment from before."""
+    with open(f"{STATE}/{name}", encoding="ascii") as state:
+        began = float(state.read().split()[1])
+    lags = []
+
+    def now():
+        seen = visible(grab())
+        if seen and seen[0] == (name == "obs"):
+            lags.append(time.time() - began - seen[1])
+        return len(lags) >= 6
+    if not wait_for("the live picture", now, seconds) or max(lags[-4:]) > 4:
+        shot("no-live-picture")
+        sys.exit(f"The live picture from {name} did not appear. Behind by: {lags}")
+    print(f"      live picture from {name}, {min(lags[-4:]):.1f} to {max(lags[-4:]):.1f} seconds late", flush=True)
+
+
 def delayed(name, seconds=75):
-    """The picture of this source moves on the screen at normal speed, 12 seconds late."""
+    """The picture of this source moves on the screen at normal speed, about as late as the wait was long."""
     with open(f"{STATE}/{name}", encoding="ascii") as state:
         began = float(state.read().split()[1])
     good, deadline = [], time.monotonic() + seconds
@@ -170,7 +214,7 @@ def back_to_start():
         spot = place("Stop", [w for w in words() if w[0] == "Stop"])
         if spot:
             subprocess.run(["xdotool", "mousemove", str(round(spot[0])), str(round(spot[1])), "click", "1"], check=True, env=env)
-            if wait_for("the start screen", lambda: place("Change camera", words()), 12):
+            if wait_for("the start screen", lambda: place("Same as before", words()), 12):
                 return
             # Live Delay closes the menu when the picture is gone for a moment, and reading the screen takes seconds.
             print("      NOTE: the menu was gone before the click, so it is opened again", flush=True)
@@ -181,11 +225,14 @@ def back_to_start():
 
 def first():
     step("Replay was started from its menu entry while the camera was already plugged in")
-    reads("Test camera, without sound", 75)
+    reads("Test camera", 75)
     shot("camera-selected")
-    step("Start Live Delay")
-    time.sleep(1.5)
-    click("Start Live Delay")
+    if PRIVATE:
+        step("The camera is on the screen before the start")
+        live("camera")
+        shot("live-before-the-start")
+    step("Hold a moment, and play from it")
+    start()
     delayed("camera")
     shot("camera-delayed")
     step("Save once")
@@ -215,28 +262,29 @@ def gone():
 
 def back():
     step("The camera is plugged in again, and nobody touches the computer")
-    reads("Test camera, without sound", 30)
+    reads("Test camera", 30)
     shot("camera-back")
-    time.sleep(1.5)
-    click("Start Live Delay")
+    start()
     delayed("camera")
     shot("camera-back-delayed")
     back_to_start()
-    click("Change camera")
+    reads("Same as before")
+    click("Test camera")
     reads("Where the picture comes from")
     shot("camera-window")
     step("Change camera, to the video from OBS")
     click("Test camera")
     key("Down")
     key("Return")
-    reads("Press Start Live Delay, then press Start Streaming")
+    reads("No video is coming from OBS yet")
     shot("obs-chosen")
     click("Done")
     reads("Video from OBS")
     obs_on()
-    reads("Video is arriving from OBS")
+    if PRIVATE:
+        live("obs")
     shot("obs-arriving")
-    click("Start Live Delay")
+    start()
     delayed("obs")
     shot("obs-delayed")
     back_to_start()
@@ -246,25 +294,26 @@ def back():
 def again():
     step("Replay was closed after OBS was used, and it is opened again. The camera is there, and OBS is silent")
     reads("Video from OBS", 75)
-    reads("then press Start Streaming in OBS")
+    reads("No video is coming from OBS yet")
     shot("obs-remembered")
     time.sleep(1.5)
-    click("Start Live Delay", below=HEIGHT / 2)  # The sentence above the button has the same words.
+    white_button("Start the delay")
     reads("No video is coming from OBS yet")
     shot("obs-remembered-waiting")
     obs_on()
+    play()
     delayed("obs")
     shot("obs-remembered-delayed")
     back_to_start()
     step("And back to the camera, while OBS goes on sending")
-    click("Change camera")
+    click("Video from OBS")
     click("Video from OBS")
     key("Up")
     key("Return")
     reads("Picture quality")
     click("Done")
-    reads("Test camera, without sound")
-    click("Start Live Delay")
+    reads("Test camera")
+    start()
     delayed("camera")
     shot("camera-after-obs")
     end("obs")
@@ -274,14 +323,15 @@ def minute():
     """The picture of `camera` comes from a program and stutters. This one has its own clock, as real cameras do."""
     step("A second camera is plugged in. It is chosen and tested for one minute")
     back_to_start()
-    reads("Test camera, without sound")
+    reads("Test camera")
     time.sleep(4)
-    click("Change camera")
+    click("Test camera")
     reads("Where the picture comes from")
     key("Down")
     # Its name is hard to read in some fonts, but only this camera has 1080p.
     for _ in range(3):
-        if place("1080p", words()):
+        # The camera before this one closes first, and then the picture quality of the new one is there.
+        if wait_for("the camera with 1080p", lambda: place("1080p", words()), 6):
             break
         key("Return")
     reads("1080p", 5)
@@ -298,8 +348,8 @@ def minute():
             print(subprocess.run(["xclip", "-selection", "clipboard", "-o"], stdout=subprocess.PIPE, env=env, timeout=10, check=False).stdout.decode())
         sys.exit("The test of one minute did not pass.")
     click("Done")
-    click("Start Live Delay")
-    reads("Live Delay 12s", 60)
+    start()
+    reads("Live Delay 1", 60)
     shot("second-camera-delayed")
 
 

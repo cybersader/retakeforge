@@ -1,5 +1,6 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { DelayStage, type DelayHost } from "../components/delay/DelayStage";
+import { DEMO_DELAY, sameButton, startSame } from "./startSame";
 import { RemotePhonePanel } from "../components/delay/RemotePhonePanel";
 import type { CaptureSurface } from "../ipc/captureSim";
 import { createCaptureWorld, type SaveOutcomeMode } from "../ipc/delayStageSim";
@@ -142,12 +143,12 @@ export function RemoteFixture(props: { params: URLSearchParams }) {
 
   async function bootLiveDelay(seq: number) {
     const startBtn = await waitForCondition(
-      () => tvWrapRef?.querySelector<HTMLButtonElement>('[data-rf-start-delay="true"]:not(:disabled)') ?? undefined,
+      () => sameButton(tvWrapRef),
       seq,
       5000,
     );
     if (!startBtn || seq !== runSeq) return;
-    startBtn.click();
+    await startSame(startBtn, world, () => seq === runSeq, 50_000);
     await waitForCondition(() => tvWrapRef?.querySelector(".lb-badge"), seq, 6000);
   }
 
@@ -352,6 +353,7 @@ export function RemoteFixture(props: { params: URLSearchParams }) {
               expected={expectedTarget()}
               host={delayHost}
               contained={true}
+              fixed={DEMO_DELAY}
             />
           )}
         </Show>

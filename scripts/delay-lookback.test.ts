@@ -67,7 +67,7 @@ function bench(plain = false) {
   const requests: Request[] = [], ops: string[] = [], statuses: StageStatus[] = [];
   const deadlines = new Map<() => void, number>();
   let now = 0, id = 0, owner: Target = idle, updating = false, ordinal = 0;
-  const opts = { duration: 1000, skew: 0, safeEnd: 21000, oldest: 1000, wall: 11200, reject: undefined as Reject | undefined, entry: false, hold: false, evicted: false, gone: 0, silent: false, pending: false, blockReturn: false, rejectReturn: undefined as Reject | undefined };
+  const opts = { duration: 1000, skew: 0, safeEnd: 21000, oldest: 1000, wall: 11200, reject: undefined as Reject | undefined, entry: false, hold: false, evicted: false, gone: 0, silent: false, pending: false, blockReturn: false, rejectReturn: undefined as Reject | undefined, anchored: false };
   let finishEntry: () => void, finishSeek: () => void;
   function advance(ms: number) {
     now += ms;
@@ -142,7 +142,7 @@ function bench(plain = false) {
   };
   function snapshot(): Reply {
     return { kind: "snapshot", mode: "stage", target: owner, node_ms: now, configured_delay_ms: 12000,
-      buffer_sufficient: true, completed_start_ms: 22200, edge_pts_ms: 23200, edge_arrival_ms: now, consecutive_underruns: 0,
+      ...(opts.anchored ? { anchor_seq: "7", anchor_axis: plan.range.axis } : {}), buffer_sufficient: true, completed_start_ms: 22200, edge_pts_ms: 23200, edge_arrival_ms: now, consecutive_underruns: 0,
       state: { kind: "ready", plan: { ...plan, planned_target_ms: 11200, stage: { ...plan.stage, origin_ms: 10000, rows: liveRows },
         range: { ...plan.range, start_ms: 10000, end_ms: 14000 },
         plan_id: String(++id), expires_node_ms: now + 1000 } } };
@@ -231,6 +231,15 @@ test("Live during entry consumes exactly the won successor without a second star
   expect(b.count("start")).toBe(1); expect(b.count("stop")).toBe(0);
   expect(b.videos).toHaveLength(2); expect(b.statuses).not.toContain("stopped");
   await b.player.stop(); expect(b.requests.at(-1)).toMatchObject({ op: "stop", target: { revision: "3" } });
+});
+test("a first player that fails after Look-Back goes on from the same moment, and does not hold a new one", async () => {
+  const b = bench(); b.opts.anchored = true; await b.start();
+  b.player.rewind10s(); await settle(); b.player.returnLive(); await settle();
+  expect(b.videos).toHaveLength(3); expect(b.count("start")).toBe(1);
+  b.videos[2].dispatchEvent(new Event("error")); // Before it has shown a single picture.
+  b.advance(250); await b.player.tick(); await settle();
+  expect(b.requests.filter(r => r.op === "start").at(-1)).toMatchObject({ delay_ms: 12000, anchor: "held", from: { seq: "7", axis: plan.range.axis, play: true } });
+  expect(b.count("start")).toBe(2); await b.player.stop();
 });
 test("uncertain teardown and return timeout cancel the exact predecessor and nonce", async () => {
   for (const entering of [true, false]) {

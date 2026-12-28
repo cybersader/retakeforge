@@ -45,7 +45,7 @@ Recording software usually hands you one long file, mistakes included, and the r
 
 ## RetakeForge Replay: a modular DVR for practice
 
-Replay is an instant replay system you build from your own camera, computer and TV. The TV runs 12 or 45 seconds behind real life, so an athlete can finish an attempt, walk over and watch it, with nobody at the controls. From the same buffer you can rewind, play in slow motion and keep the clips worth having.
+Replay is an instant replay system you build from your own camera, computer and TV. The TV runs between 4 and 45 seconds behind real life, so an athlete can finish an attempt, walk over and watch it, with nobody at the controls. From the same buffer you can rewind, play in slow motion and keep the clips worth having.
 
 ![RetakeForge Replay looking back ten seconds at a springboard dive, with a small live picture in the corner and buttons for slow motion and Save.](docs/assets/replay-look-back.jpg)
 

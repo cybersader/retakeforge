@@ -2013,6 +2013,7 @@ mod tests {
         let target = p.registry.lock().unwrap().target.clone();
         p.step(
             wire::Request::Start {
+                from: None,
                 anchor: Default::default(),
                 target,
                 mode: wire::Mode::Probe,

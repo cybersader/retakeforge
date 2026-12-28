@@ -9,6 +9,8 @@ export type Anchor = "buffered" | "held";
 export const MIN_PLAY_MS = 4_000;
 /** The longest delay. The buffer needs the rest of its 60 seconds for Look-Back. */
 export const MAX_PLAY_MS = 45_000;
+/** A delay as people read it, the same on the button, the badge and the phone. */
+export const wholeSeconds = (ms: number) => Math.max(1, Math.round(ms / 1000));
 export type Mode = "probe" | "stage";
 export interface ContinuityFence {
   source_id: Hex; ring_generation: U64; publisher_epoch: U64; codec_epoch: U64;
@@ -47,6 +49,8 @@ export interface TraceEvent {
 export interface SeqRef { seq: U64 }
 export interface HistoryKey extends SeqRef { start_ms: Ms; end_ms: Ms }
 export interface Bounds { axis: StreamAxis; wall_ms: Ms; oldest_ms: Ms; safe_end_ms: Ms; keys: HistoryKey[] }
+/** A moment that was held before. `play` says that it already played, with the given delay. */
+export interface Moment { axis: StreamAxis; seq: U64; play: boolean }
 export type Request =
   | { op: "replay_bounds"; target: Target }
   | { op: "look_back"; target: Target; switch_id: Hex; axis: StreamAxis; cursor_ms: Ms }
@@ -57,7 +61,7 @@ export type Request =
   | { op: "clock" }
   | { op: "feedback"; target: Target; presented: Presented | null; events: TraceEvent[] }
   | { op: "describe" }
-  | { op: "start"; target: Target; mode: Mode; delay_ms: Ms; anchor?: Anchor }
+  | { op: "start"; target: Target; mode: Mode; delay_ms: Ms; anchor?: Anchor; from?: Moment }
   | { op: "play"; target: Target }
   | { op: "query"; target: Target }
   | { op: "read"; target: Target; plan_id: U64 }
@@ -72,7 +76,7 @@ export type Reply =
   | { kind: "accepted"; target: Target; node_ms: Ms; drift_ms: number | null }
   | { kind: "disabled" }
   | { kind: "described"; target: Target }
-  | { kind: "snapshot"; target: Target; anchor_seq?: U64 | null; mode: Mode; configured_delay_ms: Ms; buffer_sufficient: boolean;
+  | { kind: "snapshot"; target: Target; anchor_seq?: U64 | null; anchor_axis?: StreamAxis; mode: Mode; configured_delay_ms: Ms; buffer_sufficient: boolean;
       completed_start_ms: Ms | null; edge_pts_ms: Ms | null; edge_arrival_ms: Ms | null; node_ms: Ms;
       state: State; consecutive_underruns: Count }
   | { kind: "read_ok"; target: Target; plan_id: U64; seq: U64 }
@@ -97,11 +101,11 @@ export function isPlayheadId(v: unknown): v is PlayheadId {
 // Enumerate exact keys at every level, including required nulls. In particular
 // an old plan alongside a waiting/discontinuity tag must not survive parsing.
 type Check = (v: unknown) => boolean;
-function shape<T>(fields: Record<keyof T, Check>, optional?: keyof T) {
+function shape<T>(fields: Record<keyof T, Check>, ...optional: (keyof T)[]) {
   const keys = Object.keys(fields) as (keyof T)[];
   return (v: unknown): v is T => typeof v === "object" && v !== null && !Array.isArray(v) &&
-    Object.keys(v).length === keys.length - (optional && !Object.prototype.hasOwnProperty.call(v, optional) ? 1 : 0) &&
-    keys.every(k => Object.prototype.hasOwnProperty.call(v, k) ? fields[k]((v as T)[k]) : k === optional);
+    Object.keys(v).length === keys.length - optional.filter(k => !Object.prototype.hasOwnProperty.call(v, k)).length &&
+    keys.every(k => Object.prototype.hasOwnProperty.call(v, k) ? fields[k]((v as T)[k]) : optional.includes(k));
 }
 const oneOf = (...values: readonly unknown[]): Check => v => values.includes(v);
 const nullable = (check: Check): Check => v => v === null || check(v);
@@ -137,7 +141,7 @@ type Variant<K extends Reply["kind"]> = Extract<Reply, { kind: K }>;
 const snapshot = shape<Variant<"snapshot">>({ kind: oneOf("snapshot"), target: active, mode: oneOf("probe", "stage"),
   configured_delay_ms: v => ms(v) && v >= 1 && v <= 60_000, buffer_sufficient: oneOf(true, false),
   completed_start_ms: nullable(ms), edge_pts_ms: nullable(ms), edge_arrival_ms: nullable(ms), node_ms: ms,
-  state: v => stateChecks.some(check => check(v)), consecutive_underruns: count, anchor_seq: nullable(isU64) }, "anchor_seq");
+  state: v => stateChecks.some(check => check(v)), consecutive_underruns: count, anchor_seq: nullable(isU64), anchor_axis: axis }, "anchor_seq", "anchor_axis");
 const historyKey = shape<HistoryKey>({ seq: isU64, start_ms: ms, end_ms: ms });
 const boundsShape = shape<Bounds>({ axis, wall_ms: ms, oldest_ms: ms, safe_end_ms: ms, keys: list(historyKey, 90) });
 const bounds: Check = v => boundsShape(v) && v.oldest_ms <= v.safe_end_ms && v.safe_end_ms <= v.wall_ms;
@@ -201,7 +205,7 @@ const requestChecks = [
     presented: nullable(presented), events: list(event, 64) }),
   shape<Extract<Request, { op: "describe" }>>({ op: oneOf("describe") }),
   shape<Extract<Request, { op: "start" }>>({ op: oneOf("start"), target, mode: oneOf("probe", "stage"), delay_ms: ms,
-    anchor: oneOf("held", "buffered") }, "anchor"),
+    anchor: oneOf("held", "buffered"), from: shape<Moment>({ axis, seq: isU64, play: oneOf(true, false) }) }, "anchor", "from"),
   shape<Op<"play">>({ op: oneOf("play"), target: active }),
   shape<Extract<Request, { op: "query" }>>({ op: oneOf("query"), target }),
   shape<Extract<Request, { op: "read" }>>({ op: oneOf("read"), target, plan_id: isU64 }),

@@ -1,7 +1,7 @@
 import { pageEvent } from "../logger";
 import { MAX_PLAY_MS, MIN_PLAY_MS, type Anchor } from "../types/delayLoop";
 import { stageBytes, stageHealth, type DelayPort, type StageTransport } from "../ipc/delayLoop";
-import type { Plan, Presented, Reject, Reply, StagePlan, StageRow, Target, TraceEvent } from "../types/delayLoop";
+import type { Moment, Plan, Presented, Reject, Reply, StagePlan, StageRow, Target, TraceEvent } from "../types/delayLoop";
 import { computeDriftCorrection, sameTarget } from "./delayLoopController";
 
 type Track = TraceEvent["track"];
@@ -659,32 +659,38 @@ export async function releaseReader(port: DelayPort, target: Target): Promise<Re
 
 /** The mount owns only the CAS results of its own starts. Polls never confer ownership. */
 export function createStage(port: DelayPort, expected: Target, delay_ms: StageDelay, io: StageIO,
-  show: StageReporter, anchor: Anchor = "buffered", playNowAt?: number) {
-  return stageController(port, expected, playNowAt ?? delay_ms, io, show, anchor, undefined, delay_ms);
+  show: StageReporter, anchor: Anchor = "buffered", playNowAt?: number, from?: Moment) {
+  return stageController(port, expected, playNowAt ?? delay_ms, io, show, anchor, undefined, delay_ms, from);
 }
 
 type Clock = Awaited<ReturnType<typeof measureClock>>;
 type Snapshot = Extract<Reply, { kind: "snapshot" }>;
 type Boot = { clock: Clock } & ({ snapshot: Snapshot; sent: number } | { released: Promise<Released> });
 export function createStageFromReplay(port: DelayPort, snapshot: Snapshot, delay_ms: number, io: StageIO,
-  show: StageReporter, clock: Clock, sent: number, ceiling?: StageDelay) {
+  show: StageReporter, clock: Clock, sent: number) {
   requireStage(clock.qualified && snapshot.target.reader !== null && snapshot.configured_delay_ms === delay_ms);
-  return stageController(port, snapshot.target, delay_ms, io, show, snapshot.anchor_seq != null ? "held" : "buffered", { snapshot, clock, sent }, ceiling);
+  return stageController(port, snapshot.target, delay_ms, io, show, snapshot.anchor_seq != null ? "held" : "buffered", { snapshot, clock, sent }, delay_ms,
+    // It played before Look-Back, so even a first player that fails goes on from the same moment.
+    snapshot.anchor_seq != null && snapshot.anchor_axis ? { axis: snapshot.anchor_axis, seq: snapshot.anchor_seq, play: true } : undefined);
 }
 /** Live Delay again after a switch to or from Look-Back failed. It begins with a wait, without a reader. */
 export function createStageAfterFailure(port: DelayPort, from: Target, released: Promise<Released>, delay_ms: number,
-  io: StageIO, show: StageReporter, clock: Clock, anchor: Anchor, ceiling: StageDelay) {
-  return stageController(port, from, delay_ms, io, show, anchor, { released, clock }, ceiling);
+  io: StageIO, show: StageReporter, clock: Clock, anchor: Anchor, ceiling: StageDelay, moment?: Moment) {
+  return stageController(port, from, delay_ms, io, show, anchor, { released, clock }, ceiling, moment);
 }
 function stageController(port: DelayPort, expected: Target, delay_ms: number, io: StageIO,
-  show: StageReporter, anchor: Anchor, boot?: Boot, ceilingOverride?: StageDelay) {
+  show: StageReporter, anchor: Anchor, boot?: Boot, ceilingOverride?: StageDelay, from?: Moment) {
   const life = new AbortController();
   let owned: Target | undefined, decoder: Decoder | undefined, busy = false, restart = true;
   let clock: Clock | undefined, nextClock = -Infinity;
   let cancelLease: Cancel | undefined, stopping: Promise<boolean> | undefined;
   let retryAfter = 0, signalLost = false;
   let playRequested = false;
+  /** A person pressed Play, and the press is not fulfilled yet. */
+  let asked = false;
   let ceiling: StageDelay = ceilingOverride ?? delay_ms;
+  /** Where the next start goes on, if that video is still there. */
+  let moment = from;
   // An early Play chose a shorter delay than the ceiling. A held restart has to reach it again.
   let chosen = anchor === "held" && delay_ms < ceiling ? delay_ms : undefined;
   let cancelAim: Cancel | undefined;
@@ -790,11 +796,11 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     shield();
   }
   async function start() {
-    const target = owned ?? base, own = turn;
+    const target = owned ?? base, own = turn, goesOn = moment;
     delay_ms = ceiling;
     playRequested = false;
     const answer = port.step({ op: "start", target, mode: "stage", delay_ms,
-      ...(anchor === "held" ? { anchor } : {}) }).then(reply => {
+      ...(anchor === "held" ? { anchor } : {}), ...(goesOn ? { from: goesOn } : {}) }).then(reply => {
       if (reply.kind === "rejected") return { reply };
       requireStage(reply.kind === "snapshot" && reply.target.reader !== null && reply.target.reader !== target.reader &&
         sameTarget(reply.target, { ...target, reader: reply.target.reader, revision: String(BigInt(target.revision) + 1n) }));
@@ -814,6 +820,10 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
       acquiredOnce = true;
       restart = signalLost;
     } else if (reply.kind === "rejected") {
+      if (goesOn && reply.reason === "stale_plan") {
+        moment = undefined; // Another run of the camera, or too late. A new moment begins.
+        return reply;
+      }
       if (acquiredOnce && (reply.reason === "busy" || reply.reason === "unavailable")) throw new Error("Stage is busy");
       void stop("stopped", startRejection[reply.reason]);
     }
@@ -867,6 +877,8 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     if (play && reply.kind === "rejected" && ["invalid_delay", "invalid_mode", "busy", "stale_plan"].includes(reply.reason)) {
       // Refused for a moment only, so the press is tried again. The other reasons need a new press.
       playRequested = reply.reason === "busy" || reply.reason === "stale_plan";
+      // It plays already, with the delay that was set at the start. A press that came too early waits for its time.
+      if (asked && reply.reason === "invalid_mode") { asked = false; chosen = undefined; }
       return;
     }
     if (play && reply.kind === "snapshot" && reply.anchor_seq != null) {
@@ -879,6 +891,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   function settle(ms: number) {
     delay_ms = ceiling = ms;
     chosen = undefined;
+    asked = false;
   }
   function accept(reply: Reply, sent: number) {
     // Another poll was still running. If this goes on, the read lease ends playback.
@@ -929,6 +942,11 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
         rebuilds.push(now);
       }
       pacedStart = false;
+      if (anchor === "held") {
+        // From here on the delay is what it is. A new player goes on at the same distance, even if this one never shows a picture.
+        settle(delay_ms);
+        moment = reply.anchor_seq != null && reply.anchor_axis ? { axis: reply.anchor_axis, seq: reply.anchor_seq, play: true } : undefined;
+      }
       const current: Decoder = new Decoder(io, owned!, grant, () => clock!, status => {
         trackPlaying(status === "playing");
         show(status);
@@ -977,8 +995,11 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     playRequested = true;
     void tick();
   }
+  /** A press is never lost. Before there is enough video, it plays as soon as there is. */
   function playNow() {
-    chosen = undefined; // A person picks the delay again.
+    if (anchor !== "held" || stopping || decoder) return;
+    asked = true;
+    chosen = MIN_PLAY_MS;
     requestPlay();
   }
   if (boot) {
@@ -995,6 +1016,8 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     }
   }
   return { tick, playNow, stop, setSignalLost, prepareHandoff, resume: () => decoder?.resume(), usage: () => decoder?.usage(),
+    /** The held moment, once it plays. */
+    moment: () => moment,
     /** The shorter delay a held start is working towards, if a person chose one. */
     aim: () => chosen };
 }
