@@ -659,9 +659,11 @@ type Clock = Awaited<ReturnType<typeof measureClock>>;
 type Snapshot = Extract<Reply, { kind: "snapshot" }>;
 type Boot = { clock: Clock } & ({ snapshot: Snapshot; sent: number } | { released: Promise<Released> });
 export function createStageFromReplay(port: DelayPort, snapshot: Snapshot, delay_ms: number, io: StageIO,
-  show: StageReporter, clock: Clock, sent: number, ceiling?: StageDelay) {
+  show: StageReporter, clock: Clock, sent: number) {
   requireStage(clock.qualified && snapshot.target.reader !== null && snapshot.configured_delay_ms === delay_ms);
-  return stageController(port, snapshot.target, delay_ms, io, show, snapshot.anchor_seq != null ? "held" : "buffered", { snapshot, clock, sent }, ceiling);
+  return stageController(port, snapshot.target, delay_ms, io, show, snapshot.anchor_seq != null ? "held" : "buffered", { snapshot, clock, sent }, delay_ms,
+    // It played before Look-Back, so even a first player that fails goes on from the same moment.
+    snapshot.anchor_seq != null && snapshot.anchor_axis ? { axis: snapshot.anchor_axis, seq: snapshot.anchor_seq, play: true } : undefined);
 }
 /** Live Delay again after a switch to or from Look-Back failed. It begins with a wait, without a reader. */
 export function createStageAfterFailure(port: DelayPort, from: Target, released: Promise<Released>, delay_ms: number,

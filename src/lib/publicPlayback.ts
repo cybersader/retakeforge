@@ -280,7 +280,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         if (r.kind !== "snapshot" || r.mode !== "stage" || r.configured_delay_ms !== configuredDelay()) return void stop();
         snapshot = r; liveReady = false;
         show("warming"); setShield(false);
-        stage = createStageFromReplay(livePort, r, configuredDelay(), io, status, handoff!.clock, sent, delay);
+        stage = createStageFromReplay(livePort, r, configuredDelay(), io, status, handoff!.clock, sent);
         target = handoff = undefined;
         setMode("live");
         if (lost) stage.setSignalLost(true);
