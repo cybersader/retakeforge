@@ -816,10 +816,11 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080]]) await run(`obsAsksWhileACameraRuns_${width}`, async () => {
-    await page.setViewport({ width, height }); await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100); await press("Enter");
+    await page.setViewport({ width, height }); await open("setup", "tv", 2); await selected("Start Live Delay"); await sleep(1100); await press("Enter");
     await selected("Stop"); await fixture("setObs", "arriving");
     await page.waitForSelector("[data-rf-obs-waited]"); const waiting = await look(); await snap(`43-obs-asks-waiting-${width}`);
-    await fixture("advance", 24_000); await badge("Live Delay 12s"); await sleep(300);
+    await fixture("advance", 12_000); await badge("Live Delay 12s");
+    await waitFor(page, () => !!document.querySelector("[data-rf-obs-waited]") && !!document.querySelector(".lb-badge"), 5000);
     const note = await page.evaluate(() => {
       const box = document.querySelector("[data-rf-obs-waited]").getBoundingClientRect(), badge = document.querySelector(".lb-badge").getBoundingClientRect();
       return { apart: badge.right <= box.left || badge.bottom <= box.top, inside: box.left >= 0 && box.right <= innerWidth && box.top >= 0 };

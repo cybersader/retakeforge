@@ -1244,7 +1244,11 @@ mod tests {
         use crate::buffer::RingBuffer;
         use std::sync::atomic::Ordering::SeqCst;
         // Six ports in a row, as the server tries them. One that is already in use is just as busy.
-        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // The other program allows sharing, as RetakeForge itself did. On Windows that is what let a second one in.
+        let first = TcpSocket::new_v4().unwrap();
+        first.set_reuseaddr(true).unwrap();
+        first.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let first = first.listen(1).unwrap();
         let port = first.local_addr().unwrap().port();
         let _rest: Vec<_> = (1..6)
             .filter_map(|n| std::net::TcpListener::bind(("127.0.0.1", port.saturating_add(n))).ok())

@@ -385,7 +385,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       if (missing()) return ["Plug it in again, or choose another picture under “Change camera”."];
       if (late()) return ["The cameras have not answered yet. You can choose the video from OBS under “Change camera”."];
       if (list && list.ffmpeg !== "ready") return [ffmpegHelp(list.ffmpeg, list.system)];
-      return !wanted() && choice() && obs() === "none" ? ["To use OBS instead, press Start Streaming there first."] : [];
+      // The window has OBS in its list, and a line that goes away with the first press would move its buttons.
+      return !inWindow && !wanted() && choice() && obs() === "none" ? ["To use OBS instead, press Start Streaming there first."] : [];
     }
     const video = obs() === "arriving" ? "Video is arriving from OBS. Sound from OBS is included."
       : obs() === "port_busy" ? "Video from OBS cannot arrive, because another program uses its connection (port 1935). Close that program."

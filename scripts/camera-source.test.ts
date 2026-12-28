@@ -30,6 +30,7 @@ describe("the picture that Start uses without a choice", () => {
     expect(b.camera.line()).toBe("Studio Camera A, without sound");
     expect(b.camera.canStart()).toBe(true);
     // Nobody chose it, so the way to OBS is there. It goes away with a choice.
+    expect(b.camera.help(true)).toEqual([]);
     expect(said(b)).toBe("To use OBS instead, press Start Streaming there first.");
     await b.camera.selectDevice(b.camera.catalog()!.devices[0]);
     expect(said(b)).toBe("");
