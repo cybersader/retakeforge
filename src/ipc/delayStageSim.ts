@@ -517,6 +517,8 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     liveStillCache = undefined;
     ringGeneration++;
     publisherEpoch++;
+    // As on the node: what played from the video before ends, and a held moment of it means nothing any more.
+    if (target.reader !== null && readerMode === "live") { pendingDiscontinuity = "publisher_changed"; held = held && { locked: false }; }
     liveOriginSeq = undefined;
     liveOriginMs = undefined;
     lastLivePlannedMs = 0;

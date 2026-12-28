@@ -107,7 +107,7 @@ install_app() {
     }
     install -d -o 1000 -g 1000 -m 700 /rf /rf/run
     # One virtual screen of its own, without the graphics card of the build server.
-    if [[ -n "$CAMERA" ]]; then mount -t tmpfs none /sys/class && mkdir /sys/class/drm && ln -s /sys/devices/virtual/video4linux /sys/class/video4linux; fi
+    if [[ -n "$CAMERA" ]]; then mount -t tmpfs none /sys/class && mkdir /sys/class/drm /sys/class/video4linux; fi
     chmod 0755 "$FILE"
     if [[ -n "$EXTRA" ]]; then "${SYSTEM}_install" $EXTRA; fi
     case "$KIND" in
@@ -180,13 +180,15 @@ if [[ -n $camera ]]; then
   # On a real desktop, the person at the screen may use the cameras.
   for container in "$tools" "$app"; do "$engine" exec "$container" chmod 666 "$node" "$second"; done
   person() { "$engine" exec --user 1000:1000 -e HOME=/rf -e SCREEN=private -e PYTHONDONTWRITEBYTECODE=1 "$tools" timeout -s KILL 600 python3 /camera.py "$1"; }
+  # The list of cameras of the system, which the mount above has hidden. It follows every plug.
+  listed() { "$engine" exec "$app" bash -c 'cd /sys/class/video4linux && find . -type l -delete; find /sys/devices -maxdepth 6 -path "*/video4linux/video*" -name "video*" -exec ln -s {} . \;'; }
   sudo modprobe -r vivid
   steps() {
-    person camera && start_app && person first &&
-      unplug && person gone &&
-      plug_in && person camera && person back &&
+    listed && person camera && start_app && person first &&
+      unplug && listed && person gone &&
+      plug_in && listed && person camera && person back &&
       stop_app && start_app && person again &&
-      plug_in_second && person minute
+      plug_in_second && listed && person minute
   }
   status=0
   steps || status=1
