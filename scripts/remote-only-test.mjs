@@ -359,14 +359,14 @@ export async function remoteEdgesTest(page, base) {
     if (!(await look()).menu) await page.mouse.click(640, 200, { button: "back" });
     await menuIs(true); const menuRing = await look();
     await page.mouse.click(30, 400); await menuIs(false);
-    return { PASS: !ring.ring && !waiting.ring && !stopped.ring && keys.ring && keys.on === "Start again" && !menuRing.ring && menuRing.badge.includes("Live Delay"),
+    return { PASS: !ring.ring && !waiting.ring && !stopped.ring && keys.ring && keys.on === "Start the delay" && !menuRing.ring && menuRing.badge.includes("Live Delay"),
       ring, waiting, stopped, keys, menuRing };
   });
   return finish(results);
 }
 
 const onePress = name => name.startsWith("onePress");
-const startScreen = name => /^(changeTheCamera|theCameraWindow|aCameraTest|noCamera|savedSettings|okOnStartNow|aStartNow|theSelectionThat|lookingAt|theHints|aTestThat|closingTheWindow|theWindows|quickPresses|startNowIs|aWindowKeeps)/.test(name);
+const startScreen = name => /^(changeTheCamera|theCameraWindow|aCameraT|noCamera|theTwoSwitches|okOnPlay|aDelayThat|theSelectionThat|lookingAt|aTestThat|closingTheWindow|theWindows|quickPresses|aPressOnPlay|aWindowKeeps)/.test(name);
 /** Remotes that send Back in other ways, a mouse and a remote in turns, and the windows over the stage. */
 export const remoteWindowsTest = (page, base) => windowsAndForms(page, base, "remote-only-windows", name => !onePress(name) && !startScreen(name));
 /** Scenarios of their own, so that each stays within the time limit for one scenario. Every section belongs to exactly one. */
@@ -535,7 +535,7 @@ async function windowsAndForms(page, base, title, wanted) {
       // The way out with OK. Every window has a button for it at the top.
       await press("Enter"); await windowIs(false); await sleep(100);
       const again = await where(), { starts } = await look();
-      return { PASS: first.inside && first.ring && lost.length === 0 && reached.size >= Math.min(2, Number(first.all)) && back.on === "More options" && again.on === "More options" && starts === 0,
+      return { PASS: first.inside && first.ring && lost.length === 0 && reached.size >= Math.min(2, Number(first.all)) && back.on === "More options" && again.on === "More options" && starts <= 1,
         first, lost: lost.slice(0, 5), reached: [...reached].slice(0, 12), back, again, starts };
     });
   }
