@@ -5,6 +5,7 @@ import {
   type DelayRemoteAction, type RemoteInputSource,
 } from "../../lib/delayRemoteKeys";
 import { goBack } from "../../lib/backNav";
+import { pageEvent } from "../../logger";
 import type { PhysicalRemoteEvent } from "../../ipc/physicalRemote";
 import { flightRecorder } from "../../lib/flightRecorder";
 import type { TrackedSaveRange } from "../../lib/delaySave";
@@ -195,12 +196,18 @@ export function LookBackOverlay(props: {
   function act(run: () => void) {
     if (untrack(comingLive)) later.push({ run, until: performance.now() + WAIT_FOR_LIVE_MS }); else run();
   }
+  function dropPresses() {
+    if (later.length) pageEvent("waiting_press_dropped");
+    later = [];
+  }
   props.bindWait(act);
-  onCleanup(() => props.bindWait(undefined));
+  onCleanup(() => { dropPresses(); props.bindWait(undefined); });
   createEffect(() => {
     if (view().going) return;
-    const presses = later; later = [];
-    untrack(() => { if (props.canControl() && !props.menuOpen()) for (const { run, until } of presses) if (performance.now() < until) run(); });
+    const presses = untrack(() => props.canControl() && !props.menuOpen()) ? later.filter(({ until }) => performance.now() < until) : [];
+    if (presses.length) later = [];
+    dropPresses();
+    untrack(() => presses.forEach(({ run }) => run()));
   });
   onCleanup(() => { if (held) held.width = held.height = 0; range.dispose(); room.film.away(); room.choose(); room.watch(false); });
   const position = () => slow() ? "Loading..." : view().at === "live" || view().going ? "" : `${view().back_s} s back`;
@@ -262,9 +269,9 @@ export function LookBackOverlay(props: {
     clearTimeout(commit);
     if (done) finish(); else commit = setTimeout(finish, 80);
   }
-  function backToLive() { later = []; clearGesture(); p.returnLive(); }
+  function backToLive() { dropPresses(); clearGesture(); p.returnLive(); }
   function back(): boolean {
-    if (comingLive()) { later = []; return true; }
+    if (comingLive()) { dropPresses(); return true; }
     // The strip needs the filmstrip data all the time. Only the old Frames drawer is something to close.
     if (!live() || range.span() || (!strip() && p.frames())) { show(); backToLive(); return true; }
     // A press that still waits for Look-Back to open is taken back, or it would open after Back.

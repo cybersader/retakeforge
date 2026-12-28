@@ -275,7 +275,7 @@ export interface DelayLoopSource {
 
 async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (!hasDelayHost()) throw new Error("Delay Loop IPC requires the desktop app.");
-  const core = await import("@tauri-apps/api/core");
+  const core = await import("../logger");
   return core.invoke<T>(command, args);
 }
 

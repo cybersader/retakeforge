@@ -85,7 +85,7 @@ let pending: Promise<void> = Promise.resolve();
 export async function getPhysicalRemoteGlobalPreference(): Promise<PhysicalRemoteGlobalPreference> {
   if (!hasPhysicalRemoteHost()) return { enabled: false };
   await pending;
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("../logger");
   return parsePhysicalRemoteGlobalPreference(await invoke("physical_remote_get_global_preference"));
 }
 
@@ -101,13 +101,13 @@ async function applyBindings(request: PhysicalRemoteGlobalRequest): Promise<Phys
       request.bindings?.some(b => !isAction(b.action) || !isDedicatedKey(b.accelerator))) {
     throw new Error("Invalid physical remote binding request");
   }
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("../logger");
   return parsePhysicalRemoteGlobalReply(await invoke("physical_remote_set_global_bindings", { request }));
 }
 
 export async function configurePhysicalRemoteGlobalShortcuts(): Promise<void> {
   if (!hasPhysicalRemoteHost()) return;
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("../logger");
   await invoke("physical_remote_configure_global_shortcuts");
 }
 

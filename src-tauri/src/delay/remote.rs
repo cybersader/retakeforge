@@ -376,7 +376,8 @@ pub async fn remote_control(
             let _ = pilot
                 .remote
                 .start_with_sink(bind_override.as_deref(), make_tauri_sink(app))
-                .await;
+                .await
+                .inspect_err(|_| tracing::warn!(name: "rf.remote_failed", code="listener"));
             pilot.remote.status_reply(true)
         }
         RemoteControlRequest::RotatePairing {} => {

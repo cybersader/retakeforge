@@ -1588,7 +1588,54 @@ fn write_flv_tag_simple(
 /// Receive a log message from the frontend and emit it via tracing
 /// This puts frontend logs into the same log file as backend logs
 #[tauri::command]
-pub async fn log_frontend(level: String, message: String) -> Result<(), String> {
+// Keep the infrequent page transitions in dispatch order, before the next reader request.
+pub fn log_frontend(
+    level: String,
+    message: String,
+    line: Option<u32>,
+    operation: Option<String>,
+) -> Result<(), String> {
+    if matches!(level.as_str(), "event" | "fault") {
+        const CODES: &str = "page_error unhandled_rejection display_unavailable freeze drift decoder_restart
+            held_picture_ended waiting_press_dropped
+            save_gone save_tooLarge save_otherCamera save_stopped save_waiting save_unsureStopped save_off save_unconfirmed
+            camera_list_timeout camera_list_busy camera_list_failed camera_probe_cancel camera_stop_failed camera_probe_empty
+            camera_probe_timeout camera_preview_lost camera_stream_stopped camera_open_failed camera_disconnected
+            camera_status_failed camera_denied camera_stale_catalog camera_stale_run camera_device_unavailable
+            camera_unsupported_mode camera_unsupported_platform camera_busy camera_unavailable
+            wake_screen wake_screen_changed wake_screen_unknown wake_camera wake_video
+            delay_session_start delay_session_stop delay_session_query get_delay_target_seq get_stream_stats
+            save_busy save_checking format_rejected picture_lost start_failed save_press save_refused playback_warming playback_gesture
+            playback_playing playback_stopped playback_unsupported playback_identify playback_parked playback_waking
+            capture_step delay_step save_step review_step meta_step review_thumb_step pack_step remote_control
+            remote_publish_state remote_ack_command remote_report_save_outcome pilot_window_fullscreen
+            toggle_pilot_fullscreen sleep_status tv_clips_step start_settings_step stage_running
+            diag_clock diag_freeze_bundle diag_discard_bundle diag_export_bundle physical_remote_get_global_preference
+            physical_remote_set_global_bindings physical_remote_configure_global_shortcuts
+            remote_share_status remote_share_begin_pairing remote_share_enroll_device remote_share_revoke_device
+            remote_share_prepare_release remote_share_confirm_and_publish remote_share_retry_release
+            remote_share_revoke_release remote_share_cleanup_release remote_share_audit_log remote_share_recipient_identity
+            remote_share_compute_safety_code remote_share_pull_mailbox_release remote_share_direct_handoff
+            remote_share_pull_direct_release remote_share_open_local_bundle remote_share_update_transport
+            updater_status updater_set_config updater_check updater_stage updater_verify_local_bundle
+            updater_set_defer_apply updater_apply_staged updater_discard_staged update_done update_blocked_by_display
+            update_disabled update_paused_for_practice update_up_to_date update_update_available update_nothing_on_channel
+            update_refused_downgrade update_staged update_applied update_download_unusable update_error";
+        let code = CODES
+            .split_ascii_whitespace()
+            .find(|&s| s == message)
+            .unwrap_or("other_call");
+        let save = operation.as_deref().map(crate::local_log::save_id);
+        crate::local_log::playback(code);
+        if level == "fault" && save.is_some() && code.starts_with("save_") {
+            tracing::warn!(name: "rf.save_failed", target: "frontend", code, save);
+        } else if level == "fault" {
+            tracing::error!(name: "rf.page_fault", target: "frontend", code, line);
+        } else {
+            tracing::info!(name: "rf.page", target: "frontend", code, save);
+        }
+        return Ok(());
+    }
     match level.as_str() {
         "error" => tracing::error!(target: "frontend", "{}", message),
         "warn" => tracing::warn!(target: "frontend", "{}", message),

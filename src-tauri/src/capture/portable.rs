@@ -121,7 +121,8 @@ struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        let exit = self.0.wait().ok().and_then(|s| s.code());
+        tracing::info!(name: "rf.ffmpeg_exit", exit);
     }
 }
 
