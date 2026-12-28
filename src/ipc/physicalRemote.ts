@@ -21,6 +21,8 @@ export interface PhysicalRemoteGlobalReply {
   backend: "native" | "portal" | "none";
   configurable: boolean;
   results: GlobalBindResult[];
+  /** False if the choice could not be stored for the next start. */
+  saved: boolean;
 }
 
 export function hasPhysicalRemoteHost(): boolean {
@@ -74,10 +76,10 @@ export function parsePhysicalRemoteGlobalPreference(value: unknown): PhysicalRem
 }
 
 export function parsePhysicalRemoteGlobalReply(value: unknown): PhysicalRemoteGlobalReply {
-  if (!exact(value, "enabled", "backend", "configurable", "results") || typeof value.enabled !== "boolean" ||
+  if (!exact(value, "enabled", "backend", "configurable", "results", "saved") || typeof value.enabled !== "boolean" ||
       (value.backend !== "native" && value.backend !== "portal" && value.backend !== "none") ||
-      typeof value.configurable !== "boolean" || !isResults(value.results)) throw new Error("Invalid physical remote bindings");
-  return { enabled: value.enabled, backend: value.backend, configurable: value.configurable, results: value.results };
+      typeof value.configurable !== "boolean" || !isResults(value.results) || typeof value.saved !== "boolean") throw new Error("Invalid physical remote bindings");
+  return { enabled: value.enabled, backend: value.backend, configurable: value.configurable, results: value.results, saved: value.saved };
 }
 
 // Preserve intent order across a pending desktop prompt, disable and stage remount.
@@ -96,7 +98,7 @@ export function setPhysicalRemoteGlobalBindings(request: PhysicalRemoteGlobalReq
 }
 
 async function applyBindings(request: PhysicalRemoteGlobalRequest): Promise<PhysicalRemoteGlobalReply> {
-  if (!hasPhysicalRemoteHost()) return { enabled: false, backend: "none", configurable: false, results: [] };
+  if (!hasPhysicalRemoteHost()) return { enabled: false, backend: "none", configurable: false, results: [], saved: true };
   if (typeof request.enabled !== "boolean" || (request.persist !== undefined && typeof request.persist !== "boolean") ||
       request.bindings?.some(b => !isAction(b.action) || !isDedicatedKey(b.accelerator))) {
     throw new Error("Invalid physical remote binding request");

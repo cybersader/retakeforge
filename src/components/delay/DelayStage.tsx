@@ -23,6 +23,7 @@ import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { UpdateSheet } from "../shared/UpdateSheet";
 import { sleepPortLive, type SleepPort } from "../../ipc/sleep";
 import { tvClipsPortLive, type TvClipsPort } from "../../ipc/tvClips";
+import { browserStartSettings, type SettingValue, type StartSettings } from "../../ipc/startSettings";
 import { createTvClips, TvClipsNote, TvClipsRows } from "./TvClipsSetting";
 import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
@@ -42,34 +43,27 @@ import { closedOnTv, confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewRe
 import { libraryProblemMessage } from "../../lib/clipLibrary";
 
 const RING_CIRCUMFERENCE = 339.29;
-const START_VIEW_STORAGE_KEY = "rf.delay.startView";
-const LIVE_CORNER_STORAGE_KEY = "rf.delay.liveCorner";
 const LIVE_STILL_POLL_MS = 700;
 const LIVE_STILL_TTL_MS = 1800;
 const LIVE_INSET_AUTOHIDE_MS = 10_000;
 
-type PreviewSetting = "off" | "desk";
-type StartMode = "auto" | "manual" | "early_play";
-type AdjustSetting = "on" | "off";
-function setting<T extends string>(key: string, values: readonly T[]): T {
-  try {
-    const value = localStorage.getItem(key);
-    return values.find(v => v === value) ?? values[0];
-  } catch { return values[0]; }
-}
-function saveSetting(key: string, value: string) {
-  try { localStorage.setItem(key, value); } catch { /* Optional in sandboxed contexts. */ }
-}
-export type StartViewMode = "ring" | "held_frame";
-export type LiveCornerLifetime = "hide_10s" | "stay_up" | "buffering_only";
+type PreviewSetting = SettingValue<"previewBeforeStart">;
+type StartMode = SettingValue<"startMode">;
+type AdjustSetting = SettingValue<"adjustOnTv">;
+export type StartViewMode = SettingValue<"startView">;
+export type LiveCornerLifetime = SettingValue<"liveCorner">;
 
-export function readStartView() { return setting<StartViewMode>(START_VIEW_STORAGE_KEY, ["ring", "held_frame"]); }
-export function writeStartView(mode: StartViewMode) { saveSetting(START_VIEW_STORAGE_KEY, mode); }
-export function readLiveCornerLifetime() { return setting<LiveCornerLifetime>(LIVE_CORNER_STORAGE_KEY, ["hide_10s", "stay_up", "buffering_only"]); }
-export function writeLiveCornerLifetime(mode: LiveCornerLifetime) { saveSetting(LIVE_CORNER_STORAGE_KEY, mode); }
+/** Stands where the person made the choice. */
+function NotStored(props: { when: boolean }) {
+  return <Show when={props.when}>
+    <p role="alert" data-rf-not-stored="true" class="rf-window-note" ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))}>
+      This choice works now, but it could not be saved on this computer. Replay will forget it when you close it.
+    </p>
+  </Show>;
+}
 
 function SettingRows<T extends string>(props: {
-  label: string; choices: [value: T, label: string, more?: string][]; value: T; change: (value: T) => void;
+  label: string; choices: [value: T, label: string, more?: string][]; value: T; change: (value: T) => void; notStored?: boolean;
 }) {
   return <section role="group" aria-label={props.label}>
     <h3>{props.label}</h3>
@@ -78,6 +72,7 @@ function SettingRows<T extends string>(props: {
         <span>{label}<Show when={more}><small>{more}</small></Show></span>
       </button>}
     </For>
+    <NotStored when={!!props.notStored} />
   </section>;
 }
 
@@ -140,6 +135,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const [reviewRefused, setReviewRefused] = createSignal(false);
   const [deskReviewEligible, setDeskReviewEligible] = createSignal(false);
   const [deskPrivate, setDeskPrivate] = createSignal(false);
+  /** The first question about the screen was answered. Until then nobody knows which choices apply here. */
+  const [screenAsked, setScreenAsked] = createSignal(false);
   let deskChecked = false;
   let deskCheckInFlight = false;
   /** Names the newest question about the screen. An answer to an older one is ignored. */
@@ -424,7 +421,12 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
           if (ready) setReviewRefused(false);
         });
       }
-    } finally { if (!quietly) setCheckingReview(false); }
+    } finally {
+      batch(() => {
+        if (!quietly) setCheckingReview(false);
+        setScreenAsked(true);
+      });
+    }
   }
   /** While video plays, the answer says nothing about the clip library. Then only a known problem keeps the clips
    * out of reach, because opening them asks again anyway. */
@@ -644,7 +646,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
-  return { onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
+  return { screenAsked, onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips };
 }
@@ -660,6 +662,8 @@ export function DelayStage(props: {
   /** Fixtures only: overrides the setting and the private Desk check. */
   adjustClips?: boolean;
   onStartViewChange?: (mode: StartViewMode) => void;
+  /** What was chosen before. Without it, this browser keeps the choices. */
+  settings?: StartSettings;
 }) {
   let host!: HTMLDivElement;
   const capturePort = props.host?.capture ?? capturePortLive;
@@ -672,29 +676,35 @@ export function DelayStage(props: {
   const [heldReader, setHeldReader] = createSignal(false);
   const [stageTransport, setStageTransport] = createSignal<StageTransport>();
   const [hadFrame, setHadFrame] = createSignal(false);
-  const [previewSetting, setPreviewSetting] = createSignal<PreviewSetting>(props.previewBeforeStart ?? setting("rf.delay.previewBeforeStart", ["off", "desk"]));
-  const [startMode, setStartMode] = createSignal<StartMode>(props.startMode ?? setting("rf.delay.startMode", ["auto", "manual", "early_play"]));
-  const [adjustOnTv, setAdjustOnTv] = createSignal<AdjustSetting>(setting("rf.delay.adjustOnTv", ["on", "off"]));
+  const settings = props.settings ?? browserStartSettings();
+  const [previewSetting, setPreviewSetting] = createSignal<PreviewSetting>(props.previewBeforeStart ?? settings.get("previewBeforeStart"));
+  const [startMode, setStartMode] = createSignal<StartMode>(props.startMode ?? settings.get("startMode"));
+  const [adjustOnTv, setAdjustOnTv] = createSignal<AdjustSetting>(settings.get("adjustOnTv"));
   // Nobody else watches a private Desk screen, so the TV setting does not limit it.
   const mayAdjust = () => props.adjustClips ?? ((deskPrivate() && !onlyTv()) || adjustOnTv() === "on");
-  const [duration, setDuration] = createSignal<StageDelay>(12000);
+  const [duration, setDuration] = createSignal<StageDelay>(!props.startView && settings.get("delaySeconds") === "45" ? 45000 : 12000);
+  function chooseDuration(ms: 12000 | 45000) {
+    if (ms === duration() && !settings.notStored("delaySeconds")) return;
+    setDuration(ms);
+    if (!props.startView) settings.set("delaySeconds", ms === 45000 ? "45" : "12");
+  }
   const [settingsOpen, setSettingsOpen] = createSignal(false);
   const [cameraOpen, setCameraOpen] = createSignal(false);
   const [visible, setVisible] = createSignal(!document.hidden);
   let moreTrigger: HTMLButtonElement | undefined;
-  const [localStartView, setLocalStartView] = createSignal<StartViewMode>(readStartView());
+  const [localStartView, setLocalStartView] = createSignal<StartViewMode>(settings.get("startView"));
   const activeStartView = () => (props.startView ? props.startView() : localStartView());
   function updateStartView(next: StartViewMode) {
     if (props.onStartViewChange) props.onStartViewChange(next);
     else {
       setLocalStartView(next);
-      writeStartView(next);
+      settings.set("startView", next);
     }
   }
-  const [liveCornerLifetime, setLiveCornerLifetimeSignal] = createSignal<LiveCornerLifetime>(readLiveCornerLifetime());
+  const [liveCornerLifetime, setLiveCornerLifetimeSignal] = createSignal<LiveCornerLifetime>(settings.get("liveCorner"));
   function updateLiveCornerLifetime(next: LiveCornerLifetime) {
     setLiveCornerLifetimeSignal(next);
-    if (!props.startView) writeLiveCornerLifetime(next);
+    if (!props.startView) settings.set("liveCorner", next);
   }
   const [heldStill, setHeldStill] = createSignal<{ url: string; seq: string; ptsMs: number }>();
   const [liveStill, setLiveStill] = createSignal<{ url: string; seq: string; ptsMs: number; blob: Blob }>();
@@ -721,7 +731,7 @@ export function DelayStage(props: {
   }
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
     () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked");
-  const { onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
+  const { screenAsked, onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips } = createDelaySession(
     props.port, props.expected, capturePort,
@@ -737,6 +747,13 @@ export function DelayStage(props: {
     }, () => document.hidden, reviewPort, { port: props.host ? props.host.sleep : sleepPortLive });
   const heldMode = () => deskPrivate() && activeStartView() === "held_frame";
   const timing = () => heldMode() ? startMode() : "auto";
+  // The camera picture is only for a screen that nobody else sees. Until that is known, a start screen that
+  // depends on it stays empty for a moment, because it would show something else first and then jump.
+  const [waited, setWaited] = createSignal(false);
+  const waitTimer = setTimeout(() => setWaited(true), 1000);
+  onCleanup(() => clearTimeout(waitTimer));
+  const screenUnsure = () => !props.startView && !screenAsked() && !waited() && status() === "identify" &&
+    activeStartView() === "held_frame" && (startMode() === "manual" || previewSetting() === "desk");
   const previewEligible = () => status() === "identify" && previewSetting() === "desk" && heldMode() &&
     !camera().legacy() && camera().choice()?.source_kind === "direct" && !camera().probing() &&
     !switching() && !reviewing() && visible() && !liveStillUnsupported();
@@ -863,7 +880,7 @@ export function DelayStage(props: {
     }),
     pickDelay(arrow) {
       if (timing() === "manual") return false;
-      setDuration(arrow === "left" ? 12000 : 45000);
+      chooseDuration(arrow === "left" ? 12000 : 45000);
       return true;
     },
   });
@@ -885,6 +902,7 @@ export function DelayStage(props: {
   const globalRemote = () => remoteRequest()?.enabled ?? false;
   const [bindings, setBindings] = createSignal<GlobalBindResult[]>([]);
   const [shortcutNotice, setShortcutNotice] = createSignal("");
+  const [remoteNotStored, setRemoteNotStored] = createSignal(false);
   const suppressedCodes = createMemo(() => suppressedRemoteCodes(bindings()));
   let physicalInput: ((event: PhysicalRemoteEvent) => void) | undefined;
   onMount(() => {
@@ -899,7 +917,7 @@ export function DelayStage(props: {
     const enabled = !globalRemote();
     setRemoteRequest({ enabled });
     // Off must persist even if the listener was still starting or failed to connect.
-    if (!enabled) void setPhysicalRemoteGlobalBindings({ enabled: false }).catch(() => {
+    if (!enabled) void setPhysicalRemoteGlobalBindings({ enabled: false }).then(reply => { setRemoteNotStored(!reply.saved); }).catch(() => {
       if (!globalRemote()) setShortcutNotice("The media keys still belong to Replay. Close Replay to use them in other programs.");
     });
   }
@@ -923,6 +941,7 @@ export function DelayStage(props: {
       requested = true;
       const reply = await setPhysicalRemoteGlobalBindings(request);
       update(reply.results);
+      setRemoteNotStored(!reply.saved);
     }
     void connect(request).catch(() => {
       if (!disposed) setShortcutNotice("The remote buttons could not be set up. Turn this off and on again.");
@@ -1587,7 +1606,8 @@ export function DelayStage(props: {
               </Show>
             </div>
           </Show>
-          <div class="rf-cap-setup grid w-full max-w-xl min-w-0 justify-items-center gap-8">
+          <div class="rf-cap-setup grid w-full max-w-xl min-w-0 justify-items-center gap-8" data-rf-screen-unsure={screenUnsure() ? "true" : undefined}
+            style={{ opacity: screenUnsure() ? 0 : undefined }}>
           <Switch>
             <Match when={status() === "identify"}>
               <div class="rf-cap-header grid justify-items-center gap-2.5">
@@ -1622,13 +1642,14 @@ export function DelayStage(props: {
                   <div class="rf-cap-seg" role="group" aria-label="How late the picture is" data-rf-duration="true">
                     <For each={[12000, 45000] as const}>{ms =>
                       <button type="button" data-rf-delay-ms={ms} aria-pressed={duration() === ms}
-                        onClick={() => setDuration(ms)}>{ms / 1000} seconds late</button>}
+                        onClick={() => chooseDuration(ms)}>{ms / 1000} seconds late</button>}
                     </For>
                   </div>
                 </Show>
                 <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-delay="true" data-rf-first="true"
                   disabled={!camera().canStart() || switching()} onClick={beginDelay}>Start Live Delay</button>
               </div>
+              <NotStored when={settings.notStored("delaySeconds")} />
             </Match>
             <Match when={holding() && heldMode() && (!!heldStill() || timing() !== "auto")}>
               <div class="rf-holding" data-rf-holding="true">
@@ -1817,29 +1838,35 @@ export function DelayStage(props: {
           // On the choice that is already set, so an OK too many changes nothing.
           if (settingsFromNote) dialog.querySelector<HTMLElement>('[data-rf-tv-clips] [aria-pressed="true"]')?.focus();
         }}>
+          <Show when={settings.unreadable()}>
+            <p class="rf-window-note" data-rf-settings-unreadable="true">Replay could not read what you chose before, so it starts with the normal settings. Save always keeps the last 6 seconds until you choose something else below.</p>
+          </Show>
           <SettingRows<StartViewMode> label="While the delayed video gets ready" value={activeStartView()} change={updateStartView}
+            notStored={settings.notStored("startView")}
             choices={[["ring", "Show a countdown"],
               ["held_frame", "Show the camera picture", "The first picture stands still, and the live camera is in the corner."]]} />
           {/* These three do nothing with the countdown. What was chosen stays stored and works again with the picture. */}
           <Show when={activeStartView() === "held_frame"}>
             <div class="rf-window-inner" data-rf-picture-settings="true">
-              <SettingRows<StartMode> label="When does the delayed video start?" value={startMode()}
-                change={value => { setStartMode(value); if (!props.startMode) saveSetting("rf.delay.startMode", value); }}
+              <SettingRows<StartMode> label="When does the delayed video start?" value={startMode()} notStored={settings.notStored("startMode")}
+                change={value => { setStartMode(value); if (!props.startMode) settings.set("startMode", value); }}
                 choices={[["auto", "By itself"], ["early_play", "By itself, or earlier when I press Start now"],
                   ["manual", "When I press Start now", "The time you wait becomes the delay. It starts after 45 seconds at the latest."]]} />
               <SettingRows<LiveCornerLifetime> label="How long does the live picture stay in the corner?" value={liveCornerLifetime()} change={updateLiveCornerLifetime}
+                notStored={settings.notStored("liveCorner")}
                 choices={[["buffering_only", "Until the delayed video starts"], ["hide_10s", "10 seconds longer"], ["stay_up", "Until I hide it"]]} />
               <section>
                 <SettingSwitch label="Show the live camera before the start" on={previewSetting() === "desk"} change={() => {
                   const value = previewSetting() === "desk" ? "off" : "desk";
                   setPreviewSetting(value);
-                  if (!props.previewBeforeStart) saveSetting("rf.delay.previewBeforeStart", value);
+                  if (!props.previewBeforeStart) settings.set("previewBeforeStart", value);
                 }} />
+                <NotStored when={settings.notStored("previewBeforeStart")} />
               </section>
             </div>
           </Show>
-          <SettingRows<AdjustSetting> label="Saving a clip on the TV" value={adjustOnTv()}
-            change={value => { setAdjustOnTv(value); saveSetting("rf.delay.adjustOnTv", value); }}
+          <SettingRows<AdjustSetting> label="Saving a clip on the TV" value={adjustOnTv()} notStored={settings.notStored("adjustOnTv")}
+            change={value => { setAdjustOnTv(value); settings.set("adjustOnTv", value); }}
             choices={[["on", "People can choose which part to save"], ["off", "Save always keeps the last 6 seconds"]]} />
           <Show when={tvClips.available()}><TvClipsRows setting={tvClips} /></Show>
           <Show when={physicalHost}>
@@ -1850,6 +1877,7 @@ export function DelayStage(props: {
               <p role="status" class="rf-window-note">
                 {shortcutNotice() || (globalRemote() ? `${suppressedCodes().size} of ${bindings().length} remote buttons are ready.` : "")}
               </p>
+              <NotStored when={remoteNotStored()} />
               <Show when={bindings().some(result => result.configurable)}>
                 <button type="button" class="rf-cap-btn rf-window-wide" onClick={() => void configurePhysicalRemoteGlobalShortcuts().catch(() =>
                   setShortcutNotice("The shortcut settings of the computer could not be opened."))}>Open the computer's shortcut settings</button>
