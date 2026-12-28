@@ -186,7 +186,7 @@ export async function undoTest(page, base) {
       const look = async (name, needs) => { at[name] = { under: await under(), there: await sees(needs) }; };
       await open("last=12&corner=stay"); await page.setViewport({ width, height }); await sleep(300);
       await hold(); await sleep(900); await look("held", "Stop");
-      await play(7300); await fixture("freezeClock", false); await sleep(900); await look("undo", "Undo");
+      await play(7300); await fixture("freezeClock", false); await sleep(900); await look("undo", "Undo"); await sleep(1000); await until(() => document.querySelector("[data-rf-live-host]").dataset.showing === "true"); // The simulated clock jumped, so the live player starts once more.
       await page.mouse.move(width / 2, height / 3); await page.mouse.move(width / 2 + 9, height / 3 + 4); await sleep(900);
       await look("badge", "Live Delay"); await look("clips", "Saved clips"); await snap(`10-corner-and-controls-${width}`);
       await page.keyboard.press("s"); await until(() => document.querySelector(".rf-save-receipt")?.checkVisibility({ opacityProperty: true })); await sleep(700);
