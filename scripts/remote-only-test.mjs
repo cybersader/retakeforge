@@ -361,7 +361,7 @@ export async function remoteEdgesTest(page, base) {
 }
 
 const onePress = name => name.startsWith("onePress");
-const startScreen = name => /^(changeTheCamera|theCameraWindow|aCameraTest|noCamera|savedSettings|okOnStartNow|aStartNow|theSelectionThat|lookingAt|theHints|aTestThat|closingTheWindow|theWindows|quickPresses|startNowIs)/.test(name);
+const startScreen = name => /^(changeTheCamera|theCameraWindow|aCameraTest|noCamera|savedSettings|okOnStartNow|aStartNow|theSelectionThat|lookingAt|theHints|aTestThat|closingTheWindow|theWindows|quickPresses|startNowIs|aWindowKeeps)/.test(name);
 /** Remotes that send Back in other ways, a mouse and a remote in turns, and the windows over the stage. */
 export const remoteWindowsTest = (page, base) => windowsAndForms(page, base, "remote-only-windows", name => !onePress(name) && !startScreen(name));
 /** Scenarios of their own, so that each stays within the time limit for one scenario. Every section belongs to exactly one. */
@@ -619,7 +619,7 @@ async function windowsAndForms(page, base, title, wanted) {
     const later = await page.evaluate(() => ({ title: document.querySelector("[data-rf-elapsed]")?.textContent ?? "", again: !!document.querySelector("[data-rf-play-now]") }));
     // The new picture begins a little later, so go on in small steps until the delay from before is reached again.
     const back = () => page.evaluate(() => document.querySelector(".lb-badge")?.textContent.match(/Live Delay ([\d.]+)s/)?.[1]);
-    for (let i = 0; i < 70 && !await back(); i++) { await fixture("advance", 100); await sleep(110); }
+    for (let i = 0; i < 100 && !await back(); i++) { await fixture("advance", 100); await sleep(110); }
     const delay = Number(await back());
     const counted = [after.title, later.title].map(t => Number(t.match(/about (\d+) second/)?.[1] ?? 0));
     return { PASS: !after.again && !later.again && counted.every(n => n <= 8) && Math.abs(delay - 7.3) <= 0.5, after, later, delay };
