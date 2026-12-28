@@ -898,7 +898,7 @@ describe("coming back by itself", () => {
   });
   for (const [what, axis, wait] of [["at once from the same moment", true, 0], ["after the same time, if the desktop side cannot go on", false, 1]] as const)
   test(`an early Play comes back without a person, ${what}`, async () => {
-    const b = bench(); let heldFrom = 0, locked = 0, latest = 12000; const starts: unknown[] = [];
+    const b = bench(); let heldFrom = 0, locked = 0, latest = 12000; const starts: unknown[] = [], seen = new Set<number>();
     const port: DelayPort = { async step(request) {
       if (request.op === "start") { heldFrom = b.clock.time; latest = request.delay_ms; starts.push(request.from); locked = request.from ? latest : 0; if (locked) b.rebase(); }
       const elapsed = b.clock.time - heldFrom;
@@ -914,13 +914,13 @@ describe("coming back by itself", () => {
       return { ...held, buffer_sufficient: false, state: { kind: "warming", buffered_ms: elapsed, required_ms: latest } };
     } };
     const player = createPublicPlayback(port, idle, 12000, b.io, (s, detail) => { b.statuses.push(s); b.details.push(detail); }, () => false, "held");
-    const run = async (quarters: number) => { for (let i = 0; i < quarters; i++) { b.frame(125); b.frame(125); await player.tick(); await settle(); } };
+    const run = async (quarters: number) => { for (let i = 0; i < quarters; i++) { b.frame(125); b.frame(125); await player.tick(); await settle(); seen.add(player.delay); } };
     await player.tick(); await run(29); player.playNow(); await settle(); await run(5);
     expect(b.statuses.at(-1)).toBe("playing"); const picked = player.delay; expect(picked).toBe(7250);
-    b.clock.advance(250); await player.tick(); await run(4);
+    seen.clear(); b.clock.advance(250); await player.tick(); await run(4);
     if (wait) expect(player.warmup()).toMatchObject({ requiredMs: picked });
     await run(wait ? 40 : 4);
-    expect(b.statuses.at(-1)).toBe("playing"); expect(player.delay).toBe(picked);
+    expect(b.statuses.at(-1)).toBe("playing"); expect([...seen]).toEqual([picked]);
     expect(starts).toEqual([undefined, axis ? { axis: ready.state.plan.range.axis, seq: seq(0), play: true } : undefined]); await player.stop();
   });
   test("the camera keeps running through the wait, and Stop ends both", async () => {
