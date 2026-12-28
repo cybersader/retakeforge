@@ -10,7 +10,7 @@ function bench() {
   const opts = { status: 200, run: "1/2/0", pictures: 3, supported: true };
   let now = 0, last = 0;
   class FakeVideo extends EventTarget {
-    muted = false; currentTime = 0; src = ""; dataset: Record<string, string> = {}; plays = 0;
+    muted = false; currentTime = 0; src = ""; plays = 0;
     frame?: () => void;
     play() { this.plays++; return Promise.resolve(); }
     pause() {} load() {} removeAttribute() { this.src = ""; }

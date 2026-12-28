@@ -43,9 +43,15 @@ export function probeText(result: ProbeReply) {
   return verdict + (mirror ? ` ${advice.hdmi_not_mirrored}` : "");
 }
 
+/** Linux often says a name twice, and cuts the second one short: "Insta360 Link 2: Insta360 Link". */
+function once(name: string) {
+  const at = name.indexOf(": "), first = name.slice(0, at).trim(), second = name.slice(at + 2).trim();
+  if (at < 0 || !first || !second) return name;
+  return first.startsWith(second) ? first : second.startsWith(first) ? second : name;
+}
 // Device descriptions and diagnostics may contain driver names or local paths.
 export function cameraName(device: CaptureDeviceDto, index: number) {
-  const name = device.name.trim();
+  const name = once(device.name.trim());
   return !name || /\/dev\/|v4l2|ffmpeg|flv|[\xB7\u{2022}\u{2219}\u{2014}]|\bstation\b/iu.test(name) ? `Camera ${index + 1}` : name;
 }
 /** The names of a whole list. Two cameras with the same name get a number, in the order of the list. */
@@ -400,14 +406,13 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       if (missing()) return ["Plug it in again, or choose another picture under “Change camera”."];
       if (late()) return ["The cameras have not answered yet. You can choose the video from OBS under “Change camera”."];
       if (list && list.ffmpeg !== "ready") return [ffmpegHelp(list.ffmpeg, list.system)];
-      // The window has OBS in its list, and a line that goes away with the first press would move its buttons.
-      return !inWindow && !wanted() && choice() && obs() === "none" ? ["To use OBS instead, press Start Streaming there first."] : [];
+      return inWindow && !wanted() && choice() && obs() === "none" ? ["To use OBS instead, press Start Streaming there first."] : [];
     }
-    const video = obs() === "arriving" ? "Video is arriving from OBS. Sound from OBS is included."
+    const video = obs() === "arriving" ? inWindow ? "Video is arriving from OBS. Sound from OBS is included." : ""
       : obs() === "port_busy" ? "Video from OBS cannot arrive, because another program uses its connection (port 1935). Close that program."
-      : "Press Start Live Delay, then press Start Streaming in OBS. Sound from OBS is included.";
+      : "No video is coming from OBS yet. Press Start Streaming there.";
     const camera = cameraHelp(inWindow);
-    return camera ? [video, camera] : [video];
+    return [video, camera].filter(text => text !== "");
   }
   /** The one line about the camera on the start screen. It only names a camera that can be started. */
   function cameraLine(): string {
@@ -418,7 +423,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (!camera) return "No camera is ready";
     const devices = catalog()!.devices, name = cameraNames(devices)[devices.indexOf(camera)] ?? cameraName(camera, 0);
     if (probing()) return `${name}, the camera test is still running`;
-    return choice() ? `${name}, without sound` : `Live Delay cannot use ${name}`;
+    return choice() ? name : `Live Delay cannot use ${name}`;
   }
   /** What the list of sources shows when none of its entries is chosen. Without it, a list with one entry cannot be changed. */
   const unset = () => missing() ? `${missing()} is not connected`
@@ -759,16 +764,6 @@ export function AudioMutedGlyph() {
   );
 }
 
-function CameraGlyph() {
-  return (
-    <svg class="rf-cap-camera-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
-      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="1.8" y="4.4" width="8.8" height="7.2" rx="1.4" />
-      <path d="M10.6 7.2l3.6-2v5.6l-3.6-2" />
-    </svg>
-  );
-}
-
 function probeFailureIssue(result: ProbeReply | undefined): ProbeIssue | undefined {
   const issues = result?.issues ?? [];
   return issues.find(code => code !== "hdmi_not_mirrored");
@@ -889,31 +884,29 @@ function SelectChevron() {
 
 type Setup = ReturnType<typeof createCameraSetup>;
 
-/** The camera on the start screen: what Start will use, and the way to change it. */
-export function CameraLine(props: { setup: Setup; open: () => void; windowOpen: boolean }) {
+/** The name of the camera, small. It is the way to every choice about it, also to the video from OBS. */
+export function CameraButton(props: { setup: Setup; open: () => void }) {
+  return <Show when={!props.setup.legacy()} fallback={<span class="rf-start-note" data-rf-camera-line="true">{props.setup.line()}</span>}>
+    <button type="button" class="rf-cap-btn rf-cap-btn--quiet rf-start-camera" data-rf-change-camera="true" title="Change camera"
+      aria-label={`${props.setup.line()}. Change camera`} disabled={!props.setup.searched()} onClick={() => props.open()}>
+      <span data-rf-camera-line="true">{props.setup.line()}</span>
+    </button>
+  </Show>;
+}
+
+/** Only what somebody has to do before there is a picture. */
+export function CameraNeeds(props: { setup: Setup; windowOpen: boolean }) {
   const setup = props.setup;
-  return (
-    <div class="rf-cap-camera" data-rf-camera="true">
-      <div class="rf-cap-camera-row">
-        <span class="rf-cap-camera-name">
-          <CameraGlyph />
-          <span data-rf-camera-line="true">{setup.line()}</span>
-        </span>
-        <Show when={setup.searchHelps()}>
-          <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-camera-search="true"
-            aria-disabled={setup.searching()} onClick={setup.searchAll}>Look for cameras again</button>
-        </Show>
-        <Show when={!setup.legacy()}>
-          <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-change-camera="true"
-            disabled={!setup.searched()} onClick={() => props.open()}>Change camera</button>
-        </Show>
-      </div>
-      <Show when={!setup.legacy() && setup.help().length}>
-        <div class="rf-cap-camera-help" data-rf-camera-help="true"><For each={setup.help()}>{text => <p>{text}</p>}</For></div>
-      </Show>
-      <Show when={!props.windowOpen}><CameraTrouble setup={setup} /></Show>
-    </div>
-  );
+  return <>
+    <Show when={!setup.legacy() && setup.help().length}>
+      <div class="rf-cap-camera-help" data-rf-camera-help="true"><For each={setup.help()}>{text => <p>{text}</p>}</For></div>
+    </Show>
+    <Show when={!props.windowOpen}><CameraTrouble setup={setup} /></Show>
+    <Show when={setup.searchHelps()}>
+      <button type="button" class="rf-cap-btn rf-cap-camera-btn" data-rf-camera-search="true"
+        aria-disabled={setup.searching()} onClick={setup.searchAll}>Look for cameras again</button>
+    </Show>
+  </>;
 }
 
 function CameraTrouble(props: { setup: Setup }) {
@@ -977,6 +970,7 @@ export function CameraChoices(props: { setup: Setup }) {
           <SelectChevron />
         </div>
         <For each={setup.help(true)}>{text => <p class="rf-window-note">{text}</p>}</For>
+        <Show when={setup.choice()}><p class="rf-window-note">The picture comes without sound.</p></Show>
       </Show>
     </section>
     <Show when={!setup.backup() && !setup.missing() && setup.device()}>{camera =>

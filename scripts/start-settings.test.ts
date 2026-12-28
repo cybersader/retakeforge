@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  browserStartSettings, openStartSettings, parseStartSettingsReply, rememberVideo, startSettingValues, type SettingName, type StartSettingsPort,
+  browserStartSettings, delayFrom, openStartSettings, parseStartSettingsReply, rememberDelay, rememberVideo, startSettingValues, type SettingName, type StartSettingsPort,
 } from "../src/ipc/startSettings";
 import { NativeStartSettings, usualChoices } from "./fixtures/start-settings-native";
 
@@ -49,43 +49,43 @@ describe("the settings of Replay", () => {
     ];
     for (const [what, port] of cases) {
       const settings = await openStartSettings(port, 20);
-      expect([what, settings.get("adjustOnTv"), settings.get("startView"), settings.unreadable()]).toEqual([what, "off", "ring", true]);
+      expect([what, settings.get("adjustOnTv"), settings.get("liveCorner"), settings.unreadable()]).toEqual([what, "off", "hide_10s", true]);
     }
     expect((await open(new NativeStartSettings())).get("adjustOnTv")).toBe("on");
   });
 
   test("an answer that comes late is still used, but not for what the person chose meanwhile", async () => {
-    const native = new NativeStartSettings(saved({ delaySeconds: "45", startView: "held_frame" })), late = gate();
+    const native = new NativeStartSettings(saved({ delaySeconds: "45", liveBeforeStart: "off" })), late = gate();
     native.boot();
     const reply = native.read();
     const settings = await openStartSettings({ ...portOf(native), read: async () => { await late.opened; return parseStartSettingsReply(reply); } }, 5);
-    expect([settings.get("adjustOnTv"), settings.get("delaySeconds"), settings.unreadable()]).toEqual(["off", "12", true]);
+    expect([settings.get("adjustOnTv"), settings.get("delaySeconds"), settings.unreadable()]).toEqual(["off", "none", true]);
     late.letGo(); await wait();
     expect([settings.get("adjustOnTv"), settings.get("delaySeconds"), settings.unreadable()]).toEqual(["on", "45", false]);
 
     // The same, but someone was faster than the answer.
     native.boot();
     const slow = gate(), next = await openStartSettings({ ...portOf(native), read: async () => { await slow.opened; return parseStartSettingsReply(reply); } }, 5);
-    next.set("startView", "ring"); await wait();
+    next.set("liveBeforeStart", "on"); await wait();
     slow.letGo(); await wait();
     expect(names.map(name => next.get(name))).toEqual(names.map(name => native.read().chosen[name] as never));
-    expect([next.get("startView"), next.get("delaySeconds")]).toEqual(["ring", "45"]);
+    expect([next.get("liveBeforeStart"), next.get("delaySeconds")]).toEqual(["on", "45"]);
   });
 
   test("a choice that was not saved says so exactly as long as that is true", async () => {
     const native = new NativeStartSettings(), settings = await open(native);
     const marked = () => names.filter(settings.notStored);
     native.full = true;
-    settings.set("startView", "held_frame"); await wait();
-    settings.set("startMode", "manual"); await wait();
-    expect(marked()).toEqual(["startView", "startMode"]);
+    settings.set("liveBeforeStart", "off"); await wait();
+    settings.set("liveCorner", "stay_up"); await wait();
+    expect(marked()).toEqual(["liveBeforeStart", "liveCorner"]);
     // Back to what the file has. Nothing is lost at the next start.
-    settings.set("startView", "ring"); await wait();
-    expect(marked()).toEqual(["startMode"]);
+    settings.set("liveBeforeStart", "on"); await wait();
+    expect(marked()).toEqual(["liveCorner"]);
     native.full = false;
     settings.set("delaySeconds", "45"); await wait();
     expect(marked()).toEqual([]);
-    expect((await open(native)).get("startMode")).toBe("manual");
+    expect((await open(native)).get("liveCorner")).toBe("stay_up");
   });
 
   test("a quick second choice does not hide the first one, and nothing is said while a choice is on its way", async () => {
@@ -95,13 +95,13 @@ describe("the settings of Replay", () => {
       await gates.shift()!.opened;
       return port.set(name, value);
     } });
-    settings.set("startView", "held_frame");
-    settings.set("startMode", "manual");
+    settings.set("liveBeforeStart", "off");
+    settings.set("liveCorner", "stay_up");
     expect(names.filter(settings.notStored)).toEqual([]);
     first.letGo(); await wait();
-    expect(names.filter(settings.notStored)).toEqual(["startView"]);
+    expect(names.filter(settings.notStored)).toEqual(["liveBeforeStart"]);
     second.letGo(); await wait();
-    expect(names.filter(settings.notStored)).toEqual(["startView", "startMode"]);
+    expect(names.filter(settings.notStored)).toEqual(["liveBeforeStart", "liveCorner"]);
   });
 
   test("a choice without an answer stays, says so, and goes along with the next one", async () => {
@@ -114,7 +114,7 @@ describe("the settings of Replay", () => {
     settings.set("adjustOnTv", "off"); await wait();
     expect([settings.get("adjustOnTv"), settings.notStored("adjustOnTv")]).toEqual(["off", true]);
     gone = false;
-    settings.set("startView", "held_frame"); await wait();
+    settings.set("liveBeforeStart", "off"); await wait();
     expect(names.filter(settings.notStored)).toEqual([]);
     expect((await open(native)).get("adjustOnTv")).toBe("off");
   });
@@ -123,8 +123,8 @@ describe("the settings of Replay", () => {
     const native = new NativeStartSettings("{"), settings = await open(native);
     expect([settings.unreadable(), names.filter(settings.notStored)]).toEqual([true, []]);
     native.full = true;
-    settings.set("startView", "held_frame"); await wait();
-    expect([settings.unreadable(), names.filter(settings.notStored)]).toEqual([false, ["startView"]]);
+    settings.set("liveBeforeStart", "off"); await wait();
+    expect([settings.unreadable(), names.filter(settings.notStored)]).toEqual([false, ["liveBeforeStart"]]);
   });
 
   test("a screen that others see cannot lift the limit, and the page shows that", async () => {
@@ -142,19 +142,19 @@ describe("the settings of Replay", () => {
       await wait(ms);
       return port.set(name, value);
     } });
-    for (const value of ["manual", "early_play", "auto", "manual", "early_play"] as const) settings.set("startMode", value);
+    for (const value of ["stay_up", "buffering_only", "hide_10s", "stay_up", "buffering_only"] as const) settings.set("liveCorner", value);
     await wait(60);
-    expect([native.read().stored.startMode, native.writes.at(-1), settings.notStored("startMode")]).toEqual(["early_play", "startMode=early_play", false]);
+    expect([native.read().stored.liveCorner, native.writes.at(-1), settings.notStored("liveCorner")]).toEqual(["buffering_only", "liveCorner=buffering_only", false]);
   });
 
   test("where the video came from is kept, but never replaces a file that nobody could read", async () => {
-    const native = new NativeStartSettings(saved({ startView: "held_frame" })), settings = await open(native);
+    const native = new NativeStartSettings(saved({ liveBeforeStart: "off" })), settings = await open(native);
     rememberVideo(settings, "auto"); await wait();
     expect(native.writes).toEqual([]); // Nothing new, so nothing is written.
     rememberVideo(settings, "obs"); rememberVideo(settings, "obs"); await wait();
     expect(native.writes).toEqual(["videoFrom=obs"]);
     const next = await open(native);
-    expect([next.get("videoFrom"), next.get("startView")]).toEqual(["obs", "held_frame"]);
+    expect([next.get("videoFrom"), next.get("liveBeforeStart")]).toEqual(["obs", "off"]);
     rememberVideo(next, "auto"); await wait();
     expect((await open(native)).get("videoFrom")).toBe("auto");
     // The person still has to hear about the damaged file.
@@ -162,6 +162,18 @@ describe("the settings of Replay", () => {
     expect(unsure.get("videoFrom")).toBe("auto");
     rememberVideo(unsure, "obs"); await wait();
     expect([damaged.writes, unsure.unreadable(), damaged.file]).toEqual([[], true, "{"]);
+  });
+
+  test("the length of the last delay is kept to the millisecond, and only if it is possible", async () => {
+    const native = new NativeStartSettings(), settings = await open(native);
+    expect(delayFrom(settings.get("delaySeconds"))).toBeUndefined();
+    rememberDelay(settings, 7321); rememberDelay(settings, 7321); await wait();
+    expect(native.writes).toEqual(["delaySeconds=7.321"]);
+    expect(delayFrom((await open(native)).get("delaySeconds"))).toBe(7321);
+    for (const ms of [3999, 45001, NaN]) rememberDelay(settings, ms);
+    await wait();
+    expect(native.writes.length).toBe(1);
+    expect(["12", "45", "4", "3", "46", "7.", "x", "none"].map(delayFrom)).toEqual([12000, 45000, 4000, undefined, undefined, undefined, undefined, undefined]);
   });
 
   test("a full disk does not make another choice look lost", async () => {
@@ -173,10 +185,10 @@ describe("the settings of Replay", () => {
   });
 
   test("a file from before a setting was added keeps all its choices", async () => {
-    const old: Record<string, string> = { ...usualChoices(), startView: "held_frame", delaySeconds: "45" };
+    const old: Record<string, string> = { ...usualChoices(), liveBeforeStart: "off", delaySeconds: "45" };
     delete old.videoFrom;
     const settings = await open(new NativeStartSettings(JSON.stringify({ version: 1, settings: old })));
-    expect([settings.get("videoFrom"), settings.get("startView"), settings.get("delaySeconds"), settings.unreadable()]).toEqual(["auto", "held_frame", "45", false]);
+    expect([settings.get("videoFrom"), settings.get("liveBeforeStart"), settings.get("delaySeconds"), settings.unreadable()]).toEqual(["auto", "off", "45", false]);
   });
 
   test("the answer is complete or it is no answer", () => {
@@ -190,8 +202,8 @@ describe("the settings of Replay", () => {
   });
 
   test("a browser without storage uses the usual values, and a fixture can fix one", () => {
-    const settings = browserStartSettings({ startMode: "manual" });
-    expect(names.map(name => settings.get(name))).toEqual(names.map(name => name === "startMode" ? "manual" : startSettingValues[name][0]));
+    const settings = browserStartSettings({ liveCorner: "stay_up" });
+    expect(names.map(name => settings.get(name))).toEqual(names.map(name => name === "liveCorner" ? "stay_up" : startSettingValues[name][0]));
     settings.set("delaySeconds", "45");
     expect(settings.get("delaySeconds")).toBe("45");
   });

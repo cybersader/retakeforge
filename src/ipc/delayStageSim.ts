@@ -899,7 +899,6 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
     switch (request.op) {
       case "play": {
-        if (surface !== "desk") return { kind: "rejected", reason: "denied" };
         if (readerMode !== "live" || !held || held.locked || liveOriginSeq !== undefined) return { kind: "rejected", reason: "invalid_mode" };
         if (playRefusals > 0) { playRefusals--; log("delay.play_refused", "busy"); return { kind: "rejected", reason: "busy" }; }
         if (signalLost) return { kind: "rejected", reason: "stale_plan" };
@@ -910,7 +909,6 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         return buildLiveSnapshot(now);
       }
       case "start": {
-        if (request.anchor === "held" && surface !== "desk") return { kind: "rejected", reason: "denied" };
         reviewOpen = false;
         if (request.mode !== "stage") return { kind: "rejected", reason: "invalid_mode" };
         if (request.delay_ms < MIN_PLAY_MS || request.delay_ms > MAX_PLAY_MS) {
@@ -1196,6 +1194,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
   let currentPlayer: EventTarget | undefined;
   function canvasStage(host: HTMLElement): StageIO {
+    const live = !!host.closest?.("[data-rf-live-host]");
     class SyntheticSourceBuffer extends EventTarget {
       updating = false;
       mode: AppendMode = "segments";
@@ -1345,6 +1344,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
       get buffered(): TimeRanges {
         const buffers = this.source.sourceBuffers;
+        if (live && buffers.length === 1) return buffers[0].buffered; // The live picture has no sound.
         if (buffers.length < 2) return makeTimeRanges(0, 0);
         const [v, a] = buffers;
         if (!v.buffered.length || !a.buffered.length) return makeTimeRanges(0, 0);
@@ -1478,7 +1478,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       },
       create() {
         const video = new SyntheticVideoElement();
-        currentPlayer = video;
+        if (!live) currentPlayer = video;
         return {
           video: video as unknown as HTMLVideoElement,
           source: video.source as unknown as MediaSource,
@@ -1496,6 +1496,28 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           return new Response(null, { status: 204, headers: protoHeaders });
         }
 
+        const liveAt = url.indexOf("/live/v1/");
+        if (liveAt >= 0 && !url.endsWith("/still")) {
+          const headers = { ...protoHeaders, "cache-control": "no-store" };
+          liveStillRequests++;
+          if (surface !== "desk") {
+            log("live.refused", "room_tv");
+            return new Response(null, { status: 403, headers });
+          }
+          syncRing();
+          if (signalLost || !ring.length) return new Response(null, { status: 404, headers });
+          const run = `${ringGeneration}/${publisherEpoch}/0`, [kind, ...rest] = url.slice(liveAt + "/live/v1/".length).split("/");
+          if (kind === "init") {
+            log("live.init", run);
+            return new Response(encodeInitPayload(0), { headers: { ...headers, "x-rf-run": run, "x-rf-last": "0", "x-rf-codec": VIDEO_CODEC } });
+          }
+          if (rest.slice(0, 3).join("/") !== run) return new Response(null, { status: 409, headers });
+          // A clock that stands still in a test still shows the camera, as a person in front of it would see.
+          const edge = Math.floor((frozen ? edgePtsMs + nodeNowMs() - ringAnchorNodeMs : edgePtsMs) * 30 / 1000), after = Number(rest[3]);
+          const from = after > 0 && edge - after < 60 ? after : Math.floor(edge / 30) * 30;
+          if (edge - from < 1) return new Response(null, { status: 204, headers: { ...headers, "x-rf-run": run, "x-rf-last": String(after) } });
+          return new Response(encodeFragPayload(from / 30, edge / 30), { headers: { ...headers, "x-rf-run": run, "x-rf-last": String(edge) } });
+        }
         if (url.endsWith("/live/v1/still")) {
           liveStillRequests++;
           if (surface !== "desk") {

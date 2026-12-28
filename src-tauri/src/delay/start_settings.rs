@@ -2,6 +2,7 @@
 //! private window forgets everything when it closes. Only the names and values below are ever stored.
 use super::playhead::{trusted_document, VerifiedBinding};
 use super::save_store::{patiently, regular, replace};
+use super::{MAX_PLAY_MS, MIN_PLAY_MS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -20,21 +21,23 @@ const VERSION: u8 = 1;
 const MAX_BYTES: u64 = 4096;
 
 /// The first value counts until a person chooses. The page has the same list.
+/// `startView`, `startMode` and `previewBeforeStart` in older files belong to a start screen that is gone.
 const KNOWN: &[(&str, &[&str])] = &[
-    ("startView", &["ring", "held_frame"]),
-    ("startMode", &["auto", "manual", "early_play"]),
+    ("liveBeforeStart", &["on", "off"]),
     ("liveCorner", &["hide_10s", "stay_up", "buffering_only"]),
-    ("previewBeforeStart", &["off", "desk"]),
     ("adjustOnTv", &["on", "off"]),
-    ("delaySeconds", &["12", "45"]),
+    // How late Live Delay was last. Any other length that is possible fits too, see `seconds`.
+    (LAST_DELAY, &["none", "12", "45"]),
     // Nobody sets this one. It says whether Live Delay last showed the video from OBS.
     ("videoFrom", &["auto", "obs"]),
 ];
 /// Someone may have limited what people can do on the TV. If that cannot be read, the limit stays.
 const LIMIT: (&str, &str) = ("adjustOnTv", "off");
 
+const LAST_DELAY: &str = "delaySeconds";
+
 /// Always all known names.
-type Choices = BTreeMap<&'static str, &'static str>;
+type Choices = BTreeMap<&'static str, String>;
 
 #[derive(Serialize, Deserialize)]
 struct File<T> {
@@ -42,13 +45,40 @@ struct File<T> {
     settings: T,
 }
 
-fn known(name: &str, value: &str) -> Option<(&'static str, &'static str)> {
+/// Milliseconds from a text such as "7" or "7.321".
+fn seconds(value: &str) -> Option<u64> {
+    let (whole, part) = value.split_once('.').unwrap_or((value, "0"));
+    let digits =
+        |s: &str, most| (1..=most).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole, 6) || !digits(part, 3) {
+        return None;
+    }
+    Some(whole.parse::<u64>().ok()? * 1000 + format!("{part:0<3}").parse::<u64>().ok()?)
+}
+
+fn known(name: &str, value: &str) -> Option<(&'static str, String)> {
     let (name, values) = KNOWN.iter().find(|(known, _)| *known == name)?;
-    Some((*name, *values.iter().find(|known| **known == value)?))
+    let possible = MIN_PLAY_MS..=MAX_PLAY_MS;
+    let fits = values.contains(&value)
+        || (*name == LAST_DELAY && seconds(value).is_some_and(|ms| possible.contains(&ms)));
+    fits.then(|| (*name, value.into()))
+}
+
+/// As `known`, but a length that is not possible any more becomes the nearest one that is.
+fn stored(name: &str, value: &str) -> Option<(&'static str, String)> {
+    let nearest = || {
+        let ms = seconds(value).filter(|_| name == LAST_DELAY)?;
+        let ms = ms.clamp(MIN_PLAY_MS, MAX_PLAY_MS);
+        Some((LAST_DELAY, (ms / 1000).to_string()))
+    };
+    known(name, value).or_else(nearest)
 }
 
 fn usual() -> Choices {
-    KNOWN.iter().map(|(name, all)| (*name, all[0])).collect()
+    KNOWN
+        .iter()
+        .map(|(name, all)| (*name, all[0].into()))
+        .collect()
 }
 
 /// None only if there is nothing at all under this name. A link, a folder or a pipe is not a file.
@@ -88,13 +118,13 @@ fn read(dir: &Path) -> (Choices, bool) {
             None
         }
     };
-    choices.extend([LIMIT]);
+    choices.insert(LIMIT.0, LIMIT.1.into());
     let readable = settings.is_some();
     let settings = settings.unwrap_or_default();
     choices.extend(
         settings
             .iter()
-            .filter_map(|(name, value)| known(name, value.as_str()?)),
+            .filter_map(|(name, value)| stored(name, value.as_str()?)),
     );
     (choices, readable)
 }
@@ -281,7 +311,7 @@ mod tests {
     }
     fn unsure() -> Choices {
         let mut choices = usual();
-        choices.extend([LIMIT]);
+        choices.insert(LIMIT.0, LIMIT.1.into());
         choices
     }
     fn is_unreadable(dir: &Path, what: &str) {
@@ -308,7 +338,10 @@ mod tests {
             assert_eq!(ask(&loaded(&dir)).chosen[name], values[0], "{name}");
             for value in values.iter().rev() {
                 let reply = set(&loaded(&dir), name, value);
-                assert_eq!((reply.chosen[name], reply.stored[name]), (*value, *value));
+                assert_eq!(
+                    (&*reply.chosen[name], &*reply.stored[name]),
+                    (*value, *value)
+                );
                 assert_eq!(ask(&loaded(&dir)).chosen[name], *value, "{name}");
             }
             set(&loaded(&dir), name, values[1]);
@@ -338,9 +371,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = loaded(dir.path());
         for (name, value) in [
-            ("startView", "Ring"),
-            ("startView", ""),
-            ("startView", "../../x"),
+            ("liveCorner", "Stay_up"),
+            ("liveCorner", ""),
+            ("liveCorner", "../../x"),
+            ("startView", "held_frame"),
+            ("delaySeconds", "3.999"),
+            ("delaySeconds", "45.001"),
+            ("delaySeconds", "7."),
+            ("delaySeconds", ".5"),
+            ("delaySeconds", "7.1234"),
+            ("delaySeconds", "+7"),
+            ("delaySeconds", "7e0"),
             ("title", "A name"),
             ("", ""),
         ] {
@@ -355,13 +396,13 @@ mod tests {
 
     #[test]
     fn a_damaged_file_never_stops_the_start_and_keeps_the_limit_on_the_tv() {
-        let good = r#"{"version":1,"settings":{"startView":"held_frame","adjustOnTv":"on"}}"#;
+        let good = r#"{"version":1,"settings":{"liveCorner":"stay_up","adjustOnTv":"on"}}"#;
         let dir = tempfile::tempdir().unwrap();
         file(dir.path(), good);
         let reply = ask(&loaded(dir.path()));
         assert_eq!(
-            (reply.chosen["startView"], reply.chosen["adjustOnTv"]),
-            ("held_frame", "on")
+            (&*reply.chosen["liveCorner"], &*reply.chosen["adjustOnTv"]),
+            ("stay_up", "on")
         );
         for text in [
             "",
@@ -411,7 +452,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         file(dir.path(), "{");
         let settings = loaded(dir.path());
-        assert!(set(&settings, "startView", "held_frame").readable);
+        assert!(set(&settings, "liveCorner", "stay_up").readable);
         assert_eq!(ask(&loaded(dir.path())).chosen["adjustOnTv"], "off");
         // Only a person lifts it again.
         set(&settings, "adjustOnTv", "on");
@@ -429,7 +470,10 @@ mod tests {
         assert_eq!(from_tv("adjustOnTv", "off").stored["adjustOnTv"], "off");
         let refused = from_tv("adjustOnTv", "on");
         assert_eq!(
-            (refused.chosen["adjustOnTv"], refused.stored["adjustOnTv"]),
+            (
+                &*refused.chosen["adjustOnTv"],
+                &*refused.stored["adjustOnTv"]
+            ),
             ("off", "off")
         );
         assert_eq!(ask(&loaded(dir.path())).chosen["adjustOnTv"], "off");
@@ -437,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_from_before_a_setting_was_added_keeps_all_its_choices() {
+    fn a_file_of_the_old_start_screen_keeps_what_still_has_a_meaning() {
         let dir = tempfile::tempdir().unwrap();
         file(
             dir.path(),
@@ -445,9 +489,33 @@ mod tests {
             "previewBeforeStart":"desk","startMode":"manual","startView":"held_frame"}}"#,
         );
         let reply = ask(&loaded(dir.path()));
-        let mut expected: Choices = KNOWN.iter().map(|(name, all)| (*name, all[1])).collect();
-        expected.extend([("adjustOnTv", "on"), ("videoFrom", "auto")]);
+        let mut expected = usual();
+        for (name, value) in [("delaySeconds", "45"), ("liveCorner", "stay_up")] {
+            expected.insert(name, value.into());
+        }
         assert_eq!((reply.chosen, reply.readable), (expected, true));
+    }
+
+    #[test]
+    fn any_length_that_is_possible_is_kept_and_others_become_the_nearest_one() {
+        let dir = tempfile::tempdir().unwrap();
+        for value in ["4", "7.321", "12", "44.999", "45"] {
+            set(&loaded(dir.path()), LAST_DELAY, value);
+            assert_eq!(ask(&loaded(dir.path())).chosen[LAST_DELAY], value);
+        }
+        for (old, now) in [
+            ("3", "4"),
+            ("0", "4"),
+            ("60", "45"),
+            ("45.5", "45"),
+            ("soon", "none"),
+        ] {
+            file(
+                dir.path(),
+                format!(r#"{{"version":1,"settings":{{"delaySeconds":"{old}"}}}}"#),
+            );
+            assert_eq!(ask(&loaded(dir.path())).chosen[LAST_DELAY], now, "{old}");
+        }
     }
 
     #[test]
@@ -455,12 +523,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         file(
             dir.path(),
-            r#"{"version":1,"later":1,"settings":{"startView":"cinema","startMode":"manual",
+            r#"{"version":1,"later":1,"settings":{"liveBeforeStart":"maybe","delaySeconds":"9",
             "liveCorner":3,"adjustOnTv":"maybe","clip":"A name"}}"#,
         );
         let reply = ask(&loaded(dir.path()));
         let mut expected = unsure();
-        expected.insert("startMode", "manual");
+        expected.insert(LAST_DELAY, "9".into());
         assert_eq!((reply.chosen, reply.readable), (expected, true));
     }
 
@@ -470,10 +538,10 @@ mod tests {
         let blocked = root.path().join("a-file");
         fs::write(&blocked, "").unwrap(); // A file cannot hold the settings folder.
         let settings = loaded(&blocked);
-        let reply = set(&settings, "startView", "held_frame");
+        let reply = set(&settings, "liveCorner", "stay_up");
         assert_eq!(
-            (reply.chosen["startView"], reply.stored["startView"]),
-            ("held_frame", "ring")
+            (&*reply.chosen["liveCorner"], &*reply.stored["liveCorner"]),
+            ("stay_up", "hide_10s")
         );
         assert!(!reply.readable);
         fs::remove_file(&blocked).unwrap();
@@ -482,8 +550,8 @@ mod tests {
         assert!(later.revision > reply.revision);
         let next = ask(&loaded(&blocked)).chosen;
         assert_eq!(
-            (next["startView"], next["delaySeconds"]),
-            ("held_frame", "45")
+            (&*next["liveCorner"], &*next["delaySeconds"]),
+            ("stay_up", "45")
         );
     }
 
@@ -527,7 +595,7 @@ mod tests {
     fn a_file_that_another_program_holds_for_a_moment_is_still_read_and_replaced() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = tempfile::tempdir().unwrap();
-        set(&loaded(dir.path()), "startView", "held_frame");
+        set(&loaded(dir.path()), "liveCorner", "stay_up");
         let hold = || {
             let held = fs::File::options()
                 .read(true)
@@ -541,7 +609,7 @@ mod tests {
         };
         let scanner = hold();
         let settings = loaded(dir.path());
-        assert_eq!(ask(&settings).chosen["startView"], "held_frame");
+        assert_eq!(ask(&settings).chosen["liveCorner"], "stay_up");
         scanner.join().unwrap();
         let scanner = hold();
         assert_eq!(
@@ -555,11 +623,11 @@ mod tests {
     fn the_request_is_strict() {
         let parse = |json| serde_json::from_str::<Request>(json);
         assert_eq!(parse(r#"{"op":"read"}"#).unwrap(), Request::Read {});
-        assert!(parse(r#"{"op":"set","name":"startView","value":"ring"}"#).is_ok());
+        assert!(parse(r#"{"op":"set","name":"liveCorner","value":"stay_up"}"#).is_ok());
         for bad in [
-            r#"{"op":"set","name":"startView"}"#,
-            r#"{"op":"set","name":"startView","value":1}"#,
-            r#"{"op":"set","name":"startView","value":"ring","path":"x"}"#,
+            r#"{"op":"set","name":"liveCorner"}"#,
+            r#"{"op":"set","name":"liveCorner","value":1}"#,
+            r#"{"op":"set","name":"liveCorner","value":"stay_up","path":"x"}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

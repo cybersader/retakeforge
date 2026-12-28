@@ -1,6 +1,7 @@
 import type { FfmpegState, ObsVideo } from "../types/capture";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { DelayStage, type DelayHost, type StartViewMode } from "../components/delay/DelayStage";
+import { DelayStage, type DelayHost } from "../components/delay/DelayStage";
+import { DEMO_DELAY, sameButton, startSame } from "./startSame";
 import type { CaptureSurface } from "../ipc/captureSim";
 import {
   createCaptureWorld,
@@ -61,10 +62,6 @@ function parseSurface(raw: string | null): CaptureSurface {
   return raw === "room_tv" || raw === "tv" ? "room_tv" : "desk";
 }
 
-function parseStartView(raw: string | null): StartViewMode {
-  return raw === "ring" ? "ring" : "held_frame";
-}
-
 function SlidersIcon() {
   return (
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
@@ -91,7 +88,6 @@ export interface CaptureFixtureHandle {
   getState(): ReturnType<ReturnType<typeof createCaptureWorld>["getState"]> & {
     preset: CapturePreset;
     railOpen: boolean;
-    startView: StartViewMode;
   };
   getLog(): readonly FixtureLogEntry[];
   clearLog(): void;
@@ -100,7 +96,6 @@ export interface CaptureFixtureHandle {
   setTvClips(allowed: boolean): void;
   failTvClips(): void;
   setScreenCheckDelay(ms: number): void;
-  setStartView(mode: StartViewMode): void;
   setSaveMode(mode: SaveOutcomeMode): void;
   setThumbDelay(ms: number): void;
   setMediaTime(ms: number): void;
@@ -155,8 +150,6 @@ function createFixtureUpdater(): UpdaterPort {
 
 export function CaptureFixture(props: { params: URLSearchParams }) {
   const initialSurface = parseSurface(props.params.get("surface"));
-  const initialStartView = parseStartView(props.params.get("startView"));
-  const timing = props.params.get("startMode");
   const initialPreset = parsePreset(props.params.get("state"));
   // Seconds of video already in the buffer.
   const history = (Number(props.params.get("history")) || 28) * 1000;
@@ -177,10 +170,6 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
   const remoteShare = createFixtureRemoteShare();
   const manners: CameraManners = { listMs: 0, stopMs: 0, testStops: true };
   const delayHost: DelayHost = {
-    stillTransport: () => {
-      const { windows, fetch } = world.canvasStage(stageWrapRef);
-      return { windows, fetch };
-    },
     capture: { async step(request) {
       const wait = request.op === "list" ? manners.listMs : request.op === "stop" ? manners.stopMs : 0;
       if (wait) await new Promise(done => setTimeout(done, wait));
@@ -206,7 +195,6 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
   let tvIdleTimer: ReturnType<typeof setTimeout> | undefined;
 
   const [surface, setSurfaceSignal] = createSignal<CaptureSurface>(initialSurface);
-  const [startView, setStartView] = createSignal<StartViewMode>(initialStartView);
   const [preset, setPreset] = createSignal<CapturePreset>(initialPreset);
   const [saveMode, setSaveModeSignal] = createSignal<SaveOutcomeMode>(world.getSaveMode());
   const [signalLost, setSignalLostSignal] = createSignal(false);
@@ -347,22 +335,15 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       return;
     }
 
-    const startBtn = await waitForCondition(
-      () => stageWrapRef.querySelector<HTMLButtonElement>('[data-rf-start-delay="true"]:not(:disabled)') ?? undefined,
-      runId,
-      4000,
-    );
+    const startBtn = await waitForCondition(() => sameButton(stageWrapRef), runId, 4000);
     if (!startBtn || runId !== presetRunId) return;
-    startBtn.click();
-
     if (nextPreset === "buffering") {
+      startBtn.click();
       return;
     }
-
     // Presets jump to a populated history, not merely past the first ready frame.
-    await waitForCondition(() => world.getState().readerMode === "live" ? true : undefined, runId, 4000);
+    await startSame(startBtn, world, () => runId === presetRunId);
     if (runId !== presetRunId) return;
-    if (world.getState().anchorSeq) world.advance(world.getState().configuredDelayMs + 12_000);
     const playing = await waitForCondition(
       () => stageWrapRef?.querySelector(".lb-badge"),
       runId,
@@ -464,7 +445,6 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
         ...world.getState(),
         preset: preset(),
         railOpen: railOpen(),
-        startView: startView(),
       }),
       getLog: () => world.getLog(),
       clearLog: () => world.clearLog(),
@@ -473,7 +453,6 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setTvClips: allowed => { void world.tvClipsPort.set(allowed); },
       failTvClips: world.failTvClips,
       setScreenCheckDelay: world.setScreenCheckDelay,
-      setStartView,
       setSaveMode,
       setThumbDelay: world.setThumbDelay,
       setMediaTime: world.setMediaTime,
@@ -534,10 +513,9 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
               port={world.delayPort}
               expected={expectedTarget()}
               host={delayHost}
-              startView={stored ? undefined : startView}
-              previewBeforeStart={stored ? undefined : props.params.get("preview") === "off" ? "off" : "desk"}
-              startMode={stored ? undefined : timing === "manual" || timing === "early_play" ? timing : "auto"}
-              onStartViewChange={stored ? undefined : setStartView}
+              fixed={stored ? undefined : { liveBeforeStart: props.params.get("preview") === "off" ? "off" : "on",
+                liveCorner: props.params.get("corner") === "stay" ? "stay_up" : "hide_10s",
+                delaySeconds: props.params.get("last") ?? DEMO_DELAY.delaySeconds }}
               adjustClips={props.params.get("adjust") === "off" ? false : undefined}
             />
           )}
@@ -605,28 +583,6 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
                   Room TV
                 </button>
               </div>
-
-              <Show when={surface() === "desk"}>
-                <div class="rf-demo-field">
-                  <span class="rf-demo-field-label">While it gets ready</span>
-                  <div class="rf-demo-seg rf-demo-seg--stack" role="group" aria-label="While it gets ready">
-                    <button
-                      type="button"
-                      aria-pressed={startView() === "ring"}
-                      onClick={() => setStartView("ring")}
-                    >
-                      Countdown
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={startView() === "held_frame"}
-                      onClick={() => setStartView("held_frame")}
-                    >
-                      Camera picture
-                    </button>
-                  </div>
-                </div>
-              </Show>
 
               <ol class="rf-demo-steps">
                 <For each={visibleSteps()}>

@@ -72,7 +72,6 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
     if (!io.supports(type)) { show("unsupported"); life.abort(); return; }
     const { video, source, url } = media = io.create();
     video.muted = true;
-    video.dataset.rfLiveVideo = "true";
     shownAt = io.now();
     await event(source, "sourceopen", () => { video.src = url; });
     const buffer = source.addSourceBuffer(type);

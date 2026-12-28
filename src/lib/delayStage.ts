@@ -676,6 +676,8 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
   let cancelLease: Cancel | undefined, stopping: Promise<boolean> | undefined;
   let retryAfter = 0, signalLost = false;
   let playRequested = false;
+  /** A person pressed Play, and the press is not fulfilled yet. */
+  let asked = false;
   const ceiling: StageDelay = ceilingOverride ?? delay_ms;
   // An early Play chose a shorter delay than the ceiling. A held restart has to reach it again.
   let chosen = anchor === "held" && delay_ms < ceiling ? delay_ms : undefined;
@@ -858,12 +860,15 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     if (play && reply.kind === "rejected" && ["invalid_delay", "invalid_mode", "busy", "stale_plan"].includes(reply.reason)) {
       // Refused for a moment only, so the press is tried again. The other reasons need a new press.
       playRequested = reply.reason === "busy" || reply.reason === "stale_plan";
+      // It plays already, with the delay that was set at the start. A press that came too early waits for its time.
+      if (asked && reply.reason === "invalid_mode") { asked = false; chosen = undefined; }
       return;
     }
     if (play && reply.kind === "snapshot" && reply.anchor_seq != null) {
       requireStage(reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms <= ceiling);
       delay_ms = reply.configured_delay_ms;
-      chosen ??= delay_ms;
+      if (asked) chosen = delay_ms; else chosen ??= delay_ms;
+      asked = false;
     }
     accept(reply, sent);
   }
@@ -958,8 +963,11 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     playRequested = true;
     void tick();
   }
+  /** A press is never lost. Before there is enough video, it plays as soon as there is. */
   function playNow() {
-    chosen = undefined; // A person picks the delay again.
+    if (anchor !== "held" || stopping || decoder) return;
+    asked = true;
+    chosen = MIN_PLAY_MS;
     requestPlay();
   }
   if (boot) {

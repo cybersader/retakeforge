@@ -1,5 +1,6 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { DelayStage, type DelayHost } from "../components/delay/DelayStage";
+import { DEMO_DELAY, sameButton, startSame } from "./startSame";
 import { TvSatelliteView } from "../components/delay/TvSatelliteView";
 import type { CaptureSurface } from "../ipc/captureSim";
 import { createCaptureWorld, formatIngestClock, type SaveOutcomeMode } from "../ipc/delayStageSim";
@@ -177,11 +178,9 @@ export function TvSatelliteFixture(props: { params: URLSearchParams }) {
   onMount(() => {
     // Boot the Core Node Live Delay automatically so HDMI TV plays hands-free.
     const bootTimer = setInterval(() => {
-      const startBtn = coreWrapRef?.querySelector<HTMLButtonElement>(
-        '[data-rf-start-delay="true"]:not(:disabled)',
-      );
+      const startBtn = sameButton(coreWrapRef);
       if (startBtn) {
-        startBtn.click();
+        void startSame(startBtn, world);
         clearInterval(bootTimer);
       }
     }, 80);
@@ -350,6 +349,7 @@ export function TvSatelliteFixture(props: { params: URLSearchParams }) {
             expected={expectedTarget()}
             host={delayHost}
             contained={true}
+            fixed={DEMO_DELAY}
           />
         </div>
 

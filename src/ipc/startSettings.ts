@@ -1,20 +1,28 @@
 import { batch, createSignal } from "solid-js";
+import { MAX_PLAY_MS, MIN_PLAY_MS } from "../types/delayLoop";
 import { hasDelayHost } from "./delayLoop";
 
 /** Every setting that Replay keeps, with its allowed values. The first one counts until a person chooses.
  * `start_settings.rs` has the same list. */
 export const startSettingValues = {
-  startView: ["ring", "held_frame"],
-  startMode: ["auto", "manual", "early_play"],
+  liveBeforeStart: ["on", "off"],
   liveCorner: ["hide_10s", "stay_up", "buffering_only"],
-  previewBeforeStart: ["off", "desk"],
   adjustOnTv: ["on", "off"],
-  delaySeconds: ["12", "45"],
+  /** How late Live Delay was last, for "Same as before". Any other length that is possible fits too, in seconds. */
+  delaySeconds: ["none", "12", "45"],
   /** Nobody sets this one. It says whether Live Delay last showed the video from OBS. */
   videoFrom: ["auto", "obs"],
 } as const;
 export type SettingName = keyof typeof startSettingValues;
-export type SettingValue<N extends SettingName> = typeof startSettingValues[N][number];
+export type SettingValue<N extends SettingName> = N extends "delaySeconds" ? string : typeof startSettingValues[N][number];
+/** Milliseconds from a text such as "7" or "7.321". */
+export function delayFrom(value: string): number | undefined {
+  if (!/^\d{1,6}(\.\d{1,3})?$/.test(value)) return;
+  const ms = Math.round(Number(value) * 1000);
+  return ms >= MIN_PLAY_MS && ms <= MAX_PLAY_MS ? ms : undefined;
+}
+const allowed = (name: SettingName, value: unknown) => (startSettingValues[name] as readonly unknown[]).includes(value) ||
+  (name === "delaySeconds" && typeof value === "string" && delayFrom(value) !== undefined);
 
 type Choices = { [N in SettingName]: SettingValue<N> };
 const names = Object.keys(startSettingValues) as SettingName[];
@@ -40,7 +48,7 @@ function choices(value: (name: SettingName) => unknown): Choices {
 }
 function complete(v: unknown): v is Choices {
   return typeof v === "object" && v !== null && Object.keys(v).length === names.length &&
-    names.every(name => (startSettingValues[name] as readonly unknown[]).includes((v as Record<string, unknown>)[name]));
+    names.every(name => allowed(name, (v as Record<string, unknown>)[name]));
 }
 export function parseStartSettingsReply(v: unknown): StartSettingsReply {
   const r = v as StartSettingsReply | null;
@@ -113,13 +121,19 @@ export function rememberVideo(settings: StartSettings, from: SettingValue<"video
   if (!settings.unreadable() && settings.get("videoFrom") !== from) settings.set("videoFrom", from);
 }
 
+/** The next start can offer the same length again. */
+export function rememberDelay(settings: StartSettings, ms: number) {
+  const value = String(ms / 1000);
+  if (!settings.unreadable() && delayFrom(value) !== undefined && settings.get("delaySeconds") !== value) settings.set("delaySeconds", value);
+}
+
 /** The simulator. The browser keeps the choices, except how late the picture is and those in `silent`. */
 export function browserStartSettings(start: Partial<Choices> = {}, silent: readonly SettingName[] = []): StartSettings {
   const key = (name: SettingName) => `rf.delay.${name}`;
   const [used, setUsed] = createSignal(choices(name => {
     let value: unknown = start[name];
     if (!value && name !== "delaySeconds") try { value = localStorage.getItem(key(name)); } catch { /* Optional in sandboxed contexts. */ }
-    return startSettingValues[name].find(v => v === value) ?? startSettingValues[name][0];
+    return allowed(name, value) ? value : startSettingValues[name][0];
   }));
   return {
     get: name => used()[name],

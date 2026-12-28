@@ -46,8 +46,6 @@ export function createStageKeys(options: {
   whole: boolean;
   /** Names what is on the screen. `playing` is the picture alone, `clips` is not ours, `empty` shows nothing yet. */
   screen: () => string;
-  /** Left or right on the start button. Returns false when there is nothing to pick. */
-  pickDelay: (arrow: "left" | "right") => boolean;
 }) {
   const { screen } = options;
   // Before the first press nobody knows whether this is a remote, so the selection shows until a mouse moves.
@@ -130,9 +128,7 @@ export function createStageKeys(options: {
   }
   function move(arrow: Arrow, area: ParentNode) {
     const active = inUse(document.activeElement) ? document.activeElement : came?.isConnected ? came : null;
-    const all = [...area.querySelectorAll<HTMLElement>(TARGETS)].filter(el => el !== active && visible(el) &&
-      // The start button picks the delay with left and right, so these are not stops on the way.
-      !el.closest("[data-rf-duration]"));
+    const all = [...area.querySelectorAll<HTMLElement>(TARGETS)].filter(el => el !== active && visible(el));
     if (!active || !area.contains(active)) {
       const first = all.find(el => el.matches("[data-rf-first]")) ?? all[0];
       if (first) focus(first);
@@ -189,7 +185,6 @@ export function createStageKeys(options: {
     }
     if (!arrow) return;
     take();
-    if ((arrow === "left" || arrow === "right") && active?.matches("[data-rf-start-delay]") && options.pickDelay(arrow)) return;
     move(arrow, root);
   }
   /** The same in every window: the selection stays inside, the arrows move it, OK presses, and Back closes. */
