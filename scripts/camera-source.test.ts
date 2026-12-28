@@ -29,10 +29,8 @@ describe("the picture that Start uses without a choice", () => {
     await b.camera.refresh();
     expect(b.camera.line()).toBe("Studio Camera A");
     expect(b.camera.canStart()).toBe(true);
-    // Nobody chose it, so the way to OBS is there. It goes away with a choice.
     expect(b.camera.help(true)).toEqual([]);
     expect(said(b)).toBe(""); // Nothing has to be done, so nothing is said.
-    expect(b.camera.help(true).join(" ")).toBe("To use OBS instead, press Start Streaming there first.");
     await b.camera.selectDevice(b.camera.catalog()!.devices[0]);
     expect(said(b)).toBe("");
   });
@@ -60,7 +58,7 @@ describe("the picture that Start uses without a choice", () => {
     await b.camera.refresh();
     expect(b.camera.line()).toBe("Video from OBS");
     expect(b.camera.canStart()).toBe(true);
-    expect(said(b)).toContain("press Start Streaming in OBS");
+    expect(said(b)).toContain("Press Start Streaming there");
     expect(said(b)).toContain("No camera was found. To use one, plug it in");
     expect(b.camera.searchHelps()).toBe(true);
   });
@@ -364,10 +362,10 @@ describe("nothing is left without a way on", () => {
       expect(b.camera.help(true)[1]).toBe("Looking for cameras");
       jest.advanceTimersByTime(2000); await settle();
       expect(b.camera.help(true)[1]).toBe("The cameras have not answered yet.");
-      expect(b.camera.help()).toHaveLength(1);
+      expect(b.camera.help()).toHaveLength(0); // OBS sends, so nobody has to do anything.
       b.sim.setNoDevices(true); b.world.answer!(); await settle();
       expect(b.camera.help(true)[1]).toContain("No camera was found");
-      expect(b.camera.help()).toHaveLength(1);
+      expect(b.camera.help()).toHaveLength(0); // OBS sends, so nobody has to do anything.
     } finally { jest.clearAllTimers(); jest.useRealTimers(); }
   });
 });
