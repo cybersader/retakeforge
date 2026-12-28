@@ -107,7 +107,7 @@ install_app() {
     }
     install -d -o 1000 -g 1000 -m 700 /rf /rf/run
     # One virtual screen of its own, without the graphics card of the build server.
-    if [[ -n "$CAMERA" ]]; then mount -t tmpfs none /sys/class && mkdir /sys/class/drm; fi
+    if [[ -n "$CAMERA" ]]; then mount -t tmpfs none /sys/class && mkdir /sys/class/drm && ln -s /sys/devices/virtual/video4linux /sys/class/video4linux; fi
     chmod 0755 "$FILE"
     if [[ -n "$EXTRA" ]]; then "${SYSTEM}_install" $EXTRA; fi
     case "$KIND" in

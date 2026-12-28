@@ -231,7 +231,8 @@ def check():
         if button and now >= next_click:
             print(f"{now - sent_at:5.1f} s  pressing the white button at {button[0]},{button[1]}")
             subprocess.run(
-                ["xdotool", "mousemove", str(button[0]), str(button[1]), "click", "1"], check=True, env=env
+                ["xdotool", "mousemove", str(button[0]), str(button[1]), "click", "1",
+                 "mousemove", str(WIDTH - 1), str(HEIGHT - 1)], check=True, env=env
             )
             next_click = now + WAIT  # First Start, and after the wait Play.
         colour = middle_colour(frame)
