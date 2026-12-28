@@ -870,6 +870,35 @@ async function windowsAndForms(page, base, title, wanted) {
     return { PASS: Object.values(seen).every(c => c.ok && c.fits && c.starts === 0), seen };
   });
 
+  await run("obsIsRememberedOnlyAfterItWasUsed", async () => {
+    await page.setViewport({ width: 1280, height: 720 });
+    // `stored=1` keeps the choices in this browser, and opening the page again is a new start of Replay.
+    const start = async (obs = "none") => {
+      await navigate(page, `${base}/?fixture=capture&chrome=0&surface=tv&state=setup&stored=1&history=2`);
+      await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__, 8000); await fixture("setObs", obs); await selected("Start Live Delay");
+    };
+    const kept = () => page.evaluate(() => localStorage.getItem("rf.delay.videoFrom"));
+    const used = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getState().captureStarts);
+    const play = async () => { await sleep(1100); await press("Enter"); await selected("Stop"); await fixture("advance", 24_000); await badge("Live Delay 12s"); };
+    await start(); const first = [await line(), await kept()];
+    // Looking around without a start.
+    await page.click("[data-rf-change-camera]"); await windowIs(true); await page.select("[data-rf-camera-source]", "Video from OBS");
+    await press("Escape"); await windowIs(false); await lineIs("Video from OBS"); const looked = await kept();
+    await start("arriving"); await lineIs("Video from OBS"); await play(); const obs = await kept();
+    // OBS is silent now, and the camera is there.
+    await start(); await sleep(1500); const next = await line(), text = (await look()).text; await snap("44-obs-remembered-1280");
+    await sleep(200); await press("Enter"); await selected("Stop"); const opened = await used();
+    // A person takes the camera, and after that everything is as usual.
+    await start(); await page.click("[data-rf-change-camera]"); await windowIs(true); await waitFor(page, () => document.querySelector("[data-rf-camera-source]")?.options.length === 3);
+    await page.select("[data-rf-camera-source]", "Studio Camera A"); await press("Escape"); await windowIs(false); await selected("Change camera");
+    await page.evaluate(() => document.querySelector("[data-rf-start-delay]").focus()); await play(); const camera = [await kept(), await used()];
+    await start(); const last = await line();
+    await page.evaluate(() => localStorage.clear());
+    return { PASS: first[0] === "Studio Camera A, without sound" && !first[1] && !looked && obs === "obs" && next === "Video from OBS" &&
+      /press Start Streaming in OBS/.test(text) && !/No camera was found/.test(text) && opened === 0 && camera[0] === "auto" && camera[1] === 1 &&
+      last === "Studio Camera A, without sound", first, looked, obs, next, text, opened, camera, last };
+  });
+
   await run("savedSettingsKeepTheirMeaning", async () => {
     const stored = () => page.evaluate(() => Object.fromEntries(["startView", "startMode", "previewBeforeStart", "liveCorner", "adjustOnTv"].map(k => [k, localStorage.getItem(`rf.delay.${k}`)])));
     await open("setup", "desk");

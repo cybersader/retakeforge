@@ -23,7 +23,7 @@ import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { UpdateSheet } from "../shared/UpdateSheet";
 import { sleepPortLive, type SleepPort } from "../../ipc/sleep";
 import { tvClipsPortLive, type TvClipsPort } from "../../ipc/tvClips";
-import { browserStartSettings, type SettingValue, type StartSettings } from "../../ipc/startSettings";
+import { browserStartSettings, rememberVideo, type SettingValue, type StartSettings } from "../../ipc/startSettings";
 import { createTvClips, TvClipsNote, TvClipsRows } from "./TvClipsSetting";
 import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
@@ -130,7 +130,7 @@ export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, 
 export function createDelaySession(port: DelayPort, initial: Target, capture: CapturePort,
   openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean, playNowAt?: number) => Playback,
   hidden = () => document.hidden, reviewHost: ReviewPort = reviewPortLive,
-  sleep: { port?: SleepPort; io?: WakeIO } = {}) {
+  sleep: { port?: SleepPort; io?: WakeIO } = {}, memory: CameraMemory = {}) {
   const [reviewing, setReviewing] = createSignal(false);
   const [reviewRefused, setReviewRefused] = createSignal(false);
   const [deskReviewEligible, setDeskReviewEligible] = createSignal(false);
@@ -157,7 +157,6 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   let stage: Playback | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
   let cameraPoll: ReturnType<typeof setInterval> | undefined;
-  const memory: CameraMemory = {};
   const [camera, setCamera] = createSignal(createCameraSetup(capture, memory));
   const [status, showStatus] = createSignal<SessionStatus>("identify");
   const [awakeRefused, setAwakeRefused] = createSignal(false);
@@ -673,12 +672,14 @@ export function DelayStage(props: {
   const openStageIO = props.host?.stage ?? browserStage;
   const fullscreenHost = props.host?.fullscreen ?? pilotFullscreen;
   const [player, setPlayer] = createSignal<PublicPlayback>();
+  /** The newest player and where its video comes from. */
+  const [shows, setShows] = createSignal<{ playback: PublicPlayback; from: SettingValue<"videoFrom"> }>();
   const [heldReader, setHeldReader] = createSignal(false);
   const [stageTransport, setStageTransport] = createSignal<StageTransport>();
   const [hadFrame, setHadFrame] = createSignal(false);
   // A fixture that fixes a choice does not store it either.
   const settings = props.settings ?? browserStartSettings({ previewBeforeStart: props.previewBeforeStart, startMode: props.startMode },
-    props.startView ? ["liveCorner"] : []);
+    props.startView ? ["liveCorner", "videoFrom"] : []);
   const previewSetting = () => settings.get("previewBeforeStart");
   const startMode = () => settings.get("startMode");
   // Nobody else watches a private Desk screen, so the TV setting does not limit it.
@@ -734,8 +735,15 @@ export function DelayStage(props: {
       const playback = createPublicPlayback(room.playbackPort, target, delay, io, show,
         () => !!camera().audioLabel(), heldReader() || playNowAt !== undefined ? "held" : "buffered", playNowAt);
       setPlayer(playback);
+      setShows({ playback, from: camera().fromObs() ? "obs" : "auto" });
       return playback;
-    }, () => document.hidden, reviewPort, { port: props.host ? props.host.sleep : sleepPortLive });
+    }, () => document.hidden, reviewPort, { port: props.host ? props.host.sleep : sleepPortLive },
+    { obsSeen: settings.get("videoFrom") === "obs" });
+  // Only video that really arrives counts, so looking around in the camera window changes nothing.
+  createEffect(() => {
+    const now = shows();
+    if (now && (status() === "playing" || (status() === "warming" && typeof now.playback.warmup() === "object"))) rememberVideo(settings, now.from);
+  });
   const heldMode = () => deskPrivate() && activeStartView() === "held_frame";
   const timing = () => heldMode() ? startMode() : "auto";
   // The camera picture is only for a screen that nobody else sees. Until that is known, a start screen that

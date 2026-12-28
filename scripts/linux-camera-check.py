@@ -102,8 +102,8 @@ def place(text, seen):
     return None
 
 
-def reads(text, seconds=20):
-    spot = wait_for(f"the words {text!r}", lambda: place(text, words()), seconds)
+def reads(text, seconds=20, below=0):
+    spot = wait_for(f"the words {text!r}", lambda: place(text, [word for word in words() if word[2] >= below]), seconds)
     if not spot:
         shot("not-found")
         sys.exit(f"The screen never said {text!r}. It said: {' '.join(word[0] for word in words())}")
@@ -111,8 +111,8 @@ def reads(text, seconds=20):
     return spot
 
 
-def click(text, seconds=20):
-    x, y = reads(text, seconds)
+def click(text, seconds=20, below=0):
+    x, y = reads(text, seconds, below)
     subprocess.run(["xdotool", "mousemove", str(round(x)), str(round(y)), "click", "1"], check=True, env=env)
     time.sleep(1)
 
@@ -240,6 +240,22 @@ def back():
     delayed("obs")
     shot("obs-delayed")
     back_to_start()
+    end("obs")
+
+
+def again():
+    step("Replay was closed after OBS was used, and it is opened again. The camera is there, and OBS is silent")
+    reads("Video from OBS", 75)
+    reads("then press Start Streaming in OBS")
+    shot("obs-remembered")
+    time.sleep(1.5)
+    click("Start Live Delay", below=HEIGHT / 2)  # The sentence above the button has the same words.
+    reads("No video is coming from OBS yet")
+    shot("obs-remembered-waiting")
+    obs_on()
+    delayed("obs")
+    shot("obs-remembered-delayed")
+    back_to_start()
     step("And back to the camera, while OBS goes on sending")
     click("Change camera")
     click("Video from OBS")
@@ -287,7 +303,7 @@ def minute():
     shot("second-camera-delayed")
 
 
-STEPS = {"camera": camera_on, "first": first, "gone": gone, "back": back, "minute": minute}
+STEPS = {"camera": camera_on, "first": first, "gone": gone, "back": back, "again": again, "minute": minute}
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in STEPS:
         sys.exit(f"usage: linux-camera-check.py {'|'.join(STEPS)}")

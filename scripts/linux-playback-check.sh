@@ -181,6 +181,7 @@ if [[ -n $camera ]]; then
     person camera && start_app && person first &&
       unplug && person gone &&
       plug_in && person camera && person back &&
+      stop_app && start_app && person again &&
       plug_in_second && person minute
   }
   status=0

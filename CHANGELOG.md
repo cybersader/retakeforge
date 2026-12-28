@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ## [Unreleased]
 
 ### Added
-- **Everyone can use a camera in Replay without OBS:** Until now, the installed app could only show the video from OBS. Now a camera that is plugged into the computer works too, and "Change camera" is there for everybody. If video is already arriving from OBS, Replay keeps using OBS. Otherwise it uses the camera. If OBS begins to send or a camera is plugged in while the start screen is open, Replay follows, unless you chose something yourself. On Windows and macOS, choose "Look for cameras again" after you plug one in. Nothing changes while Live Delay runs. This has been tried with a virtual camera on Linux only, and not yet with a real camera.
+- **Everyone can use a camera in Replay without OBS:** Until now, the installed app could only show the video from OBS. Now a camera that is plugged into the computer works too, and "Change camera" is there for everybody. If video is already arriving from OBS, Replay keeps using OBS. Otherwise it uses the camera. If OBS begins to send or a camera is plugged in while the start screen is open, Replay follows, unless you chose something yourself. If Live Delay last showed the video from OBS, the next start begins with OBS again. On Windows and macOS, choose "Look for cameras again" after you plug one in. Nothing changes while Live Delay runs. This has been tried with a virtual camera on Linux only, and not yet with a real camera.
 - **Replay says when FFmpeg is missing:** A camera needs the FFmpeg program, version 5.1 or later. If it is missing or too old, the start screen says so and names the way to get it on your system. The video from OBS works without it.
 
 ### Changed

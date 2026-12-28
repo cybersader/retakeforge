@@ -113,7 +113,7 @@ const OBS_WAITED_MS = 20_000;
 export interface CameraMemory {
   /** The choice of a person. Nothing else changes it. */
   wanted?: "obs" | { device_id: string; name: string; mode_id?: string };
-  /** Video from OBS has arrived, so this person works with OBS. */
+  /** Video from OBS has arrived, now or when Replay was used last, so this person works with OBS. */
   obsSeen?: boolean;
 }
 
@@ -125,7 +125,9 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   const [mode, chooseMode] = createSignal<CaptureModeDto>();
   /** True until a person picks a picture quality. Then the recommended one is used. */
   const [automatic, setAutomatic] = createSignal(true);
-  const [backup, chooseBackup] = createSignal(false);
+  /** Known without a list of cameras, so Start does not wait for one. */
+  const usesObs = () => memory.wanted ? memory.wanted === "obs" : !!memory.obsSeen;
+  const [backup, chooseBackup] = createSignal(usesObs());
   const [obs, setObs] = createSignal<ObsVideo>("none");
   /** The same as in the memory, for what is on the screen. */
   const [wanted, showWanted] = createSignal(memory.wanted);
@@ -220,8 +222,6 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     clearFeedback();
     batch(() => { want(next ? "obs" : undefined); chooseBackup(next); setMissing(""); });
   });
-  /** Known without a list of cameras, so Start does not wait for one. */
-  const usesObs = () => memory.wanted ? memory.wanted === "obs" : !!memory.obsSeen;
   async function see() {
     const reply = await port.step({ op: "look" }).catch(() => undefined);
     if (reply?.kind === "disabled") setLegacy(true);
