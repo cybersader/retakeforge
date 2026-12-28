@@ -101,6 +101,7 @@ impl Code {
     }
 
     pub fn reject(self) -> Reply {
+        tracing::warn!(name: "rf.take_thumb_refused", code=?self);
         Reply::Rejected {
             code: self,
             message: self.message(),

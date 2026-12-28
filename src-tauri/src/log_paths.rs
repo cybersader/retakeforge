@@ -79,7 +79,7 @@ impl LogEnv for SystemLogEnv {
 /// The per-user application data directory for this app, following each platform's convention.
 /// `None` when the platform's variables are unset, in which case the caller falls back rather
 /// than inventing a location.
-fn platform_app_data(env: &impl LogEnv) -> Option<PathBuf> {
+pub(crate) fn platform_app_data(env: &impl LogEnv) -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
         return env
             .var("APPDATA")

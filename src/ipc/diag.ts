@@ -225,19 +225,19 @@ export function hasTauriDiagHost(): boolean {
 
 export const diagPortLive: DiagPort = {
   async clock() {
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     return invoke<DiagClockReply>("diag_clock");
   },
   async freeze() {
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     return invoke<DiagFreezeReply>("diag_freeze_bundle");
   },
   async discard(freezeId) {
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     await invoke<void>("diag_discard_bundle", { freezeId: freezeId ?? null });
   },
   async exportBundle(freezeId, fe) {
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     return invoke<DiagExportReply>("diag_export_bundle", { freezeId, fe });
   },
 };

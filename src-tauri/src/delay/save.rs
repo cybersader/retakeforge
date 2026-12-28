@@ -210,7 +210,7 @@ impl Pilot {
                 match store.lookup(&operation_id, None) {
                     Ok(Some(saved)) => saved,
                     Ok(None) => Reply::NotFound { operation_id },
-                    Err(_) => StorageError.reject(),
+                    Err(e) => Code::from(e).reject(),
                 }
             }
             (Request::Save(intent), Some(store)) => {
@@ -237,7 +237,7 @@ impl Pilot {
                 match store.lookup(&intent.operation_id, Some(&intent)) {
                     Ok(Some(saved)) => return saved,
                     Ok(None) => (),
-                    Err(_) => return StorageError.reject(),
+                    Err(e) => return Code::from(e).reject(),
                 }
                 let pin = match self.pin(&intent, binding, &job) {
                     Ok(pin) => pin,

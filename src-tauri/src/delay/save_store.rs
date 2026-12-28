@@ -563,7 +563,7 @@ impl Store {
     pub fn configured(folders: ClipFolders) -> Result<Self, Disabled> {
         let root = folders.library?;
         Self::open(&root, folders.exports, Backing::Durable).map_err(|error| {
-            tracing::warn!("The clip library could not be opened: {error}");
+            tracing::warn!(name: "rf.library_open", code=?error.kind(), os=?error.raw_os_error());
             match error.kind() {
                 ErrorKind::WouldBlock => Disabled::LibraryInUse,
                 _ => Disabled::LibraryInvalid,
@@ -1286,7 +1286,7 @@ impl Store {
                 mux_paired_take_fmp4(&mut file, &pin.init, &pin.rows).map_err(|e| match e {
                     MuxError::Audio => Code::AudioUnsupported,
                     MuxError::Timing => Code::TimingUnsupported,
-                    MuxError::Storage(_) => Code::StorageError,
+                    MuxError::Storage(e) => e.into(),
                 })?;
             file.sync_all()?;
             crash_point();
@@ -1297,7 +1297,7 @@ impl Store {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     verify_object(&dest, &media.object_sha256, media.bytes)?
                 }
-                Err(_) => return Err(Code::StorageError),
+                Err(e) => return Err(Code::from(e)),
             }
             crash_point();
             flush_new_name(&file)?;
@@ -1337,8 +1337,22 @@ impl Store {
     }
 }
 
+// Save jobs can overlap. Keep the alias on this blocking worker only, never across an await.
+thread_local! { static OPERATION: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+pub(super) fn with_operation<T>(save: Option<u64>, work: impl FnOnce() -> T) -> T {
+    struct Reset(Option<u64>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPERATION.set(self.0);
+        }
+    }
+    let _reset = Reset(OPERATION.replace(save));
+    work()
+}
+
 impl From<io::Error> for Code {
-    fn from(_: io::Error) -> Self {
+    fn from(error: io::Error) -> Self {
+        tracing::error!(name: "rf.save_io", save=OPERATION.get(), code=?error.kind(), os=?error.raw_os_error());
         Self::StorageError
     }
 }

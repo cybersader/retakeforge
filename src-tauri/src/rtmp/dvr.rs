@@ -777,6 +777,11 @@ impl DvrPublisher {
             let evicted = view.head.rows.front().is_some_and(|r| r.row.seq < oldest);
             view.notice(evicted, Some(row.seq));
             view.head.rows.retain(|r| r.row.seq >= oldest);
+            if view.head.rows.is_empty() {
+                if let Some(first) = s.video.first() {
+                    tracing::info!(name: "rf.first_gop", frames=s.video.len(), duration_ms=s.end.saturating_sub(*first));
+                }
+            }
             view.head.rows.push_back(Arc::new(RowEvidence {
                 row,
                 size,

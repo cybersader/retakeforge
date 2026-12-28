@@ -1,3 +1,4 @@
+import { cameraMessage, pageEvent } from "../../logger";
 import { batch, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { isU64 } from "../../types/delayLoop";
 import type { CapturePort } from "../../ipc/capture";
@@ -160,7 +161,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   let probePoll: ReturnType<typeof setInterval> | undefined;
   let startingProbe: Promise<boolean> | undefined;
   const [busy, setBusy] = createSignal(false);
-  const [message, setMessage] = createSignal("");
+  const [message, writeMessage] = createSignal("");
+  const setMessage = cameraMessage(writeMessage, rejection);
   const [status, setStatus] = createSignal<Status>();
   const [previewing, setPreviewing] = createSignal(false);
   const [running, setRunning] = createSignal(false);
@@ -275,7 +277,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   function load() {
     listing ??= (async () => {
       setUnderWay(true);
-      const slow = setTimeout(() => batch(() => { setUnderWay(false); if (!catalog()) setLate(true); }), LIST_MS);
+      const slow = setTimeout(() => batch(() => { setUnderWay(false); if (!catalog()) { pageEvent("camera_list_timeout", true); setLate(true); } }), LIST_MS);
       let problem = "";
       const reply = await port.step({ op: "list" }).catch(() => undefined);
       clearTimeout(slow);

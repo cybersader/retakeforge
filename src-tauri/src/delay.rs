@@ -652,6 +652,39 @@ pub async fn save_step(
     request: save_wire::Request,
     window: tauri::WebviewWindow,
 ) -> save_wire::Reply {
+    use save_wire::{Code, Reply, Request};
+    let save = match &request {
+        Request::Save(intent) => Some(crate::local_log::save_id(&intent.operation_id)),
+        Request::Status { operation_id } => Some(crate::local_log::save_id(operation_id)),
+        Request::Describe {} => None,
+    };
+    if matches!(request, Request::Save(_)) {
+        tracing::info!(name: "rf.save_start", save);
+    }
+    let reply = dispatch_save(request, window, save).await;
+    match &reply {
+        Reply::Saved { bytes, reused, .. } => {
+            tracing::info!(name: "rf.save_committed", save, bytes, reused)
+        }
+        // These answers ask the page to reconcile the same press. Only the
+        // page knows when the last attempt has failed, even after a sync error.
+        Reply::Rejected {
+            code: code @ (Code::Busy | Code::StaleSession | Code::NotReady | Code::StorageError),
+            ..
+        } => tracing::info!(name: "rf.save_retry", save, code=?code),
+        Reply::Rejected { code, .. } => tracing::warn!(name: "rf.save_failed", save, code=?code),
+        Reply::Disabled { reason } => tracing::warn!(name: "rf.save_disabled", save, code=?reason),
+        Reply::NotFound { .. } => tracing::info!(name: "rf.save_retry", save, code="NotFound"),
+        _ => (),
+    }
+    reply
+}
+
+async fn dispatch_save(
+    request: save_wire::Request,
+    window: tauri::WebviewWindow,
+    save: Option<u64>,
+) -> save_wire::Reply {
     use save_wire::{Code, Disabled, Reply};
     use tauri::Manager;
     let state = window.state::<AppState>();
@@ -674,7 +707,7 @@ pub async fn save_step(
                 reason: Disabled::NotPilot,
             };
         };
-        let reply = pilot.save_step(request, &binding);
+        let reply = save_store::with_operation(save, || pilot.save_step(request, &binding));
         let save_event = match &reply {
             Reply::Saved { .. } => Some((
                 retakeforge::diag::schema::DiagEventKind::SaveCommitted,
@@ -722,6 +755,16 @@ pub async fn delay_step(
             },
         });
     };
+    use wire::{Reply, Request, State};
+    let action = match &request {
+        Request::Start { .. } => "start",
+        Request::Play { .. } => "press",
+        Request::LookBack { .. } => "look_back",
+        Request::ReturnLive { .. } => "return_live",
+        Request::Stop { .. } => "stop",
+        Request::CancelSwitch { .. } => "cancel_switch",
+        _ => "poll",
+    };
     let started_us = state.diag.now_us();
     let reply = pilot.step(
         request,
@@ -730,6 +773,47 @@ pub async fn delay_step(
         || crate::transcription::commands::preempt_for_capture(&app, state.inner()),
     );
     let elapsed_us = state.diag.now_us().saturating_sub(started_us) as i64;
+    use std::sync::atomic::Ordering::Relaxed;
+    match &reply {
+        Reply::Snapshot {
+            target,
+            state,
+            configured_delay_ms,
+            ..
+        } => {
+            if action == "start" {
+                tracing::debug!(name: "rf.reader_start", reader=target.reader.map(|r| r.serial));
+            }
+            let (phase, reason) = match state {
+                State::WaitingForSource {} => (1, None),
+                State::Warming { .. } => (2, None),
+                State::Ready { .. } => (3, None),
+                State::Discontinuity { reason } => (4 + *reason as u8, Some(reason)),
+            };
+            if crate::local_log::BUFFER.swap(phase, Relaxed) != phase
+                || matches!(action, "return_live" | "press")
+            {
+                let buffer = match phase {
+                    1 => "waiting",
+                    2 => "warming",
+                    3 => "ready",
+                    _ => "discontinuity",
+                };
+                tracing::info!(name: "rf.delay", action, buffer, code=?reason, delay_ms=configured_delay_ms);
+            }
+        }
+        Reply::ReplayWindow { .. } if action == "look_back" => {
+            tracing::info!(name: "rf.look_back", action)
+        }
+        Reply::Stopped { .. } => tracing::debug!(name: "rf.reader_stop", action),
+        Reply::Rejected { reason } => {
+            tracing::warn!(name: "rf.delay_refused", action, code=?reason)
+        }
+        Reply::ReplayLost { reason, .. } | Reply::ReadFailed { reason, .. } => {
+            tracing::warn!(name: "rf.read_failed", code=?reason)
+        }
+        _ => (),
+    }
     match &reply {
         wire::Reply::Rejected { .. } => {
             state.diag.record(

@@ -8,7 +8,7 @@ export interface ReviewPort {
 export const reviewPortLive: ReviewPort = {
   async step(request) {
     parseReviewRequest(request);
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     let reply: unknown;
     try {
       reply = await invoke("review_step", { request });

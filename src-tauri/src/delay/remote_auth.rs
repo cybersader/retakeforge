@@ -301,8 +301,12 @@ impl RemoteAuthState {
     }
 
     pub fn prune_expired(&mut self, now: Instant) {
+        let before = self.sessions.len();
         self.sessions
             .retain(|s| s.expires_at > now && s.revocation_epoch == self.revocation_epoch);
+        if before != self.sessions.len() {
+            tracing::info!(name: "rf.phone_removed", count=self.sessions.len());
+        }
         self.code_failures_by_ip.retain(|_, times| {
             while times
                 .front()
@@ -321,6 +325,9 @@ impl RemoteAuthState {
 
     pub fn revoke_all(&mut self, now: Instant, keep_pairing: bool) -> Result<u64, String> {
         self.revocation_epoch = self.revocation_epoch.saturating_add(1);
+        if !self.sessions.is_empty() {
+            tracing::info!(name: "rf.phone_removed", count=0);
+        }
         self.sessions.clear();
         self.code_failures_by_ip.clear();
         self.global_code_failures = 0;
@@ -411,6 +418,7 @@ impl RemoteAuthState {
 
         if self.sessions.len() >= MAX_SESSIONS {
             self.sessions.remove(0);
+            tracing::info!(name: "rf.phone_removed", count=self.sessions.len());
         }
         let record = SessionRecord {
             id_hash: session_hash,
@@ -424,6 +432,7 @@ impl RemoteAuthState {
             seen_save_ops: VecDeque::new(),
         };
         self.sessions.push(record);
+        tracing::info!(name: "rf.phone_paired", count=self.sessions.len());
         Ok(PairedSession {
             cookie_token,
             csrf_token,

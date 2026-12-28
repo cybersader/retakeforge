@@ -61,7 +61,7 @@ export function parseStartSettingsReply(v: unknown): StartSettingsReply {
 
 async function step(request: { op: "read" } | { op: "set"; name: SettingName; value: string }) {
   if (!hasDelayHost()) throw new Error("The settings require the desktop app.");
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("../logger");
   return parseStartSettingsReply(await invoke("start_settings_step", { request }));
 }
 export const startSettingsPortLive: StartSettingsPort = {
