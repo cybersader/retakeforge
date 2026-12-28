@@ -39,7 +39,6 @@ function helpers(page, base) {
       inside: !!box && box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
       menu: !!document.querySelector("[data-rf-live-menu]"),
       badge: document.querySelector(".lb-badge")?.textContent ?? "",
-      delay: document.querySelector('[data-rf-delay-ms][aria-pressed="true"]')?.getAttribute("data-rf-delay-ms"),
       text: document.querySelector("main")?.innerText ?? "",
       stops: log.filter(e => e.category === "delay.stop").length,
       saves: log.filter(e => e.category === "save.committed").length,
@@ -50,7 +49,8 @@ function helpers(page, base) {
   /** Waits until this is selected, and says what was selected instead. */
   async function selected(text, ms = 6000) {
     try {
-      await waitFor(page, t => document.activeElement !== document.body && document.activeElement?.textContent?.trim().startsWith(t), ms, text);
+      await waitFor(page, t => document.activeElement !== document.body && (t === "Change camera" ? document.activeElement.matches("[data-rf-change-camera]")
+        : document.activeElement?.textContent?.trim().startsWith(t)), ms, text);
     } catch {
       const now = await look();
       throw new Error(`"${text}" was not selected within ${ms} ms. Selected: ${now.on}. On screen: ${now.text.slice(0, 300)}`);
@@ -65,9 +65,18 @@ function helpers(page, base) {
   const controlsHidden = () => waitFor(page, () => document.querySelector(".lb-panel")?.hasAttribute("data-hidden"), 8000);
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   async function open(state, surface = "tv", history = 55) {
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}&startView=ring&history=${history}`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}&history=${history}`);
     await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__, 8000);
   }
+  /** From Start: "Same as before" with OK. It then starts by itself after 12 seconds. */
+  async function same(wait = 0) {
+    await press("ArrowRight"); await selected("Same as before"); await press("Enter");
+    await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq, 6000); await selected("Play from here");
+    if (wait) await fixture("advance", wait);
+  }
+  /** From Start to the name of the camera, which opens the choices, and back. */
+  const toCamera = async () => { await press("ArrowRight", 2); await selected("Change camera"); };
+  const toStart = async () => { await press("ArrowLeft", 2); await selected("Start the delay"); };
   /** Live Delay with its controls out of the way, a moment after it started. */
   async function live(surface = "tv") {
     await open("live", surface);
@@ -93,7 +102,7 @@ function helpers(page, base) {
     }
     await menuIs(true); await selected("Keep watching");
   }
-  return { openMenu, press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu };
+  return { same, toCamera, toStart, openMenu, press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu };
 }
 
 function finish(results) { return { PASS: Object.values(results).every(r => r?.PASS), results }; }
@@ -101,19 +110,19 @@ function finish(results) { return { PASS: Object.values(results).every(r => r?.P
 /** A whole practice, and every place a remote can reach around Live Delay. */
 export async function remoteAroundLiveDelayTest(page, base) {
   const { results, run } = sections(page, "remote-only-practice");
-  const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, openMenu, menu } = helpers(page, base);
+  const { same, toCamera, toStart, press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, openMenu, menu } = helpers(page, base);
 
   for (const [width, height] of [[1920, 1080], [1280, 720]]) {
     await run(`aWholePractice_${width}`, async () => {
       const shot = name => snap(`${name}-${width}`);
       await page.setViewport({ width, height });
       await open("setup");
-      await selected("Start Live Delay"); await sleep(1100);
+      await selected("Start the delay"); await sleep(1100);
       const start = await look(); await shot("10-start");
       await press("ArrowRight"); const right = await look();
       await press("ArrowLeft"); const left = await look();
-      await press("Enter");
-      await selected("Stop"); const waiting = await look(); await shot("11-waiting");
+      await same(12_000);
+      const waiting = await look(); await shot("11-waiting");
       await badge("Live Delay 12s"); await sleep(1100);
 
       // Look back, choose, save.
@@ -133,19 +142,20 @@ export async function remoteAroundLiveDelayTest(page, base) {
 
       await openMenu();
       await press("ArrowDown"); await selected("Stop Live Delay"); await sleep(1000); await press("Enter");
-      await selected("Start Live Delay"); await sleep(1100); await shot("15-after-stop");
+      await selected("Start the delay"); await sleep(1100); await shot("15-after-stop");
       const stopped = await look();
 
-      await press("ArrowRight"); await press("Enter");
-      await selected("Stop"); await fixture("advance", 60_000); await badge("Live Delay 45s");
+      await press("Enter"); await selected("Play from here"); await sleep(1100); await fixture("advance", 20_000);
+      await waitFor(page, () => /Play from here, 2\d seconds late/.test(document.activeElement?.textContent ?? ""), 4000);
+      await press("Enter"); await badge("Live Delay 2");
       const again = await look();
       const checks = {
-        startSelected: start.ring && start.inside, picks: start.delay === "12000" && right.delay === "45000" && left.delay === "12000",
+        startSelected: start.ring && start.inside, picks: start.on === "Start the delay" && right.on.startsWith("Same as before") && left.on === "Start the delay",
         stopSelected: waiting.ring && !waiting.badge, backToLiveFirst: returned.badge.includes("Live Delay") && !returned.menu,
         savedOnce: returned.saves === 1 && again.saves === 1,
         menuOverVideo: opened.ring && opened.badge.includes("Live Delay"), noNumberOfClips: !/\(\d+\)/.test(opened.text),
         keepsWatching: !watching.menu && watching.mode === "live" && watching.stops === opened.stops,
-        startScreenAfterStop: stopped.ring && stopped.text.includes("Live Delay is stopped"),
+        startScreenAfterStop: stopped.ring && stopped.on === "Start the delay",
       };
       return {
         PASS: Object.values(checks).every(Boolean), checks,
@@ -157,11 +167,11 @@ export async function remoteAroundLiveDelayTest(page, base) {
   await run("everyPartOfTheStartScreen", async () => {
     await page.setViewport({ width: 1280, height: 720 });
     await open("setup", "desk");
-    await selected("Start Live Delay"); await sleep(1100);
+    await selected("Start the delay"); await sleep(1100);
     await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000);
-    await press("ArrowDown"); await selected("Saved clips"); await snap("16-review-1280");
-    await press("ArrowUp"); await selected("Start Live Delay");
-    await press("ArrowUp"); await selected("Change camera"); const list = (await look()).text.includes("Down goes back to Start");
+    await toCamera(); await toStart();
+    await press("ArrowUp"); await selected("Saved clips"); await snap("16-review-1280");
+    await press("ArrowDown"); const list = await page.evaluate(() => !!document.activeElement.closest("[data-rf-start]"));
     const seen = [];
     for (let i = 0; i < 5; i++) { await press("ArrowUp"); seen.push((await look()).on); }
     await press("ArrowRight", 2);
@@ -183,13 +193,13 @@ export async function remoteAroundLiveDelayTest(page, base) {
   await run("obsStopsToTheStartScreen", async () => {
     await open("setup");
     await fixture("setLegacyDisabled", true);
-    await selected("Start Live Delay"); await sleep(1100);
-    await press("Enter"); await selected("Stop"); await fixture("advance", 30_000); await badge("Live Delay 12s");
+    await selected("Start the delay"); await sleep(1100);
+    await same(12_000); await badge("Live Delay 12s");
     await sleep(1100); await openMenu(); await press("ArrowDown"); await selected("Stop Live Delay"); await sleep(1100);
     const asked = await page.evaluate(() => { window.__RF_CAPTURE_FIXTURE__.clearLog(); return true; });
-    await press("Enter"); await selected("Start Live Delay");
+    await press("Enter"); await selected("Start the delay");
     const after = await look(); await snap("18-obs-stopped-1280");
-    return { PASS: asked && after.text.includes("Live Delay is stopped") && !after.text.includes("Start again"), after };
+    return { PASS: asked && after.on === "Start the delay" && !after.text.includes("Start again"), after };
   });
 
   await run("savedClipsFromTheMenuAndBack", async () => {
@@ -215,7 +225,7 @@ export async function remoteAroundLiveDelayTest(page, base) {
 /** Impatient fingers, and everything that can happen while the menu is open. */
 export async function remoteEdgesTest(page, base) {
   const { results, run } = sections(page, "remote-only-edges");
-  const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, openMenu, menu } = helpers(page, base);
+  const { same, toCamera, toStart, press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, openMenu, menu } = helpers(page, base);
   await page.setViewport({ width: 1280, height: 720 });
   const hold = async (key, ms) => {
     const until = performance.now() + ms;
@@ -225,26 +235,26 @@ export async function remoteEdgesTest(page, base) {
   };
 
   await run("aDoubleOkNeverPressesTheNextScreen", async () => {
-    await open("setup"); await selected("Start Live Delay"); await sleep(1100);
-    await press("Enter", 2); await selected("Stop"); await sleep(300); await press("Enter");
-    const waiting = await look();
-    await badge("Live Delay 12s"); await press("Enter"); await sleep(300);
+    await open("setup"); await selected("Start the delay"); await sleep(1100);
+    await press("ArrowRight"); await selected("Same as before"); await press("Enter", 2); await selected("Play from here"); await sleep(300); await press("Enter");
+    const waiting = await look(), early = await page.evaluate(() => document.querySelector("[data-rf-hold-note]").textContent);
+    await fixture("advance", 12_000); await badge("Live Delay 12s"); await press("Enter"); await sleep(300);
     const playing = await look();
     await menu(); await press("Enter"); const tooEarly = await look();
     await sleep(1000); await press("Enter", 2); await sleep(500);
     const kept = await look();
     await sleep(600); await press("Escape"); await menuIs(true); await press("ArrowDown"); await sleep(1000);
-    await press("Enter", 2); await selected("Start Live Delay"); await press("Enter"); await sleep(400);
+    await press("Enter", 2); await selected("Start the delay"); await press("Enter"); await sleep(400);
     const stopped = await look();
-    return { PASS: waiting.stops === 0 && !waiting.text.includes("stopped") && playing.mode === "live" && tooEarly.menu && !kept.menu && kept.mode === "live" &&
-      stopped.on === "Start Live Delay" && stopped.starts === kept.starts, waiting, playing, tooEarly, kept, stopped };
+    return { PASS: early === "Starts by itself at 12 seconds" && waiting.stops === 0 && !waiting.text.includes("stopped") && playing.mode === "live" && tooEarly.menu && !kept.menu && kept.mode === "live" &&
+      stopped.on === "Start the delay" && stopped.starts === kept.starts, waiting, playing, tooEarly, kept, stopped };
   });
 
   await run("aHeldOkStartsOnlyOnce", async () => {
-    await open("setup"); await selected("Start Live Delay"); await sleep(1100);
-    await hold("Enter", 2500);
+    await open("setup"); await selected("Start the delay"); await sleep(1100);
+    await press("ArrowRight"); await selected("Same as before"); await hold("Enter", 2500);
     const held = await look();
-    await badge("Live Delay 12s"); await sleep(300);
+    await fixture("advance", 12_000); await badge("Live Delay 12s"); await sleep(300);
     const after = await look();
     return { PASS: held.starts === 1 && held.stops === 0 && !held.text.includes("Start again") && after.stops === 0 && after.mode === "live", held, after };
   });
@@ -339,13 +349,13 @@ export async function remoteEdgesTest(page, base) {
 
   await run("aMouseSeesNoRingAndNoJump", async () => {
     await page.setViewport({ width: 1280, height: 720 });
-    await open("setup", "tv", 3); await selected("Start Live Delay");
+    await open("setup", "tv", 3); await selected("Start the delay");
     await page.mouse.move(200, 600); await page.mouse.move(260, 620);
     const ring = await look();
-    await page.click("[data-rf-delay-ms='45000']"); await page.click("[data-rf-start-delay]");
+    await page.click("[data-rf-start-delay]");
     await waitFor(page, () => !!document.querySelector("[data-rf-stop]"), 6000); await sleep(200);
     const waiting = await look();
-    await page.click("[data-rf-stop]"); await waitFor(page, () => !!document.querySelector("[data-rf-start-again]"), 4000).catch(async () => { throw new Error(`Stop did not stop. On screen: ${(await look()).text}`); }); await sleep(200);
+    await page.click("[data-rf-stop]"); await waitFor(page, () => !!document.querySelector("[data-rf-start-delay]"), 4000).catch(async () => { throw new Error(`Stop did not stop. On screen: ${(await look()).text}`); }); await sleep(200);
     const stopped = await look(); await page.keyboard.press("ArrowDown"); await sleep(100);
     const keys = await look(); await snap("22-stopped-1280");
     // The side button of a mouse opens the same menu, and a click beside the list closes it.
@@ -370,7 +380,7 @@ export const remoteOnePressTest = (page, base) => windowsAndForms(page, base, "r
 async function windowsAndForms(page, base, title, wanted) {
   const { results, run: section } = sections(page, title);
   const run = async (name, fn) => { if (wanted(name)) await section(name, fn); };
-  const { press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu } = helpers(page, base);
+  const { same, toCamera, toStart, press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu } = helpers(page, base);
   await page.setViewport({ width: 1280, height: 720 });
   /** One physical press can arrive in several forms, a few milliseconds apart. */
   const send = (...forms) => page.evaluate(async forms => {
@@ -438,12 +448,13 @@ async function windowsAndForms(page, base, title, wanted) {
 
   for (const only of ["", "&onlyScreen=tv"]) await run(`startingDuringTheScreenCheck${only ? "OnAnAllowedTv" : ""}`, async () => {
     await open("setup", `desk${only}`);
-    await selected("Start Live Delay");
+    await selected("Start the delay");
     if (only) await fixture("setTvClips", true);
     // The stage starts anew, and a person presses Start before the screen has been checked.
     await fixture("setScreenCheckDelay", 900); await fixture("setSurface", "desk");
     await waitFor(page, () => document.querySelector("[data-rf-start-delay]")?.disabled === false, 5000);
-    await page.evaluate(() => document.querySelector("[data-rf-start-delay]").click());
+    await page.evaluate(() => document.querySelector("[data-rf-same]").click());
+    await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq, 6000); await fixture("advance", 12_000);
     await badge("Live Delay 12s"); await fixture("setScreenCheckDelay", 0); await sleep(3500);
     for (let i = 0; i < 6 && !(await look()).menu; i++) { await press("Escape"); await sleep(500); }
     const now = await look(), offered = await page.evaluate(() => !!document.querySelector("[data-rf-menu-clips]"));
@@ -451,7 +462,7 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   await run("updatesKeepTheSelectionNearTheResult", async () => {
-    await open("setup", "desk&updates=1"); await selected("Start Live Delay"); await sleep(1100);
+    await open("setup", "desk&updates=1"); await selected("Start the delay"); await sleep(1100);
     await page.focus("[data-rf-more-trigger]"); await press("Enter"); await selected("Settings"); await sleep(1100);
     await press("ArrowDown", 6); await press("Enter"); await windowIs(true); await sleep(1100);
     const on = () => page.evaluate(() => ({ text: document.activeElement?.textContent?.trim().slice(0, 40), in: !!document.activeElement?.closest("[data-rf-updates-panel]") && document.activeElement.matches("button, input, summary") }));
@@ -464,7 +475,7 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   await run("theReportOverTheSettings", async () => {
-    await open("setup", "desk"); await selected("Start Live Delay"); await sleep(1100);
+    await open("setup", "desk"); await selected("Start the delay"); await sleep(1100);
     await page.focus("[data-rf-more-trigger]"); await press("Enter"); await selected("Settings"); await sleep(1100);
     await press("Enter"); await windowIs(true); await sleep(200);
     await page.keyboard.down("Control"); await page.keyboard.down("Shift"); await page.keyboard.press("KeyI"); await page.keyboard.up("Shift"); await page.keyboard.up("Control");
@@ -475,10 +486,10 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   await run("backFromTheClipsShowsTheSelection", async () => {
-    await open("setup", "desk"); await selected("Start Live Delay");
+    await open("setup", "desk"); await selected("Start the delay");
     await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000);
     await mouseMoves(); await page.click("[data-rf-review-clips]"); await page.waitForSelector("button[data-take-id]"); await sleep(300);
-    await send("BrowserBack"); await selected("Start Live Delay"); await sleep(100);
+    await send("BrowserBack"); await selected("Start the delay"); await sleep(100);
     const back = await look();
     return { PASS: back.ring, back };
   });
@@ -508,7 +519,7 @@ async function windowsAndForms(page, base, title, wanted) {
   for (const [name, item] of [["settings", "Settings"], ["pair", "Use a phone as the remote"], ["report", "Report a problem"], ["share", "Share clips"], ["updates", "Updates"]]) {
     await run(`aWindowKeepsTheRemote_${name}`, async () => {
       await page.setViewport({ width: 1280, height: 720 });
-      await open("setup", "desk&phone=1"); await selected("Start Live Delay");
+      await open("setup", "desk&phone=1"); await selected("Start the delay");
       await waitFor(page, () => !!document.querySelector("[data-rf-more-trigger]"), 5000);
       const openWindow = async () => {
         await page.focus("[data-rf-more-trigger]"); await press("ArrowLeft"); await press("ArrowRight"); await press("Enter");
@@ -540,26 +551,26 @@ async function windowsAndForms(page, base, title, wanted) {
 
   await run("changeTheCameraWithTheLivePreview", async () => {
     await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&state=setup`);
-    const preview = () => waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
-    await preview(); await selected("Start Live Delay"); await sleep(1100);
+    const preview = () => waitFor(page, () => document.querySelector("[data-rf-live-host]")?.dataset.showing === "true", 8000);
+    await preview(); await selected("Start the delay"); await sleep(1100);
     const before = await line();
-    await press("ArrowUp"); await selected("Change camera"); await press("Enter"); await windowIs(true); await sleep(300);
+    await toCamera(); await press("Enter"); await windowIs(true); await sleep(300);
     const opened = await where(), held = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getState().activeCaptureRunId ?? null);
     // The picture goes on until something needs the camera.
     await press("ArrowDown"); const source = await list("source"); await press("Enter"); await sleep(200); const picked = await list("source");
     await press("ArrowDown"); const quality = await list("quality");
     await send("BrowserBack"); await windowIs(false); await selected("Change camera"); await preview();
-    const after = await line(); await press("ArrowDown"); await selected("Start Live Delay");
+    const after = await line(); await press("ArrowDown"); await selected("Start the delay");
     await press("Enter"); await selected("Stop", 8000);
     const { starts } = await look();
     return { PASS: opened.inside && held !== null && source.on && picked.on && source.at !== picked.at && quality.on && quality.value.startsWith("Automatic, now 1080p at 30 fps") &&
-      before !== after && after === `${picked.value}, without sound` && starts >= 1, before, after, opened, held, source, picked, quality, starts };
+      before !== after && after === picked.value && starts >= 1, before, after, opened, held, source, picked, quality, starts };
   });
 
   for (const size of [[1280, 720], [1920, 1080]]) await run(`theCameraWindowOnATv_${size[0]}`, async () => {
     await page.setViewport({ width: size[0], height: size[1] });
-    await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100); await snap(`30-start-${size[0]}`);
-    await press("ArrowUp"); await selected("Change camera"); await press("Enter", 2); await windowIs(true);
+    await open("setup", "tv"); await selected("Start the delay"); await sleep(1100); await snap(`30-start-${size[0]}`);
+    await toCamera(); await press("Enter", 2); await windowIs(true);
     await sleep(300); const guarded = await page.evaluate(() => !!document.querySelector("[data-rf-camera-window]"));
     await snap(`31-camera-window-${size[0]}`);
     const reached = [], lost = [];
@@ -572,20 +583,20 @@ async function windowsAndForms(page, base, title, wanted) {
     await press("Escape"); await windowIs(false); await selected("Change camera");
     const obs = await line(), help = await page.evaluate(() => document.querySelector("[data-rf-camera-help]")?.textContent); await snap(`33-start-obs-${size[0]}`);
     await sleep(1100); await press("Enter"); await windowIs(true); await press("ArrowDown"); await press("Enter"); await sleep(200);
-    await press("Escape"); await windowIs(false); const camera = await line(); await press("ArrowDown"); await selected("Start Live Delay");
+    await press("Escape"); await windowIs(false); const camera = await line(); await press("ArrowDown"); await selected("Start the delay");
     const { starts } = await look();
     return { PASS: guarded && lost.length === 0 && new Set(reached).size >= 4 && automatic.at === 0 && own.at > 0 && obs === "Video from OBS" &&
-      /then press Start Streaming in OBS/.test(help) && camera === "Studio Camera A, without sound" && starts === 0, guarded, reached, lost, automatic, own, obs, help, camera, starts };
+      /then press Start Streaming in OBS/.test(help) && camera === "Studio Camera A" && starts === 0, guarded, reached, lost, automatic, own, obs, help, camera, starts };
   });
 
   const startNowOn = () => page.evaluate(() => document.activeElement?.matches("[data-rf-play-now]") ?? false);
   /** Waiting with the camera picture, with Start now selected and `elapsed` milliseconds of video there. */
   async function waitingWithStartNow(mode, elapsed) {
-    await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&surface=desk&startView=held_frame&startMode=${mode}&history=0`);
-    await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
-    await selected("Start Live Delay");
+    await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&surface=desk&startMode=${mode}&history=0`);
+    await waitFor(page, () => document.querySelector("[data-rf-live-host]")?.dataset.showing === "true", 8000);
+    await selected("Start the delay");
     // The arrows show that the person has seen the screen, so the OK counts at once.
-    await press("ArrowUp"); await press("ArrowDown"); await selected("Start Live Delay"); await press("Enter"); await selected("Stop");
+    await press("ArrowUp"); await press("ArrowDown"); await selected("Start the delay"); await press("Enter"); await selected("Stop");
     await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq, 5000);
     await fixture("advance", elapsed);
     await waitFor(page, () => document.querySelector("[data-rf-play-now]")?.disabled === false, 5000);
@@ -627,27 +638,27 @@ async function windowsAndForms(page, base, title, wanted) {
 
   await run("theSelectionThatMovesByItselfIsGuarded", async () => {
     await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("Video from OBS");
-    await selected("Start Live Delay"); await sleep(1100);
+    await selected("Start the delay"); await sleep(1100);
     await page.evaluate(() => document.querySelector("[data-rf-camera-search]").focus()); await selected("Look for cameras again");
     await fixture("setNoDevices", false); await fixture("setCameraManners", { listMs: 500 }); await press("Enter");
     // The search goes on. The same button stays selected, although pressing it again would do nothing new.
     await sleep(150); const searching = (await look()).on;
-    await selected("Start Live Delay"); await press("Enter"); await sleep(300); const early = await look();
+    await selected("Start the delay"); await press("Enter"); await sleep(300); const early = await look();
     await sleep(900); await press("Enter"); await selected("Stop"); const meant = await look();
     // The picture changes under the finger: a camera is plugged in, and the press was meant for OBS.
     await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("Video from OBS");
-    await selected("Start Live Delay"); await sleep(1100); await fixture("setNoDevices", false);
-    await lineIs("Studio Camera A, without sound"); await press("Enter"); await sleep(200); const swapped = await look();
+    await selected("Start the delay"); await sleep(1100); await fixture("setNoDevices", false);
+    await lineIs("Studio Camera A"); await press("Enter"); await sleep(200); const swapped = await look();
     await sleep(1000); await press("Enter"); await selected("Stop"); const again = await look();
     return { PASS: searching === "Look for cameras again" && early.starts === 0 && meant.starts === 1 && swapped.starts === 0 && again.starts === 1,
       searching, early: early.starts, meant: meant.starts, swapped: swapped.starts, again: again.starts };
   });
 
   await run("lookingAtTheCameraWindowCostsNothing", async () => {
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=held_frame`);
-    await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk`);
+    await waitFor(page, () => document.querySelector("[data-rf-live-host]")?.dataset.showing === "true", 8000);
     const run1 = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getState());
-    await selected("Start Live Delay"); await press("ArrowUp"); await press("Enter"); await windowIs(true); await sleep(400);
+    await selected("Start the delay"); await press("ArrowUp"); await press("Enter"); await windowIs(true); await sleep(400);
     await press("Escape"); await windowIs(false); await sleep(100);
     const run2 = await page.evaluate(() => ({ ...window.__RF_CAPTURE_FIXTURE__.getState(), ready: document.querySelector("[data-rf-start-delay]").disabled === false }));
     // A camera that closes slowly. Every press waits for it, and none is lost.
@@ -659,20 +670,20 @@ async function windowsAndForms(page, base, title, wanted) {
     await page.waitForSelector("[data-rf-camera-check]");
     await sleep(500); await page.evaluate(() => document.querySelector("[data-rf-camera-check]").click());
     await waitFor(page, () => document.querySelector("[data-rf-camera-check]")?.dataset.view === "running", 5000);
-    await press("Escape"); await windowIs(false); await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
+    await press("Escape"); await windowIs(false); await waitFor(page, () => document.querySelector("[data-rf-live-host]")?.dataset.showing === "true", 8000);
     // Two quick presses on the list of cameras with a remote: both count, and the list stays selected.
     await sleep(1100); await press("Enter"); await windowIs(true); await press("ArrowDown");
     const first = await list("source"); await press("Enter"); await sleep(100); const during = await list("source"); await sleep(1500);
     const chosen = await list("source"); await press("Escape"); await windowIs(false);
     return { PASS: run1.activeCaptureRunId === run2.activeCaptureRunId && run2.ready && run1.captureStarts === run2.captureStarts && searched &&
-      first.on && during.on && chosen.on && chosen.at !== first.at && (await line()) === `${chosen.value}, without sound`,
+      first.on && during.on && chosen.on && chosen.at !== first.at && (await line()) === chosen.value,
       runs: [run1.activeCaptureRunId, run2.activeCaptureRunId], ready: run2.ready, searched, first, during, chosen, line: await line() };
   });
 
   await run("quickPressesInTheCameraWindow", async () => {
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=held_frame`);
-    const preview = () => waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
-    await preview(); await fixture("setCameraManners", { stopMs: 900 }); await selected("Start Live Delay");
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk`);
+    const preview = () => waitFor(page, () => document.querySelector("[data-rf-live-host]")?.dataset.showing === "true", 8000);
+    await preview(); await fixture("setCameraManners", { stopMs: 900 }); await selected("Start the delay");
     const before = await line();
     // The other camera, OBS, and the first camera again, faster than the camera can close.
     await press("ArrowUp"); await press("Enter"); await windowIs(true); await press("ArrowDown"); await press("Enter", 3); await sleep(1300);
@@ -706,7 +717,7 @@ async function windowsAndForms(page, base, title, wanted) {
 
   await run("theHintsNameWhatTheKeysDo", async () => {
     await page.setViewport({ width: 1280, height: 720 });
-    await open("setup", "desk"); await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000); await selected("Start Live Delay");
+    await open("setup", "desk"); await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000); await selected("Start the delay");
     const hint = () => page.evaluate(() => document.querySelector("[data-rf-key-hint]")?.textContent ?? "");
     // A person chose this camera, and now it is gone. Start is switched off until it is back.
     await press("ArrowUp"); await press("Enter"); await windowIs(true);
@@ -719,7 +730,7 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   await run("aTestThatCannotBeStoppedHasAWayOut", async () => {
-    await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100);
+    await open("setup", "tv"); await selected("Start the delay"); await sleep(1100);
     await press("ArrowUp"); await press("Enter"); await windowIs(true);
     await page.evaluate(() => document.querySelector("[data-rf-camera-check]").click());
     await waitFor(page, () => document.querySelector("[data-rf-camera-check]")?.dataset.view === "running", 4000);
@@ -730,16 +741,16 @@ async function windowsAndForms(page, base, title, wanted) {
     await press("ArrowDown"); for (let i = 0; i < 3 && (await look()).on !== "Retry stop"; i++) await press("ArrowDown");
     const reached = (await look()).on; await fixture("setCameraManners", { testStops: true }); await sleep(1100); await press("Enter");
     await waitFor(page, () => document.querySelector("[data-rf-start-delay]").disabled === false, 4000);
-    await selected("Start Live Delay");
-    return { PASS: locked && /test is still running/.test(name) && reached === "Retry stop" && (await line()) === "Studio Camera A, without sound", locked, name, reached, text: stuck.text };
+    await selected("Start the delay");
+    return { PASS: locked && /test is still running/.test(name) && reached === "Retry stop" && (await line()) === "Studio Camera A", locked, name, reached, text: stuck.text };
   });
 
   await run("closingTheWindowWhileCamerasAreLookedFor", async () => {
-    await open("setup", "desk"); await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000); await selected("Start Live Delay");
+    await open("setup", "desk"); await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000); await selected("Start the delay");
     await press("ArrowUp"); await press("Enter"); await windowIs(true); await fixture("setCameraManners", { listMs: 1500 });
     await page.evaluate(() => document.querySelector("[data-rf-camera-window] [data-rf-camera-search]").click());
     await sleep(200); await press("Escape"); await windowIs(false); await sleep(100);
-    const during = await look(), name = await line(); await lineIs("Studio Camera A, without sound");
+    const during = await look(), name = await line(); await lineIs("Studio Camera A");
     // The saved clips are switched off while the camera is busy, so the hint does not name them.
     return { PASS: during.on === "Change camera" && name === "Looking for cameras" && /OK opens the camera choices/.test(during.text) && !/Down goes/.test(during.text), text: during.text, on: during.on, name, after: (await look()).on };
   });
@@ -748,7 +759,7 @@ async function windowsAndForms(page, base, title, wanted) {
     await page.setViewport({ width, height });
     const seen = {};
     for (const [name, trigger] of [["camera", "[data-rf-change-camera]"], ["settings", "[data-rf-start-settings-trigger]"]]) {
-      await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&startView=ring`); await selected("Start Live Delay");
+      await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk`); await selected("Start the delay");
       const normal = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".rf-cap-lead")).fontSize));
       if (name === "settings") { await page.waitForSelector("[data-rf-more-trigger]"); await page.click("[data-rf-more-trigger]"); }
       await page.click(trigger); await windowIs(true); await sleep(200);
@@ -777,7 +788,7 @@ async function windowsAndForms(page, base, title, wanted) {
     const sizes = [];
     for (const [width, height] of [[390, 844], [844, 390], [900, 700]]) {
       await page.setViewport({ width, height });
-      await open("setup", "tv"); await selected("Start Live Delay"); await page.click("[data-rf-change-camera]"); await windowIs(true);
+      await open("setup", "tv"); await selected("Start the delay"); await page.click("[data-rf-change-camera]"); await windowIs(true);
       sizes.push(await page.evaluate(() => getComputedStyle(document.querySelector("dialog[open]")).fontSize));
     }
     return { PASS: sizes.every(size => size === "15px"), sizes };
@@ -785,7 +796,7 @@ async function windowsAndForms(page, base, title, wanted) {
 
   await run("aCameraTestEndsWithItsWindow", async () => {
     await page.setViewport({ width: 1280, height: 720 });
-    await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100);
+    await open("setup", "tv"); await selected("Start the delay"); await sleep(1100);
     await press("ArrowUp"); await press("Enter"); await windowIs(true); await sleep(1100);
     const on = () => page.evaluate(() => document.activeElement?.matches("[data-rf-camera-check]"));
     for (let i = 0; i < 8 && !(await on()); i++) await press("ArrowDown");
@@ -794,29 +805,29 @@ async function windowsAndForms(page, base, title, wanted) {
     const kept = await on(), text = await page.evaluate(() => document.activeElement.textContent); await snap("34-camera-test-1280");
     await press("Backspace"); await windowIs(false);
     await waitFor(page, () => document.querySelector("[data-rf-start-delay]")?.disabled === false, 4000);
-    await press("ArrowDown"); await selected("Start Live Delay");
+    await press("ArrowDown"); await selected("Start the delay");
     return { PASS: kept && /^Testing, \d+ of 60 seconds$/.test(text), kept, text };
   });
 
   await run("noCameraAndALostCamera", async () => {
     await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("Video from OBS");
-    await selected("Start Live Delay"); const none = await look(); await snap("35-no-camera-1280");
+    await selected("Start the delay"); const none = await look(); await snap("35-no-camera-1280");
     // It is plugged in, and pulled out again. Nobody chose anything, so the screen follows.
-    await fixture("setNoDevices", false); await lineIs("Studio Camera A, without sound"); await selected("Start Live Delay"); const found = await look();
+    await fixture("setNoDevices", false); await lineIs("Studio Camera A"); await selected("Start the delay"); const found = await look();
     await fixture("setNoDevices", true); await lineIs("Video from OBS");
     // Now a person chooses it. The words must not go on naming it as ready to use, and nothing takes its place.
-    await fixture("setNoDevices", false); await lineIs("Studio Camera A, without sound");
+    await fixture("setNoDevices", false); await lineIs("Studio Camera A");
     await page.click("[data-rf-change-camera]"); await windowIs(true); await page.select("[data-rf-camera-source]", "Studio Camera A");
     await press("Escape"); await windowIs(false);
     await fixture("setNoDevices", true); await lineIs("Studio Camera A is not connected"); await fixture("setObs", "arriving"); await sleep(1300);
     const gone = await look(), goneLine = await line(), locked = await page.evaluate(() => document.querySelector("[data-rf-start-delay]").disabled); await snap("36-camera-gone-1280");
-    await fixture("setNoDevices", false); await lineIs("Studio Camera A, without sound");
+    await fixture("setNoDevices", false); await lineIs("Studio Camera A");
     return { PASS: none.ring && /No camera was found/.test(none.text) && /press Start Streaming in OBS/.test(none.text) && found.starts === 0 &&
       goneLine === "Studio Camera A is not connected" && locked && gone.starts === 0, none: none.text, gone: gone.text, goneLine, locked };
   });
 
   await run("obsCanBeChosenWhenTheCamerasDoNotAnswer", async () => {
-    await page.setViewport({ width: 1280, height: 720 }); await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100);
+    await page.setViewport({ width: 1280, height: 720 }); await open("setup", "tv"); await selected("Start the delay"); await sleep(1100);
     const pick = async text => { await page.select("[data-rf-camera-source]", text); };
     await press("ArrowUp"); await press("Enter"); await windowIs(true); await pick("Studio Camera A");
     await fixture("setCameraManners", { listMs: 60_000 });
@@ -832,7 +843,7 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080]]) await run(`obsAsksWhileACameraRuns_${width}`, async () => {
-    await page.setViewport({ width, height }); await open("setup", "tv", 2); await selected("Start Live Delay"); await sleep(1100); await press("Enter");
+    await page.setViewport({ width, height }); await open("setup", "tv", 2); await selected("Start the delay"); await sleep(1100); await press("Enter");
     await selected("Stop"); await fixture("setObs", "arriving");
     await page.waitForSelector("[data-rf-obs-waited]"); const waiting = await look(); await snap(`43-obs-asks-waiting-${width}`);
     await fixture("advance", 12_000); await badge("Live Delay 12s");
@@ -848,7 +859,7 @@ async function windowsAndForms(page, base, title, wanted) {
   for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080]]) await run(`everySourceSaysWhatToDo_${width}`, async () => {
     await page.setViewport({ width, height });
     const cases = {
-      camera: [{}, "Studio Camera A, without sound", /^To use OBS instead, press Start Streaming there first\.$/],
+      camera: [{}, "Studio Camera A", /^To use OBS instead, press Start Streaming there first\.$/],
       obs: [{ setNoDevices: true, setObs: "arriving" }, "Video from OBS", /Video is arriving from OBS/],
       both: [{ setObs: "arriving" }, "Video from OBS", /Video is arriving from OBS/],
       neither: [{ setNoDevices: true }, "Video from OBS", /press Start Streaming in OBS[\s\S]*No camera was found/],
@@ -860,7 +871,7 @@ async function windowsAndForms(page, base, title, wanted) {
     for (const [name, [setup, wanted, words]] of Object.entries(cases)) {
       await open("setup", "tv");
       for (const [call, value] of Object.entries(setup)) await fixture(call, value);
-      await fixture("setSurface", "room_tv"); await lineIs(wanted); await selected("Start Live Delay");
+      await fixture("setSurface", "room_tv"); await lineIs(wanted); await selected("Start the delay");
       const text = await page.evaluate(() => document.querySelector("[data-rf-camera-help]")?.innerText ?? "");
       const fits = await page.evaluate(() => [...document.querySelectorAll("main button, [data-rf-camera-help] p, h1")].every(e => {
         const r = e.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }));
@@ -875,7 +886,7 @@ async function windowsAndForms(page, base, title, wanted) {
     // `stored=1` keeps the choices in this browser, and opening the page again is a new start of Replay.
     const start = async (obs = "none") => {
       await navigate(page, `${base}/?fixture=capture&chrome=0&surface=tv&state=setup&stored=1&history=2`);
-      await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__, 8000); await fixture("setObs", obs); await selected("Start Live Delay");
+      await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__, 8000); await fixture("setObs", obs); await selected("Start the delay");
     };
     const kept = () => page.evaluate(() => localStorage.getItem("rf.delay.videoFrom"));
     const used = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getState().captureStarts);
@@ -894,9 +905,9 @@ async function windowsAndForms(page, base, title, wanted) {
     await page.evaluate(() => document.querySelector("[data-rf-start-delay]").focus()); await play(); const camera = [await kept(), await used()];
     await start(); const last = await line();
     await page.evaluate(() => localStorage.clear());
-    return { PASS: first[0] === "Studio Camera A, without sound" && !first[1] && !looked && obs === "obs" && next === "Video from OBS" &&
+    return { PASS: first[0] === "Studio Camera A" && !first[1] && !looked && obs === "obs" && next === "Video from OBS" &&
       /press Start Streaming in OBS/.test(text) && !/No camera was found/.test(text) && opened === 0 && camera[0] === "auto" && camera[1] === 1 &&
-      last === "Studio Camera A, without sound", first, looked, obs, next, text, opened, camera, last };
+      last === "Studio Camera A", first, looked, obs, next, text, opened, camera, last };
   });
 
   await run("savedSettingsKeepTheirMeaning", async () => {
@@ -905,8 +916,8 @@ async function windowsAndForms(page, base, title, wanted) {
     const old = { startView: "held_frame", startMode: "early_play", previewBeforeStart: "desk", liveCorner: "stay_up", adjustOnTv: "off" };
     await page.evaluate(values => { for (const [k, v] of Object.entries(values)) localStorage.setItem(`rf.delay.${k}`, v); }, old);
     // The fixture leaves the choices to the storage, as the app does.
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&stored=1`); await selected("Start Live Delay");
-    const preview = await waitFor(page, () => document.querySelector("[data-rf-live-preview]")?.naturalWidth > 0, 8000);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&stored=1`); await selected("Start the delay");
+    const preview = await waitFor(page, () => document.querySelector("[data-rf-live-host]")?.dataset.showing === "true", 8000);
     const openSettings = async () => { await page.click("[data-rf-more-trigger]"); await page.click("[data-rf-start-settings-trigger]"); await windowIs(true); await sleep(200); };
     const chosen = () => page.evaluate(() => ({ on: [...document.querySelectorAll('[data-rf-start-settings] [aria-pressed="true"]')].map(b => b.querySelector("span").firstChild.textContent),
       live: document.querySelector('[data-rf-picture-settings] [role="switch"]')?.getAttribute("aria-checked"), more: !!document.querySelector("[data-rf-picture-settings]") }));
@@ -920,7 +931,7 @@ async function windowsAndForms(page, base, title, wanted) {
     await page.click("[data-rf-start-delay]"); await waitFor(page, () => !!document.querySelector(".rf-ring"), 5000);
     const ring = await page.evaluate(() => !document.querySelector("[data-rf-play-now], [data-rf-live-inset]"));
     await page.evaluate(() => { localStorage.setItem("rf.delay.startView", "something else"); localStorage.removeItem("rf.delay.liveCorner"); });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&stored=1`); await selected("Start Live Delay"); await page.waitForSelector("[data-rf-more-trigger]");
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=desk&stored=1`); await selected("Start the delay"); await page.waitForSelector("[data-rf-more-trigger]");
     await openSettings(); const unknown = await chosen();
     await page.evaluate(() => localStorage.clear());
     return { PASS: !!preview && shown.on.slice(0, 4).join("|") === "Show the camera picture|By itself, or earlier when I press Start now|Until I hide it|Save always keeps the last 6 seconds" &&

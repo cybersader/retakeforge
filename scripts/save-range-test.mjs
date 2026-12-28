@@ -55,7 +55,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     return /\d/.test(save?.textContent ?? "") && !save.disabled && save.getAttribute("aria-disabled") !== "true";
   }, 6000);
   const savedShown = () => waitFor(page, () => document.querySelector("[data-range-save]")?.textContent?.trim() === "Saved", 6000);
-  async function open(width = 1920, height = 1080, query = "surface=desk&startView=held_frame") {
+  async function open(width = 1920, height = 1080, query = "surface=desk&corner=stay") {
     await page.setViewport({ width, height });
     await navigate(page, `${base}/?fixture=capture&chrome=0&state=live&history=55&${query}`);
     await live();
@@ -63,7 +63,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     await stateIs("live"); await saveReady();
     await sleep(700);
   }
-  const TV = "surface=room_tv&startView=ring";
+  const TV = "surface=room_tv";
   const wake = async () => { await page.mouse.move(300, 300); await page.mouse.move(340, 320); await hiddenIs(false); await saveReady(); };
   const center = async selector => {
     const at = await page.evaluate(s => {
@@ -361,7 +361,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
   await run("movingOverTheLiveCornerBringsTheControls", async () => {
     await open();
     await page.mouse.move(900, 300); await hiddenIs(true);
-    const live = await center(".rf-live-inset-img");
+    const live = await center(".rf-live-picture");
     await page.mouse.move(live.x, live.y); await page.mouse.move(live.x + 6, live.y + 4);
     await hiddenIs(false);
     return { PASS: true };

@@ -1589,7 +1589,7 @@ export async function assertRoomTvPrivacyIsolation(page, opts = {}) {
       .replace(/\(\d+(?:\.\d+)?\s*fps\)/gi, "");
 
     const privateControlMatch = text.match(
-      /\b(?:Saved clips|Back to camera|Confirm export|While the delayed video gets ready|Show the camera picture|Use a phone as the remote|Share clips|Report a problem|Start now|Hide live|Show live|Packs)\b/i,
+      /\b(?:Saved clips|Back to camera|Confirm export|Show the camera before the start|Keep the live picture|Use a phone as the remote|Share clips|Report a problem|Packs)\b/i,
     );
     const divingMatch = text.match(/\b105B\b|Diving Forge|By dive|dryland|Appliance Setup/i);
     const privateCountMatch = strippedForCounts.match(/\(\d+\)/);
@@ -1597,10 +1597,10 @@ export async function assertRoomTvPrivacyIsolation(page, opts = {}) {
 
     const cardCount = document.querySelectorAll("button[data-take-id]").length;
     const privateStartCount = document.querySelectorAll(
-      '[data-rf-live-preview="true"], [data-rf-start-settings="true"], [data-rf-play-now="true"], [data-rf-start-settings-trigger="true"]',
+      '[data-rf-held-frame="true"], [data-rf-start-settings="true"], [data-rf-start-settings-trigger="true"]',
     ).length;
     const heldFrameCount = document.querySelectorAll('[data-rf-held-frame="true"]').length;
-    const liveInsetCount = document.querySelectorAll('[data-rf-live-inset="true"], [data-rf-live-show="true"]').length;
+    const liveInsetCount = document.querySelectorAll("[data-rf-live-host] :is(canvas, video)").length;
     const liveStillRequests = checkLiveStillRequests
       ? (window.__RF_CAPTURE_FIXTURE__?.getState?.().liveStillRequests ?? 0)
       : 0;

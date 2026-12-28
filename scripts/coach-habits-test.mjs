@@ -43,7 +43,7 @@ function stage(page, base) {
   });
   async function open(width = 1920, height = 1080, query = "") {
     await page.setViewport({ width, height });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&state=live&history=55&surface=room_tv&startView=ring${query}`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&state=live&history=55&surface=room_tv${query}`);
     await live();
     await page.mouse.move(400, 200); await page.mouse.move(420, 210);
     await hiddenIs(false); await saveReady();
