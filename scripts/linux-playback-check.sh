@@ -49,7 +49,8 @@ tools_extra=()
 app_extra=()
 if [[ ${CHECK:-} == camera ]]; then
   camera=yes
-  extra+=(--device "$node")
+  # The test picture runs at a fixed priority, so it is as steady as a real camera.
+  extra+=(--device "$node" --cap-add SYS_NICE --ulimit rtprio=20)
   tools_extra=(tesseract-ocr)
   if [[ $system == fedora ]]; then app_extra=(ffmpeg-free); else app_extra=(ffmpeg); fi
 fi

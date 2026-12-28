@@ -226,7 +226,9 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   /** Decides what Start uses. A person comes first, then OBS that sends, then a camera, and OBS is always possible. */
   function settle(list = catalog()) {
     if (begun || owned !== undefined || probing()) return;
-    const { wanted } = memory, before = cameraLine();
+    // A new list has new objects for the same cameras, so compare what they stand for.
+    const what = () => `${backup()} ${missing()} ${device()?.device_id}`;
+    const { wanted } = memory, before = what();
     batch(() => {
       if (typeof wanted === "object") {
         const same = list?.devices.find(d => d.device_id === wanted.device_id);
@@ -245,7 +247,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       chooseBackup(!camera);
       if (!camera || camera.device_id !== device()?.device_id || !camera.modes.includes(mode()!)) chooseDevice(camera);
     });
-    if (searched() && !busy() && cameraLine() !== before) setMoves(n => n + 1);
+    if (searched() && !busy() && what() !== before) setMoves(n => n + 1);
   }
   /** One list at a time. A driver that hangs keeps this one waiting, and a late answer still counts. */
   function load() {

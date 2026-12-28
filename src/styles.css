@@ -1176,7 +1176,7 @@ label[for] {
 .rf-cap-camera-icon { flex: none; width: 1.1em; height: 1.1em; color: var(--token-media-text-secondary); }
 .rf-capture .rf-cap-camera .rf-cap-camera-btn { min-height: 44px; padding: 0.35em 0.9em; font-size: inherit; }
 .rf-capture .rf-cap-btn[aria-disabled="true"] { opacity: 0.42; }
-.rf-cap-camera-help { max-width: 40em; color: var(--token-media-text-secondary); font-size: 0.85em; line-height: 1.35; text-wrap: balance; }
+.rf-cap-camera-help { max-width: 48em; color: var(--token-media-text-secondary); font-size: 0.85em; line-height: 1.35; text-wrap: balance; }
 .rf-cap-camera .rf-cap-alert { font-size: 0.85em; }
 .rf-holding { display: grid; gap: 10px; justify-items: center; }
 .rf-hold-title { font-size: clamp(1.35rem, 2.8vw, 3.2rem); font-weight: 600; line-height: 1.15; text-wrap: balance; }

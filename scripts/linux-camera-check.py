@@ -39,8 +39,10 @@ def begin(name, *output, sound=()):
     """Start sending, and remember when, so a later step knows which moment should be visible."""
     os.makedirs(STATE, exist_ok=True)
     picture = ["-re", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30"]
+    # A camera has its own clock. Without this, a busy computer makes the test picture stutter.
+    steady = ["chrt", "--fifo", "10"] if name == "camera" else []
     with open(f"{STATE}/{name}.log", "w", encoding="utf-8") as log:
-        writer = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", *picture, *sound, "-vf", squares(name == "obs"), *output],
+        writer = subprocess.Popen([*steady, "ffmpeg", "-nostdin", "-v", "error", *picture, *sound, "-vf", squares(name == "obs"), *output],
                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     with open(f"{STATE}/{name}", "w", encoding="ascii") as state:
         state.write(f"{writer.pid} {time.time()}")
@@ -209,10 +211,19 @@ def back():
     delayed("camera")
     shot("camera-back-delayed")
     back_to_start()
-    step("Change camera, to the video from OBS")
     click("Change camera")
     reads("Where the picture comes from")
     shot("camera-window")
+    step("The test of one minute")
+    click("Test the camera")
+    time.sleep(20)
+    shot("test-running")
+    ended = wait_for("the end of the test", lambda: place("The camera works", words()) or place("not smooth", words())
+                     or place("did not succeed", words()) or place("cannot use", words()), 120)
+    shot("test-result")
+    print(f"      the test says: {' '.join(w[0] for w in words())[:900]}", flush=True)
+    result = "The camera works" if ended and place("The camera works", words()) else "The test did not pass"
+    step("Change camera, to the video from OBS")
     click("Test camera")
     key("Down")
     key("Return")
@@ -233,22 +244,14 @@ def back():
     key("Up")
     key("Return")
     reads("Picture quality")
-    step("The test of one minute")
-    click("Test the camera")
-    time.sleep(20)
-    shot("test-running")
-    ended = wait_for("the end of the test", lambda: place("The camera works", words()) or place("not smooth", words())
-                     or place("did not succeed", words()) or place("cannot use", words()), 120)
-    shot("test-result")
-    print(f"      the test says: {' '.join(w[0] for w in words())[:900]}", flush=True)
-    result = "The camera works" if ended and place("The camera works", words()) else "The test did not pass"
     click("Done")
     reads("Test camera, without sound")
     click("Start Live Delay")
     delayed("camera")
     shot("camera-after-obs")
     end("obs")
-    print(f"RESULT of the one minute test: {result}")
+    if result != "The camera works":
+        sys.exit("The test of one minute did not pass. Everything else did.")
 
 
 STEPS = {"camera": camera_on, "first": first, "gone": gone, "back": back}

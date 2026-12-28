@@ -96,8 +96,11 @@ describe("something arrives while the start screen is open", () => {
     const listed = b.world.steps.filter(op => op === "list").length;
     await look(b, 3);
     expect(b.world.steps.filter(op => op === "list")).toHaveLength(listed); // Looking opens no camera.
+    const before = b.camera.moves();
     b.sim.setNoDevices(false); await look(b);
     expect(b.camera.line()).toBe("Studio Camera A, without sound");
+    await look(b, 4); // The list is read again to be sure, but the picture for Start changed only once.
+    expect(b.camera.moves()).toBe(before + 1);
     b.sim.setNoDevices(true); await look(b);
     expect(b.camera.line()).toBe("Video from OBS");
     expect(b.world.steps).not.toContain("start");
