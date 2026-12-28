@@ -44,7 +44,9 @@ async function clickButtonByText(page, matchText) {
   if (!clicked) throw new Error(`Button not found or disabled: ${matchText}`);
 }
 
-const onTheStart = () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Start the delay");
+function onTheStart() {
+  return [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Start the delay");
+}
 
 /** One movement has to bring the controls back. Give them a moment to appear, as a person would. */
 async function moveThenClick(page, text) {
