@@ -597,6 +597,11 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     setPreviewing(false);
     return true;
   }
+  /** Live Delay ended, and the camera goes on for the start screen. */
+  function keepOpen() {
+    begun = false;
+    if (owned !== undefined) setPreviewing(true);
+  }
   function releasePreview(lost = false): Promise<boolean> {
     if (!previewing() && !(stopFailed() && owned !== undefined)) return closing ?? releasing ?? Promise.resolve(true);
     closing = closePreview(lost).finally(() => { closing = undefined; });
@@ -707,7 +712,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   }
   return { catalog, legacy, device, selectDevice, mode, setMode, automatic, line: cameraLine, searchHelps, searched, searching, unset, stopAgain, backup, setBackup, fromObs, missing, look, moves, busy, message,
     canStart, help, audioLabel, refresh, searchAll, listForWindow, obsWaited, start, check, stop, reconnecting, stopFailed, running,
-    showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, startPreview, takePreview, releasePreview, previewing };
+    showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, startPreview, takePreview, keepOpen, releasePreview, previewing };
 }
 
 const failure: Record<ProbeIssue, readonly [label: string, fix: string]> = {

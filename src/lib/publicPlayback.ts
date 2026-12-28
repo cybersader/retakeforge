@@ -1,9 +1,9 @@
 import { batch, createSignal } from "solid-js";
 import type { DelayPort } from "../ipc/delayLoop";
-import { sameAxis, type Anchor, type Bounds, type Moment, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
+import { sameAxis, type Anchor, type Bounds, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
 import {
   bounded, createStage, createStageAfterFailure, createStageFromReplay, lostDisplay, releaseReader,
-  type Released, type StageDelay, type StageIO, type StageReporter, type StageStatus,
+  type GoOn, type Released, type StageDelay, type StageIO, type StageReporter, type StageStatus,
 } from "./delayStage";
 import { sameTarget } from "./delayLoopController";
 import { createLookBack } from "./lookBack";
@@ -32,7 +32,7 @@ function successor(before: Target, after: Target) {
  * A single reader changes hands by CAS. Metadata polls and describe never confer
  * ownership. During a switch the predecessor and nonce are the cleanup handle. */
 export function createPublicPlayback(port: DelayPort, expected: Target, delay: StageDelay, io: StageIO,
-  show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number, from?: Moment) {
+  show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number, from?: GoOn) {
   const [configuredDelay, setConfiguredDelay] = createSignal<number>(delay);
   const [mode, setMode] = createSignal<Mode>("live");
   const [paused, setPaused] = createSignal(false);
@@ -56,6 +56,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let peek: Promise<void> | undefined;
   let repeat: Span | undefined, holding = false, rebuilds: number[] = [], shownSince = true;
   let queuedEntry: (() => void) | undefined, seeks = 0;
+  let held: Omit<GoOn, "play" | "gone"> | undefined;
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
@@ -63,6 +64,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
       if (!stopped && mode() === "live" && reply.kind === "snapshot") {
         snapshot = reply;
         setConfiguredDelay(reply.configured_delay_ms);
+        if (reply.anchor_seq != null && reply.anchor_axis) held = { axis: reply.anchor_axis, seq: reply.anchor_seq };
         if (reply.state.kind === "warming") {
           setWarmup({ bufferedMs: reply.state.buffered_ms, requiredMs: Math.min(reply.state.required_ms, stage.aim() ?? Infinity) });
         } else if (reply.state.kind === "waiting_for_source") {
@@ -323,6 +325,17 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     });
     void switchReader(true);
   }
+  /** Back to a place in Look-Back, as it was left. */
+  function lookBackAt(at: { cursor: number; paused: boolean; speed: ReplayRate }) {
+    if (mode() !== "live" || !liveReady || stopped || lost) return false;
+    const go = () => {
+      enter("scrub", at.cursor);
+      if (mode() === "entering") transport(at.paused, at.speed);
+      else if (queuedEntry) queuedEntry = go; // It waits for the video, and comes back here.
+    };
+    go();
+    return true;
+  }
   function seek(ms: number) {
     const b = bounds();
     if (!b) return;
@@ -409,6 +422,9 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   }
   return { tick, stop, setSignalLost, resume: () => stage.resume(), mode, paused, speed, frames, bounds, cursor,
     shield, jumping, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames,
+    lookBackAt,
+    /** The moment that was held, also while it plays. */
+    heldMoment: () => held,
     /** Someone asked for Look-Back, and it opens as soon as it can. */
     entryWaits: () => mode() === "live" && !!queuedEntry,
     tile: tiles.tile,

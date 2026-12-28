@@ -60,7 +60,7 @@ function helpers(page, base) {
   const controlsHidden = () => waitFor(page, () => document.querySelector(".lb-panel")?.hasAttribute("data-hidden"), 8000);
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   async function open(state, surface = "tv", history = 55) {
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}&history=${history}`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}&undo=0&history=${history}`);
     await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__, 8000);
   }
   /** From Start: "Same as before" with OK. It then starts by itself after 12 seconds. */

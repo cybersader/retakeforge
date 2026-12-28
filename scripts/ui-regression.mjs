@@ -26,6 +26,7 @@ import { tvSatelliteTest } from "./tv-satellite-test.mjs";
 import { responsiveLayoutOraclesTest } from "./responsive-layout-oracles-test.mjs";
 import { tvClipsTest } from "./tv-clips-test.mjs";
 import { startHoldTest } from "./start-hold-test.mjs";
+import { undoTest } from "./undo-test.mjs";
 import { startSettingsTest } from "./start-settings-test.mjs";
 import { remoteShareUiTest } from "./remote-share-ui-test.mjs";
 
@@ -67,6 +68,7 @@ const scenarios = [
   { name: "responsive-layout-oracles-test", run: responsiveLayoutOraclesTest, heavy: false },
   { name: "tv-clips-test", run: tvClipsTest, heavy: false },
   { name: "start-hold-test", run: startHoldTest, heavy: true },
+  { name: "undo-test", run: undoTest, heavy: true },
   { name: "start-settings-test", run: startSettingsTest, heavy: false },
   { name: "remote-share-ui-test", run: remoteShareUiTest, heavy: false },
 ];

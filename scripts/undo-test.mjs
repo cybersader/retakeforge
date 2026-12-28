@@ -1,0 +1,173 @@
+#!/usr/bin/env bun
+// Undo after every press on the way to Live Delay and back. Each time the screen has to be exactly as it was before the press.
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { createSectionRunner, navigate, standalone, waitFor, withBase } from "./lib/browser.mjs";
+
+const shotsDir = process.env.UNDO_SHOTS_DIR || "";
+if (shotsDir) mkdirSync(shotsDir, { recursive: true });
+
+export async function undoTest(page, base) {
+  const { results, run } = createSectionRunner(page, "undo-test");
+  const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
+  const fixture = (name, ...args) => page.evaluate((n, a) => window.__RF_CAPTURE_FIXTURE__[n](...a), name, args);
+  const state = () => fixture("getState");
+  const advance = ms => fixture("advance", ms);
+  const sleep = ms => new Promise(done => setTimeout(done, ms));
+  const until = (what, ms = 8000, ...args) => waitFor(page, what, ms, ...args);
+  const offered = () => page.evaluate(() => !!document.querySelector('[data-rf-undo][data-on="true"]'));
+  const canUndo = () => until(() => !!document.querySelector('[data-rf-undo][data-on="true"]'), 3000);
+  const waited = () => page.evaluate(() => Number(document.querySelector("[data-rf-elapsed]")?.dataset.rfElapsed ?? -1));
+  const isLive = () => until(() => !!document.querySelector("[data-rf-start-delay]:not(:disabled)"));
+  const isHeld = () => until(() => !!document.querySelector("[data-rf-holding]") && !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq);
+  const plays = () => until(() => !!document.querySelector(".lb-badge")?.textContent.includes("Live Delay"));
+  /** Colours of a small copy of the held picture. */
+  const heldPicture = () => page.evaluate(() => {
+    const held = document.querySelector("[data-rf-held-frame]");
+    if (!held) return null;
+    const small = document.createElement("canvas"); small.width = 32; small.height = 18;
+    small.getContext("2d").drawImage(held, 0, 0, 32, 18);
+    return [...small.getContext("2d").getImageData(0, 0, 32, 18).data].join();
+  });
+  async function open(query = "", surface = "desk") {
+    await page.setViewport({ width: 1440, height: 810 });
+    await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&undo=1&surface=${surface}&${query}`);
+    await isLive();
+    if (surface === "desk") await until(() => document.querySelector("[data-rf-live-host]")?.dataset.showing === "true");
+  }
+  async function hold(selector = "[data-rf-start-delay]") { await page.click(selector); await isHeld(); }
+  async function play(ms = 7300) {
+    const before = await waited(); await advance(ms - Math.max(0, before)); await until(wanted => Number(document.querySelector("[data-rf-elapsed]")?.dataset.rfElapsed) >= wanted, 5000, ms);
+    await page.click("[data-rf-play-now]"); await plays();
+  }
+  const ways = { button: () => page.click("[data-rf-undo]"), escape: () => page.keyboard.press("Escape"), back: () => page.evaluate(() => {
+    (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "BrowserBack", code: "BrowserBack", bubbles: true, cancelable: true })); }) };
+
+  for (const surface of ["desk", "tv"]) for (const how of Object.keys(ways)) await run(`undoOfStart_${surface}_${how}`, async () => {
+    await open("", surface); const before = await state();
+    await hold(); await canUndo(); if (how === "button") await snap(`01-undo-after-start-${surface}`);
+    await ways[how](); await isLive(); await sleep(400);
+    const after = await state(), seen = await page.evaluate(() => ({ held: !!document.querySelector("[data-rf-held-frame], [data-rf-holding]"), live: document.querySelector("[data-rf-live-host]").dataset.showing === "true" }));
+    return { PASS: !seen.held && after.readerMode !== "live" === (before.readerMode !== "live") && seen.live === (surface === "desk") && !(await offered()) &&
+      (surface === "tv" ? !after.activeCaptureRunId : after.activeCaptureRunId === before.activeCaptureRunId), seen, runs: [before.activeCaptureRunId, after.activeCaptureRunId] };
+  });
+
+  for (const surface of ["desk", "tv"]) await run(`undoOfPlayHoldsTheSameMomentAgain_${surface}`, async () => {
+    await open("", surface); await hold(); const anchor = (await state()).anchorSeq, picture = await heldPicture();
+    await play(7300); await canUndo(); await advance(2000); await snap(`02-undo-after-play-${surface}`);
+    await ways.escape(); await isHeld(); await sleep(500);
+    const now = await state(), ms = await waited(), same = await heldPicture(); await snap(`03-held-again-${surface}`);
+    await advance(700); await sleep(500); await page.click("[data-rf-play-now]"); await plays();
+    const again = await state();
+    return { PASS: now.anchorSeq === anchor && ms >= 9300 && ms <= 9400 && same === picture && (surface === "desk") === (picture !== null) &&
+      again.anchorSeq === anchor && again.configuredDelayMs >= 10_000 && again.configuredDelayMs <= 10_100 && again.captureStarts === 1,
+      anchor, now: now.anchorSeq, ms, samePicture: same === picture, delay: again.configuredDelayMs };
+  });
+
+  await run("undoOfPlayThatCameTooEarly", async () => {
+    await open(); await hold(); const anchor = (await state()).anchorSeq;
+    await advance(1000); await until(() => Number(document.querySelector("[data-rf-elapsed]").dataset.rfElapsed) >= 1000);
+    await page.click("[data-rf-play-now]"); await until(() => document.querySelector("[data-rf-hold-note]").textContent === "Starts in a moment");
+    await ways.button(); await isHeld(); await until(() => document.querySelector("[data-rf-hold-note]").textContent === "Press when you are ready to watch");
+    await advance(5000); await sleep(900);
+    return { PASS: (await state()).anchorSeq === anchor && !(await page.evaluate(() => !!document.querySelector(".lb-badge"))) && await waited() >= 6000, ms: await waited() };
+  });
+
+  await run("undoOfSameAsBefore", async () => {
+    await open("last=9"); await hold("[data-rf-same]"); await advance(3000); await sleep(400); await ways.button(); await isLive(); await sleep(300);
+    const text = await page.evaluate(() => document.querySelector("[data-rf-same]")?.textContent);
+    // It has started by itself meanwhile, and the press before is still the last one.
+    await hold("[data-rf-same]"); await advance(9000); await plays(); const late = await offered(); await ways.escape(); await isLive();
+    return { PASS: text === "Same as before, 9 seconds late" && late, text, late };
+  });
+
+  for (const surface of ["desk", "tv"]) await run(`undoOfStopPlaysOnAtTheSamePlace_${surface}`, async () => {
+    await open("last=20", surface); await hold(); await play(8000); const before = await state();
+    // Past the ten seconds of the press before, so Back opens the menu.
+    await fixture("freezeClock", false); await until(() => !document.querySelector("[data-rf-undo][data-on]"), 12_000);
+    for (let i = 0; i < 5 && !(await page.evaluate(() => !!document.querySelector("[data-rf-menu-stop]"))); i++) { await page.keyboard.press("Escape"); await sleep(500); }
+    await page.click("[data-rf-menu-stop]"); await isLive(); await canUndo(); await sleep(1500);
+    const stopped = await state(); await snap(`04-undo-after-stop-${surface}`);
+    await ways.button(); await plays(); const began = performance.now(); await sleep(300);
+    const after = await state(); await snap(`05-playing-again-${surface}`);
+    // Without Undo, the camera of a mirrored screen closes when the offer ends.
+    for (let i = 0; i < 5 && !(await page.evaluate(() => !!document.querySelector("[data-rf-menu-stop]"))); i++) { await page.keyboard.press("Escape"); await sleep(500); }
+    await page.click("[data-rf-menu-stop]"); await isLive(); await until(() => !document.querySelector("[data-rf-undo][data-on]"), 12_000); await sleep(600);
+    const later = await state();
+    return { PASS: before.configuredDelayMs === 8000 && after.configuredDelayMs === 8000 && after.anchorSeq !== null && after.captureStarts === 1 &&
+      stopped.activeCaptureRunId === before.activeCaptureRunId && after.activeCaptureRunId === before.activeCaptureRunId && !!later.activeCaptureRunId === (surface === "desk"),
+      delays: [before.configuredDelayMs, after.configuredDelayMs], runs: [before.activeCaptureRunId, stopped.activeCaptureRunId, after.activeCaptureRunId, later.activeCaptureRunId], began };
+  });
+
+  await run("undoOfStopWhileAMomentIsHeld", async () => {
+    await open(); await hold(); const anchor = (await state()).anchorSeq, picture = await heldPicture();
+    await advance(6000); await sleep(400); await page.click("[data-rf-hold-stop]"); await isLive(); await canUndo(); await advance(1000);
+    await ways.escape(); await isHeld(); await sleep(400);
+    const ms = await waited();
+    return { PASS: (await state()).anchorSeq === anchor && ms >= 7000 && ms <= 7100 && await heldPicture() === picture, ms };
+  });
+
+  await run("undoOfBackToLiveReturnsToThePlace", async () => {
+    await open(); await hold(); await play(7300); await advance(20_000); await fixture("freezeClock", false); await plays(); await sleep(1500);
+    await page.mouse.move(700, 300); await page.mouse.move(720, 320);
+    await page.keyboard.press("ArrowLeft"); await until(() => document.querySelector(".lb-badge")?.textContent.includes("Look-Back")); await sleep(900);
+    const gone = !(await offered()); // Looking back is something new, so Back means what it always means there.
+    const read = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "delay.look_back").at(-1)?.detail ?? "");
+    const place = () => page.evaluate(() => document.querySelector(".lb-badge")?.textContent);
+    const before = await place(), first = await read();
+    await page.keyboard.press("Escape"); await until(() => document.querySelector(".lb-badge")?.textContent.includes("Live Delay")); await canUndo(); await snap("06-undo-after-back-to-live");
+    await ways.escape(); await until(() => document.querySelector(".lb-badge")?.textContent.includes("Look-Back")); await sleep(900);
+    const after = await place(), second = await read(); await snap("07-looking-back-again");
+    return { PASS: gone && !(await offered()) && (await state()).readerMode === "replay", gone, before, after, first, second };
+  });
+
+  await run("whatCannotBePutBackIsSaid", async () => {
+    await open(); await hold(); await play(7300); await canUndo();
+    // The camera starts again right before the press on Undo.
+    await fixture("newRun");
+    const still = await offered();
+    if (still) await ways.button();
+    await until(() => !!document.querySelector("[data-rf-undo-note]"), 6000);
+    const said = await page.evaluate(() => document.querySelector("[data-rf-undo-note]").textContent); await snap("08-could-not-be-undone");
+    return { PASS: still && said === "The camera has started again, so that moment is gone. A new one is held.", still, said };
+  });
+
+  await run("nothingIsOfferedThatCouldNotBeKept", async () => {
+    await open(); await hold(); await play(44_000); const late = await offered();
+    await open(); await hold(); await play(40_000); const some = await offered(); await sleep(4300); const over = await offered();
+    return { PASS: !late && some && !over, late, some, over };
+  });
+
+  await run("thePlaceIsFixedAndTheOfferEnds", async () => {
+    const box = () => page.evaluate(() => { const r = document.querySelector("[data-rf-undo]").getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round).join(); });
+    const covers = () => page.evaluate(() => { const u = document.querySelector("[data-rf-undo]").getBoundingClientRect();
+      return [...document.querySelectorAll("main.rf-capture button")].filter(b => b !== document.querySelector("[data-rf-undo]") && !b.closest("[inert]") && getComputedStyle(b).visibility !== "hidden")
+        .filter(b => { const r = b.getBoundingClientRect(); return r.width && r.left < u.right && r.right > u.left && r.top < u.bottom && r.bottom > u.top; }).map(b => b.textContent.trim()); });
+    const seen = {};
+    for (const [width, height] of [[1440, 810], [1920, 1080], [1280, 720], [390, 844], [844, 390]]) {
+      await open("last=12"); await page.setViewport({ width, height }); await sleep(300);
+      const places = [await box()], over = [await covers()];
+      await hold(); await sleep(600); places.push(await box()); over.push(await covers());
+      await play(7300); await sleep(500); await page.mouse.move(width / 2, height / 3); await page.mouse.move(width / 2 + 9, height / 3 + 4); await sleep(600);
+      places.push(await box()); over.push(await covers());
+      if (width === 390) await snap("09-undo-on-a-narrow-screen"); if (width === 1920) await snap("09-undo-with-the-controls-1920");
+      seen[width] = { places, over };
+    }
+    await open(); await hold(); const began = performance.now(); await until(() => !document.querySelector("[data-rf-undo][data-on]"), 12_000); const ms = Math.round(performance.now() - began);
+    return { PASS: Object.values(seen).every(s => new Set(s.places).size === 1 && s.over.every(o => o.length === 0)) && ms > 8500 && ms < 10_600, seen, ms };
+  });
+
+  await run("quickPressesNeverUndoTheUndo", async () => {
+    await open(); await hold(); await play(7300); await canUndo();
+    await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await isHeld(); await sleep(700);
+    const now = await state();
+    return { PASS: now.readerMode === "live" && await page.evaluate(() => !!document.querySelector("[data-rf-holding]")) && now.captureStarts === 1, starts: now.captureStarts };
+  });
+
+  return { PASS: Object.values(results).every(r => r.PASS), results };
+}
+
+if (import.meta.main) await withBase(async base => {
+  process.env.BASE = base;
+  await standalone(undoTest);
+});

@@ -106,6 +106,7 @@ export async function startHoldTest(page, base) {
     // A shorter press still counts, and the next start offers that length.
     await open("last=20"); await liveIs("full"); await hold("[data-rf-same]"); await advance(9000); await waited(9000); await press("[data-rf-play-now]"); await playing();
     const earlier = (await state()).configuredDelayMs; await fixture("freezeClock", false);
+    await until(() => !document.querySelector("[data-rf-undo][data-on]"), 12_000);
     await page.keyboard.press("Escape"); await until(() => !!document.querySelector("[data-rf-menu-stop]")).catch(() => page.keyboard.press("Escape"));
     await until(() => !!document.querySelector("[data-rf-menu-stop]")); await press("[data-rf-menu-stop]");
     await until(() => !!document.querySelector("[data-rf-same]:not(:disabled)"));

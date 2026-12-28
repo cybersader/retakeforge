@@ -370,6 +370,7 @@ export interface CaptureWorld {
   /** Start now is answered with "busy" this many times. */
   refusePlay(times: number): void;
   setSignalLost(lost: boolean): void;
+  newRun(): void;
   /** Break the current video player, as a decoder error would. */
   failPlayer(): void;
   sleepPort: SleepPort;
@@ -1756,6 +1757,12 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     refuseLookBack(times) { refusals = Math.max(0, times); },
     failPlayer() {
       currentPlayer?.dispatchEvent(new Event("error"));
+    },
+    newRun() {
+      // The same camera, opened again. Its pictures get new numbers, and nothing from before is left.
+      seedRing(0);
+      pendingDiscontinuity = "publisher_changed";
+      log("world.signal", "new_run");
     },
     setSignalLost(lost) {
       if (signalLost === lost) return;

@@ -106,6 +106,7 @@ export interface CaptureFixtureHandle {
   refuseLookBack(times: number): void;
   refusePlay(times: number): void;
   setSignalLost(lost: boolean): void;
+  newRun(): void;
   failPlayer(): void;
   sleep(ms: number): void;
   setDisplay(display: "same" | "other" | "missing"): void;
@@ -464,6 +465,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       refusePlay: world.refusePlay,
       setSignalLost,
       failPlayer: () => world.failPlayer(),
+      newRun: world.newRun,
       sleep: world.sleep,
       setDisplay: world.setDisplay,
       setAwakeRefused: world.setAwakeRefused,
@@ -517,6 +519,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
                 liveCorner: props.params.get("corner") === "stay" ? "stay_up" : "hide_10s",
                 delaySeconds: props.params.get("last") ?? DEMO_DELAY.delaySeconds }}
               adjustClips={props.params.get("adjust") === "off" ? false : undefined}
+              noUndo={props.params.get("undo") ? props.params.get("undo") === "0" : initialPreset !== "setup" && initialPreset !== "obs"}
             />
           )}
         </Show>
