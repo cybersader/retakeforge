@@ -26,7 +26,7 @@ export const remoteHostPortLive: RemoteHostPort = {
     if (!hasTauriRuntime()) {
       return { kind: "disabled", reason: "not_pilot" };
     }
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     try {
       const reply = await invoke("remote_control", { request });
       return parseRemoteControlReply(reply);
@@ -41,21 +41,21 @@ export const remoteHostPortLive: RemoteHostPort = {
   async publishState(state: PublicRemoteState): Promise<void> {
     parsePublicRemoteState(state);
     if (!hasTauriRuntime()) return;
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     await invoke("remote_publish_state", { state });
   },
 
   async ackCommand(ack: RemoteAck): Promise<void> {
     parseRemoteAck(ack);
     if (!hasTauriRuntime()) return;
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     await invoke("remote_ack_command", { ack });
   },
 
   async reportSaveOutcome(status: RemoteSaveStatus): Promise<void> {
     parseRemoteSaveStatus(status);
     if (!hasTauriRuntime()) return;
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     await invoke("remote_report_save_outcome", { status });
   },
 

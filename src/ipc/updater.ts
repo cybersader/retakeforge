@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../logger";
 
 export type UpdateChannel = "off" | "stable" | "beta" | "alpha";
 export type UpdateSourceKind = "git_hub_releases" | "venue_mirror" | "local_bundle";

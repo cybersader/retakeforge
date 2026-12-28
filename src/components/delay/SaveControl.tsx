@@ -7,7 +7,7 @@ import {
   keepAskingFrozenIntent,
   saveFrozenIntent,
   saveRange,
-  saveText,
+  saveText, saveFault,
   type SaveBasis,
   type SaveSource,
   type SaveState,
@@ -22,7 +22,7 @@ import { keptSpan, seconds, type Span } from "../../lib/saveSpan";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
 
 export const saveStepLive: SaveStep = async request => {
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("../../logger");
   return invoke("save_step", { request });
 };
 
@@ -57,6 +57,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   onMount(() => void saver.describe());
   onCleanup(saver.close);
   function miss(text: { message: string; hint: string }) {
+    saveFault(text.message);
     clearTimeout(forget); setMissed(text);
     // The message has told about a clip that was saved as well.
     forget = setTimeout(() => { setMissed(undefined); if (state().kind === "saved") saver.dismiss(); }, 10_000);

@@ -318,6 +318,7 @@ pub(crate) async fn capture_step(
         return Ok(CaptureReply::Disabled {});
     };
     let Some(binding) = VerifiedBinding::verify(&window) else {
+        tracing::warn!(name: "rf.capture_refused", code=?Reject::Denied);
         return Ok(Reject::Denied.into());
     };
     let mirror = match request {
@@ -330,6 +331,7 @@ pub(crate) async fn capture_step(
     tauri::async_runtime::spawn_blocking(move || {
         service
             .step_with_mirror(request, mirror)
+            .inspect_err(|reason| tracing::warn!(name: "rf.capture_refused", code=?reason))
             .unwrap_or_else(Into::into)
     })
     .await

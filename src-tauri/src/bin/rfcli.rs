@@ -9,6 +9,8 @@
 //!   bun run cli -- segment create "Intro"
 //!   bun run cli -- logs --tail 20 --filter "GOP"
 
+#[path = "../log_paths.rs"]
+mod log_paths;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -118,6 +120,12 @@ enum SegmentAction {
 enum LogsAction {
     /// Show recent log lines (default)
     Tail {
+        /// Read Replay instead of Studio.
+        #[arg(long)]
+        replay: bool,
+        /// Trace a launch across daily files, before applying the line limit.
+        #[arg(long)]
+        run: Option<String>,
         /// Number of recent lines to show
         #[arg(short = 'n', long, default_value = "50")]
         lines: usize,
@@ -134,8 +142,10 @@ enum LogsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Package all log files into a zip for sharing/debugging
+    /// Package Studio daily files, or Replay only when explicitly selected.
     Package {
+        #[arg(long)]
+        replay: bool,
         /// Output zip file path
         #[arg(short, long, default_value = "retakeforge-logs.zip")]
         output: String,
@@ -176,88 +186,52 @@ fn init_logging(level: &str) {
 fn find_log_dir() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_default();
 
-    // Build list of candidate directories
-    let mut candidates: Vec<PathBuf> = vec![cwd.join("logs")];
+    log_paths::resolve_log_root(&cwd, &log_paths::SystemLogEnv).0
+}
 
-    // Parent directory (handles running from src-tauri/)
-    if let Some(parent) = cwd.parent() {
-        candidates.push(parent.join("logs"));
-    }
-
-    // Also try grandparent (handles running from src-tauri/target/debug/)
-    if let Some(parent) = cwd.parent() {
-        if let Some(grandparent) = parent.parent() {
-            candidates.push(grandparent.join("logs"));
+fn log_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![find_log_dir()];
+    if std::env::var_os("RETAKEFORGE_LOG_DIR").is_none() {
+        if let Some(data) = log_paths::platform_app_data(&log_paths::SystemLogEnv) {
+            let installed = data.join("logs");
+            if installed != dirs[0] {
+                dirs.push(installed);
+            }
         }
     }
+    dirs
+}
 
-    // When run via cargo from src-tauri/, the exe lives in src-tauri/target/debug/
-    // but cwd is src-tauri/. So parent/logs = project-root/logs
-    // Also try exe location-based paths
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            // exe is at src-tauri/target/debug/retakeforge-cli.exe
-            // logs are at ../../logs (relative to src-tauri/) = ../../../logs (relative to exe)
-            for ancestor in exe_dir.ancestors().take(5) {
-                let candidate = ancestor.join("logs");
-                if !candidates.contains(&candidate) {
-                    candidates.push(candidate);
+fn daily_files(replay: bool) -> Vec<PathBuf> {
+    let prefix = if replay {
+        "replay.log."
+    } else {
+        "retakeforge.log."
+    };
+    let mut files = Vec::new();
+    for dir in log_dirs() {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_file())
+                    && entry
+                        .file_name()
+                        .to_string_lossy()
+                        .strip_prefix(prefix)
+                        .is_some_and(|date| {
+                            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+                        })
+                {
+                    files.push(entry.path());
                 }
             }
         }
     }
-
-    // Debug: show what we're checking (enabled with --log-level=debug)
-    tracing::debug!("CWD: {:?}", cwd);
-    if let Ok(exe) = std::env::current_exe() {
-        tracing::debug!("EXE: {:?}", exe);
-    }
-
-    for candidate in &candidates {
-        let exists = candidate.exists();
-        tracing::debug!("  Checking {:?} -> exists={}", candidate, exists);
-        if exists && candidate.is_dir() {
-            return candidate.clone();
-        }
-    }
-    cwd.join("logs")
+    files.sort_by_cached_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+    files
 }
 
 fn find_latest_log() -> Option<PathBuf> {
-    // Search all candidate log dirs, not just the first existing one
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let mut all_candidates = vec![cwd.join("logs")];
-    if let Some(parent) = cwd.parent() {
-        all_candidates.push(parent.join("logs"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors().take(5) {
-            let c = ancestor.join("logs");
-            if !all_candidates.contains(&c) {
-                all_candidates.push(c);
-            }
-        }
-    }
-
-    let mut best: Option<(PathBuf, std::time::SystemTime)> = None;
-
-    for dir in &all_candidates {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("retakeforge") {
-                    let modified = entry.metadata().ok().and_then(|m| m.modified().ok());
-                    if let Some(mod_time) = modified {
-                        if best.as_ref().map_or(true, |(_, t)| mod_time > *t) {
-                            best = Some((entry.path(), mod_time));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    best.map(|(path, _)| path)
+    daily_files(false).pop()
 }
 
 // ─── Test Helpers ──────────────────────────────────────
@@ -403,33 +377,20 @@ fn cmd_logs(action: LogsAction) {
     match action {
         LogsAction::Tail {
             lines,
+            replay,
+            run,
             filter,
             errors,
             json,
-        } => cmd_logs_tail(lines, filter, errors, json),
-        LogsAction::Package { output } => cmd_logs_package(&output),
+        } => cmd_logs_tail(lines, filter, errors, json, replay, run),
+        LogsAction::Package { output, replay } => cmd_logs_package(&output, replay),
         LogsAction::Info => cmd_logs_info(),
         LogsAction::Clean => cmd_logs_clean(),
     }
 }
 
-fn cmd_logs_package(output: &str) {
-    // Find all log files and zip them
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let mut log_files: Vec<PathBuf> = Vec::new();
-
-    // Search candidate dirs
-    let candidates = [cwd.join("logs"), cwd.join("../logs")];
-    for dir in &candidates {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                if entry.file_name().to_string_lossy().contains("retakeforge") {
-                    log_files.push(entry.path());
-                }
-            }
-        }
-    }
-
+fn cmd_logs_package(output: &str, replay: bool) {
+    let log_files = daily_files(replay);
     if log_files.is_empty() {
         println!("No log files found to package.");
         return;
@@ -440,12 +401,13 @@ fn cmd_logs_package(output: &str) {
     {
         let files_csv: String = log_files
             .iter()
-            .map(|p| format!("'{}'", p.display()))
+            .map(|p| format!("'{}'", p.display().to_string().replace('\'', "''")))
             .collect::<Vec<_>>()
             .join(",");
         let ps = format!(
-            "Compress-Archive -Path {} -DestinationPath '{}' -Force",
-            files_csv, output
+            "Compress-Archive -LiteralPath {} -DestinationPath '{}' -Force",
+            files_csv,
+            output.replace('\'', "''")
         );
         match std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &ps])
@@ -483,8 +445,7 @@ fn cmd_logs_package(output: &str) {
 }
 
 fn cmd_logs_info() {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let candidates = [cwd.join("logs"), cwd.join("../logs")];
+    let candidates = log_dirs();
 
     println!("=== Log Files ===\n");
     let mut found_any = false;
@@ -515,23 +476,18 @@ fn cmd_logs_info() {
 }
 
 fn cmd_logs_clean() {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let candidates = [cwd.join("logs"), cwd.join("../logs")];
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = chrono::Utc::now().date_naive().to_string();
     let mut removed = 0;
-
-    for dir in &candidates {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                let name = entry.file_name().to_string_lossy().to_string();
-                // Keep today's logs and non-retakeforge files
-                if name.starts_with("retakeforge") && !name.contains(&today) {
-                    if let Ok(_) = std::fs::remove_file(entry.path()) {
-                        println!("  Removed: {}", name);
-                        removed += 1;
-                    }
-                }
-            }
+    for path in daily_files(false).into_iter().chain(daily_files(true)) {
+        if !path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .ends_with(&today)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            println!("  Removed: {}", path.display());
+            removed += 1;
         }
     }
 
@@ -542,44 +498,55 @@ fn cmd_logs_clean() {
     }
 }
 
-fn cmd_logs_tail(tail: usize, filter: Option<String>, errors: bool, json: bool) {
-    let log_path = match find_latest_log() {
-        Some(p) => p,
-        None => {
-            eprintln!("No log files found. Start the app first: bun start");
-            std::process::exit(1);
-        }
+fn cmd_logs_tail(
+    tail: usize,
+    filter: Option<String>,
+    errors: bool,
+    json: bool,
+    replay: bool,
+    run: Option<String>,
+) {
+    use std::io::BufRead;
+    let mut files = daily_files(replay);
+    if run.is_some() && !replay {
+        files.extend(daily_files(true));
+    }
+    let Some(log_path) = files.last() else {
+        eprintln!("No log files found.");
+        std::process::exit(1);
     };
-
-    let content = match std::fs::read_to_string(&log_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("Failed to read {}: {}", log_path.display(), e);
-            std::process::exit(1);
+    let marker = run.map(|id| format!(" run={id} "));
+    let mut filtered = std::collections::VecDeque::new();
+    let mut count = 0usize;
+    for path in if marker.is_some() {
+        &files[..]
+    } else {
+        std::slice::from_ref(log_path)
+    } {
+        let file = std::fs::File::open(path).unwrap_or_else(|e| {
+            eprintln!("Cannot read log: {e}");
+            std::process::exit(1)
+        });
+        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+            if marker.as_ref().is_some_and(|m| !line.contains(m)) {
+                continue;
+            }
+            if errors && !line.contains("ERROR") && !line.contains("WARN") {
+                continue;
+            }
+            if filter
+                .as_ref()
+                .is_some_and(|pat| !line.to_lowercase().contains(&pat.to_lowercase()))
+            {
+                continue;
+            }
+            count += 1;
+            filtered.push_back(line);
+            if filtered.len() > tail {
+                filtered.pop_front();
+            }
         }
-    };
-
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines.len().saturating_sub(tail);
-    let recent = &lines[start..];
-
-    let filtered: Vec<&&str> = recent
-        .iter()
-        .filter(|l| {
-            if errors {
-                l.contains("ERROR") || l.contains("WARN")
-            } else {
-                true
-            }
-        })
-        .filter(|l| {
-            if let Some(ref pat) = filter {
-                l.to_lowercase().contains(&pat.to_lowercase())
-            } else {
-                true
-            }
-        })
-        .collect();
+    }
 
     if json {
         let entries: Vec<serde_json::Value> = filtered
@@ -620,9 +587,13 @@ fn cmd_logs_tail(tail: usize, filter: Option<String>, errors: bool, json: bool) 
     } else {
         println!(
             "--- {} (showing {} of {} lines) ---\n",
-            log_path.file_name().unwrap_or_default().to_string_lossy(),
+            marker.unwrap_or_else(|| log_path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()),
             filtered.len(),
-            lines.len()
+            count
         );
         for line in filtered {
             println!("{}", line);

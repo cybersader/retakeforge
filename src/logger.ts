@@ -9,7 +9,7 @@
  *   log.poll({ buffer_duration_seconds: 8.3, gop_count: 2 });
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as native } from "@tauri-apps/api/core";
 
 type LogLevel = "info" | "warn" | "error" | "debug";
 
@@ -23,7 +23,7 @@ function send(level: LogLevel, message: string) {
   else console.log(prefix, message);
 
   // Pipe to Rust — fire and forget, never await
-  invoke("log_frontend", { level, message }).catch(() => {});
+  native("log_frontend", { level, message }).catch(() => {});
 }
 
 function fmt(category: string, msg: string, data?: Record<string, unknown>): string {
@@ -102,3 +102,60 @@ export const log = {
     }
   },
 };
+
+// The page never forwards exception text, arguments, URLs or stack traces.
+const recent = new Map<string, number>();
+let host: Window | undefined;
+export function pageEvent(message: string, fault = false, line?: number, operation?: string) {
+  if (!host || typeof window === "undefined" || host !== window) return;
+  const now = performance.now();
+  if (fault && !operation && !message.startsWith("playback_")) {
+    if (now - (recent.get(message) ?? -Infinity) < 5000) return;
+    recent.set(message, now);
+  }
+  void native("log_frontend", { level: fault ? "fault" : "event", message, line, operation }).catch(() => {});
+}
+
+export function watchPage() {
+  if (host === window || !("__TAURI_INTERNALS__" in window) || !window.addEventListener) return;
+  host = window;
+  window.addEventListener("error", e => pageEvent("page_error", true, e.lineno));
+  window.addEventListener("unhandledrejection", () => pageEvent("unhandled_rejection", true));
+}
+
+/** Preserve the native rejection and never recursively report bridge failures. */
+export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const update = command.startsWith("updater_") && command !== "updater_status";
+  if (update) pageEvent(command);
+  try {
+    const reply = await native<T>(command, args);
+    if (update) {
+      const kind = (reply as { kind?: string })?.kind ?? "done";
+      pageEvent(`update_${kind}`, ["error", "download_unusable", "refused_downgrade"].includes(kind));
+    }
+    return reply;
+  } catch (error) {
+    pageEvent(command, true);
+    throw error;
+  }
+}
+
+/** Map the camera prompts that have no native rejection. Never send the prompt. */
+export function cameraMessage(write: (message: string) => void, reasons: Record<string, string>) {
+  const prefixes: Record<string, string> = {
+    "The cameras do not answer": "list_busy", "The cameras could not": "list_failed",
+    "It is not certain": "probe_cancel", "Could not confirm": "stop_failed",
+    "The camera test ended": "probe_empty", "The camera test could": "probe_timeout",
+    "The camera stopped": "preview_lost", "Video stopped": "stream_stopped",
+    "The camera did not open": "open_failed", "Video disconnected": "disconnected",
+    "Could not check": "status_failed",
+  };
+  return (message: string) => {
+    if (message) {
+      const code = Object.keys(reasons).find(key => reasons[key] === message)
+        ?? Object.entries(prefixes).find(([prefix]) => message.startsWith(prefix))?.[1];
+      pageEvent(`camera_${code ?? "unavailable"}`, true);
+    }
+    write(message);
+  };
+}
