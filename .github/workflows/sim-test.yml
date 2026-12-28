@@ -31,6 +31,8 @@ on:
       - "scripts/capture-stage-test.mjs"
       - "scripts/save-range-test.mjs"
       - "scripts/coach-habits-test.mjs"
+      - "scripts/calm-look-back-test.mjs"
+      - "scripts/look-back-state-test.mjs"
       - "scripts/remote-control-test.mjs"
       - "scripts/phone-*.mjs"
       - "src-tauri/src/delay/remote_ui.html"

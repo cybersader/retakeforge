@@ -26,6 +26,8 @@ export interface RemoteStageController {
   settling?(): boolean;
   /** A press is still on its way into Look-Back, and another one would replace it. */
   entryWaits?(): boolean;
+  /** How often Back was pressed on the TV. It takes back a press that still waits. */
+  backs?(): number;
   togglePause(): void;
   setPaused(paused: boolean): void;
   rewind10s(): void;
@@ -179,17 +181,18 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
 
     // One after the other, in the order of the presses, also from two phones. A jump covers the picture for a
     // moment, and a quick second press then belongs to the picture that comes. The phone waits 2.5 seconds.
-    const until = now() + SETTLE_MS, before = turn;
+    const until = now() + SETTLE_MS, before = turn, backs = stage.backs?.();
+    const wanted = () => stage.backs?.() === backs;
     let done!: () => void;
     turn = new Promise(resolve => { done = resolve; });
     await before;
     // Live ends an entry that waits, so it need not.
     const ready = () => stage.canControl() && !(action.op !== "return_live" && stage.entryWaits?.());
-    while (!closed && !ready() && stage.settling?.() && now() < until) {
+    while (!closed && !ready() && stage.settling?.() && wanted() && now() < until) {
       await new Promise(resolve => setTimeout(resolve, 40));
     }
     if (closed) return done();
-    const allowed = ready() && now() < until + 200;
+    const allowed = ready() && wanted() && now() < until + 200;
     if (allowed) press(action);
     done();
 

@@ -775,3 +775,10 @@ test("wall clock follows the stepped ingest edge without sawing back", () => {
   // Stale replies stop the coast instead of inventing footage.
   expect(clock.at(10_000)! - clock.at(4000)!).toBeLessThan(700);
 });
+
+test("Pause right after a new speed keeps the last picture until the player has recovered", async () => {
+  const b = bench(); await b.start(); b.player.rewind10s(); await settle(); b.videos[1].present();
+  b.player.setSpeed(.25); b.player.togglePause();
+  b.advance(600); expect(b.player.jumping()).toBe(true);
+  b.advance(400); expect(b.player.jumping()).toBe(false);
+});

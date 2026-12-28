@@ -9,6 +9,7 @@ import {
   saveRange,
   saveText, saveFault,
   type SaveBasis,
+  type SaveEvidence,
   type SaveSource,
   type SaveState,
   type SaveStep,
@@ -16,9 +17,10 @@ import {
 } from "../../lib/delaySave";
 import { createFilmPictures } from "../../lib/filmPictures";
 import { saveOffLabel } from "../../lib/clipLibrary";
+import { createHint } from "../../lib/hint";
 import { createPressGuard } from "../../lib/onePress";
 import type { PublicPlayback } from "../../lib/publicPlayback";
-import { keptSpan, seconds, type Span } from "../../lib/saveSpan";
+import { seconds, type Span } from "../../lib/saveSpan";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
 
 export const saveStepLive: SaveStep = async request => {
@@ -138,6 +140,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     film: createFilmPictures(),
     /** The controls come up by themselves once, the first time Live Delay is steady. */
     intro: { done: false },
+    dragHint: createHint("Drag an edge to change the clip.", 8000),
     /** Why the last press of Save saved nothing, if it never became a Save. It belongs to the room, because the panel can be rebuilt meanwhile. */
     missed,
     before,
@@ -149,7 +152,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     /** The part that is being written right now. */
     writing: () => running,
     /** Every press ends with a message: from the Save it became, or from here. True when it became a Save. */
-    async press(player: Pick<PublicPlayback, "shield" | "mode" | "cursor">): Promise<boolean> {
+    async press(player: Pick<PublicPlayback, "shield" | "mode" | "cursor">, shown?: Shown): Promise<boolean> {
       // After a refusal the next press always tries again.
       if (missed() || state().kind === "failed") guard.clear();
       if (guard.press()) return true;
@@ -158,7 +161,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
       const began = session();
       // After Live Delay has stopped, the press must not move on to what plays next.
       const wanted = () => !gone && began !== undefined && session() === began;
-      if (wanted() && await triggerRoomSave(this, player, wanted)) return true;
+      if (wanted() && await triggerRoomSave(this, player, wanted, shown)) return true;
       if (gone) return false;
       const now = state(), off = now.kind === "hidden";
       miss(session() !== began ? saveText.stopped : off
@@ -224,20 +227,23 @@ export function currentSaveRange(
   return rangeFor(room.source(), room, player);
 }
 
+/** What stays on the screen while the next picture loads. By then the playback itself is already somewhere else. */
+type Shown = { range?: TrackedSaveRange; evidence?: SaveEvidence };
+
 /** A press of Save. It belongs to the picture and the part that are on the screen now. If the borders of the buffer
  * are not known yet, the clip waits for them, also when the person moves on meanwhile. False means nothing was saved. */
 export function triggerRoomSave(
   room: Pick<RoomSave, "state" | "source" | "client" | "evidence" | "boundsOf"> & ChosenRange,
-  player: Pick<PublicPlayback, "shield" | "mode" | "cursor">, wanted = () => true,
+  player: Pick<PublicPlayback, "shield" | "mode" | "cursor">, wanted = () => true, shown?: Shown,
 ): boolean | Promise<boolean> {
   const mode = player.mode(), cursor = player.cursor(), part = room.chosen?.();
   if (room.state().kind === "hidden" || mode === "returning" || (mode === "live" && player.shield() && !part)) return false;
-  const cached = currentSaveRange(room, player);
+  const cached = shown?.range ?? currentSaveRange(room, player);
   if (cached) {
     void room.client.save(cached);
     return true;
   }
-  const seen = room.evidence(), kind = part || mode !== "live" ? "look_back" as const : "live_delay" as const;
+  const seen = shown?.evidence ?? room.evidence(), kind = part || mode !== "live" ? "look_back" as const : "live_delay" as const;
   if (!seen || (kind === "live_delay" && seen.mode !== kind)) return false;
   return room.boundsOf(seen.plan.range.axis, wanted).then(bounds => {
     if (!bounds || room.state().kind === "hidden") return false;
@@ -248,14 +254,9 @@ export function triggerRoomSave(
   });
 }
 
-export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
-  const { room, player } = props;
-  const range = () => currentSaveRange(room, player);
-  // Whole keyframe groups are kept, so in Look-Back this can be a second more than was asked for.
-  const kept = (span: Span) => {
-    const bounds = room.source()?.bounds;
-    return (bounds && keptSpan(bounds, span)) ?? span;
-  };
+/** Save in the plain bar. `span` is what it keeps: whole keyframe groups, so in Look-Back it can be a second more. */
+export function SaveControl(props: { room: RoomSave; span?: Span; ready: boolean; press: () => void }) {
+  const { room } = props;
   const saving = () => room.state().kind === "saving" || room.state().kind === "retry";
   const problem = () => {
     const state = room.state();
@@ -265,8 +266,8 @@ export function SaveControl(props: { room: RoomSave; player: PublicPlayback }) {
     <Show when={problem()}>{reason => <p class="lb-save-off" data-rf-save-off={reason()}>{saveOffLabel[reason()]}</p>}</Show>
   }>
     <div class="lb-save-slot" data-fr="lb-save">
-      <button class="lb-save rf-num" aria-disabled={saving() || !range()} onClick={() => void room.press(player)}>
-        {saving() ? "Saving..." : range() ? saveLabel(kept(range()!)) : "Save"}
+      <button class="lb-save rf-num" aria-disabled={saving() || !props.ready} onClick={() => props.press()}>
+        {saving() ? "Saving..." : props.span ? saveLabel(props.span) : "Save"}
       </button>
     </div>
   </Show>;

@@ -106,7 +106,7 @@ export interface CaptureFixtureHandle {
   setMediaTime(ms: number): void;
   setSaveDelay(ms: number): void;
   setSeekStall(stalled: boolean): void;
-  holdReply(op: Request["op"]): void;
+  holdReply(op: Request["op"], every?: boolean): void;
   releaseReply(): void;
   refuseLookBack(times: number): void;
   refusePlay(times: number): void;
