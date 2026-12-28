@@ -945,7 +945,7 @@ describe("DelayStage review entry", () => {
     expect(calls.at(-1)).toEqual({ op: "close_media" });
     expect(s.review.mediaUrl()).toBeUndefined();
     expect(s.reviewing()).toBe(false);
-    expect(events).toEqual(["describe", "list"]);
+    expect(events).toEqual(["describe", "look"]);
     s.stop();
   });
   for (const trigger of ["timer", "Save ready"]) {
@@ -1062,7 +1062,7 @@ describe("DelayStage review entry", () => {
     expect(s.status()).toBe("identify");
     expect(s.reviewing()).toBe(false);
     expect(s.camera()).not.toBe(original);
-    expect(events.slice(-2)).toEqual(["describe", "list"]);
+    expect(events.slice(-2)).toEqual(["describe", "look"]);
     s.stop();
   });
   for (const end of ["stopped", "unsupported"] as const) {

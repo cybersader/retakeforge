@@ -189,8 +189,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   /** A camera, and with it not the video from OBS. */
   const selectDevice = (next?: CaptureDeviceDto) => press(() => {
     // The list was read again meanwhile, and this camera belongs to the one before it.
-    if (next && !catalog()?.devices.includes(next)) return;
-    if (!next) return;
+    if (!next || !catalog()?.devices.includes(next)) return;
     memory.wanted = { device_id: next.device_id, name: next.name };
     clearFeedback();
     batch(() => { setObsWanted(false); chooseBackup(false); setMissing(""); chooseDevice(next); });
@@ -214,6 +213,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     clearFeedback();
     batch(() => { setObsWanted(next); chooseBackup(next); setMissing(""); });
   });
+  /** Known without a list of cameras, so Start does not wait for one. */
+  const usesObs = () => memory.wanted ? memory.wanted === "obs" : !!memory.obsSeen;
   async function see() {
     const reply = await port.step({ op: "look" }).catch(() => undefined);
     if (reply?.kind === "disabled") setLegacy(true);
@@ -239,7 +240,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       }
       const usable = list?.ffmpeg === "ready" ? list.devices.filter(d => recommended(d) && !madeByObs(d)) : [];
       const next = usable.find(d => d.device_id === device()?.device_id) ?? usable[0];
-      const camera = wanted === "obs" || memory.obsSeen ? undefined : next;
+      const camera = usesObs() ? undefined : next;
       setMissing("");
       chooseBackup(!camera);
       if (!camera || camera.device_id !== device()?.device_id || !camera.modes.includes(mode()!)) chooseDevice(camera);
@@ -274,13 +275,13 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       setProbe(undefined);
       setLate(false);
       setCatalog(undefined);
-      chooseBackup(memory.wanted === "obs" || !!memory.obsSeen);
+      chooseBackup(usesObs());
     });
     try {
       plugged = (await see())?.cameras ?? plugged;
       if (closed || legacy()) return;
       const list = load();
-      if (memory.wanted === "obs" || memory.obsSeen) return settle();
+      if (usesObs()) return settle();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const slow = await Promise.race([list, new Promise<true>(done => { timer = setTimeout(() => done(true), LIST_MS); })]);
       clearTimeout(timer);
@@ -294,7 +295,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     try {
       const reply = await see();
       if (!reply || closed || begun) return;
-      if (memory.obsSeen && !memory.wanted && !backup()) {
+      if (usesObs() && !backup()) {
         // A picture before the start gives the camera back first. OBS waits for that moment.
         void press(() => { if (!memory.wanted) { clearFeedback(); settle(); } });
       }

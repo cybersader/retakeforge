@@ -1286,7 +1286,7 @@ test("preview stop acknowledgement fences probe and camera replacement", async (
       expect(camera.previewing()).toBeFalse();
       expect(camera.device()).toBe(current);
       expect(camera.backup()).toBeFalse();
-      expect(ops).toEqual(["list", "start", "stop"]);
+      expect(ops).toEqual(["look", "list", "start", "stop"]);
       ack();
       await pending;
       expect(capture.getActiveRun()).toBeUndefined();
