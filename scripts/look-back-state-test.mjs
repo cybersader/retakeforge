@@ -182,6 +182,15 @@ export async function lookBackStateTest(page, base, title = "look-back-state", w
     return { PASS: !stillOpen && Object.entries(tries).every(([k, s]) => s.going === "Going to Live" && !s.menu && s.after === (k.endsWith("nothing") ? "Look-Back" : "Live Delay")), seen };
   });
 
+  await run("aSlowWayBackToLiveNeverLocksThePage", async () => {
+    // The desktop side needs more than a second for the switch, so the page starts Live Delay again by itself.
+    await open(); await page.focus(".lb-range-start"); await page.keyboard.press("ArrowLeft"); await backIs(); await sleep(600);
+    await fixture("holdReply", "return_live"); await click(".lb-live"); await sleep(1600);
+    const began = performance.now(), alive = await page.evaluate(() => new Promise(done => setTimeout(() => done(true), 50))), ms = Math.round(performance.now() - began);
+    await fixture("releaseReply"); const live = await liveIs();
+    return { PASS: alive && ms < 1000 && live.badge === "Live Delay", ms };
+  });
+
   await run("goingToLiveChangesNothingElse", async () => {
     await open();
     await page.focus(".lb-range-start"); await page.keyboard.press("ArrowLeft"); await backIs(); await sleep(900);
