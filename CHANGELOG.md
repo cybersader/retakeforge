@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **The camera is on the start screen:** When RetakeForge Replay opens on a screen that nobody else sees, it shows the camera as it is now, large and moving. The video from OBS is shown the same way. When Live Delay starts, this picture moves into the corner and leaves about 10 seconds after the delayed video began. Two switches in the settings turn off the picture before the start and keep the one in the corner. Replay now opens the camera with its window, and closes it as soon as the window is hidden, others may see the screen or you choose another source. On a mirrored screen the picture never appears, and one line says so.
+- **Same as before:** After the first time, a second button offers the length of the last delay, for example "Same as before, 7 seconds late". It then starts by itself after that time. Replay remembers the length when you close it. If you used 12 or 45 seconds before, that is what it offers.
+
+### Changed
+- **You choose the delay by waiting:** "Start the delay" holds the moment you press it. When you are ready to watch, press "Play from here, 7 seconds late". The number is the time that has passed, and it becomes the delay. Any length from 4 to 45 seconds works, so the choice between 12 and 45 seconds is gone. If you press earlier than 4 seconds, it plays as soon as it can. If nobody presses, it starts by itself at 45 seconds. This works the same way on a mirrored screen, without a picture until the delayed video begins.
+- **A calmer start screen:** The headline and the explanations are gone. The buttons and the name of the camera stand in one row at the bottom, and a click on the name opens the camera choices. The settings for the countdown and for when the video starts are gone too, because there is only one way now. The countdown still appears when Live Delay starts again by itself, for example after the computer slept, and it then names the time you really wait.
+- **Stop goes back to the camera:** If you press Stop while a moment is held, you are back on the start screen at once.
+- **The name of a camera appears once:** Linux often says it twice, for example "Desk Cam 2: Desk Cam".
+
 ## [0.1.0-alpha.17] - 2026-12-28
 
 ### Added
