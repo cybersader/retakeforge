@@ -118,7 +118,8 @@ export async function undoTest(page, base) {
     await page.keyboard.press("Escape"); await until(() => document.querySelector(".lb-badge")?.textContent.includes("Live Delay")); await canUndo(); await snap("06-undo-after-back-to-live");
     await ways.escape(); await until(() => document.querySelector(".lb-badge")?.textContent.includes("Look-Back")); await sleep(900);
     const after = await place(), second = await read(); await snap("07-looking-back-again");
-    return { PASS: gone && !(await offered()) && (await state()).readerMode === "replay", gone, before, after, first, second };
+    const at = text => text.match(/cursor=(\S+)/)?.[1];
+    return { PASS: gone && !(await offered()) && (await state()).readerMode === "replay" && !!at(first) && at(first) === at(second) && first !== second, gone, before, after, first, second };
   });
 
   await run("whatCannotBePutBackIsSaid", async () => {

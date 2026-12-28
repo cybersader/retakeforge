@@ -935,8 +935,8 @@ label[for] {
 
 /* One place for Undo on every screen. It is always kept free, so nothing moves when the button comes and goes. */
 .rf-undo { position: absolute; right: var(--edge); bottom: var(--edge); z-index: 32; display: grid; justify-items: end; gap: 10px; pointer-events: none; }
-.rf-capture .rf-undo-button { min-height: clamp(48px, 6.4vh, 84px); padding: 0 1.15em; font-size: clamp(16px, 1.55vw, 32px); visibility: hidden; }
-.rf-capture .rf-undo-button[data-on="true"] { visibility: visible; pointer-events: auto; opacity: 1; }
+.rf-capture .rf-undo .rf-undo-button { min-height: clamp(48px, 6.4vh, 84px); padding: 0 1.15em; font-size: clamp(16px, 1.55vw, 32px); visibility: hidden; }
+.rf-capture .rf-undo .rf-undo-button[data-on="true"] { visibility: visible; pointer-events: auto; opacity: 1; }
 .rf-undo-note { max-width: 24em; padding: 0.6em 0.9em; border-radius: 12px; background: var(--token-media-dock-bg); color: var(--token-media-text); font-size: clamp(15px, 1.35vw, 28px); line-height: 1.35; }
 .rf-start-bar { padding-right: calc(clamp(16px, 1.55vw, 32px) * 5.2); }
 @media (max-width: 999px) {
