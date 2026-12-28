@@ -65,7 +65,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let beforeCover = () => {};
   function cover(set: (on: boolean) => void) { beforeCover(); set(true); }
   /** The held moment, once the desktop side has one, also while it plays. */
-  const [held, setHeld] = createSignal<{ axis: Moment["axis"]; seq: string } | undefined>(undefined, { equals: (a, b) => !!a && !!b && a.seq === b.seq && sameAxis(a.axis, b.axis) });
+  const [held, setHeld] = createSignal<Omit<GoOn, "play" | "gone"> | undefined>(undefined, { equals: (a, b) => !!a && !!b && a.seq === b.seq && sameAxis(a.axis, b.axis) });
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;

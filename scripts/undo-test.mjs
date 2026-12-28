@@ -193,11 +193,12 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
 
   await run("stopWithoutAMomentLeadsToTheStartAndOffersNothing", async () => {
     const seen = {};
-    for (const surface of ["desk", "tv"]) {
-      await open("", surface); await fixture("setSignalLost", true); await sleep(300); await page.click("[data-rf-start-delay]");
-      await until(() => !!document.querySelector("[data-rf-no-moment]"), 4000); const started = await offered();
-      await page.click("[data-rf-hold-stop]"); await isLive(); const after = await offered();
-      seen[surface] = { started, after, old: await page.evaluate(() => /stopped/i.test(document.querySelector(".rf-capture-slate")?.innerText ?? "")) };
+    for (const surface of ["desk", "tv"]) for (const source of ["obs", "camera"]) {
+      await open("", surface); if (source === "obs") await fixture("setLegacyDisabled", true);
+      await fixture("setSignalLost", true); await isLive(); await sleep(300); await page.click("[data-rf-start-delay]");
+      await until(() => !!document.querySelector("[data-rf-no-moment], .rf-capture-slate [data-rf-stop]"), 4000); const started = await offered();
+      await page.click("[data-rf-hold-stop], .rf-capture-slate [data-rf-stop]"); await isLive(); await sleep(300); const after = await offered();
+      seen[`${surface}_${source}`] = { started, after, old: await page.evaluate(() => /stopped/i.test(document.querySelector(".rf-capture-slate")?.innerText ?? "")) };
     }
     return { PASS: Object.values(seen).every(s => s.started && !s.after && !s.old), seen };
   });
@@ -252,7 +253,7 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
       at.receipt = { under: await under(), there: true }; await snap(`11-corner-and-receipt-${width}`);
       await open("corner=stay"); await page.setViewport({ width, height }); await hold(); await play(7300); await canUndo(); await fixture("newRun"); await ways.button(); await fixture("freezeClock", false);
       await until(() => !!document.querySelector("[data-rf-undo-note]"), 6000); await sleep(2500); await until(() => document.querySelector("[data-rf-live-host]").dataset.showing === "true"); await sleep(300);
-      await look("message", "The camera has started again");
+      await look("message", "That moment is gone");
     }
     return { PASS: Object.values(seen).every(size => Object.values(size).every(s => s.there && s.under.length === 0)), seen };
   });
