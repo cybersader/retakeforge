@@ -150,9 +150,9 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (mode() === "entering") commit();
     retire();
     hideNotice?.(); setNotice("");
-    shortcut = undefined; setJoin(false);
-    target = handoff = undefined;
-    setPaused(false); setRate(1); setMode("live");
+    shortcut = undefined; target = handoff = undefined;
+    // In one step. "Returning" without anybody on the way to Live would open and close the clip chooser for ever.
+    batch(() => { setJoin(false); setPaused(false); setRate(1); setMode("live"); });
     stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, delay);
     setShield(false);
     if (lost) stage.setSignalLost(true);
