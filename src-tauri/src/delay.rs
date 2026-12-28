@@ -649,7 +649,7 @@ pub async fn save_step(
     request: save_wire::Request,
     window: tauri::WebviewWindow,
 ) -> save_wire::Reply {
-    use save_wire::{Reply, Request};
+    use save_wire::{Code, Reply, Request};
     let save = match &request {
         Request::Save(intent) => Some(crate::local_log::save_id(&intent.operation_id)),
         Request::Status { operation_id } => Some(crate::local_log::save_id(operation_id)),
@@ -663,9 +663,15 @@ pub async fn save_step(
         Reply::Saved { bytes, reused, .. } => {
             tracing::info!(name: "rf.save_committed", save, bytes, reused)
         }
+        // These answers ask the page to reconcile the same press. Only the
+        // page knows when the last attempt has failed, even after a sync error.
+        Reply::Rejected {
+            code: code @ (Code::Busy | Code::StaleSession | Code::NotReady | Code::StorageError),
+            ..
+        } => tracing::info!(name: "rf.save_retry", save, code=?code),
         Reply::Rejected { code, .. } => tracing::warn!(name: "rf.save_failed", save, code=?code),
         Reply::Disabled { reason } => tracing::warn!(name: "rf.save_disabled", save, code=?reason),
-        Reply::NotFound { .. } => tracing::warn!(name: "rf.save_missing", save),
+        Reply::NotFound { .. } => tracing::info!(name: "rf.save_retry", save, code="NotFound"),
         _ => (),
     }
     reply
@@ -764,8 +770,7 @@ pub async fn delay_step(
         || crate::transcription::commands::preempt_for_capture(&app, state.inner()),
     );
     let elapsed_us = state.diag.now_us().saturating_sub(started_us) as i64;
-    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
-    static LAST: AtomicU8 = AtomicU8::new(0);
+    use std::sync::atomic::Ordering::Relaxed;
     match &reply {
         Reply::Snapshot {
             target,
@@ -773,16 +778,8 @@ pub async fn delay_step(
             configured_delay_ms,
             ..
         } => {
-            // A relock replaces the reader, not the Live Delay session. Broken media
-            // can trigger repeated relocks several times a second.
             if action == "start" {
-                let reader = target.reader.map_or(0, |r| r.serial);
-                if crate::local_log::SESSION
-                    .compare_exchange(0, reader, Relaxed, Relaxed)
-                    .is_err()
-                {
-                    tracing::debug!(name: "rf.reader_restart", reader);
-                }
+                tracing::debug!(name: "rf.reader_start", reader=target.reader.map(|r| r.serial));
             }
             let (phase, reason) = match state {
                 State::WaitingForSource {} => (1, None),
@@ -790,7 +787,9 @@ pub async fn delay_step(
                 State::Ready { .. } => (3, None),
                 State::Discontinuity { reason } => (4 + *reason as u8, Some(reason)),
             };
-            if LAST.swap(phase, Relaxed) != phase || matches!(action, "return_live" | "press") {
+            if crate::local_log::BUFFER.swap(phase, Relaxed) != phase
+                || matches!(action, "return_live" | "press")
+            {
                 let buffer = match phase {
                     1 => "waiting",
                     2 => "warming",
@@ -803,11 +802,7 @@ pub async fn delay_step(
         Reply::ReplayWindow { .. } if action == "look_back" => {
             tracing::info!(name: "rf.look_back", action)
         }
-        Reply::Stopped { .. } => {
-            tracing::info!(name: "rf.delay_end", action);
-            crate::local_log::SESSION.store(0, Relaxed);
-            LAST.store(0, Relaxed);
-        }
+        Reply::Stopped { .. } => tracing::debug!(name: "rf.reader_stop", action),
         Reply::Rejected { reason } => {
             tracing::warn!(name: "rf.delay_refused", action, code=?reason)
         }

@@ -1588,7 +1588,8 @@ fn write_flv_tag_simple(
 /// Receive a log message from the frontend and emit it via tracing
 /// This puts frontend logs into the same log file as backend logs
 #[tauri::command]
-pub async fn log_frontend(
+// Keep the infrequent page transitions in dispatch order, before the next reader request.
+pub fn log_frontend(
     level: String,
     message: String,
     line: Option<u32>,
@@ -1597,11 +1598,13 @@ pub async fn log_frontend(
     if matches!(level.as_str(), "event" | "fault") {
         const CODES: &str = "page_error unhandled_rejection display_unavailable freeze drift decoder_restart
             save_gone save_tooLarge save_otherCamera save_stopped save_waiting save_unsureStopped save_off save_unconfirmed
-            camera_list_timeout camera_list_failed camera_probe_cancel camera_stop_failed camera_probe_empty
+            camera_list_timeout camera_list_busy camera_list_failed camera_probe_cancel camera_stop_failed camera_probe_empty
             camera_probe_timeout camera_preview_lost camera_stream_stopped camera_open_failed camera_disconnected
             camera_status_failed camera_denied camera_stale_catalog camera_stale_run camera_device_unavailable
             camera_unsupported_mode camera_unsupported_platform camera_busy camera_unavailable
-            format_rejected picture_lost start_failed save_press save_refused playback_warming playback_gesture
+            wake_screen wake_screen_changed wake_screen_unknown wake_camera wake_video
+            delay_session_start delay_session_stop delay_session_query get_delay_target_seq get_stream_stats
+            save_busy save_checking format_rejected picture_lost start_failed save_press save_refused playback_warming playback_gesture
             playback_playing playback_stopped playback_unsupported playback_identify playback_parked playback_waking
             capture_step delay_step save_step review_step meta_step review_thumb_step pack_step remote_control
             remote_publish_state remote_ack_command remote_report_save_outcome pilot_window_fullscreen
@@ -1622,7 +1625,10 @@ pub async fn log_frontend(
             .find(|&s| s == message)
             .unwrap_or("other_call");
         let save = operation.as_deref().map(crate::local_log::save_id);
-        if level == "fault" {
+        crate::local_log::playback(code);
+        if level == "fault" && save.is_some() && code.starts_with("save_") {
+            tracing::warn!(name: "rf.save_failed", target: "frontend", code, save);
+        } else if level == "fault" {
             tracing::error!(name: "rf.page_fault", target: "frontend", code, line);
         } else {
             tracing::info!(name: "rf.page", target: "frontend", code, save);

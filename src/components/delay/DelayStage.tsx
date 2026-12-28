@@ -199,6 +199,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     restart,
     waiting: problem => { setDetail(waitingFor[problem]); },
     giveUp(problem) {
+      pageEvent(`wake_${problem}`, true);
       stopRun();
       setDetail(gaveUp(problem));
     },

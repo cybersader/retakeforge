@@ -365,10 +365,14 @@ impl CaptureService {
                     .filter(|d| unique(&catalog.devices, &d.dto.device_id).is_ok())
                     .map(|d| d.dto.clone())
                     .collect();
-                if ffmpeg == ffmpeg::Ffmpeg::Ready {
-                    tracing::info!(name: "rf.camera_list", count=devices.len(), ffmpeg=?ffmpeg);
+                let usable = devices
+                    .iter()
+                    .filter(|d| d.modes.iter().any(|m| m.supported))
+                    .count();
+                if ffmpeg == ffmpeg::Ffmpeg::Ready && usable == devices.len() {
+                    tracing::info!(name: "rf.camera_list", count=devices.len(), usable, ffmpeg=?ffmpeg);
                 } else {
-                    tracing::warn!(name: "rf.camera_list", count=devices.len(), ffmpeg=?ffmpeg);
+                    tracing::warn!(name: "rf.camera_list", count=devices.len(), usable, ffmpeg=?ffmpeg);
                 }
                 Ok(CaptureReply::Devices {
                     catalog_epoch,

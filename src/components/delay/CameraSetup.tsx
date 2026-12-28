@@ -1,4 +1,4 @@
-import { cameraMessage } from "../../logger";
+import { cameraMessage, pageEvent } from "../../logger";
 import { batch, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { isU64 } from "../../types/delayLoop";
 import type { CapturePort } from "../../ipc/capture";
@@ -271,7 +271,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   function load() {
     listing ??= (async () => {
       setUnderWay(true);
-      const slow = setTimeout(() => batch(() => { setUnderWay(false); if (!catalog()) setLate(true); }), LIST_MS);
+      const slow = setTimeout(() => batch(() => { setUnderWay(false); if (!catalog()) { pageEvent("camera_list_timeout", true); setLate(true); } }), LIST_MS);
       let problem = "";
       const reply = await port.step({ op: "list" }).catch(() => undefined);
       clearTimeout(slow);

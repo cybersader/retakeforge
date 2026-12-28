@@ -109,8 +109,10 @@ let host: Window | undefined;
 export function pageEvent(message: string, fault = false, line?: number, operation?: string) {
   if (!host || typeof window === "undefined" || host !== window) return;
   const now = performance.now();
-  if (fault && now - (recent.get(message) ?? -Infinity) < 5000) return;
-  if (fault) recent.set(message, now);
+  if (fault && !operation && !message.startsWith("playback_")) {
+    if (now - (recent.get(message) ?? -Infinity) < 5000) return;
+    recent.set(message, now);
+  }
   void native("log_frontend", { level: fault ? "fault" : "event", message, line, operation }).catch(() => {});
 }
 
@@ -141,7 +143,7 @@ export async function invoke<T>(command: string, args?: Record<string, unknown>)
 /** Map the camera prompts that have no native rejection. Never send the prompt. */
 export function cameraMessage(write: (message: string) => void, reasons: Record<string, string>) {
   const prefixes: Record<string, string> = {
-    "The cameras do not answer": "list_timeout", "The cameras could not": "list_failed",
+    "The cameras do not answer": "list_busy", "The cameras could not": "list_failed",
     "It is not certain": "probe_cancel", "Could not confirm": "stop_failed",
     "The camera test ended": "probe_empty", "The camera test could": "probe_timeout",
     "The camera stopped": "preview_lost", "Video stopped": "stream_stopped",

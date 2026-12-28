@@ -142,8 +142,10 @@ enum LogsAction {
         #[arg(long)]
         json: bool,
     },
-    /// Package all log files into a zip for sharing/debugging
+    /// Package Studio daily files, or Replay only when explicitly selected.
     Package {
+        #[arg(long)]
+        replay: bool,
         /// Output zip file path
         #[arg(short, long, default_value = "retakeforge-logs.zip")]
         output: String,
@@ -381,29 +383,14 @@ fn cmd_logs(action: LogsAction) {
             errors,
             json,
         } => cmd_logs_tail(lines, filter, errors, json, replay, run),
-        LogsAction::Package { output } => cmd_logs_package(&output),
+        LogsAction::Package { output, replay } => cmd_logs_package(&output, replay),
         LogsAction::Info => cmd_logs_info(),
         LogsAction::Clean => cmd_logs_clean(),
     }
 }
 
-fn cmd_logs_package(output: &str) {
-    // Find all log files and zip them
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let mut log_files: Vec<PathBuf> = Vec::new();
-
-    // Search candidate dirs
-    let candidates = [cwd.join("logs"), cwd.join("../logs")];
-    for dir in &candidates {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                if entry.file_name().to_string_lossy().contains("retakeforge") {
-                    log_files.push(entry.path());
-                }
-            }
-        }
-    }
-
+fn cmd_logs_package(output: &str, replay: bool) {
+    let log_files = daily_files(replay);
     if log_files.is_empty() {
         println!("No log files found to package.");
         return;
@@ -414,12 +401,13 @@ fn cmd_logs_package(output: &str) {
     {
         let files_csv: String = log_files
             .iter()
-            .map(|p| format!("'{}'", p.display()))
+            .map(|p| format!("'{}'", p.display().to_string().replace('\'', "''")))
             .collect::<Vec<_>>()
             .join(",");
         let ps = format!(
-            "Compress-Archive -Path {} -DestinationPath '{}' -Force",
-            files_csv, output
+            "Compress-Archive -LiteralPath {} -DestinationPath '{}' -Force",
+            files_csv,
+            output.replace('\'', "''")
         );
         match std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &ps])
@@ -488,23 +476,18 @@ fn cmd_logs_info() {
 }
 
 fn cmd_logs_clean() {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let candidates = [cwd.join("logs"), cwd.join("../logs")];
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = chrono::Utc::now().date_naive().to_string();
     let mut removed = 0;
-
-    for dir in &candidates {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                let name = entry.file_name().to_string_lossy().to_string();
-                // Keep today's logs and non-retakeforge files
-                if name.starts_with("retakeforge") && !name.contains(&today) {
-                    if let Ok(_) = std::fs::remove_file(entry.path()) {
-                        println!("  Removed: {}", name);
-                        removed += 1;
-                    }
-                }
-            }
+    for path in daily_files(false).into_iter().chain(daily_files(true)) {
+        if !path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .ends_with(&today)
+            && std::fs::remove_file(&path).is_ok()
+        {
+            println!("  Removed: {}", path.display());
+            removed += 1;
         }
     }
 

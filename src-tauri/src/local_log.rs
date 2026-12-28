@@ -9,11 +9,11 @@ use std::{
         atomic::{AtomicU64, Ordering::Relaxed},
         Mutex,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tracing::{Event, Level, Subscriber};
 use tracing_appender::{
-    non_blocking::{ErrorCounter, NonBlockingBuilder, WorkerGuard},
+    non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard},
     rolling,
 };
 use tracing_subscriber::{
@@ -23,7 +23,30 @@ use tracing_subscriber::{
     EnvFilter,
 };
 
-pub static SESSION: AtomicU64 = AtomicU64::new(0);
+static SESSION: AtomicU64 = AtomicU64::new(0);
+pub static BUFFER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+// The page owns the practice, not its replaceable reader. Stay in the same
+// session through relocks, an undo, temporary review and wake recovery.
+pub fn playback(code: &str) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    match code {
+        "playback_warming" | "playback_playing" | "playback_gesture" | "playback_waking"
+            if SESSION.load(Relaxed) == 0 =>
+        {
+            BUFFER.store(0, Relaxed);
+            SESSION.store(NEXT.fetch_add(1, Relaxed), Relaxed);
+            tracing::info!(name: "rf.delay_start");
+        }
+        "playback_stopped" | "playback_identify" | "playback_unsupported"
+            if SESSION.load(Relaxed) != 0 =>
+        {
+            tracing::info!(name: "rf.delay_end", reason=code);
+            SESSION.store(0, Relaxed);
+        }
+        _ => (),
+    }
+}
 pub static CAMERA: AtomicU64 = AtomicU64::new(0);
 static WORKER: Mutex<Option<(WorkerGuard, ErrorCounter)>> = Mutex::new(None);
 const LIMIT: u64 = 20_000_000;
@@ -45,10 +68,30 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>, N: for<'a> FormatFields<'a> + 'stat
         let meta = event.metadata();
         let code = meta.name().strip_prefix("rf.");
 
-        write!(out, "{} {} program={} version={} run={:016x} mono_us={} session={} camera={} component={} event={} ",
-            Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true), meta.level(), self.program,
-            env!("CARGO_PKG_VERSION"), self.run, self.start.elapsed().as_micros(), SESSION.load(Relaxed), CAMERA.load(Relaxed),
-            meta.target(), code.unwrap_or("message"))?;
+        write!(
+            out,
+            "{} {} program={} version={} run={:016x} mono_us={} ",
+            Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            meta.level(),
+            self.program,
+            env!("CARGO_PKG_VERSION"),
+            self.run,
+            self.start.elapsed().as_micros()
+        )?;
+        for (name, id) in [
+            ("session", SESSION.load(Relaxed)),
+            ("camera", CAMERA.load(Relaxed)),
+        ] {
+            if id != 0 || self.program == "replay" {
+                write!(out, "{name}={id} ")?;
+            }
+        }
+        write!(
+            out,
+            "component={} event={} ",
+            meta.target(),
+            code.unwrap_or("message")
+        )?;
         if meta.level() <= &Level::WARN {
             let file = meta
                 .file()
@@ -70,12 +113,14 @@ struct Daily {
     prefix: &'static str,
     file: Option<rolling::RollingFileAppender>,
     day: Option<chrono::NaiveDate>,
+    capped: bool,
     bytes: u64,
 }
 impl Write for Daily {
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
         let today = Utc::now().date_naive();
         if self.day != Some(today) {
+            self.file = None; // Release yesterday before pruning, including on Windows.
             self.day = Some(today);
             let path = self.root.join(format!("{}.{today}", self.prefix));
             let keep: usize = std::env::var("RETAKEFORGE_LOG_KEEP_DAYS")
@@ -105,6 +150,9 @@ impl Write for Daily {
         let Some(file) = &mut self.file else {
             return Ok(line.len());
         };
+        if !self.capped {
+            return file.write(line);
+        }
         if self.bytes < LIMIT {
             if self.bytes + line.len() as u64 + 512 >= LIMIT {
                 let text = String::from_utf8_lossy(line);
@@ -130,6 +178,62 @@ impl Write for Daily {
     }
 }
 
+// A stalled filesystem must not hold the first window or the exit callback.
+fn bounded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(Duration::from_millis(150)).ok()
+}
+
+pub fn root() -> (PathBuf, crate::log_paths::LogRootKind) {
+    use crate::log_paths::{platform_app_data, resolve_log_root, LogRootKind, SystemLogEnv};
+    static ROOT: std::sync::OnceLock<(PathBuf, LogRootKind)> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        bounded(|| resolve_log_root(&std::env::current_dir().unwrap_or_default(), &SystemLogEnv))
+            .unwrap_or_else(|| {
+                (
+                    platform_app_data(&SystemLogEnv)
+                        .unwrap_or_default()
+                        .join("logs"),
+                    LogRootKind::Fallback,
+                )
+            })
+    })
+    .clone()
+}
+
+fn file_filter(path: PathBuf) -> Option<EnvFilter> {
+    bounded(move || {
+        use io::Read;
+        if !path.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(16384)
+            .read_to_string(&mut text)
+            .ok()?;
+        let line = text
+            .lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty() && !s.starts_with('#'))?;
+        EnvFilter::try_new(line).ok()
+    })
+    .flatten()
+}
+
+fn worker(sink: impl Write + Send + 'static) -> NonBlocking {
+    let (writer, guard) = NonBlockingBuilder::default()
+        .buffered_lines_limit(2048)
+        .lossy(true)
+        .finish(sink);
+    *WORKER.lock().unwrap() = Some((guard, writer.error_counter()));
+    writer
+}
+
 pub fn start(root: PathBuf, replay: bool) {
     let start = Instant::now();
     let (program, prefix) = if replay {
@@ -137,23 +241,10 @@ pub fn start(root: PathBuf, replay: bool) {
     } else {
         ("studio", "retakeforge.log")
     };
-    let filter_path = root.join("log-filter");
     let (filter, source) = if let Ok(filter) = EnvFilter::try_from_default_env() {
         (filter, "RUST_LOG")
-    } else if let Some(text) = filter_path
-        .is_file()
-        .then(|| std::fs::read_to_string(filter_path).ok())
-        .flatten()
-    {
-        (
-            EnvFilter::new(
-                text.lines()
-                    .map(str::trim)
-                    .find(|s| !s.is_empty() && !s.starts_with('#'))
-                    .unwrap_or("info"),
-            ),
-            "log-filter",
-        )
+    } else if let Some(filter) = file_filter(root.join("log-filter")) {
+        (filter, "log-filter")
     } else {
         (EnvFilter::new("info"), "default")
     };
@@ -163,17 +254,14 @@ pub fn start(root: PathBuf, replay: bool) {
         _ => "default (info)".to_owned(),
     });
     let run = getrandom::u64().unwrap_or_else(|_| Utc::now().timestamp_micros() as u64);
-    let (writer, guard) = NonBlockingBuilder::default()
-        .buffered_lines_limit(2048)
-        .lossy(true)
-        .finish(Daily {
-            root,
-            prefix,
-            file: None,
-            day: None,
-            bytes: 0,
-        });
-    *WORKER.lock().unwrap() = Some((guard, writer.error_counter()));
+    let writer = worker(Daily {
+        root,
+        prefix,
+        file: None,
+        day: None,
+        bytes: 0,
+        capped: replay || source == "default",
+    });
     let file = tracing_subscriber::fmt::layer()
         .event_format(Line {
             start,
@@ -200,8 +288,9 @@ pub fn start(root: PathBuf, replay: bool) {
 
 // Tauri calls process::exit, so a guard on main's stack alone would not drain.
 pub fn finish(reason: &'static str) {
-    if let Some((_guard, counter)) = WORKER.lock().unwrap().take() {
+    if let Some((guard, counter)) = WORKER.lock().unwrap().take() {
         tracing::info!(name: "rf.end", reason, dropped=counter.dropped_lines());
+        bounded(move || drop(guard));
     }
 }
 
@@ -231,8 +320,8 @@ mod tests {
     use super::*;
     use std::{fs, process::Command, sync::mpsc};
 
-    #[tokio::test]
-    async fn private_replay_file() {
+    #[test]
+    fn private_replay_file() {
         // Exercise the actual global subscriber, away from other parallel tests.
         if std::env::var_os("RF_TEST_LOG_CHILD").is_none() {
             assert!(Command::new(std::env::current_exe().unwrap())
@@ -262,16 +351,13 @@ mod tests {
         tracing::warn!(target: "retakeforge::rtmp", key=%text, "{}", text);
         for level in ["fault", "event", "warn", "error", "debug", "info"] {
             crate::commands::log_frontend(level.into(), text.clone(), None, Some(text.clone()))
-                .await
                 .unwrap();
         }
-        crate::commands::log_frontend("fault".into(), "page_error".into(), Some(32), None)
-            .await
-            .unwrap();
+        crate::commands::log_frontend("fault".into(), "page_error".into(), Some(32), None).unwrap();
         #[cfg(target_os = "linux")]
         {
             let code = crate::capture::supervisor::ffmpeg_code(
-                format!("{text}: Permission denied").as_bytes(),
+                format!("{text}: Permission denied\nConversion failed!").as_bytes(),
             );
             assert_eq!(code, "Permission denied");
             tracing::warn!(name: "rf.ffmpeg_exit", last=code);
@@ -321,6 +407,7 @@ mod tests {
                 prefix: "replay.log",
                 file: None,
                 day: None,
+                capped: true,
                 bytes: 0,
             };
             daily
@@ -338,28 +425,69 @@ mod tests {
     }
 
     #[test]
+    fn reader_recovery_preserves_the_page_session_until_a_final_stop() {
+        playback("playback_warming");
+        let first = SESSION.load(Relaxed);
+        assert_ne!(first, 0);
+        for state in ["playing", "warming", "waking", "parked", "playing"] {
+            playback(&format!("playback_{state}"));
+            assert_eq!(SESSION.load(Relaxed), first);
+        }
+        for state in ["stopped", "unsupported", "identify"] {
+            playback(&format!("playback_{state}"));
+            assert_eq!(SESSION.load(Relaxed), 0);
+            playback("playback_warming");
+            assert!(SESSION.load(Relaxed) > first);
+        }
+        playback("playback_identify");
+    }
+
+    #[test]
+    fn log_filter_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log-filter");
+        assert!(file_filter(path.clone()).is_none());
+        fs::write(
+            &path,
+            " # sample\n\n  info,retakeforge::capture=debug \ntrace",
+        )
+        .unwrap();
+        let filter = file_filter(path.clone()).unwrap().to_string();
+        assert!(filter.contains("retakeforge::capture=debug") && !filter.contains("trace"));
+        fs::write(&path, " # disabled").unwrap();
+        assert!(file_filter(path).is_none());
+    }
+
+    #[test]
     fn blocked_disk_drops_instead_of_waiting() {
         struct Blocked(mpsc::Receiver<()>);
         impl Write for Blocked {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                let _ = self.0.recv_timeout(std::time::Duration::from_secs(2));
-                Err(io::Error::other("full"))
+            fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(line.len())
             }
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
         }
-        let (release, gate) = mpsc::channel();
-        let (mut writer, _guard) = NonBlockingBuilder::default()
-            .buffered_lines_limit(2)
-            .lossy(true)
-            .finish(Blocked(gate));
-        let start = Instant::now();
-        for _ in 0..1000 {
-            writer.write_all(b"line").unwrap();
+        // A full queue tests loss. An almost empty one tests the guard's longer
+        // flush wait, which a full shutdown queue would inadvertently skip.
+        for lines in [4096, 1] {
+            let (release, gate) = mpsc::channel();
+            let (done, result) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut writer = worker(Blocked(gate));
+                for _ in 0..lines {
+                    writer.write_all(b"line").unwrap();
+                }
+                finish("test");
+                let _ = done.send(writer.error_counter().dropped_lines());
+            });
+            let dropped = result
+                .recv_timeout(Duration::from_millis(500))
+                .expect("capture or shutdown blocked");
+            drop(release);
+            assert_eq!(dropped > 0, lines > 2048);
         }
-        drop(release);
-        assert!(start.elapsed().as_secs() < 1);
-        assert!(writer.error_counter().dropped_lines() > 0);
     }
 }

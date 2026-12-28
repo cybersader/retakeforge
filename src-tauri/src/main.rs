@@ -410,8 +410,7 @@ impl AppState {
             rtmp_port,
         ));
         let kwin_sensor = Arc::new(obs_automation::kwin_sensor::KwinSensorService::new());
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let (log_dir, _) = log_paths::resolve_log_root(&cwd, &log_paths::SystemLogEnv);
+        let (log_dir, _) = local_log::root();
         let launcher = if pilot.is_some() {
             retakeforge::diag::schema::LauncherKind::Replay
         } else {
@@ -1026,9 +1025,16 @@ fn main() {
     #[cfg(target_os = "linux")]
     webkit2gtk::glib::set_prgname(Some(profile.desktop_entry()));
 
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = retakeforge::host_command::with_homebrew(&path);
+        // SAFETY: no other thread has started yet.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+
     // Install for both launchers before Tauri or logging initialization can panic.
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let (log_dir, log_root_kind) = log_paths::resolve_log_root(&cwd, &log_paths::SystemLogEnv);
+    let (log_dir, log_root_kind) = local_log::root();
     retakeforge::diag::panic::install(
         log_dir.clone(),
         if profile.is_replay() {
@@ -1037,14 +1043,6 @@ fn main() {
             retakeforge::diag::schema::LauncherKind::Studio
         },
     );
-
-    #[cfg(target_os = "macos")]
-    {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let path = retakeforge::host_command::with_homebrew(&path);
-        // SAFETY: no other thread has started yet.
-        unsafe { std::env::set_var("PATH", path) };
-    }
 
     local_log::start(log_dir.clone(), profile.is_replay());
     let context = || tauri::generate_context!();

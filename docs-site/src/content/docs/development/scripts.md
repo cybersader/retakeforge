@@ -54,7 +54,7 @@ OBS commands require OBS WebSocket enabled: **Tools > WebSocket Server Settings*
 
 ## Follow a local fault
 
-`bun run cli:logs --replay` shows Replay. Omit `--replay` for the recording editor. In an installed package, use `retakeforge-cli logs tail` with the same options. `logs info` lists the files. The CLI looks for `replay.log.YYYY-MM-DD` and `retakeforge.log.YYYY-MM-DD` in these locations:
+`bun run cli:logs --replay` shows Replay. Omit `--replay` for the recording editor. The Linux RPM and DEB packages install `/usr/bin/retakeforge-cli`. Use `retakeforge-cli logs tail` with the same options. `logs info` lists the files. `logs clean` removes older daily files for both programs. `logs package` selects Studio files unless you explicitly select Replay with `--replay`. The CLI looks for `replay.log.YYYY-MM-DD` and `retakeforge.log.YYYY-MM-DD` in these locations:
 
 - `RETAKEFORGE_LOG_DIR` overrides all other locations.
 - A development launch uses `logs` at the project root, even when started inside `src-tauri`.
@@ -64,7 +64,7 @@ When Replay says “Video from OBS cannot arrive, because another program uses i
 
 UTC timestamps end in `Z`. `mono_us` counts microseconds since logging started. The `clock_sync` event pairs that clock with the flight recorder's `node_us`. Use `session` and `camera` to narrow the run, then `save` to match a press to `save_committed` or `save_failed`. Save aliases change at every launch.
 
-For more detail on camera discovery, put `info,retakeforge::capture=debug` in `log-filter` beside the files and restart Replay. The first nonempty line that does not start with `#` applies. A valid `RUST_LOG` takes precedence. Remove the directive after testing. Each program keeps 14 daily files by default and stops logging near 20 MB per day. A full queue drops lines rather than waiting. Logs stay local and are excluded from `.rfbug` reports. The recording editor can log private paths and stream keys, so do not post its raw files.
+For more detail on camera discovery, put `info,retakeforge::capture=debug` in `log-filter` beside the files and restart Replay. The first nonempty line that does not start with `#` applies. A valid `RUST_LOG` takes precedence. Remove the directive after testing. Each program keeps 14 daily files by default. Replay stops near 20 MB per day. Studio applies that cap only with the default filter. A full queue drops lines rather than waiting. Logs stay local and are excluded from `.rfbug` reports. The recording editor can log private paths and project names, so do not post its raw files.
 
 ## E2E Testing
 

@@ -99,7 +99,10 @@ pub(crate) fn run_export_with_gate(
         );
         return DiagExportReply::Blocked { reason };
     }
-    match recorder.export_frozen(log_root, freeze_id, fe) {
+    match recorder
+        .export_frozen(log_root, freeze_id, fe)
+        .inspect_err(|code| tracing::warn!(name: "rf.report_write", code=?code))
+    {
         Ok(written) => DiagExportReply::Exported {
             bundle_name: written.bundle_name,
             relative_path: written.relative_path,

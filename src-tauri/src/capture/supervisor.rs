@@ -214,7 +214,7 @@ pub(crate) struct Pipe(Child, Option<File>, &'static str);
 #[cfg(target_os = "linux")]
 pub(crate) fn ffmpeg_code(bytes: &[u8]) -> &'static str {
     let text = String::from_utf8_lossy(bytes);
-    let last = text.lines().next_back().unwrap_or_default();
+    // A trailing "Conversion failed" is less useful than the cause above it.
     [
         "Permission denied",
         "Device or resource busy",
@@ -227,7 +227,7 @@ pub(crate) fn ffmpeg_code(bytes: &[u8]) -> &'static str {
         "Conversion failed",
     ]
     .into_iter()
-    .find(|reason| last.contains(reason))
+    .find(|reason| text.contains(reason))
     .unwrap_or("other")
 }
 #[cfg(target_os = "linux")]

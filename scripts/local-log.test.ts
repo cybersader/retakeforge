@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync, readdirSync } from "node:fs";
 import { cameraMessage, invoke, watchPage } from "../src/logger";
 
 test("page faults keep their code and line but cannot send private text or call arguments", async () => {
@@ -32,4 +33,33 @@ test("page faults keep their code and line but cannot send private text or call 
     if (previous) Object.defineProperty(globalThis, "window", previous);
     else Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+
+test("every page event and wrapped native command has a named code in Rust", () => {
+  const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const allowed = new Set(read("src-tauri/src/commands.rs").match(/const CODES: &str = "([^"]+)"/)![1].split(/\s+/));
+  const codes = new Set(["update_done", "toggle_pilot_fullscreen", "pilot_window_fullscreen"]);
+  const collect = (text: string, pattern: RegExp, prefix = "") => {
+    const matches = [...text.matchAll(pattern)];
+    expect(matches.length).toBeGreaterThan(0);
+    for (const match of matches) codes.add(prefix + match[1]);
+  };
+  const src = (path: string) => read(`src/${path}`);
+  const page = readdirSync(new URL("../src/", import.meta.url), { recursive: true })
+    .filter(path => /\.tsx?$/.test(path)).map(src).filter(s => s.includes("/logger\"") || s.includes("function pageEvent("));
+  const all = page.join("\n");
+  const wrapped = page.filter(s => /(?:import\(|invoke \} from )"[./]+logger"/.test(s)).join("\n");
+  collect(wrapped, /\binvoke(?:<[^\n(]+>)?\("(\w+)"/g);
+  for (const [, argument] of all.matchAll(/pageEvent\(([^,\n)]+)/g)) {
+    if (argument.includes('"') && !argument.includes('`')) collect(argument, /"(\w+)"/g);
+  }
+  const union = (path: string, type: string) => src(path).split(`type ${type} = `)[1].split(";")[0];
+  collect(union("lib/delayStage.ts", "StageStatus") + union("components/delay/DelayStage.tsx", "SessionStatus"), /"(\w+)"/g, "playback_");
+  collect(union("lib/wakeRestart.ts", "WakeProblem"), /"(\w+)"/g, "wake_");
+  collect(src("ipc/updater.ts"), /kind: "(\w+)"/g, "update_");
+  collect(src("lib/delaySave.ts").split("const saveText = {")[1].split("} as const")[0], /^  (\w+):/gm, "save_");
+  collect(src("components/delay/CameraSetup.tsx").split("const rejection:")[1].split("};")[0], /^  (\w+):/gm, "camera_");
+  collect(src("logger.ts").split("const prefixes:")[1].split("};")[0], /": "(\w+)"/g, "camera_");
+  expect([...codes].filter(code => !allowed.has(code))).toEqual([]);
 });

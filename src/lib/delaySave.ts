@@ -380,9 +380,9 @@ export const saveText = {
   unconfirmed: { message: "Could not confirm the clip. Check your saved clips.",
     hint: "Replay could not confirm this clip. Look for it in your saved clips. You can press Save again." },
 } as const;
-export function saveFault(message: string) {
+export function saveFault(message: string, operation?: string) {
   const code = Object.entries(saveText).find(([, text]) => text.message === message)?.[0];
-  pageEvent(`save_${code ?? "off"}`, true);
+  pageEvent(`save_${code ?? "off"}`, true, undefined, operation);
 }
 type SaveText = typeof saveText[keyof typeof saveText];
 export type SaveStep = (request: SaveRequest) => Promise<unknown>;
@@ -398,9 +398,9 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
   let closed = false;
   let cancel: (() => void) | undefined;
   let askNow: (() => void) | undefined;
-  function set(next: SaveState) {
+  function set(next: SaveState, operation?: string) {
     if (closed) return;
-    if (next.kind === "failed") saveFault(next.message);
+    if (next.kind === "failed") saveFault(next.message, operation);
     state = next;
     show(next);
   }
@@ -482,12 +482,12 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
       if (closed) return;
       if (typeof answer === "object") {
         if ("saved" in answer) return set({ kind: "saved", source_id, continuity, duration_ms: answer.saved });
-        if ("failed" in answer) return set({ kind: "failed", source_id, continuity, ...answer.failed });
+        if ("failed" in answer) return set({ kind: "failed", source_id, continuity, ...answer.failed }, record.wire.operation_id);
         return set({ kind: "hidden", problem: answer.problem });
       }
       unsure ||= answer === "unsure";
       const end = unsure ? undefined : ended(record);
-      if (end || time.last()) return set({ kind: "failed", source_id, continuity, ...(end ?? (unsure ? saveText.unconfirmed : saveText.gone)) });
+      if (end || time.last()) return set({ kind: "failed", source_id, continuity, ...(end ?? (unsure ? saveText.unconfirmed : saveText.gone)) }, record.wire.operation_id);
       const text = unsure ? saveText.checking : saveText.busy;
       if ((unsure || performance.now() - started >= quietMs) && !(state.kind === "retry" && state.message === text.message)) {
         set({ kind: "retry", source_id, continuity, ...text });
