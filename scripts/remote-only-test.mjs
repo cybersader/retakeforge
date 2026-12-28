@@ -282,7 +282,7 @@ export async function remoteEdgesTest(page, base) {
       if (!(await page.evaluate(() => document.querySelector(".lb-panel").hasAttribute("data-hidden")))) { await press("Escape"); await controlsHidden(); }
     }
     await press("ArrowLeft"); await badge("Look-Back"); await sleep(500);
-    await press("Escape"); await press("Escape"); await sleep(60); await press("Escape");
+    for (const gap of [0, 60, 0]) { await page.keyboard.press("Escape"); await sleep(gap); }
     await badge("Live Delay 12s");
     const twice = await look();
     return { PASS: seen.every(s => !s.menuAtOnce && !s.menu && s.mode === "live") && !twice.menu, seen, twice };

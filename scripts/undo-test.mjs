@@ -273,6 +273,20 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
     return { PASS: none(start) && none(held) && later === 0 && none(playing) && undone === 0, start, held, later, playing, undone };
   });
 
+  await run("quickBacksOutOfLookBackEndAtLive", async () => {
+    const mode = () => page.evaluate(() => document.querySelector(".lb-badge-mode")?.textContent);
+    await open(); await hold(); await play(7300); await advance(20_000); await fixture("freezeClock", false); await plays(); await sleep(1500);
+    const seen = {};
+    for (const gap of [0, 150, 500]) {
+      await page.keyboard.press("ArrowLeft"); await until(() => document.querySelector(".lb-badge-mode")?.textContent === "Look-Back", 8000); await sleep(1100);
+      for (let i = 0; i < 4; i++) { await page.keyboard.press("Escape"); await sleep(gap); }
+      await until(() => document.querySelector(".lb-badge-mode")?.textContent === "Live Delay", 8000); await sleep(1500); seen[gap] = await mode();
+    }
+    // A press on its own still takes that back.
+    await canUndo(); await page.keyboard.press("Escape"); await sleep(1800); const undone = await mode();
+    return { PASS: Object.values(seen).every(m => m === "Live Delay") && undone === "Look-Back", seen, undone };
+  });
+
   await run("quickPressesNeverUndoTheUndo", async () => {
     await open(); await hold(); await play(7300); await canUndo();
     await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await isHeld(); await sleep(700);

@@ -1108,6 +1108,9 @@ export function DelayStage(props: {
       : "Saved clips are private, so they do not open on this screen.";
   const menuPress = createMenuPress();
   let lookBackBack: (() => boolean) | undefined;
+  /** Presses of Back that are closer together belong to one wish. */
+  const BACKS_IN_A_ROW_MS = 900;
+  let lastBack = -Infinity;
   let presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void } | undefined, backs = 0;
   const stageKeys = createStageKeys({
     whole: !props.contained,
@@ -1566,9 +1569,12 @@ export function DelayStage(props: {
             backToCamera();
             return true;
           }
+          const inARow = performance.now() - lastBack < BACKS_IN_A_ROW_MS;
+          lastBack = performance.now();
           if (undoable()) {
             // A press that still waits is the newest thing somebody did, so Back takes that back first.
-            if (!menuPress.isSecondForm(form)) { menuPress.used(form); if (!presses?.drop()) undo(); }
+            // Several quick presses out of Look-Back mean Live. Only a press on its own takes the one before back.
+            if (!menuPress.isSecondForm(form)) { menuPress.used(form); if (!inARow && !presses?.drop()) undo(); }
             return true;
           }
           if (menuOpen()) {
