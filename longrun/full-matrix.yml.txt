@@ -1,0 +1,116 @@
+name: Alpha 17 rehearsal (temporary)
+on:
+  push:
+    branches: [test/next]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/build-release-target
+        with: { target: linux-x86_64, bundles: "appimage,deb,rpm", release-build: "false", bun-version: "1.3.14" }
+  run:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: save-1, run: "presses.py 90" }
+          - { name: save-2, run: "presses.py 90" }
+          - { name: save-3, run: "presses.py 90" }
+          - { name: save-4, run: "presses.py 90" }
+          - { name: save-5, run: "presses.py 90" }
+          - { name: save-6, run: "presses.py 90" }
+          - { name: live-1, run: "backs.py 'Live Delay' 4" }
+          - { name: live-2, run: "backs.py 'Live Delay' 4" }
+          - { name: lookback-1, run: "backs.py Look-Back 3" }
+          - { name: lookback-2, run: "backs.py Look-Back 3" }
+          - { name: filling-1, run: "backs.py filling 2" }
+          - { name: filling-2, run: "backs.py filling 2" }
+          - { name: remote-1, run: "remote.py" }
+          - { name: remote-2, run: "remote.py" }
+          - { name: pairs-1, run: "coach.py during new" }
+          - { name: pairs-2, run: "coach.py during new" }
+          - { name: phone-all-1, run: "phone.mjs" }
+          - { name: phone-all-2, run: "phone.mjs" }
+          - { name: phone-wake-1, run: "phone-wake.mjs" }
+          - { name: phone-wake-2, run: "phone-wake.mjs" }
+          - { name: phone-offline-1, run: "phone-locked.mjs" }
+          - { name: phone-offline-2, run: "phone-locked.mjs" }
+          - { name: phone-quick-1, run: "phone-quick.mjs" }
+          - { name: phone-quick-2, run: "phone-quick.mjs" }
+          - { name: first, run: "first.py" }
+          - { name: clicks, run: "coach.py save new" }
+          - { name: start-1, run: "start.py" }
+          - { name: start-2, run: "start.py" }
+          - { name: menu-1, run: "menu.py" }
+          - { name: menu-2, run: "menu.py" }
+          - { name: camera-long-1, run: "camlong.py 90", camera: true }
+          - { name: camera-long-2, run: "camlong.py 90", camera: true }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: release-assets-linux-x86_64, path: files }
+      - if: ${{ matrix.camera }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg v4l2loopback-dkms "linux-headers-$(uname -r)" > /dev/null
+          sudo modprobe -r v4l2loopback || true
+          sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Test camera" exclusive_caps=1; sleep 1; sudo chmod 666 /dev/video10
+          nohup ffmpeg -nostdin -v error -re -f lavfi -i "testsrc2=s=1280x720:r=30" -pix_fmt yuyv422 -f v4l2 /dev/video10 > camera.log 2>&1 &
+          sleep 3; [[ ! -s camera.log ]] || { cat camera.log; exit 1; }
+          echo "CAMERA_ARGS=--device /dev/video10" >> "$GITHUB_ENV"
+      - run: |
+          set -euo pipefail
+          chmod 755 longrun/*; mkdir -p out
+          RFID=rep KEEP=1 PLAYBACK_CONTAINER_ARGS="--cap-add SYS_ADMIN --security-opt apparmor=unconfined ${CAMERA_ARGS:-}" longrun/pair.sh files/*.rpm fedora out | tail -3
+          if [[ "${{ matrix.run }}" == *.mjs ]]; then
+            npm ci --ignore-scripts --no-audit --no-fund > /dev/null
+            sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr zbar-tools imagemagick > /dev/null
+            pid=$(docker inspect -f '{{.State.Pid}}' rep-tools)
+            sudo nsenter -t "$pid" -n sudo -u runner env HOME="$HOME" PATH="$PATH" timeout 3000 node longrun/${{ matrix.run }} | tee out/result.txt
+          else
+            [[ "${{ matrix.run }}" != start.py ]] || { sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr imagemagick > /dev/null; }
+            timeout 3300 python3 longrun/${{ matrix.run }} | tee out/result.txt
+          fi
+      - if: ${{ !cancelled() }}
+        run: docker exec rep-tools sh -c 'cd /rf && tar cf - r-* press-* back-* 2>/dev/null' | tar xf - -C out || true
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: "a17-${{ matrix.name }}", path: out/ }
+  camera:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: deb, system: ubuntu, n: 1 }
+          - { package: deb, system: ubuntu, n: 2 }
+          - { package: rpm, system: fedora, n: 1 }
+          - { package: rpm, system: fedora, n: 2 }
+          - { package: rpm, system: fedora, n: 3 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: release-assets-linux-x86_64, path: files }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg v4l2loopback-dkms "linux-headers-$(uname -r)" >/dev/null
+          sudo modprobe -r v4l2loopback || true
+      - run: |
+          set -o pipefail; mkdir -p out
+          scripts/linux-camera-check.sh files/*.${{ matrix.package }} ${{ matrix.system }} out 2>&1 | tee result.txt; s=$?; cp result.txt out/; exit $s
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: "a17-check-${{ matrix.system }}-${{ matrix.n }}", path: out/ }

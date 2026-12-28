@@ -33,6 +33,7 @@ tools("xdotool", "mousemove", 1439, 899); fresh(); shot("start")
 
 def px(X, Y): return tuple(grab(4, 4, X, Y, "1:1"))[:3]
 def white(X, Y): return min(px(X, Y) or (0,)) > 235
+def start_screen(): return any(white(600, y) for y in range(430, 640, 8))
 def menu(): return white(1100, 302) or white(1100, 520) or white(1100, 410)
 def steady():
     """Live Delay has played for four seconds without a cover over it."""
@@ -68,6 +69,6 @@ one = grab(700, 400, 370, 200, "70:40"); time.sleep(2.5); two = grab(700, 400, 3
 say("slow motion plays", sum(abs(p - q) for p, q in zip(one, two)) / len(one) > .3); key("Up")
 key("Left", wait=2.5); shot("newer"); key("Left", wait=1.2); shot("newest-says-so"); key("Escape", wait=2); shot("clips-again"); key("Escape", wait=3); shot("camera")
 say("Back from the clips goes to the camera", steady()); shot("camera-live")
-say("Back opens the menu", open_menu()); key("Down", "Down", wait=.8); shot("menu-stop"); key("Return", wait=3); shot("stopped"); say("Stop leads to the start screen", white(560, 480) and running())
+say("Back opens the menu", open_menu()); key("Down", "Down", wait=.8); shot("menu-stop"); key("Return", wait=3); shot("stopped"); say("Stop leads to the start screen", start_screen() and running())
 key("Right", wait=.8); key("Return", wait=4); shot("filling-45"); say("starting again with 45 seconds works", until(lambda: lamp() == "live" and moving(), 120)); steady(); shot("live-45")
 key("Escape", "Escape", "Escape", "Escape", "Escape", wait=.12); time.sleep(2); shot("five-backs"); say("five quick presses do not end practice", moving() and running())

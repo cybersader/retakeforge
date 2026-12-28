@@ -65,8 +65,8 @@ await withBrowser(async browser => {
     }); return p; };
   await start(); camera(); await sleep(3000); shot("start");
   // The three dots at the top right have no text.
-  for (const x of (process.env.DOTS ?? "1394").split(",")) { click(+x, 46); await sleep(900); if (words(shot("dots")).some(w => w.text === "Pair")) break; }
-  await clickText("Pair phone", "menu");
+  for (const x of (process.env.DOTS ?? "1394").split(",")) { click(+x, 46); await sleep(900); if (words(shot("dots")).some(w => w.text === "phone")) break; }
+  await clickText("Use a phone", "menu");
   const label = await clickText("Phone remote on", "sheet"); // finds the line; the switch is at its right end
   for (const dx of [330, 360, 390, 420, 300, 270]) { if (words(shot("switch")).some(w => w.text === "Fallback")) break; click(label.x + dx, label.y + 14); await sleep(1500); }
   const read = () => {
@@ -88,7 +88,7 @@ await withBrowser(async browser => {
   let c;
   for (let i = 0; i < 40; i++) { c = read(); if (i < 4) console.log("       code read as", c.a, c.b); if (c.a === c.b && /^[2-9A-Z]{3}-?[2-9A-Z]{3}$/.test(c.a) && !/[S5Z2B8QG]/.test(c.a)) break; await clickText("New code", "new-code"); c = undefined; }
   if (!c) throw new Error("no code that is clear to read");
-  await key("Escape"); shot("sheet-closed"); click(720, 482); await sleep(1000); tools("xdotool", "mousemove", 1439, 899); await sleep(1000); shot("filling");
+  await key("Escape"); shot("sheet-closed"); await clickText("Start Live Delay", "start-again"); tools("xdotool", "mousemove", 1439, 899); await sleep(1000); shot("filling");
   await phoneShows(second, "Live Delay", live, 90000); shot("live");
   const one = await phone(); await pairPhone(one, ADDRESS, c.a);
   const lookBack = async () => { await second.click("#btnRew"); await phoneShows(second, "Look-Back", s => s.mode === "Look-Back" && !s.off, 8000); await sleep(1200); await second.click("#btnPlay"); await phoneShows(second, "paused", s => s.buttons.includes("Play"), 8000); };
