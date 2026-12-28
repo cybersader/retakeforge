@@ -363,7 +363,8 @@ export interface CaptureWorld {
   /** Stop delivering the first frame after a seek, as a hung reload would. */
   setSeekStall(stalled: boolean): void;
   /** Keep the next reply to one kind of request back, as a busy computer would, until it is let go. */
-  holdReply(op: Request["op"]): void;
+  /** Holds the next reply, or every one until `releaseReply`. */
+  holdReply(op: Request["op"], every?: boolean): void;
   releaseReply(): void;
   /** Refuse the next switches into Look-Back. Live Delay keeps running. */
   refuseLookBack(times: number): void;
@@ -483,7 +484,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
 
   const plansById = new Map<string, StoredPlan>();
   let thumbRequests = 0, thumbDelayMs = 0, mediaMs = 0, mediaBusy = false, seekStall = false;
-  let heldOp: Request["op"] | undefined, letGo: (() => void) | undefined, refusals = 0, playRefusals = 0;
+  let heldOp: Request["op"] | undefined, holdsEvery = false, letGo: (() => void)[] = [], refusals = 0, playRefusals = 0;
   const thumbCache = new Map<string, Uint8Array>();
   let liveStillRequests = 0;
   let lastLiveStillAt: number | undefined;
@@ -1026,8 +1027,8 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     async step(rawRequest: Request): Promise<Reply> {
       const request = parseRequest(rawRequest);
       if (heldOp === request.op) {
-        heldOp = undefined;
-        await new Promise<void>(resolve => { letGo = resolve; });
+        if (!holdsEvery) heldOp = undefined;
+        await new Promise<void>(resolve => { letGo.push(resolve); });
       }
       return parseReply(structuredClone(applyDelay(request)));
     },
@@ -1717,8 +1718,8 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
     setMediaTime(ms) { mediaMs = Math.max(0, ms); },
     setSaveDelay(ms) { saveDelayMs = Math.max(0, ms); },
     setSeekStall(stalled) { seekStall = stalled; },
-    holdReply(op) { heldOp = op; },
-    releaseReply() { heldOp = undefined; letGo?.(); letGo = undefined; },
+    holdReply(op, every = false) { heldOp = op; holdsEvery = every; },
+    releaseReply() { heldOp = undefined; for (const go of letGo.splice(0)) go(); },
     refusePlay(times) { playRefusals = Math.max(0, times); },
     refuseLookBack(times) { refusals = Math.max(0, times); },
     failPlayer() {
@@ -1824,7 +1825,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         thumbRequests,
         captureStarts,
         keptAwake,
-        replyHeld: letGo !== undefined,
+        replyHeld: letGo.length > 0,
         previewActive: readerMode === "idle" && cap.activeRun?.sourceKind === "direct" && surface === "desk" && !reviewOpen,
         anchorSeq: held?.row?.seq ?? null,
         firstSeq: liveOriginSeq?.toString() ?? null,

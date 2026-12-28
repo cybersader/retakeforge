@@ -77,20 +77,26 @@ export async function lookBackStateTest(page, base) {
   function disagreement(s) {
     if (s.waiting || !s.badge) return "no picture";
     if (s.green && s.holding && s.heldFor > 300) return "a held picture under the green lamp";
-    if (s.badge === "Going to Live") return s.where && s.where !== "Loading..." ? "a position on the way to Live" : !s.saveOff || !s.handlesOff ? "Save is on" : undefined;
+    if (s.delay !== (s.badge === "Live Delay")) return "the delay is not that of the badge";
+    if (s.badge === "Going to Live") return s.where && s.where !== "Loading..." ? "a position on the way to Live" : !s.handlesOff ? "the handles are on" : undefined;
     if (s.saveOff) return "Save is off";
-    if (!s.marked) return;
-    if (Math.abs(s.arrowMs - s.pictureMs) > 1300) return "the arrow is not at the picture";
-    if (Math.abs(s.end - s.pictureMs) > 1300) return "the marked part does not end at the picture";
+    // The answer about the buffer can come a moment after Live.
+    if (!s.marked) return s.unmarkedFor > 400 ? "nothing is marked" : undefined;
+    if (![s.start, s.end, s.arrow, s.arrowMs, s.newestMs, s.pictureMs].every(Number.isFinite)) return "a place is unknown";
+    if (s.save !== `Save ${(s.end - s.start) / 1000}s`) return "Save does not name the marked part";
+    // The buffer grows by whole seconds and is asked four times a second.
+    if (Math.abs(s.arrowMs - s.pictureMs) > 1600) return "the arrow is not at the picture";
+    if (Math.abs(s.end - s.pictureMs) > 1600) return "the marked part does not end at the picture";
     if (s.badge === "Live Delay") return s.where && s.where !== "Loading..." ? "a position in Live Delay" : s.arrow !== 100 ? "the arrow is not at Now" : undefined;
     const back = Number(/^(\d+) s back$/.exec(s.where)?.[1] ?? NaN);
     if (s.where !== "Loading..." && !(Math.abs(back * 1000 - (s.newestMs - s.pictureMs)) < 1800)) return "the position is not that of the picture";
   }
   function judge(seen) {
-    let since;
+    let since, unmarked;
     const wrong = [];
     for (const s of seen) {
       since = s.holding && s.green ? since ?? s.at : undefined; s.heldFor = since === undefined ? 0 : s.at - since;
+      unmarked = s.marked ? undefined : unmarked ?? s.at; s.unmarkedFor = unmarked === undefined ? 0 : s.at - unmarked;
       const why = disagreement(s);
       if (why && wrong.at(-1)?.why !== why) wrong.push({ why, s });
     }
@@ -152,20 +158,23 @@ export async function lookBackStateTest(page, base) {
 
   await run("backTakesWaitingPressesBack", async () => {
     const seen = {};
-    for (const [name, stall] of [["the switch", false], ["the first picture", true]]) for (const how of ["Escape", "window", "nothing"]) {
+    for (const [name, stall] of [["the switch", false], ["the first picture", true]]) for (const how of ["Escape", "window", "closed window", "nothing"]) {
       await open({ surface: "desk" }); await click(rewind); await backIs(); await sleep(500);
       if (stall) await fixture("setSeekStall", true); else await fixture("holdReply", "return_live");
       await click(".lb-live"); await sleep(stall ? 350 : 120);
       const going = await look();
       await page.keyboard.press("j"); await sleep(50);
       if (how === "Escape") await page.keyboard.press("Escape");
-      if (how === "window") { await page.keyboard.down("Control"); await page.keyboard.down("Shift"); await page.keyboard.press("KeyI"); await page.keyboard.up("Shift"); await page.keyboard.up("Control"); }
-      await sleep(100); await fixture("setSeekStall", false); await fixture("releaseReply");
+      if (how.endsWith("window")) { await page.keyboard.down("Control"); await page.keyboard.down("Shift"); await page.keyboard.press("KeyI"); await page.keyboard.up("Shift"); await page.keyboard.up("Control"); }
+      await sleep(100);
+      if (how === "closed window") { await page.keyboard.press("Escape"); await sleep(100); seen.stillOpen ||= await page.evaluate(() => !!document.querySelector("[data-overlay], dialog[open]")); }
+      await fixture("setSeekStall", false); await fixture("releaseReply");
       await sleep(1500);
       const after = await look(), menu = await page.evaluate(() => !!document.querySelector("[data-rf-live-menu]"));
       seen[`${name}, ${how}`] = { going: going.badge, after: after.badge, menu };
     }
-    return { PASS: Object.entries(seen).every(([k, s]) => s.going === "Going to Live" && !s.menu && s.after === (k.endsWith("nothing") ? "Look-Back" : "Live Delay")), seen };
+    const { stillOpen, ...tries } = seen;
+    return { PASS: !stillOpen && Object.entries(tries).every(([k, s]) => s.going === "Going to Live" && !s.menu && s.after === (k.endsWith("nothing") ? "Look-Back" : "Live Delay")), seen };
   });
 
   await run("goingToLiveChangesNothingElse", async () => {
@@ -186,6 +195,61 @@ export async function lookBackStateTest(page, base) {
     return { PASS: going.length > 5 && going.every(s => s.start === saved.start && s.end === saved.end && s.save === "Saved" && s.saveOff && s.handlesOff && !s.where && !s.green) &&
       live.badge === "Live Delay" && live.save === "Save 6s" && !live.saveOff && live.commits.length === 1 && !wrong.length,
       saved, going: [going[0], going.at(-1)], live, wrong };
+  });
+
+  await run("saveOnTheWayToLiveKeepsTheMarkedPart", async () => {
+    const tries = [];
+    for (const chosen of [false, true]) for (const slow of ["return_live", "first picture"]) {
+      await open(); await click(rewind); await backIs(); await sleep(700);
+      if (chosen) { await page.focus(".lb-range-start"); await page.keyboard.press("ArrowLeft"); await sleep(900); await backIs(); }
+      if (slow === "return_live") await fixture("holdReply", slow); else await fixture("setSeekStall", true);
+      await click(".lb-live"); await sleep(slow === "return_live" ? 100 : 350);
+      const going = await look();
+      await page.keyboard.press("s"); await sleep(100);
+      const pressed = await look();
+      await fixture("setSeekStall", false); await fixture("releaseReply");
+      const saved = await until("a clip", "s => s.commits.length > 0 || s.badge === 'Live Delay' && !s.holding");
+      await sleep(1500);
+      const { commits } = await look();
+      tries.push({ chosen, slow, going, pressed: pressed.save, saved: saved.commits, commits, ok: going.badge === "Going to Live" && !going.saveOff && commits.length === 1 &&
+        commits[0].includes(`${going.end - going.start}ms from=${going.start}`) });
+    }
+    return { PASS: tries.every(t => t.ok), tries };
+  });
+
+  await run("quickPressesEndWhereSlowOnesDo", async () => {
+    const speed = n => () => click(`.lb-rates button:nth-child(${n})`), key = k => () => page.keyboard.press(k), cases = [];
+    const sequences = { "-10s, Pause": [key("j"), key("Space")], "three arrows": [key("ArrowLeft"), key("ArrowLeft"), key("ArrowLeft")],
+      // Not with OK: in the first second after a press on Live it is ignored, because it was meant for Live.
+      "Pause twice": [() => click(".lb-play"), () => click(".lb-play")], "0.25x, 1x": [speed(3), speed(1)] };
+    const now = async () => ({ ...await page.evaluate(() => ({ paused: document.querySelector(".lb-play").getAttribute("aria-label") === "Play",
+      speed: document.querySelector('.lb-rates [aria-pressed="true"]').textContent })), badge: (await look()).badge, where: parseInt((await look()).where) });
+    for (const [name, presses] of Object.entries(sequences)) {
+      const ends = {};
+      for (const from of ["slowly", "going to Live", "a hidden bar"]) {
+        await open();
+        if (from === "going to Live") {
+          await click(rewind); await backIs(); await sleep(400);
+          await fixture("setSeekStall", true); await click(".lb-live"); await sleep(300);
+        } else { await page.mouse.move(700, 200); await until("a hidden bar", "s => s.hidden"); }
+        if (from === "a hidden bar") await fixture("holdReply", "replay_bounds");
+        for (const press of presses) { await press(); await sleep(from === "slowly" ? 700 : 30); }
+        await fixture("setSeekStall", false); await fixture("releaseReply"); await sleep(1500);
+        ends[from] = await now();
+      }
+      const { slowly, ...quick } = ends;
+      cases.push({ name, ends, ok: slowly.badge === "Look-Back" && Object.values(quick).every(q => q.badge === slowly.badge && q.paused === slowly.paused && q.speed === slowly.speed &&
+        Math.abs(q.where - slowly.where) <= 2) });
+    }
+    return { PASS: cases.every(c => c.ok), cases };
+  });
+
+  await run("aHiddenBarComesUpWithSave", async () => {
+    await open(); await page.mouse.move(700, 200); await until("a hidden bar", "s => s.hidden"); await sleep(800);
+    await fixture("holdReply", "replay_bounds", true);
+    const seen = await frames(async () => { await page.keyboard.press("j"); await sleep(500); await fixture("releaseReply"); }, 1200);
+    const shown = seen.filter(s => !s.hidden), pale = shown.filter(s => s.saveOff);
+    return { PASS: shown.length > 20 && !pale.length && seen.at(-1).badge === "Look-Back", pale: [pale.length, pale[0]] };
   });
 
   await run("savedClipsWaitForLive", async () => {

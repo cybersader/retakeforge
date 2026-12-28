@@ -50,9 +50,7 @@ export async function calmLookBackTest(page, base) {
         for (const name of new Set([...Object.keys(first), ...Object.keys(boxes)])) if (first[name] !== boxes[name]) seen.moved[name] ??= [first[name], boxes[name] ?? "gone"];
         const panel = document.querySelector(".lb-panel"), save = document.querySelector(".lb-save");
         if (!panel || panel.hasAttribute("data-hidden") || document.querySelector(".rf-capture-slate")) seen.gone++;
-        // Save is off on the way to Live, and only then.
-        if (document.querySelector('.lb-badge[data-mode="going"]')) seen.going = performance.now();
-        if (save && getComputedStyle(save).opacity < 0.99 && !(performance.now() - seen.going < 250)) seen.pale++;
+        if (save && getComputedStyle(save).opacity < 0.99) seen.pale++;
         const text = `${document.querySelector(".lb-badge")?.textContent.trim() ?? "no badge"} | ${document.querySelector(".lb-where")?.textContent ?? "no place"}`;
         if (seen.texts.at(-1) !== text) seen.texts.push(text);
         if (seen.on) requestAnimationFrame(look);

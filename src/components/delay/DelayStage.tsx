@@ -889,7 +889,7 @@ export function DelayStage(props: {
       : "Saved clips are private, so they do not open on this screen.";
   const menuPress = createMenuPress();
   let lookBackBack: (() => boolean) | undefined;
-  let waitForLive: ((run: () => void) => void) | undefined;
+  let presses: { wait(run: () => void): void; rewindNow(): void } | undefined, backs = 0;
   const stageKeys = createStageKeys({
     whole: !props.contained,
     screen: createMemo(() => {
@@ -998,9 +998,10 @@ export function DelayStage(props: {
       // On the way back to Live the picture starts again for a moment.
       settling: () => settling() || (status() === "warming" && !!player() && !reviewing()),
       entryWaits: () => !!player()?.entryWaits(),
+      backs: () => backs,
       togglePause: () => { room.otherInput(); player()?.togglePause(); },
       setPaused: paused => { room.otherInput(); if (player()?.paused() !== paused) player()?.togglePause(); },
-      rewind10s: () => { room.otherInput(); player()?.rewind10s(); },
+      rewind10s: () => { room.otherInput(); presses?.rewindNow(); },
       setSpeed: speed => { room.otherInput(); player()?.setSpeed(speed); },
       returnLive: () => { room.otherInput(); player()?.returnLive(); },
       async saveFrozenIntent(intent) {
@@ -1414,6 +1415,7 @@ export function DelayStage(props: {
             // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
             // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
             const second = menuPress.isSecondForm(form);
+            backs++;
             const done = lookBackBack?.();
             if (second) return true;
             menuPress.used(form);
@@ -1484,7 +1486,7 @@ export function DelayStage(props: {
             adjust={mayAdjust}
             audioLabel={camera().audioLabel()}
             bindBack={handler => { lookBackBack = handler; }}
-            bindWait={wait => { waitForLive = wait; }}
+            bindPresses={next => { presses = next; }}
             menuOpen={menuOpen}
             startByKeys={stageKeys.pressed()}
             onChromeHiddenChange={setChromeHidden}
@@ -1510,7 +1512,7 @@ export function DelayStage(props: {
               type="button"
               data-rf-saved-clips="true"
               class="rf-stage-action-btn"
-              onClick={() => waitForLive?.(() => void openReviewPlaying())}
+              onClick={() => presses?.wait(() => void openReviewPlaying())}
             >
               Saved clips
             </button>

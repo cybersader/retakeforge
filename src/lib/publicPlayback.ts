@@ -61,7 +61,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let windowBusy = false, requestedSeek = false, retryRenew = false, ticking = false, epoch = 0;
   let peek: Promise<void> | undefined;
   let repeat: Span | undefined, holding = false, rebuilds: number[] = [], shownSince = true;
-  let queuedEntry: (() => void) | undefined, seeks = 0, coveredUntil = -Infinity, queuedBack = 0;
+  let queuedEntry: (() => void) | undefined, seeks = 0, coveredUntil = -Infinity, uncover: (() => void) | undefined;
   let beforeCover = () => {};
   function cover(set: (on: boolean) => void) { beforeCover(); set(true); }
   const livePort: DelayPort = { step(request) {
@@ -312,7 +312,6 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   }
   function enter(action: "pause" | "speed" | "shortcut" | "scrub" | "relative", value = 0) {
     if (!liveReady || stopped || lost) return;
-    queuedBack = action === "shortcut" ? value : 0;
     const b = bounds();
     if (!b) { queuedEntry = () => enter(action, value); refreshBounds(); return; }
     const won = stage.prepareHandoff();
@@ -321,7 +320,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     const scrub = action === "scrub" || action === "relative";
     handoff = won; target = won.target; tiles.clear(); basis = undefined;
     shortcut = action === "shortcut" ? won.wallMs : undefined;
-    const at = action === "shortcut" ? won.wallMs - value : action === "relative" ? b.wall_ms + value :
+    const at = action === "shortcut" ? won.wallMs - 10000 : action === "relative" ? b.wall_ms + value :
       action === "scrub" ? value : won.presentedMs;
     // Someone may have let go of the chosen part while this waited. Then playing it has the last word.
     batch(() => {
@@ -356,13 +355,13 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   function transport(pause: boolean, rate: ReplayRate) {
     if (mode() === "replay" && rate !== speed() && !shield()) {
       cover(setJumping); coveredUntil = io.now() + SPEED_COVER_MS;
-      io.timer(PAUSED_COVER_MS, () => { if (paused()) setJumping(false); });
+      uncover?.();
+      uncover = io.timer(PAUSED_COVER_MS, () => { if (paused()) setJumping(false); });
     }
     activity(); shortcut = undefined; setPaused(pause); setRate(rate); decoder?.transport(pause, rate);
   }
   function rewind10s() {
-    // Several presses can come before Look-Back opens. Each one counts.
-    if (mode() === "live") return enter("shortcut", (queuedEntry ? queuedBack : 0) + 10000);
+    if (mode() === "live") return enter("shortcut");
     if (join() || stopped) return;
     const entry = shortcut ?? bounds()?.wall_ms ?? handoff!.wallMs;
     transport(false, 1); shortcut = entry; repeat = undefined; decoder?.keep(undefined);

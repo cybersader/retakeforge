@@ -16,8 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 - **Look-Back no longer goes dark between pictures:** After "-10s", a new speed, a press on the strip or "Live", the last picture stays until the next one is ready. If that takes longer than about a second, the bar says "Loading...". The buttons keep their place, also on the way back to Live, where the bar used to disappear behind a waiting screen.
-- **Quick presses count:** Several quick presses of "-10s" on a keyboard or remote could be lost while the picture changed. Now each one counts. A press on the way back to Live waits for the picture, and Back takes it back.
-- **Save keeps the part you see:** If you press Save while the next picture still loads, Replay saves the part that is marked at that moment. On the way back to Live, the label says "Going to Live" and Save is off until the picture is there.
+- **Quick presses count:** Several quick presses of "-10s" on a keyboard or remote could be lost while the picture changed. Now each one counts, and different buttons in quick order do the same as they do slowly. A press on the way back to Live waits for the picture, and Back takes it back.
+- **Save keeps the part you see:** If you press Save while the next picture still loads, Replay saves the part that is marked at that moment. This also works on the way back to Live, while the label says "Going to Live".
 - **Messages about a Save fit in the bar:** At some window widths, a long message ran into the time marks above it.
 
 ## [0.1.0-alpha.17] - 2026-12-28
