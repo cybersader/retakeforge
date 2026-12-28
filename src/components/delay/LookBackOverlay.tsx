@@ -5,17 +5,25 @@ import {
   type DelayRemoteAction, type RemoteInputSource,
 } from "../../lib/delayRemoteKeys";
 import { goBack } from "../../lib/backNav";
+import { pageEvent } from "../../logger";
 import type { PhysicalRemoteEvent } from "../../ipc/physicalRemote";
 import { flightRecorder } from "../../lib/flightRecorder";
+import type { TrackedSaveRange } from "../../lib/delaySave";
 import type { PublicPlayback } from "../../lib/publicPlayback";
-import { wholeSeconds } from "../../types/delayLoop";
+import { wholeSeconds, type ReplayRate } from "../../types/delayLoop";
 import { createSaveChooser, type QuickSave } from "../../lib/saveChooser";
-import { keptSpan, spanMs, type SpanPart } from "../../lib/saveSpan";
+import { keptSpan, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
 import { AudioMutedGlyph } from "./CameraSetup";
 import { currentSaveRange, SaveControl, shouldWatchSave, type RoomSave } from "./SaveControl";
 import { SaveRangeActions, SaveRangeStrip } from "./SaveRangeTray";
 
-const HELD_FRAME_MS = 600;
+/** A picture that stays longer than this could look like video that runs, so the bar says that it is loading. */
+const SLOW_MS = 1000;
+/** A new player reports its first picture before a slow computer has it on the screen, so that picture is drawn over
+ * it for this long. A repeat keeps its player and needs a fifth of it. */
+const PAINTED_MS = 250;
+/** A press waits this long for its turn, as on the phone. */
+const WAIT_MS = 1500;
 /** A player that has just started falls behind easily, and catching up blanks the picture on Linux. */
 const STEADY_MS = 3000;
 
@@ -36,6 +44,10 @@ export function LookBackOverlay(props: {
   /** Someone used a key or a remote to get here, so the first hints name keys. */
   startByKeys: boolean;
   onChromeHiddenChange?: (hidden: boolean) => void;
+  /** For presses from elsewhere: `wait` runs one in its turn, `rewindNow` is -10s as on this screen. */
+  bindPresses: (presses: { wait(run: () => void): void; rewindNow(): void } | undefined) => void;
+  /** Live Delay is on its way back, and its picture is not there yet. */
+  starting: () => boolean;
   /** The element showing the video right now. */
   picture?: () => Element | null;
 }) {
@@ -53,17 +65,47 @@ export function LookBackOverlay(props: {
   const [focus, setFocus] = createSignal<SpanPart | "save" | "other">();
   let hide: ReturnType<typeof setTimeout>, commit: ReturnType<typeof setTimeout> | undefined;
   let drag: { id: number; x: number; y: number; t: number; speed: number; sign: number; rail: boolean; wasHidden: boolean } | undefined;
+  const wall = createStripWall();
+  const wallAt = (now: number) => wall.at(p.bounds(), p.cursor(), now);
+  const age = () => (wallAt(performance.now()) - p.cursor()) / 1000;
   let goal: number | undefined, at: number | undefined, pressed = -Infinity, flingUntil = 0, tuckedUntil = 0;
   const room = props.room;
-  const quick = createMemo<QuickSave | undefined>(before => {
-    const bounds = room.source()?.bounds, now = currentSaveRange(room, p);
-    const span = bounds && now && keptSpan(bounds, now);
-    // A seek hides the range for a moment. Keep showing the last one instead of blinking.
-    return span ? { bounds, span } : p.mode() === "replay" || p.mode() === "entering" ? before : undefined;
+  const cover = createMemo(() => p.shield() || p.jumping() || props.starting());
+  const comingLive = () => p.leaving() || props.starting();
+  /** The one answer to what is on the screen. The badge, the position, the arrow, the marked part and Save follow it and
+   * never the player, which is already somewhere else while the last picture is held. */
+  const view = createMemo<{ at: "live" | "back"; cursor: number; back_s: number; held: boolean; going: boolean }>(before => {
+    const going = comingLive(), held = cover() || going;
+    if (before && held) return { ...before, held, going };
+    const at = live() ? "live" as const : "back" as const, cursor = p.cursor();
+    // Whole seconds behind Live Delay. A value between two of them must not flicker.
+    const now = at === "live" ? 0 : age(), last = before?.back_s ?? 0;
+    return { at, cursor, held, going, back_s: Math.abs(now - last) < 0.7 ? last : Math.round(now) };
   });
-  const range = createSaveChooser(p, quick, () => room.state().kind === "saving" || room.state().kind === "retry", undefined,
+  const onScreen = { mode: () => view().at === "live" ? "live" as const : "replay" as const, cursor: () => view().cursor, shield: () => false };
+  const quick = createMemo<QuickSave & { range: TrackedSaveRange } | undefined>(before => {
+    if (view().held) return before;
+    const bounds = room.source()?.bounds, range = currentSaveRange(room, onScreen);
+    const span = bounds && range && keptSpan(bounds, range);
+    if (span) return { bounds, span, range };
+    // Look-Back can miss one answer about the buffer. The part stays as long as the picture does.
+    return view().at === "back" && before?.range.source_mode === "look_back" && Math.abs(before.range.end_ms - view().cursor) < 2000 ? before : undefined;
+  });
+  const range = createSaveChooser(p, quick, () => view().going || room.state().kind === "saving" || room.state().kind === "retry", undefined,
     // Someone who changes the part has read why the last Save failed.
-    () => { if (room.state().kind === "failed") room.client.dismiss(); });
+    () => { room.dragHint.learned(); if (room.state().kind === "failed") room.client.dismiss(); });
+  let evidence: ReturnType<typeof room.evidence>;
+  const same = (a: Span | undefined, b: Span | undefined) => !!a && a.start_ms === b?.start_ms && a.end_ms === b.end_ms;
+  const [sent, setSent] = createSignal<Span>();
+  /** On the way to Live the picture stands still, so another press on the part that was just saved is not meant. */
+  const canSave = () => !(view().going && same(range.shown(), sent()) && !room.missed() && room.state().kind !== "failed");
+  /** What is marked is what Save keeps, also while the next picture loads or Live comes back. */
+  function save() {
+    if (!canSave()) return true;
+    const marked = quick(), part = range.span();
+    setSent(range.shown());
+    return room.press(onScreen, { range: !part || same(part, marked?.span) ? marked?.range : undefined, evidence: view().held ? evidence : undefined });
+  }
   /** Where the mouse was last. A browser also reports a movement when the page changes under a mouse that lies still. */
   let mouse: { x: number; y: number } | undefined;
   /** When a press brought the panel back. A browser sends the click of a finger only after that, to whatever lies there by then. */
@@ -90,7 +132,7 @@ export function LookBackOverlay(props: {
   });
   createEffect(() => {
     const mode = p.mode(), open = range.open();
-    if (mode === "returning") return;
+    if (comingLive()) return;
     const wanted = strip() && (inPlace() || mode !== "live" || !!range.span());
     untrack(() => {
       if (wanted && !open) { clearGesture(); range.show(); }
@@ -102,36 +144,86 @@ export function LookBackOverlay(props: {
   createEffect(() => {
     if (!range.open()) return;
     p.mode(); p.bounds(); p.shield(); p.frames(); room.source(); room.state();
+    if (view().going) return; // The chosen part stays as it is until Live is there.
     untrack(range.sync);
   });
-  // Keep the last frame painted across a seek or repeat jump until the new frame arrives, but
-  // only briefly: a frame that stays longer would look like live video, so the cover takes over.
+  // The last picture stays until the next one is there, so the screen changes once and never goes dark.
   const [holding, setHolding] = createSignal(false);
-  const cover = createMemo(() => p.shield() || p.jumping());
-  createEffect(() => {
-    if (!range.span()) {
-      setHolding(false);
-      if (held) held.width = held.height = 0;
-    }
-  });
-  createEffect(() => {
-    if (!cover()) { setHolding(false); return; }
-    if (!untrack(range.span)) return;
-    const limit = setTimeout(() => setHolding(false), HELD_FRAME_MS);
-    onCleanup(() => clearTimeout(limit));
-    const from = props.picture?.(), ctx = held.getContext("2d");
+  const [slow, setSlow] = createSignal(false);
+  let uncover: ReturnType<typeof setTimeout> | undefined, waiting = false, paintedMs = 0;
+  onCleanup(() => clearTimeout(uncover));
+  function drawPicture() {
+    const from = props.picture?.();
     const [w, h] = from instanceof HTMLVideoElement ? [from.videoWidth, from.videoHeight]
       : from instanceof HTMLCanvasElement ? [from.width, from.height] : [0, 0];
-    if (!from || !w || !h) { held.width = held.height = 0; return; }
-    const nextW = Math.min(1920, w), nextH = Math.round(h * nextW / w);
-    if (held.width !== nextW || held.height !== nextH) { held.width = nextW; held.height = nextH; }
-    ctx?.drawImage(from as CanvasImageSource, 0, 0, nextW, nextH);
+    if (!from || !w || !h) return;
+    const width = Math.min(1920, w), height = Math.round(h * width / w);
+    if (held.width !== width || held.height !== height) { held.width = width; held.height = height; }
+    held.getContext("2d")?.drawImage(from as CanvasImageSource, 0, 0, width, height);
     setHolding(true);
+  }
+  function keepPicture() {
+    clearTimeout(uncover);
+    if (waiting) return;
+    waiting = true; evidence = room.evidence();
+    drawPicture();
+  }
+  // The player asks for this itself, because effects can run only after its video is gone.
+  onCleanup(p.beforeCover(keepPicture));
+  createEffect(() => {
+    if (cover()) {
+      keepPicture();
+      paintedMs = p.shield() || props.starting() ? PAINTED_MS : PAINTED_MS / 5;
+      return;
+    }
+    if (!waiting) return;
+    waiting = false;
+    drawPicture();
+    uncover = setTimeout(() => { setHolding(false); held.width = held.height = 0; }, paintedMs);
   });
+  createEffect(() => {
+    if (!cover()) return;
+    const late = setTimeout(() => setSlow(true), SLOW_MS);
+    onCleanup(() => { clearTimeout(late); setSlow(false); });
+  });
+  // Nobody should have to look for the reason why the picture stands still.
+  createEffect(on(slow, () => show(), { defer: true }));
+  // Live Delay comes first after a return too, so thumbnails wait again until it is steady.
+  createEffect(() => {
+    if (view().going) { setSteady(false); return; }
+    if (untrack(steady)) return;
+    const timer = setTimeout(() => setSteady(true), STEADY_MS);
+    onCleanup(() => clearTimeout(timer));
+  });
+  // Back at Live, nothing in the bar is selected, so it goes away as soon as it does for a mouse.
+  createEffect(on(() => view().going, (now, before) => {
+    if (!now && before && panel.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+  }));
+  let later: { run: () => void; until: number }[] = [];
+  let next: ReturnType<typeof setTimeout> | undefined, running = false;
+  /** While Live or Look-Back is on its way, presses wait and then run one after the other, as if nobody had been quick.
+   * Back takes them back, and a window or the menu drops them. */
+  function act(run: () => void) {
+    if (running) return run();
+    later.push({ run, until: performance.now() + WAIT_MS });
+    untrack(runPresses);
+  }
+  function runPresses() {
+    clearTimeout(next);
+    while (later.length) {
+      if (!props.canControl() || props.menuOpen() || performance.now() >= later[0].until) return dropPresses();
+      if (comingLive() || p.entryWaits()) { next = setTimeout(runPresses, 30); return; }
+      running = true;
+      try { later.shift()!.run(); } finally { running = false; }
+    }
+  }
+  function dropPresses() {
+    if (later.length) pageEvent("waiting_press_dropped");
+    later = [];
+  }
+  onCleanup(() => { clearTimeout(next); dropPresses(); props.bindPresses(undefined); });
   onCleanup(() => { if (held) held.width = held.height = 0; range.dispose(); room.film.away(); room.choose(); room.watch(false); });
-  const wall = createStripWall();
-  const wallAt = (now: number) => wall.at(p.bounds(), p.cursor(), now);
-  const age = () => (wallAt(performance.now()) - p.cursor()) / 1000;
+  const position = () => slow() ? "Loading..." : view().at === "live" || view().going ? "" : `${view().back_s} s back`;
   const scale = () => {
     const view = strip() && range.shownView();
     return view ? panel.clientWidth * 1000 / Math.max(1, spanMs(view)) : stripScale(canvas.clientWidth);
@@ -146,8 +238,8 @@ export function LookBackOverlay(props: {
     const { kind } = room.state(), slowly = strip() && (place() || kind === "failed" || kind === "retry");
     hide = setTimeout(() => {
       // It waits for the answer to a Save. The end of that Save calls this again.
-      const inUse = range.locked() || (strip() ? !!range.span() : p.frames() || !!place());
-      if (live() && !inUse) hideControls(true);
+      const inUse = slow() || range.locked() || (strip() ? !!range.span() : p.frames() || !!place());
+      if (view().at === "live" && !view().held && !inUse) hideControls(true);
     }, slowly ? 10_000 : 2600);
   }
   function hideControls(byItself = false) {
@@ -171,6 +263,7 @@ export function LookBackOverlay(props: {
     p.scrubTo(value);
   }
   function move(ms: number, immediate = false) {
+    if (!running) return act(() => move(ms, immediate));
     if (!p.frames()) p.toggleFrames();
     range.clear();
     const b = p.bounds();
@@ -189,19 +282,22 @@ export function LookBackOverlay(props: {
     clearTimeout(commit);
     if (done) finish(); else commit = setTimeout(finish, 80);
   }
-  function backToLive() { clearGesture(); p.returnLive(); }
+  function backToLive() { dropPresses(); clearGesture(); p.returnLive(); }
   function back(): boolean {
-    if (p.mode() === "returning") return true;
+    if (comingLive()) { dropPresses(); return true; }
     // The strip needs the filmstrip data all the time. Only the old Frames drawer is something to close.
     if (!live() || range.span() || (!strip() && p.frames())) { show(); backToLive(); return true; }
     // A press that still waits for Look-Back to open is taken back, or it would open after Back.
-    if (goal !== undefined || p.entryWaits()) backToLive();
+    if (goal !== undefined || p.entryWaits() || later.length) backToLive();
     else if (hidden()) return false;
     const usesThePress = wokenByKeys;
     hideControls();
     return usesThePress;
   }
-  function rewind() { range.clear(); p.rewind10s(); }
+  function rewindNow() { range.clear(); p.rewind10s(); }
+  const rewind = () => act(rewindNow);
+  props.bindPresses({ wait: act, rewindNow });
+  const togglePause = () => act(p.togglePause), setSpeed = (rate: ReplayRate) => act(() => p.setSpeed(rate));
   function pointerDown(e: PointerEvent) {
     if (e.button === 3 || e.button === 4) return; // Back and Forward, see `backNav`.
     if (!e.isPrimary || e.button !== 0 || (e.target as Element).closest("button")) {
@@ -293,7 +389,6 @@ export function LookBackOverlay(props: {
       case "jump_oldest":
         if (!onEdge()) return false;
         range.toLimit(-1); return true;
-      case "rewind_10s": range.clear(); return false;
       // The same range was just saved. A second press must not make a copy.
       case "save": return range.saved();
       default: return false;
@@ -311,14 +406,15 @@ export function LookBackOverlay(props: {
         return;
       }
     }
-    executeDelayRemoteAction(action, {
-      player: p,
+    const run = () => executeDelayRemoteAction(action, {
+      player: { ...p, rewind10s: rewindNow },
       move,
       backToLive,
       back: goBack,
-      triggerSave: () => props.room.press(p),
+      triggerSave: save,
       showHud: show,
     }, { repeat });
+    if (["save", "back", "return_live"].includes(action.kind)) run(); else act(run);
   }
   function key(e: KeyboardEvent) {
     const edge = strip() && props.canControl() && (e.target as Element).closest?.(".lb-range [role='slider']");
@@ -386,7 +482,7 @@ export function LookBackOverlay(props: {
   });
   let first = true;
   createEffect(() => {
-    if (p.mode() === "returning") clearGesture();
+    if (comingLive()) clearGesture();
     if (!strip()) p.frames();
     if (first && startHidden) { first = false; return; }
     untrack(show);
@@ -408,9 +504,9 @@ export function LookBackOverlay(props: {
         if (canvas.height !== Math.ceil(height * dpr)) canvas.height = Math.ceil(height * dpr);
         const smoothWall = wallAt(now);
         at = stepStripCursor(at, {
-          live: live(),
+          live: view().at === "live",
           goal,
-          cursor: p.cursor(),
+          cursor: view().cursor,
           smoothWall,
           dt: now - last,
           dragging: !!drag,
@@ -430,15 +526,16 @@ export function LookBackOverlay(props: {
   });
   return <div class="lb" ref={surface} inert={props.menuOpen()} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
     onLostPointerCapture={() => { drag = undefined; }} onPointerCancel={clearGesture}>
-    <Show when={p.shield()}><div class="absolute inset-0 bg-media-hold" /></Show>
+    <Show when={cover() && !holding()}><div class="absolute inset-0 bg-media-hold" /></Show>
     <canvas ref={held} class="lb-held" width="0" height="0" hidden={!holding()} aria-hidden="true" />
-    <div class="lb-badge rf-num" data-fr="lb-badge" data-mode={live() ? "live" : "lookback"}>
-      <i class="lb-lamp" classList={{ replay: !live() }} aria-hidden="true" />
-      <span class="lb-badge-mode">{live() ? "Live Delay" : "Look-Back"}</span>{" "}
-      <Show when={live() || p.mode() === "replay"}>
-        <span class="lb-badge-value">{live() ? `${wholeSeconds(p.delay)}s` : `-${age().toFixed(1)}s`}</span>
+    <div class="lb-badge rf-num" data-fr="lb-badge" data-mode={view().going ? "going" : view().at === "live" ? "live" : "lookback"}>
+      {/* Green only means video that runs, never a picture that is held. */}
+      <i class="lb-lamp" classList={{ replay: !view().going && view().at === "back", off: view().going || (view().held && view().at === "live") }} aria-hidden="true" />
+      <span class="lb-badge-mode">{view().going ? "Going to Live" : view().at === "live" ? "Live Delay" : "Look-Back"}</span>{" "}
+      {/* In Look-Back the bar says how far back, so the badge only does while the bar is away. */}
+      <Show when={!view().going && (view().at === "live" || (hidden() && position()))}>
+        <span class="lb-badge-value">{view().at === "live" ? `${wholeSeconds(p.delay)}s` : position()}</span>
       </Show>
-      <Show when={!live()}><span class="lb-badge-note">Temporary</span></Show>
       <Show when={props.audioLabel}>
         <span class="lb-badge-audio" role="img" aria-label={props.audioLabel} title={props.audioLabel}>
           <AudioMutedGlyph />
@@ -450,7 +547,7 @@ export function LookBackOverlay(props: {
       <div id="delay-frames" class="lb-drawer" data-fr="lb-drawer" role="slider" aria-label="Replay filmstrip" tabindex="0" inert={!p.frames() || hidden()} hidden={strip()}
         aria-valuemin={p.bounds()?.oldest_ms} aria-valuemax={p.bounds()?.wall_ms}
         aria-valuenow={p.bounds() ? p.cursor() : undefined}
-        aria-valuetext={live() ? "Live Delay" : `${age().toFixed(1)} seconds back`}>
+        aria-valuetext={view().at === "live" ? "Live Delay" : `${view().back_s} seconds back`}>
         <canvas ref={canvas} data-fr="strip-canvas" width="0" height="0" aria-hidden="true" /><i class="lb-needle" />
       </div>
       <div ref={panel} class="lb-panel" data-fr="lb-panel" data-hidden={hidden() ? panelState() : undefined} aria-hidden={hidden()}
@@ -464,25 +561,28 @@ export function LookBackOverlay(props: {
         }}>
       <Show when={strip() && built()}>
         <SaveRangeStrip chooser={range} player={p} room={room} hidden={hidden()} steady={steady()} onScrub={scrubFilm}
+          off={view().going} head={view().at === "live" ? undefined : view().cursor}
           onPointer={() => { setByKeys(false); show(); }} />
       </Show>
       <div ref={dock} class="lb-dock" data-fr="lb-dock" role="group" aria-label="Playback controls" inert={!inPlace()}
         onFocusIn={show} onFocusOut={() => { if (!hidden()) show(); }}>
+        <span class="lb-where rf-num" data-fr="lb-where">{position()}</span>
         <button title="Jump back 10s" aria-keyshortcuts="J" onClick={rewind}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8.5 8.5 0 1 1 2 8M4 4v6h6" /></svg>-10s
         </button>
-        <button class="lb-play" aria-label={p.paused() ? "Play" : "Pause"} onClick={p.togglePause}>
+        <button class="lb-play" aria-label={p.paused() ? "Play" : "Pause"} onClick={togglePause}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d={p.paused() ? "M6 3l14 9-14 9z" : "M5 4h5v16H5zM14 4h5v16h-5z"} /></svg>
         </button>
         <div class="lb-rates" role="group" aria-label="Playback speed">
-          <For each={[1, .5, .25] as const}>{rate => <button aria-pressed={p.speed() === rate} onClick={() => p.setSpeed(rate)}>{rate}x</button>}</For>
+          <For each={[1, .5, .25] as const}>{rate => <button aria-pressed={p.speed() === rate} onClick={() => setSpeed(rate)}>{rate}x</button>}</For>
         </div>
-        <button class="lb-live" title="Return to Live Delay" aria-pressed={live()} onClick={backToLive}><i class="lb-lamp" aria-hidden="true" />Live</button>
+        <button class="lb-live" title="Return to Live Delay" aria-pressed={view().at === "live" && !view().held} onClick={backToLive}><i class="lb-lamp" aria-hidden="true" />Live</button>
         <Show when={!strip()}><button aria-expanded={p.frames()} aria-controls="delay-frames" title="Show or hide the filmstrip" onClick={p.toggleFrames}>
           <svg viewBox="0 0 24 20" aria-hidden="true"><rect x="1.5" y="2" width="21" height="16" rx="1.5" /><path d="M2 6h20M2 14h20M12 6v8M6 2v4m6-4v4m6-4v4M6 14v4m6-4v4m6-4v4" /></svg>Frames
         </button></Show>
-        <Show when={strip()} fallback={<SaveControl room={room} player={p} />}>
-          <SaveRangeActions chooser={range} player={p} room={room} byKeys={byKeys()} focus={focus()} />
+        <Show when={strip()} fallback={<SaveControl room={room} span={quick()?.span} ready={canSave()} press={save} />}>
+          <SaveRangeActions chooser={range} player={p} room={room} byKeys={byKeys()} focus={focus()} live={view().at === "live"}
+            hidden={hidden()} steady={steady()} ready={canSave()} press={save} />
         </Show>
       </div>
       </div>

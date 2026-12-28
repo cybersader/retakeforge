@@ -50,13 +50,13 @@ describe("the range on screen is the range Save keeps", () => {
 
 describe("limits", () => {
   const b = buffer(), start = span(40_000, 46_000), view = stripView(b, start);
-  test("the strip shows at most 30 seconds, and only video that can be saved", () => {
-    expect(stripView(b, span(52_000, 58_000))).toEqual(span(28_000, 58_000));
+  test("the strip shows everything that can be saved, always up to the newest video", () => {
+    expect(stripView(b, span(52_000, 58_000))).toEqual(span(12_000, 58_000));
     expect(stripView(buffer(44_000), span(52_000, 58_000)).start_ms).toBeGreaterThanOrEqual(44_000);
     const early = stripView(b, span(14_000, 20_000));
     expect(early.start_ms).toBeGreaterThanOrEqual(selectableFrom(b));
     expect(early.start_ms).toBeLessThanOrEqual(14_000);
-    expect(spanMs(early)).toBeLessThanOrEqual(30_000);
+    expect(early.end_ms).toBe(58_000);
   });
   test("each edge moves alone and the middle keeps the length", () => {
     expect(moveSpan(b, view, start, "start", 37_600)).toEqual(span(38_000, 46_000));

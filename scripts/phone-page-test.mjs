@@ -155,6 +155,31 @@ export async function phoneMomentsTest(page, base) {
     const [clip] = await clips();
     return { PASS: clip.includes(`${part.end - part.start}ms from=${part.start}`), part, clip, phone: s.save };
   }));
+  await run("backTenSecondsLetsGoOfThePartOnTheTv", () => room(page, base, async ({ phone, tv }) => {
+    const hand = await phone(), strip = () => tv.evaluate(() => ({ state: document.querySelector(".lb-range").dataset.state, save: document.querySelector("[data-range-save]").textContent.trim(),
+      where: parseInt(document.querySelector(".lb-where").textContent) }));
+    await tv.mouse.move(500, 300); await tv.mouse.move(540, 320);
+    await waitFor(tv, () => document.querySelector(".lb-range")?.dataset.startMs, 6000);
+    await tv.focus(".lb-range-start"); await tv.keyboard.press("ArrowLeft");
+    await waitFor(tv, () => document.querySelector(".lb-range").dataset.state === "chosen" && document.querySelector(".lb-where").textContent, 6000);
+    await sleep(900); await tv.click("[data-range-save]");
+    await waitFor(tv, () => document.querySelector("[data-range-save]").textContent.trim() === "Saved", 6000);
+    const before = await strip();
+    await phoneShows(hand, "Look-Back", s => s.mode === "Look-Back" && !s.off); await hand.click("#btnRew"); await sleep(1500);
+    const after = await strip();
+    return { PASS: before.state === "chosen" && after.state === "live" && /^Save \d/.test(after.save) && after.where >= before.where + 9, before, after };
+  }));
+  await run("backOnTheTvTakesAWaitingPhonePressBack", () => room(page, base, async ({ phone, tv, world }) => {
+    const hand = await phone(), seen = {};
+    for (const back of [true, false]) {
+      await hand.click("#btnRew"); await phoneShows(hand, "Look-Back", s => s.mode === "Look-Back" && !s.off); await sleep(500);
+      await world("setSeekStall", true); await hand.click("#btnLive"); await sleep(350); await hand.click("#btnRew"); await sleep(100);
+      if (back) await tv.keyboard.press("Escape");
+      await sleep(100); await world("setSeekStall", false); await sleep(2000);
+      seen[back] = await tv.evaluate(() => document.querySelector(".lb-badge-mode")?.textContent);
+    }
+    return { PASS: seen.true === "Live Delay" && seen.false === "Look-Back", seen };
+  }));
   /** Presses Live and writes down every change of the line and the buttons, as a person would see it. */
   const pressLiveAndWatch = hand => hand.evaluate(() => {
     const seen = window.seen = [], from = performance.now(), text = id => document.getElementById(id).textContent;

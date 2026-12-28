@@ -22,6 +22,8 @@ export function StartBar(props: {
   /** That time was chosen with "Same as before". */
   sameTime: boolean;
   waiting: string;
+  /** What the button is for, as long as somebody may not know it. */
+  hint: string;
   /** Play was pressed before there was enough video. */
   pressed: boolean;
   play: (event: MouseEvent) => void;
@@ -35,7 +37,7 @@ export function StartBar(props: {
     if (waited === undefined) return props.waiting;
     if (props.pressed) return "Starts in a moment";
     if (props.sameTime) return `Starts by itself at ${seconds(props.latest)}`;
-    return left <= LAST_SECONDS_MS ? `Starts by itself in ${seconds(Math.ceil(Math.max(left, 1) / 1000) * 1000)}` : "Press when you are ready to watch";
+    return left <= LAST_SECONDS_MS ? `Starts by itself in ${seconds(Math.ceil(Math.max(left, 1) / 1000) * 1000)}` : props.hint;
   };
   return <div class="rf-start" data-fr="rf-capture-slate" data-rf-start={props.held ? "held" : "live"} data-rf-holding={props.held ? "true" : undefined}
     data-rf-elapsed={props.held ? Math.round(props.waited ?? 0) : undefined}>

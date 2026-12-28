@@ -1,6 +1,6 @@
 import { stageBytes, StageHttpError } from "../ipc/delayLoop";
 import type { Plan, ReplayRate, StagePlan, StageRow, Target } from "../types/delayLoop";
-import { bounded, type StageIO } from "./delayStage";
+import { bounded, LINGER_MS, type StageIO } from "./delayStage";
 
 type ReplayPlan = Plan & { stage: StagePlan };
 type Grant = { plan: ReplayPlan; wall: number; safeEnd: number; until: number };
@@ -336,14 +336,17 @@ export function createLookBack(io: StageIO, target: Target, hooks: {
     video.currentTime = at;
     return true;
   }
-  function close() {
+  function close(linger = false) {
     if (life.signal.aborted) return;
     keepRange = undefined;
     life.abort(); interrupt();
-    for (const b of Array.from(source.sourceBuffers)) {
-      try { if (b.updating) b.abort(); source.removeSourceBuffer(b); } catch { /* detached */ }
-    }
-    video.removeAttribute("src"); video.load(); media.release();
+    const empty = () => {
+      for (const b of Array.from(source.sourceBuffers)) {
+        try { if (b.updating) b.abort(); source.removeSourceBuffer(b); } catch { /* detached */ }
+      }
+      video.removeAttribute("src"); video.load(); media.release();
+    };
+    if (linger) io.timer(LINGER_MS, empty); else empty();
   }
   return { renew, close, transport, jump, keep(range?: { start_ms: number; end_ms: number }) { keepRange = range; }, seek() { retry = false; interrupt(); } };
 }

@@ -16,6 +16,10 @@ type Snapshot = Extract<Reply, { kind: "snapshot" }>;
 type Switch = { target: Target; switch_id: string; cancel: () => void };
 type Mode = "live" | "entering" | "replay" | "returning";
 const passed = "That moment has passed. Returning to Live.";
+/** WebKitGTK empties the player when the speed changes, and shows nothing until frames arrive again. */
+const SPEED_COVER_MS = 250;
+/** Without playback nothing tells when frames arrive again. The picture that covers it is the same one anyway. */
+const PAUSED_COVER_MS = 900;
 const MOST_REBUILDS = 6, REBUILDS_WITHIN_MS = 10_000;
 function switchId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -44,18 +48,22 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   const [choosing, setChoosing] = createSignal(false);
   const [shield, setShield] = createSignal(false);
   const [jumping, setJumping] = createSignal(false);
+  /** Someone asked for Live, also if Look-Back is still opening. */
+  const [join, setJoin] = createSignal(false);
   const [warmup, setWarmup] = createSignal<{ bufferedMs: number; requiredMs: number } | "waiting" | undefined>("waiting");
   const tiles = createTiles(port, io);
   let basis: TileBasis | undefined, snapshot: Snapshot | undefined, liveReady = false;
   let handoff: Handoff | undefined, target: Target | undefined, pending: Switch | undefined;
   let decoder: ReturnType<typeof createLookBack> | undefined;
-  let stopping: Promise<boolean> | undefined, stopped = false, lost = false, join = false;
+  let stopping: Promise<boolean> | undefined, stopped = false, lost = false;
   let cancelLease: (() => void) | undefined, warn: (() => void) | undefined, idle: (() => void) | undefined;
   let hideNotice: (() => void) | undefined, shortcut: number | undefined, presented: number | null = null;
   let windowBusy = false, requestedSeek = false, retryRenew = false, ticking = false, epoch = 0;
   let peek: Promise<void> | undefined;
   let repeat: Span | undefined, holding = false, rebuilds: number[] = [], shownSince = true;
-  let queuedEntry: (() => void) | undefined, seeks = 0;
+  let queuedEntry: (() => void) | undefined, seeks = 0, coveredUntil = -Infinity, uncover: (() => void) | undefined;
+  let beforeCover = () => {};
+  function cover(set: (on: boolean) => void) { beforeCover(); set(true); }
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
@@ -119,9 +127,9 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (frames()) tuck();
     else { setFrames(true); void refreshBounds(); }
   }
-  function retire() {
+  function retire(linger = false) {
     epoch++; cancelLease?.(); stopIdle(); queuedEntry = undefined;
-    decoder?.close(); decoder = undefined;
+    decoder?.close(linger); decoder = undefined;
     windowBusy = requestedSeek = retryRenew = holding = false; presented = null; shownSince = true;
     repeat = undefined; setChoosing(false); setJumping(false);
     tuck(); setBounds(undefined);
@@ -142,7 +150,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (mode() === "entering") commit();
     retire();
     hideNotice?.(); setNotice("");
-    shortcut = undefined; join = false;
+    shortcut = undefined; setJoin(false);
     target = handoff = undefined;
     setPaused(false); setRate(1); setMode("live");
     stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, configuredDelay(),
@@ -155,7 +163,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
    * start the next one halfway through. */
   function refused() {
     batch(() => {
-      stopIdle(); shortcut = repeat = undefined; join = requestedSeek = holding = false;
+      stopIdle(); shortcut = repeat = undefined; requestedSeek = holding = false; setJoin(false);
       target = handoff = undefined;
       setMode("live"); setChoosing(false); tuck(); setPaused(false); setRate(1);
       if (!liveReady) show("warming");
@@ -179,7 +187,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   }
   function expired() {
     if (stopped || mode() !== "replay") return;
-    setNotice(passed); setShield(true); returnLive();
+    setNotice(passed); cover(setShield); returnLive();
   }
   /** The video player failed, which says nothing about the footage. WebKit's can do so after a few quick
    * seeks, and losing the moment someone is looking at would be worse than a short pause. Give them a
@@ -210,8 +218,8 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     basis = { target, planId: r.plan.plan_id, wall: r.bounds.wall_ms };
     if (!decoder) {
       decoder = createLookBack(io, target, {
-        silent, failed: playerFailed, shield: () => batch(() => { setJumping(false); setShield(true); }),
-        jumping: () => setJumping(true),
+        silent, failed: playerFailed, shield: () => batch(() => { cover(setShield); setJumping(false); }),
+        jumping: () => cover(setJumping),
         loopStalled() {
           if (mode() !== "replay" || stopped || !repeat) return expired();
           seek(repeat.start_ms);
@@ -220,7 +228,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
         presented(ms, last) {
           if (mode() !== "replay" || stopped) return;
           presented = ms; shownSince = true; setCursor(ms);
-          if (jumping()) setJumping(false);
+          if (jumping() && io.now() >= coveredUntil) setJumping(false);
           if (shield()) { show("playing"); setShield(false); }
           if (shortcut !== undefined && ms >= shortcut) returnLive();
           // A repeat is not something a person did, so it never postpones the return to Live.
@@ -271,9 +279,9 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
       if (io.now() - sent >= 1000) return recover(op);
       op.cancel(); pending = undefined; target = Object.freeze({ ...r.target });
       if (enter) {
-        handoff!.commit(); liveReady = false;
+        handoff!.commit(true); liveReady = false;
         setMode("replay");
-        if (join || lost) return returnLive();
+        if (join() || lost) return returnLive();
         if (r.kind !== "replay_window") return expired();
         if (requestedSeek) { armLease(1000); void renew(); } else accept(r, sent);
       } else {
@@ -295,11 +303,13 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     queuedEntry = undefined;
     if (stopped || mode() === "returning") return;
     if (mode() === "live") { tuck(); return; }
-    join = true; shortcut = undefined; stopIdle(); tuck();
+    // First, so that everything on the screen stays as it is until Live is there.
+    setJoin(true); cover(setShield);
+    shortcut = undefined; stopIdle(); tuck();
     if (notice() !== passed) setNotice("");
-    setRate(1); setPaused(false); setShield(true);
+    setRate(1); setPaused(false);
     if (mode() === "entering") return;
-    setMode("returning"); retire(); void switchReader(false);
+    setMode("returning"); retire(true); void switchReader(false);
   }
   function enter(action: "pause" | "speed" | "shortcut" | "scrub" | "relative", value = 0) {
     if (!liveReady || stopped || lost) return;
@@ -307,7 +317,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (!b) { queuedEntry = () => enter(action, value); refreshBounds(); return; }
     const won = stage.prepareHandoff();
     if (!won) { queuedEntry = () => enter(action, value); return; }
-    queuedEntry = undefined; epoch++; join = false;
+    queuedEntry = undefined; epoch++; setJoin(false);
     const scrub = action === "scrub" || action === "relative";
     handoff = won; target = won.target; tiles.clear(); basis = undefined;
     shortcut = action === "shortcut" ? won.wallMs : undefined;
@@ -315,7 +325,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
       action === "scrub" ? value : won.presentedMs;
     // Someone may have let go of the chosen part while this waited. Then playing it has the last word.
     batch(() => {
-      setMode("entering"); setShield(true); activity();
+      cover(setShield); setMode("entering"); activity();
       setPaused(action === "pause" || scrub);
       setRate(action === "speed" ? value as ReplayRate : 1);
       setCursor(Math.max(b.oldest_ms, Math.min(Math.round(at), b.wall_ms)));
@@ -327,7 +337,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     const b = bounds();
     if (!b) return;
     batch(() => {
-      decoder?.seek(); presented = null; setJumping(false); setShield(true);
+      decoder?.seek(); presented = null; cover(setShield); setJumping(false);
     });
     setCursor(Math.max(b.oldest_ms, Math.min(Math.round(ms), b.wall_ms)));
     if (mode() !== "replay" && mode() !== "entering") return;
@@ -344,27 +354,32 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     seek(repeat.start_ms);
   }
   function transport(pause: boolean, rate: ReplayRate) {
+    if (mode() === "replay" && rate !== speed() && !shield()) {
+      cover(setJumping); coveredUntil = io.now() + SPEED_COVER_MS;
+      uncover?.();
+      uncover = io.timer(PAUSED_COVER_MS, () => { if (paused()) setJumping(false); });
+    }
     activity(); shortcut = undefined; setPaused(pause); setRate(rate); decoder?.transport(pause, rate);
   }
   function rewind10s() {
     if (mode() === "live") return enter("shortcut");
-    if (join || stopped) return;
+    if (join() || stopped) return;
     const entry = shortcut ?? bounds()?.wall_ms ?? handoff!.wallMs;
     transport(false, 1); shortcut = entry; repeat = undefined; decoder?.keep(undefined);
     setFrames(true); seek(cursor() - 10000);
   }
   function togglePause() {
     if (mode() === "live") return enter("pause");
-    if (!join && !stopped) transport(!paused(), speed());
+    if (!join() && !stopped) transport(!paused(), speed());
   }
   function setSpeed(rate: ReplayRate) {
     if (mode() === "live") { if (rate !== 1) enter("speed", rate); return; }
-    if (!join && !stopped) transport(false, rate);
+    if (!join() && !stopped) transport(false, rate);
   }
   function scrubTo(ms: number) {
     if (!Number.isFinite(ms)) return;
     if (mode() === "live") return enter("scrub", ms);
-    if (join || stopped) return;
+    if (join() || stopped) return;
     repeat = undefined; decoder?.keep(undefined); transport(true, speed()); seek(ms);
   }
   /** Someone is choosing what to save. Each repeat briefly covers the picture, and the controls must
@@ -375,7 +390,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   }
   /** Play one part over and over. `restart: false` only changes where it turns round. */
   function playPart(part: Span, restart = true) {
-    if (mode() === "live" || mode() === "returning" || join || stopped) return;
+    if (mode() === "live" || mode() === "returning" || join() || stopped) return;
     repeat = part;
     decoder?.keep(part);
     if (restart) { transport(false, speed()); seek(part.start_ms); }
@@ -410,8 +425,11 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   return { tick, stop, setSignalLost, resume: () => stage.resume(), mode, paused, speed, frames, bounds, cursor,
     shield, jumping, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames,
     /** Someone asked for Look-Back, and it opens as soon as it can. */
+    leaving: () => mode() !== "live" && join(),
     entryWaits: () => mode() === "live" && !!queuedEntry,
     tile: tiles.tile,
+    /** Called while the last picture is still there, before a new one takes its place. */
+    beforeCover(run: () => void) { beforeCover = run; return () => { beforeCover = () => {}; }; },
     setVisibleTiles(ids: string[]) { if (frames()) tiles.setVisibleTiles(basis, ids); } };
 }
 export type PublicPlayback = ReturnType<typeof createPublicPlayback>;

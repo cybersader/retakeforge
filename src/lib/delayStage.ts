@@ -22,6 +22,9 @@ const flushGapMs = 1000;
 const correctableMs = 50;
 /** Frames must keep arriving for this long before playback counts as established. */
 const steadyMs = 500;
+/** An emptied player goes black at once, but the picture that covers it needs another frame or two to appear. So a
+ * player that hands over to another one keeps its last frame for this long. */
+export const LINGER_MS = 80;
 export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
 export type StageReporter = (status: StageStatus, detail?: string) => void;
 /** Whole milliseconds from `MIN_PLAY_MS` to `MAX_PLAY_MS`. */
@@ -618,7 +621,7 @@ class Decoder {
   }
   usage() { return { pairs: this.pairs.length, bytes: this.resident, plans: this.grants.length,
     span: this.pairs.length ? last(this.pairs[this.pairs.length - 1].row) - first(this.pairs[0].row) : 0 }; }
-  close() {
+  close(linger = false) {
     this.life.abort();
     this.advanceTimer?.();
     this.startTimer?.();
@@ -626,12 +629,15 @@ class Decoder {
     video.muted = true;
     video.pause();
     if (this.frame !== undefined) video.cancelVideoFrameCallback(this.frame);
-    for (const buffer of Array.from(source.sourceBuffers)) {
-      try { if (buffer.updating) buffer.abort(); source.removeSourceBuffer(buffer); } catch { /* Already detached. */ }
-    }
-    video.removeAttribute("src");
-    video.load();
-    release();
+    const empty = () => {
+      for (const buffer of Array.from(source.sourceBuffers)) {
+        try { if (buffer.updating) buffer.abort(); source.removeSourceBuffer(buffer); } catch { /* Already detached. */ }
+      }
+      video.removeAttribute("src");
+      video.load();
+      release();
+    };
+    if (linger) this.io.timer(LINGER_MS, empty); else empty();
     this.pairs.length = this.grants.length = this.events.length = 0;
     this.presented = null;
   }
@@ -712,14 +718,14 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     if (playingSince !== undefined && io.now() - playingSince >= healthyMs) waits = 0;
     playingSince = undefined;
   }
-  function shield() {
+  function shield(linger = false) {
     trackPlaying(false);
     cancelLease?.();
     cancelAim?.();
     const old = decoder;
     decoder = undefined;
     if (old?.started) everPlayed = true;
-    old?.close();
+    old?.close(linger);
   }
   const waitDetail = () => formatRejected ? videoFormatRejected : everPlayed ? pictureLost : createdDecoder ? startFailed : undefined;
   // Keep the scoped reader, but discard all media from the previous connection.
@@ -978,10 +984,10 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     const target = owned;
     handingOff = true;
     // Do not destroy the predecessor before the switch CAS succeeds.
-    return { target, ...evidence, clock: clock!, commit() {
+    return { target, ...evidence, clock: clock!, commit(linger = false) {
       owned = undefined;
       life.abort();
-      shield();
+      shield(linger);
     } };
   }
   function requestPlay() {

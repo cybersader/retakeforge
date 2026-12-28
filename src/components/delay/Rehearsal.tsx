@@ -59,14 +59,14 @@ function Controls(props: { gone: boolean }) {
       <div class="lb-badge rf-num"><i class="lb-lamp" /><span class="lb-badge-mode">Live Delay</span> <span class="lb-badge-value">1234567890s</span></div>
       <div class="lb-tray lb-tray--range"><div class="lb-panel" data-hidden={props.gone ? "hidden" : undefined}>
         <div class="lb-range" data-state="live">
-          <div class="lb-range-label rf-num"><b>Save keeps this 1234567890s</b></div>
           <div class="lb-range-strip">
             <canvas ref={strip} /><i class="lb-range-shade" style={{ left: "0", width: "40%" }} /><i class="lb-range-gone" style={{ width: "20%" }} />
-            <div class="lb-range-whole" style={{ left: "50%", width: "20%" }} /><div class="lb-range-start" style={{ left: "50%" }} /><div class="lb-range-end" style={{ left: "70%" }} />
+            <div class="lb-range-whole" style={{ left: "50%", width: "20%" }} /><div class="lb-range-start" style={{ left: "50%" }} /><div class="lb-range-end" style={{ left: "70%" }} /><i class="lb-range-head" style={{ left: "80%" }} />
           </div>
-          <div class="lb-range-axis rf-num"><span style={{ left: "40%" }}>-10s</span><span class="last">now on screen</span></div>
+          <div class="lb-range-axis rf-num"><span style={{ left: "40%" }}>10 s</span><span style={{ left: "100%" }}>Now</span></div>
         </div>
         <div class="lb-dock">
+          <span class="lb-where rf-num">1234567890 s back</span>
           <button><svg viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 1 1 2 8M4 4v6h6" /></svg>-10s</button>
           <button class="lb-play"><svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 4h5v16H5zM14 4h5v16h-5z" /></svg></button>
           <div class="lb-rates"><For each={[1, .5, .25]}>{rate => <button aria-pressed={rate === 1}>{rate}x</button>}</For></div>

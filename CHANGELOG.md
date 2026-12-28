@@ -16,6 +16,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **A calmer start screen:** The headline and the explanations are gone. The buttons and the name of the camera stand in one row at the bottom, and a click on the name opens the camera choices. The settings for the countdown and for when the video starts are gone too, because there is only one way now. The countdown still appears when Live Delay starts again by itself, for example after the computer slept, and it then names the time you really wait.
 - **Stop goes back to the camera:** If you press Stop while a moment is held, you are back on the start screen at once.
 - **The name of a camera appears once:** Linux often says it twice, for example "Desk Cam 2: Desk Cam".
+- **The bar says how far back you are:** In Look-Back, the bar at the bottom now shows the position beside "-10s", for example "31 s back". The label at the top left only says "Look-Back". It shows the number only while the bar is hidden. The remote on the phone uses the same words.
+- **The strip always ends at "Now":** A small arrow on the strip marks the picture you see. The strip now shows all the video that can still be saved. Before, it jumped to another part of the video when you went back more than about 24 seconds, and its right end was then no longer the newest video.
+- **Less text in the bar:** The time marks are short, for example "10 s" instead of "10s earlier". Text that only repeated what the buttons show is gone. "Drag an edge to change the clip." shows for eight seconds in all, and goes for good as soon as you change a clip.
+
+### Fixed
+- **Look-Back no longer goes dark between pictures:** After "-10s", a new speed, a press on the strip or "Live", the last picture stays until the next one is ready. If that takes longer than about a second, the bar says "Loading...". The buttons keep their place, also on the way back to Live, where the bar used to disappear behind a waiting screen.
+- **Quick presses count:** Several quick presses of "-10s" on a keyboard or remote could be lost while the picture changed. Now each one counts, and different buttons in quick order do the same as they do slowly. A press on the way back to Live waits for the picture, and Back takes it back.
+- **Save keeps the part you see:** If you press Save while the next picture still loads, Replay saves the part that is marked at that moment. This also works on the way back to Live, while the label says "Going to Live".
+- **Messages about a Save fit in the bar:** At some window widths, a long message ran into the time marks above it.
 
 ## [0.1.0-alpha.17] - 2026-12-28
 
