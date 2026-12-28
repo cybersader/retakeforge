@@ -89,6 +89,24 @@ export async function startHoldTest(page, base) {
     return { PASS: before && alone && back >= 4000 && back < 8000 && away, before, alone, back, away };
   });
 
+  await run("theControlsAreDrawnOnceBehindTheHeldMoment", async () => {
+    const seen = {};
+    for (const surface of ["desk", "tv"]) {
+      await open("", surface); await hold();
+      const during = await page.evaluate(() => {
+        const at = document.querySelector("[data-rf-rehearsal]"), shapes = at?.querySelector(".rf-rehearsal-shapes")?.shadowRoot, cover = at?.querySelector(".rf-rehearsal-cover");
+        const box = cover?.getBoundingClientRect(), color = cover && getComputedStyle(cover).backgroundColor, blur = shapes?.querySelector(".lb-badge");
+        return { drawn: !!blur && getComputedStyle(blur).position === "absolute" && blur.getBoundingClientRect().width > 50, inert: at?.inert, whole: box?.width >= innerWidth && box?.height >= innerHeight,
+          opaque: !!color && !/rgba|\/|transparent/.test(color), last: cover === at?.lastElementChild, second: document.querySelectorAll(".lb-badge, .lb-save").length };
+      });
+      await until(() => document.querySelector("[data-rf-rehearsal]")?.dataset.rfRehearsal === "done", 6000);
+      const left = await page.evaluate(() => document.querySelector(".rf-rehearsal-shapes").shadowRoot.childElementCount);
+      await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing();
+      seen[surface] = { during, left, after: await page.evaluate(() => document.querySelectorAll("[data-rf-rehearsal]").length) };
+    }
+    return { PASS: Object.values(seen).every(({ during: d, left, after }) => d.drawn && d.inert && d.whole && d.opaque && d.last && d.second === 0 && left === 0 && after === 0), seen };
+  });
+
   await run("aPressThatComesTooEarlyWaitsForItsTime", async () => {
     await open(); await liveIs("full"); await hold(); await advance(1000); await waited(1000);
     await press("[data-rf-play-now]"); await sleep(400);

@@ -948,6 +948,23 @@ label[for] {
    large as the screen, and the picture is the largest 16:9 in its middle, so the corner has no black bars either. */
 .rf-live-room { position: absolute; inset: 0; z-index: 1; container-type: size; pointer-events: none; }
 .rf-live-room:has(> .rf-live:not([data-place="full"])) { z-index: 20; }
+/* Drawn, but never seen: the cover lies over it, and the held picture and the start bar over both. */
+.rf-rehearsal,
+.rf-rehearsal-shapes,
+.rf-rehearsal-cover {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.rf-rehearsal-shapes,
+.rf-rehearsal-cover {
+  /* Its own layers, like the controls over a video. */
+  will-change: transform;
+}
+.rf-rehearsal-cover {
+  background: var(--token-media-stage);
+}
 .rf-live {
   --down: 0px;
   --wide: min(100cqw, 177.78cqh);
