@@ -301,6 +301,17 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
     return { PASS: undone === "Look-Back" && !early && await menu() && presses <= 2 && (await state()).readerMode === "live", undone, early, presses };
   });
 
+  await run("escapeClosesTheCameraWindowWhileUndoIsOffered", async () => {
+    const seen = {}, now = () => page.evaluate(() => ({ window: !!document.querySelector("[data-rf-camera-window]"), start: !!document.querySelector("[data-rf-start-delay]"), held: !!document.querySelector("[data-rf-holding]"), undo: !!document.querySelector('[data-rf-undo][data-on="true"]') }));
+    for (const wait of [300, 2500]) {
+      await open(); await hold(); await advance(6000); await sleep(400); await page.click("[data-rf-hold-stop]"); await isLive(); await canUndo();
+      await page.click("[data-rf-change-camera]"); await until(() => !!document.querySelector("[data-rf-camera-window]")); await sleep(wait); const opened = await now();
+      await page.keyboard.press("Escape"); await sleep(900); const closed = await now();
+      await page.click("[data-rf-start-delay]"); await sleep(1200); seen[wait] = { opened, closed, after: await now() };
+    }
+    return { PASS: Object.values(seen).every(s => s.opened.window && !s.closed.window && s.closed.start && s.closed.undo && s.after.held && !s.after.window), seen };
+  });
+
   await run("quickPressesNeverUndoTheUndo", async () => {
     await open(); await hold(); await play(7300); await canUndo();
     await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await isHeld(); await sleep(700);
