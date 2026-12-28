@@ -669,11 +669,13 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       setSwitching(false);
     });
   }
+  /** Undo is putting Live Delay back, so the camera belongs to it already. */
+  const [goingOn, setGoingOn] = createSignal(false);
   /** Goes on where a press ended it. False if the camera or the screen is not there any more. */
   async function goOn(delay: StageDelay, from: GoOn) {
     if (reviewing() || switching() || hidden()) return false;
     const lens = camera();
-    setSwitching(true);
+    batch(() => { setGoingOn(true); setSwitching(true); });
     try {
       if (!await letGo().catch(() => false) || lens !== camera()) return false;
       batch(() => {
@@ -683,7 +685,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         launchStage(lens, delay, !from.play, undefined, from);
       });
       return true;
-    } finally { setSwitching(false); }
+    } finally { batch(() => { setSwitching(false); setGoingOn(false); }); }
   }
   async function switchCamera() { if (canSwitch()) await transition("camera"); }
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
@@ -691,7 +693,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function backToCamera() { if (reviewing()) await transition("camera"); }
   return { screenAsked, onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
-    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, toStart, goOn, offersClips };
+    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, toStart, goOn, goingOn, offersClips };
 }
 
 export function DelayStage(props: {
@@ -756,7 +758,7 @@ export function DelayStage(props: {
     () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked");
   const { screenAsked, onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
-    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, toStart, goOn, offersClips } = createDelaySession(
+    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, toStart, goOn, goingOn, offersClips } = createDelaySession(
     props.port, props.expected, capturePort,
     (target, delay, show, freshStart, playNowAt, from) => {
       const io = openStageIO(host);
@@ -839,6 +841,11 @@ export function DelayStage(props: {
     const before = undoable();
     if (!before || switching()) return false;
     const at = screenNow();
+    // In one step, or the camera would be released between the offer that ends and the picture that comes back.
+    batch(() => putBack(before, at, event));
+    return true;
+  }
+  function putBack(before: Before, at: StartScreen, event?: Event) {
     noUndo();
     setPressedEarly(false);
     logPress("undo", pressFrom(event), at, before.screen === "held" ? before.latest : before.screen === "playing" ? before.delay : 0);
@@ -860,7 +867,6 @@ export function DelayStage(props: {
         void toStart();
       });
     }
-    return true;
   }
   const [lookBackWanted, setLookBackWanted] = createSignal<Extract<Before, { screen: "look_back" }>>();
   // The delayed picture needs a moment after Look-Back. A press on Undo waits for it.
@@ -1300,7 +1306,7 @@ export function DelayStage(props: {
   createEffect(() => {
     const current = camera();
     if (!previewEligible()) {
-      if (current.previewing() && !keptForUndo()) void current.releasePreview();
+      if (current.previewing() && !keptForUndo() && !goingOn()) void current.releasePreview();
       return;
     }
     if (current.previewing()) {
@@ -1516,7 +1522,7 @@ export function DelayStage(props: {
     >
     <main ref={stageKeys.attach} data-rf-keys={stageKeys.keys() ? "true" : undefined} class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
       <div class="absolute inset-0" ref={host} />
-      <Show when={holding() && deskPrivate() && heldPicture()}>{picture => picture()}</Show>
+      <Show when={holding() && deskPrivate() && heldPicture()} keyed>{picture => picture}</Show>
       <div class="rf-live-room"><div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
         data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
         data-offset={topRightOccupied() ? "true" : undefined} data-receipt={receiptActive() ? "true" : undefined}>
@@ -1870,11 +1876,11 @@ export function DelayStage(props: {
           onClose={() => setIssueSheetOpen(false)}
         />
       </Show>
-      <div class="rf-undo" data-rf-undo-place="true">
+      <Show when={!screenEmpty()}><div class="rf-undo" data-rf-undo-place="true">
         <Show when={undoNote()}><p class="rf-undo-note" role="status" data-rf-undo-note="true">{undoNote()}</p></Show>
         <button type="button" class="rf-cap-btn rf-start-quiet rf-undo-button" data-rf-undo="true" data-on={undoable() ? "true" : undefined}
           disabled={!undoable()} inert={!undoable()} onClick={undo}>Undo</button>
-      </div>
+      </div></Show>
       <Show when={keyHint()}>{hint => <p class="rf-cap-keys" data-rf-key-hint="true">{hint()}</p>}</Show>
       <Show when={menuOpen()}>
         <LiveMenu clipsNote={clipsNote()} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
