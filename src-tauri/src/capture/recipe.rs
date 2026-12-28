@@ -110,21 +110,23 @@ fn candidates_for(
     nvidia_present: bool,
 ) -> impl Iterator<Item = &'static str> {
     let encoders = if nvidia_present {
-        ["h264_nvenc", "h264_vaapi", "h264_qsv", "libopenh264"]
+        ["h264_nvenc", "h264_vaapi", "h264_qsv"]
     } else {
-        ["h264_vaapi", "h264_qsv", "h264_nvenc", "libopenh264"]
+        ["h264_vaapi", "h264_qsv", "h264_nvenc"]
     };
     mode.copy_eligible
         .then_some("copy")
         .into_iter()
         .chain(encoders)
+        // Fedora's FFmpeg has only the first of these, and the one from Debian and Ubuntu only the second.
+        .chain(["libopenh264", "libx264"])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn assert_order(nvidia: bool, encoders: [&str; 4]) {
+    fn assert_order(nvidia: bool, encoders: [&str; 5]) {
         let mjpeg = mode("mjpeg", 1920, 1080, 30, 1);
         let h264 = mode("h264", 1920, 1080, 30, 1);
         assert!(candidates_for(&mjpeg, nvidia).eq(encoders));
@@ -168,7 +170,13 @@ mod tests {
     fn nvidia_prefers_nvenc_after_eligible_copy() {
         assert_order(
             true,
-            ["h264_nvenc", "h264_vaapi", "h264_qsv", "libopenh264"],
+            [
+                "h264_nvenc",
+                "h264_vaapi",
+                "h264_qsv",
+                "libopenh264",
+                "libx264",
+            ],
         );
     }
 
@@ -176,7 +184,13 @@ mod tests {
     fn other_hosts_keep_vaapi_first_after_eligible_copy() {
         assert_order(
             false,
-            ["h264_vaapi", "h264_qsv", "h264_nvenc", "libopenh264"],
+            [
+                "h264_vaapi",
+                "h264_qsv",
+                "h264_nvenc",
+                "libopenh264",
+                "libx264",
+            ],
         );
     }
 }

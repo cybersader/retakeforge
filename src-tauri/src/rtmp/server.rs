@@ -18,7 +18,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, watch, Mutex};
 use tracing::{debug, error, info, warn};
 
 #[derive(Debug, Error)]
@@ -86,6 +86,25 @@ pub struct RtmpServer<B: GopBuffer + Send + Sync + 'static> {
     /// RetakeForge has one global ring/codec timeline, so only one publisher may own it at a time.
     active_publisher: Arc<AtomicBool>,
     dvr: Option<Arc<DvrFeed>>,
+    /// True while a camera owns the feed. OBS has to wait then.
+    camera_turn: watch::Sender<bool>,
+}
+
+/// While this exists, a camera owns the feed and OBS cannot send into it.
+pub struct CameraTurn(watch::Sender<bool>);
+impl Drop for CameraTurn {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
+}
+
+/// How long OBS is kept waiting for a camera that is about to stop, before it is turned away.
+const TURN_WAIT: Duration = Duration::from_secs(3);
+
+async fn camera_starts(turn: &mut watch::Receiver<bool>) {
+    if turn.wait_for(|camera| *camera).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
@@ -107,12 +126,29 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
             event_apply_transaction: Arc::new(Mutex::new(())),
             active_publisher: Arc::new(AtomicBool::new(false)),
             dvr: None,
+            camera_turn: watch::Sender::new(false),
         }
     }
 
     pub fn with_dvr(mut self, feed: Arc<DvrFeed>) -> Self {
         self.dvr = Some(feed);
         self
+    }
+
+    /// Ends a connection from OBS that is open now, and keeps new ones waiting until this is dropped.
+    pub fn camera_turn(&self) -> CameraTurn {
+        self.camera_turn.send_replace(true);
+        CameraTurn(self.camera_turn.clone())
+    }
+
+    /// OBS sends video, or waits for its turn.
+    pub fn publishing(&self) -> bool {
+        self.active_publisher.load(Ordering::SeqCst)
+    }
+
+    /// Another program uses the port, so OBS cannot reach this one.
+    pub fn port_busy(&self) -> bool {
+        self.stats.rtmp_bind_failed.load(Ordering::SeqCst)
     }
 
     pub async fn lock_ingest_transaction(&self) -> tokio::sync::OwnedMutexGuard<()> {
@@ -219,6 +255,7 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                     let ingest_transaction = Arc::clone(&self.ingest_transaction);
                     let active_publisher = Arc::clone(&self.active_publisher);
                     let dvr = self.dvr.clone();
+                    let camera_turn = self.camera_turn.subscribe();
                     tokio::spawn(async move {
                         if let Err(e) = handle_client(
                             stream,
@@ -229,6 +266,7 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                             ingest_transaction,
                             active_publisher,
                             dvr,
+                            camera_turn,
                         )
                         .await
                         {
@@ -521,6 +559,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
     ingest_transaction: Arc<Mutex<()>>,
     active_publisher: Arc<AtomicBool>,
     dvr: Option<Arc<DvrFeed>>,
+    mut camera_turn: watch::Receiver<bool>,
 ) -> Result<(), RtmpError> {
     // Perform RTMP handshake
     let mut handshake = Handshake::new(PeerType::Server);
@@ -613,6 +652,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                             &event_tx,
                             &ingest_transaction,
                             &mut publisher_lease,
+                            &mut camera_turn,
                         )
                         .await?;
                     }
@@ -631,7 +671,13 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
         }
 
         loop {
-            let bytes_read = stream.read(&mut session_buf).await?;
+            let bytes_read = tokio::select! {
+                _ = camera_starts(&mut camera_turn), if publisher_lease.is_held() => {
+                    info!("A camera starts, so the video from OBS ends");
+                    break;
+                }
+                read = stream.read(&mut session_buf) => read?,
+            };
             if bytes_read == 0 {
                 info!("Client disconnected");
                 finish_publisher(
@@ -675,6 +721,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                             &event_tx,
                             &ingest_transaction,
                             &mut publisher_lease,
+                            &mut camera_turn,
                         )
                         .await?;
                     }
@@ -746,6 +793,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
     event_tx: &broadcast::Sender<RtmpEvent>,
     ingest_transaction: &Arc<Mutex<()>>,
     publisher_lease: &mut PublisherLease,
+    camera_turn: &mut watch::Receiver<bool>,
 ) -> Result<(), RtmpError> {
     match event {
         ServerSessionEvent::ConnectionRequested {
@@ -792,6 +840,15 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                     handle_session_result(stream, result).await?;
                 }
                 return Ok(());
+            }
+
+            // OBS gives up at its first refusal, so give a camera that is closing a moment.
+            let free = tokio::time::timeout(TURN_WAIT, camera_turn.wait_for(|camera| !*camera))
+                .await
+                .is_ok();
+            if !free {
+                publisher_lease.release();
+                return Err(RtmpError::Session("a camera is in use".into()));
             }
 
             let results = match session.accept_request(*request_id) {
@@ -1068,6 +1125,7 @@ mod tests {
                     &server.event_tx,
                     &server.ingest_transaction,
                     &mut lease,
+                    &mut server.camera_turn.subscribe(),
                 )
                 .await
                 .unwrap();
@@ -1096,6 +1154,7 @@ mod tests {
                     &server.event_tx,
                     &server.ingest_transaction,
                     &mut lease,
+                    &mut server.camera_turn.subscribe(),
                 )
                 .await
                 .unwrap();

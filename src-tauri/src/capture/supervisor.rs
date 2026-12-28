@@ -1,4 +1,4 @@
-//! One run, one producer. Neither a camera nor an OBS client can outlive a source switch.
+//! One run, one camera. The camera cannot outlive a source switch.
 #[cfg(not(target_os = "linux"))]
 pub(crate) use super::portable::Pipe;
 use super::{
@@ -9,10 +9,10 @@ use super::{
     unique, Device,
 };
 use crate::{
-    buffer::{RingBuffer, SourceId},
+    buffer::SourceId,
     rtmp::{
         dvr::{slept_since, ReadError},
-        DvrFeed, RtmpServer,
+        CameraTurn, DvrFeed,
     },
 };
 #[cfg(target_os = "linux")]
@@ -69,67 +69,36 @@ impl Control {
     }
 }
 
-pub(super) enum Source {
-    Direct {
-        device: Device,
-        mode: CaptureModeDto,
-        reconnect: bool,
-    },
-    Obs(Arc<RtmpServer<RingBuffer>>),
+pub(super) struct Camera {
+    pub device: Device,
+    pub mode: CaptureModeDto,
+    pub reconnect: bool,
 }
 
+/// `turn` keeps the video from OBS out of the feed for as long as this camera runs. The camera needs its first
+/// second to prove itself, so a connection from OBS has long ended when it takes the feed.
 pub(super) fn spawn(
-    source: Source,
+    camera: Camera,
+    turn: CameraTurn,
     control: Arc<Control>,
     feed: Arc<DvrFeed>,
 ) -> Result<JoinHandle<()>, Reject> {
     thread::Builder::new()
         .name("pilot-producer".into())
         .spawn(move || {
-            match source {
-                Source::Obs(server) => obs(server, &feed, &control),
-                Source::Direct {
-                    device,
-                    mode,
-                    reconnect,
-                } => direct(device, mode, reconnect, &feed, &control),
-            }
+            let _turn = turn;
+            direct(
+                camera.device,
+                camera.mode,
+                camera.reconnect,
+                &feed,
+                &control,
+            );
             if control.stopped() {
                 control.update(Phase::Stopped, None, None);
             }
         })
         .map_err(|_| Reject::Unavailable)
-}
-
-fn obs(server: Arc<RtmpServer<RingBuffer>>, feed: &DvrFeed, control: &Control) {
-    // RtmpServer::stop alone does not close accepted connections. Own their entire
-    // executor here so dropping it also drops the listener and every publisher lease.
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        control.update(Phase::Stopped, None, Some("OBS receiver unavailable"));
-        return;
-    };
-    runtime.block_on(async {
-        let listen = server.start();
-        tokio::pin!(listen);
-        let mut had_video = false;
-        loop {
-            tokio::select! {
-                _ = &mut listen => { control.update(Phase::Stopped, None, Some("OBS receiver unavailable")); break; }
-                _ = tokio::time::sleep(Duration::from_millis(50)) => {
-                    if control.stopped() { break; }
-                    let live = feed.view().is_ok_and(|v| v.edge().is_some());
-                    had_video |= live;
-                    let state = if live { Phase::Streaming } else if had_video { Phase::Lost } else { Phase::Warming };
-                    control.update(state, None, (!live).then_some("Waiting for OBS"));
-                }
-            }
-        }
-    });
-    server.stop();
-    drop(runtime);
 }
 
 fn direct(

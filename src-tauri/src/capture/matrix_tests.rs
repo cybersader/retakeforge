@@ -490,7 +490,11 @@ fn software_fallback_and_exhaustion_keep_actual_candidate_order() {
             assert!(attempt.reason.is_some());
         }
     }
+    // The FFmpeg of Debian and Ubuntu has no libopenh264.
     unavailable.push("libopenh264");
+    let status = evaluate(&mode, 5, &bytes, &unavailable);
+    assert_eq!(status.selected_encoder.as_deref(), Some("libx264"));
+    unavailable.push("libx264");
     failed(evaluate(&mode, 5, &bytes, &unavailable), EncoderUnavailable);
 }
 
@@ -713,6 +717,54 @@ fn slow_cancel_keeps_ownership_without_blocking_status_or_close() {
     service.close();
     release.send(()).unwrap();
     assert!(cancel.join().unwrap().is_ok());
+}
+
+#[test]
+fn a_test_waits_for_a_running_camera_and_a_stale_stop_cannot_end_its_successor() {
+    let s = service();
+    let control = Arc::new(Control::new(Status::default()));
+    let run = control.clone();
+    {
+        let mut session = s.session.lock().unwrap();
+        session.serial = 2;
+        session.control = control;
+        session.worker = Some(thread::spawn(move || {
+            while !run.stopped() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }));
+    }
+    assert!(s.is_active());
+    assert_eq!(
+        s.dispatch(start(5), || panic!("busy camera enumerated"))
+            .unwrap_err(),
+        Reject::Busy
+    );
+    assert_eq!(
+        s.step(CaptureRequest::Stop { run_id: 1 }).unwrap_err(),
+        Reject::StaleRun
+    );
+    assert!(s.is_active());
+    let CaptureReply::Status(status) = s.step(CaptureRequest::Stop { run_id: 2 }).unwrap() else {
+        panic!()
+    };
+    assert_eq!(status.state, Phase::Stopped);
+    assert!(!s.is_active());
+}
+
+#[test]
+fn a_driver_that_hangs_while_listing_does_not_hold_up_the_look() {
+    let s = service();
+    let hanging = s.catalog.lock().unwrap();
+    assert_eq!(s.step(CaptureRequest::List {}).unwrap_err(), Reject::Busy);
+    assert!(matches!(
+        s.step(CaptureRequest::Look {}),
+        Ok(CaptureReply::Seen {
+            obs: ObsVideo::None,
+            ..
+        })
+    ));
+    drop(hanging);
 }
 
 #[test]

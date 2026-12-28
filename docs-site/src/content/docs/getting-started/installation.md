@@ -125,7 +125,7 @@ chmod +x RetakeForge_*_amd64.AppImage
 
 It uses your system's graphics drivers, X11 (or XWayland) and fonts. If it closes right away and says that it cannot open `libGLESv2.so.2`, install that library, for example with `sudo dnf install libglvnd-gles` on a minimal Fedora system.
 
-The AppImage includes GStreamer and a small part of FFmpeg that can only decode H.264 and AAC. For MP4 export and Direct Capture you still need the FFmpeg program from your distribution. To see everything it includes, with licences and links to the source code, run `./RetakeForge_*_amd64.AppImage --appimage-extract` and open `squashfs-root/usr/share/doc/retakeforge/bundled/BUNDLED_SOFTWARE.txt`.
+The AppImage includes GStreamer and a small part of FFmpeg that can only decode H.264 and AAC. For MP4 export and for a camera in Replay you still need the FFmpeg program from your distribution. To see everything it includes, with licences and links to the source code, run `./RetakeForge_*_amd64.AppImage --appimage-extract` and open `squashfs-root/usr/share/doc/retakeforge/bundled/BUNDLED_SOFTWARE.txt`.
 
 :::note
 In AppImages up to `v0.1.0-alpha.7`, video did not play on Fedora and similar systems, and MP4 export could fail there. Update to a newer version.
@@ -150,8 +150,8 @@ See [Signed alpha updates](../early-access.md#signed-alpha-updates) for updates 
 
 Prebuilt installers do not bundle FFmpeg or OBS Studio. Install both before recording or exporting:
 
-- **FFmpeg:** Required on your system `PATH` for default MP4 export, thumbnails, and Replay Direct Capture.
-  - **Windows:** `winget install ffmpeg` (restart your terminal afterward, or download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add it to `PATH`).
+- **FFmpeg:** Required on your system `PATH` for default MP4 export, thumbnails, and a camera in Replay without OBS. A camera needs FFmpeg 5.1 or later. Ubuntu 22.04 only has version 4.4, so use OBS there or install a newer FFmpeg. If FFmpeg is missing or too old, the start screen of Replay says so, and the video from OBS still works.
+  - **Windows:** `winget install ffmpeg` (open RetakeForge again afterward, or download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add it to `PATH`).
   - **macOS:** `brew install ffmpeg`
   - **Debian/Ubuntu:** `sudo apt install ffmpeg`
   - **Fedora:** `sudo dnf install ffmpeg-free`, or `ffmpeg` if you use RPM Fusion

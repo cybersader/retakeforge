@@ -626,14 +626,21 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   await run("theSelectionThatMovesByItselfIsGuarded", async () => {
-    await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("No camera was found");
-    await selected("Look for cameras again"); await sleep(1100);
+    await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("Video from OBS");
+    await selected("Start Live Delay"); await sleep(1100);
+    await page.evaluate(() => document.querySelector("[data-rf-camera-search]").focus()); await selected("Look for cameras again");
     await fixture("setNoDevices", false); await fixture("setCameraManners", { listMs: 500 }); await press("Enter");
     // The search goes on. The same button stays selected, although pressing it again would do nothing new.
     await sleep(150); const searching = (await look()).on;
     await selected("Start Live Delay"); await press("Enter"); await sleep(300); const early = await look();
     await sleep(900); await press("Enter"); await selected("Stop"); const meant = await look();
-    return { PASS: searching === "Look for cameras again" && early.starts === 0 && meant.starts === 1, searching, early: early.starts, meant: meant.starts };
+    // The picture changes under the finger: a camera is plugged in, and the press was meant for OBS.
+    await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("Video from OBS");
+    await selected("Start Live Delay"); await sleep(1100); await fixture("setNoDevices", false);
+    await lineIs("Studio Camera A, without sound"); await press("Enter"); await sleep(200); const swapped = await look();
+    await sleep(1000); await press("Enter"); await selected("Stop"); const again = await look();
+    return { PASS: searching === "Look for cameras again" && early.starts === 0 && meant.starts === 1 && swapped.starts === 0 && again.starts === 1,
+      searching, early: early.starts, meant: meant.starts, swapped: swapped.starts, again: again.starts };
   });
 
   await run("lookingAtTheCameraWindowCostsNothing", async () => {
@@ -699,10 +706,12 @@ async function windowsAndForms(page, base, title, wanted) {
 
   await run("theHintsNameWhatTheKeysDo", async () => {
     await page.setViewport({ width: 1280, height: 720 });
-    await open("setup", "desk"); await fixture("setNoDevices", true); await fixture("setSurface", "desk"); await lineIs("No camera was found");
-    await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000);
-    await selected("Look for cameras again"); await press("ArrowRight"); await selected("Change camera");
+    await open("setup", "desk"); await waitFor(page, () => !!document.querySelector("[data-rf-review-clips]"), 6000); await selected("Start Live Delay");
     const hint = () => page.evaluate(() => document.querySelector("[data-rf-key-hint]")?.textContent ?? "");
+    // A person chose this camera, and now it is gone. Start is switched off until it is back.
+    await press("ArrowUp"); await press("Enter"); await windowIs(true);
+    await page.select("[data-rf-camera-source]", "Studio Camera A"); await press("Escape"); await windowIs(false);
+    await fixture("setNoDevices", true); await lineIs("Studio Camera A is not connected"); await selected("Change camera");
     const camera = await hint(); await press("ArrowDown"); await selected("Saved clips"); const clips = await hint();
     await press("ArrowUp"); const up = (await look()).on;
     return { PASS: !/Start/.test(camera) && /Down goes to the saved clips/.test(camera) && !/Start/.test(clips) && /Up goes to the camera/.test(clips) &&
@@ -790,23 +799,45 @@ async function windowsAndForms(page, base, title, wanted) {
   });
 
   await run("noCameraAndALostCamera", async () => {
-    await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("No camera was found");
-    // Start is switched off, so the way out is selected.
-    await selected("Look for cameras again"); const none = await look(); await snap("35-no-camera-1280");
-    await press("ArrowRight"); const change = (await look()).on; await press("ArrowLeft");
-    await fixture("setNoDevices", false); await sleep(400); await press("Enter");
-    await lineIs("Studio Camera A, without sound"); await selected("Start Live Delay"); const found = await look();
-    // OBS is still reachable when there is no camera at all.
-    await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("No camera was found"); await selected("Look for cameras again");
-    await press("ArrowRight"); await sleep(1100); await press("Enter"); await windowIs(true); await press("ArrowDown"); await press("Enter"); await sleep(200);
-    await press("Escape"); await windowIs(false); const obs = await line();
-    // The camera is pulled out after it was listed. The words must not go on naming it as ready to use.
-    await fixture("setNoDevices", false); await fixture("setSurface", "room_tv"); await lineIs("Studio Camera A, without sound"); await selected("Start Live Delay");
-    await fixture("setNoDevices", true); await sleep(1100); await press("Enter");
-    await waitFor(page, () => !!document.querySelector('[data-rf-camera] [role="alert"]'), 5000);
-    const gone = await look(), goneLine = await line(); await snap("36-camera-gone-1280");
-    return { PASS: none.ring && /Plug in a camera/.test(none.text) && change === "Change camera" && found.starts === 0 && obs === "Video from OBS" &&
-      goneLine === "No camera was found" && gone.starts === 0, none: none.text, change, obs, gone: gone.text, goneLine };
+    await open("setup", "tv"); await fixture("setNoDevices", true); await fixture("setSurface", "room_tv"); await lineIs("Video from OBS");
+    await selected("Start Live Delay"); const none = await look(); await snap("35-no-camera-1280");
+    // It is plugged in, and pulled out again. Nobody chose anything, so the screen follows.
+    await fixture("setNoDevices", false); await lineIs("Studio Camera A, without sound"); await selected("Start Live Delay"); const found = await look();
+    await fixture("setNoDevices", true); await lineIs("Video from OBS");
+    // Now a person chooses it. The words must not go on naming it as ready to use, and nothing takes its place.
+    await fixture("setNoDevices", false); await lineIs("Studio Camera A, without sound");
+    await page.click("[data-rf-change-camera]"); await windowIs(true); await page.select("[data-rf-camera-source]", "Studio Camera A");
+    await press("Escape"); await windowIs(false);
+    await fixture("setNoDevices", true); await lineIs("Studio Camera A is not connected"); await fixture("setObs", "arriving"); await sleep(1300);
+    const gone = await look(), goneLine = await line(), locked = await page.evaluate(() => document.querySelector("[data-rf-start-delay]").disabled); await snap("36-camera-gone-1280");
+    await fixture("setNoDevices", false); await lineIs("Studio Camera A, without sound");
+    return { PASS: none.ring && /No camera was found/.test(none.text) && /press Start Streaming in OBS/.test(none.text) && found.starts === 0 &&
+      goneLine === "Studio Camera A is not connected" && locked && gone.starts === 0, none: none.text, gone: gone.text, goneLine, locked };
+  });
+
+  for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080]]) await run(`everySourceSaysWhatToDo_${width}`, async () => {
+    await page.setViewport({ width, height });
+    const cases = {
+      camera: [{}, "Studio Camera A, without sound", null],
+      obs: [{ setNoDevices: true, setObs: "arriving" }, "Video from OBS", /Video is arriving from OBS/],
+      both: [{ setObs: "arriving" }, "Video from OBS", /Video is arriving from OBS/],
+      neither: [{ setNoDevices: true }, "Video from OBS", /press Start Streaming in OBS[\s\S]*No camera was found/],
+      ffmpeg: [{ setFfmpeg: "missing" }, "Video from OBS", /press Start Streaming in OBS[\s\S]*install the FFmpeg program with “sudo apt install ffmpeg”/],
+      port: [{ setNoDevices: true, setObs: "port_busy" }, "Video from OBS", /another program uses its connection/],
+      slow: [{ setCameraManners: { listMs: 60_000 } }, "Video from OBS", /The cameras have not answered yet/],
+    };
+    const seen = {};
+    for (const [name, [setup, wanted, words]] of Object.entries(cases)) {
+      await open("setup", "tv");
+      for (const [call, value] of Object.entries(setup)) await fixture(call, value);
+      await fixture("setSurface", "room_tv"); await lineIs(wanted); await selected("Start Live Delay");
+      const text = await page.evaluate(() => document.querySelector("[data-rf-camera-help]")?.innerText ?? "");
+      const fits = await page.evaluate(() => [...document.querySelectorAll("main button, [data-rf-camera-help] p, h1")].every(e => {
+        const r = e.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }));
+      await snap(`42-source-${name}-${width}`);
+      seen[name] = { ok: words ? words.test(text) : text === "", fits, text, starts: (await look()).starts };
+    }
+    return { PASS: Object.values(seen).every(c => c.ok && c.fits && c.starts === 0), seen };
   });
 
   await run("savedSettingsKeepTheirMeaning", async () => {

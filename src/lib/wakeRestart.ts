@@ -3,8 +3,8 @@ import type { StageDelay } from "./delayStage";
 
 /** The camera that was running, in a form that can be found again in a newer list. */
 export type CameraIdentity =
-  | { source: "legacy" }
-  | { source: "obs_backup" }
+  /** OBS keeps its own connection, so there is nothing to open again. */
+  | { source: "obs" }
   | { source: "direct"; device_id: string; mode_id: string; name: string };
 /** What was running, and therefore the only thing that may start again without a person. */
 export interface Kept { delay: StageDelay; camera: CameraIdentity; playNowAt?: number }

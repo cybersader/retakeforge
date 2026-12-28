@@ -1,4 +1,7 @@
 import {
+  type CaptureSystem,
+  type FfmpegState,
+  type ObsVideo,
   parseCaptureReply,
   parseCaptureRequest,
   type CaptureDeviceDto,
@@ -14,7 +17,7 @@ export type CaptureSurface = "desk" | "room_tv";
 
 export interface CaptureSimRun {
   runId: U64;
-  sourceKind: "direct" | "obs_backup";
+  sourceKind: "direct";
   deviceName: string;
   modeLabel: string | null;
   audioProvenance: "silent_synthetic" | "real_paired";
@@ -26,7 +29,13 @@ export interface CaptureSimOptions {
   noDevices?: boolean;
   legacyDisabled?: boolean;
   signalLost?: boolean;
-  obsBackupAvailable?: boolean;
+  obs?: ObsVideo;
+  ffmpeg?: FfmpegState;
+  system?: CaptureSystem;
+  /** Other names for the first cameras. As many cameras as names. */
+  names?: string[];
+  /** The camera stops before it shows anything, as when the computer refuses it. */
+  refused?: boolean;
   probeStepSecs?: number;
   onStart?: (run: CaptureSimRun) => void;
   onStop?: (runId: U64) => void;
@@ -136,14 +145,15 @@ export interface CaptureSim {
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
   setSignalLost(lost: boolean): void;
-  setObsBackupAvailable(available: boolean): void;
+  setObs(obs: ObsVideo): void;
+  setFfmpeg(ffmpeg: FfmpegState): void;
   getActiveRun(): CaptureSimRun | undefined;
   getState(): {
     surface: CaptureSurface;
     noDevices: boolean;
     legacyDisabled: boolean;
     signalLost: boolean;
-    obsBackupAvailable: boolean;
+    obs: ObsVideo;
     catalogEpoch: U64;
     activeRun: CaptureSimRun | undefined;
   };
@@ -155,7 +165,8 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
   let noDevices = options.noDevices ?? false;
   let legacyDisabled = options.legacyDisabled ?? false;
   let signalLost = options.signalLost ?? false;
-  let obsBackupAvailable = options.obsBackupAvailable ?? true;
+  let obs = options.obs ?? "none";
+  let ffmpeg = options.ffmpeg ?? "ready";
   const probeStepSecs = Math.max(5, Math.min(60, Math.round(options.probeStepSecs ?? 20)));
 
   let catalogEpoch = 1n;
@@ -164,7 +175,8 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
   let activeRun: CaptureSimRun | undefined;
   let probe: ProbeReply | undefined;
 
-  const currentDevices = () => (noDevices ? [] : defaultSyntheticDevices());
+  const currentDevices = () => (noDevices ? [] : !options.names ? defaultSyntheticDevices()
+    : options.names.map((name, i) => ({ ...defaultSyntheticDevices()[i], name })));
 
   function buildStatus(run: CaptureSimRun, stateOverride?: "streaming" | "lost" | "stopped"): Extract<CaptureReply, { kind: "status" }> {
     const state = stateOverride ?? (signalLost ? "lost" : "streaming");
@@ -244,36 +256,20 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
     switch (request.op) {
       case "list": {
         const devices = currentDevices();
-        options.onLog?.("capture.list", `${devices.length} devices, obs=${obsBackupAvailable}`);
+        options.onLog?.("capture.list", `${devices.length} devices, obs=${obs}`);
         return {
           kind: "devices",
           catalog_epoch: String(catalogEpoch),
           devices,
-          obs_backup_available: obsBackupAvailable,
+          ffmpeg,
+          system: options.system ?? "debian",
         };
       }
+      case "look":
+        return { kind: "seen", obs, cameras: String(catalogEpoch) };
       case "start": {
         if (request.catalog_epoch !== String(catalogEpoch)) {
           return { kind: "rejected", reason: "stale_catalog", detail: null };
-        }
-        const sourceKind = request.source_kind ?? "direct";
-        if (sourceKind === "obs_backup") {
-          if (!obsBackupAvailable) {
-            return { kind: "rejected", reason: "unavailable", detail: "OBS backup is unavailable." };
-          }
-          const run: CaptureSimRun = {
-            runId: String(++runSeq),
-            sourceKind: "obs_backup",
-            deviceName: "OBS",
-            modeLabel: null,
-            audioProvenance: request.audio_mode,
-            encoder: "rtmp",
-          };
-          activeRun = run;
-          probe = undefined;
-          options.onStart?.(run);
-          options.onLog?.("capture.start", `obs_backup run=${run.runId}`);
-          return buildStatus(run);
         }
         const device = currentDevices().find(d => d.device_id === request.device_id);
         if (!device) {
@@ -295,11 +291,11 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
         probe = undefined;
         options.onStart?.(run);
         options.onLog?.("capture.start", `${device.name} (${mode.mode_id}) run=${run.runId}`);
-        return buildStatus(run);
+        return options.refused ? { ...buildStatus(run), state: "opening" } : buildStatus(run);
       }
       case "status": {
         if (!activeRun) return idleStatusReply();
-        return buildStatus(activeRun);
+        return buildStatus(activeRun, options.refused ? "stopped" : undefined);
       }
       case "stop": {
         if (!activeRun) return idleStatusReply();
@@ -404,11 +400,11 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
     setSignalLost(next) {
       signalLost = next;
     },
-    setObsBackupAvailable(next) {
-      if (obsBackupAvailable !== next) {
-        obsBackupAvailable = next;
-        catalogEpoch++;
-      }
+    setObs(next) {
+      obs = next;
+    },
+    setFfmpeg(next) {
+      ffmpeg = next;
     },
     getActiveRun: () => activeRun,
     getState: () => ({
@@ -416,7 +412,7 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
       noDevices,
       legacyDisabled,
       signalLost,
-      obsBackupAvailable,
+      obs,
       catalogEpoch: String(catalogEpoch),
       activeRun,
     }),

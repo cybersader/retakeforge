@@ -28,13 +28,15 @@ The `0.1.0-alpha.16` release line ships two separate desktop launchers that shar
 
 Replay code builds across all three desktop systems, but automated tests do not qualify a real camera, computer, and TV together. Treat Windows and macOS Replay capture as experimental until physical hardware testing is finished.
 
+Everyone can choose a camera on the start screen of the installed app. That has been tried with a virtual camera on Linux only.
+
 | Area | Linux | Windows | macOS |
 | --- | --- | --- | --- |
 | Hardware H.264 encoding | NVENC, VA-API, and Quick Sync candidates | NVENC, Quick Sync, and AMF candidates (physical test pending) | VideoToolbox candidate (physical test pending) |
 | Private Library display check | Implemented, physical HDMI test pending | Implemented, physical test pending | Implemented, physical test pending |
 | Save clips and Private Review | Supported | Supported, physical test pending | Supported, physical test pending |
 | Export copies and Domain Packs | Supported | Not available yet | Not available yet |
-| 29.97 and 30 fps camera modes | Supported | Supported, physical test pending | Supported, physical test pending |
+| Camera without OBS, 29.97 and 30 fps | Tried with a virtual camera in the installed app | Supported, physical test pending | Supported, physical test pending |
 
 Replay tests each encoder candidate with your camera before using it. If Replay cannot confirm that a display is private and not mirrored, it keeps the Private Library closed.
 

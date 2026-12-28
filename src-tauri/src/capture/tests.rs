@@ -488,7 +488,7 @@ fn capture_wire_matches_the_shared_picker_fixture() {
         serde_json::from_str(include_str!("../../../scripts/fixtures/capture-wire.json")).unwrap();
     let requests = wire["requests"].as_array().unwrap();
     let replies = wire["replies"].as_array().unwrap();
-    assert_eq!((requests.len(), replies.len()), (8, 16));
+    assert_eq!((requests.len(), replies.len()), (8, 18));
     for state in [
         "idle",
         "running",
@@ -522,6 +522,7 @@ fn strict_wire_rejects_arrays_counters_extra_fields_and_null() {
         json!({"op":"stop","run_id":"02"}),
         json!({"op":"stop","run_id":"18446744073709551616"}),
         json!({"op":"start","catalog_epoch":"1","device_id":"a","mode_id":"b","audio_mode":"silent_synthetic","source_kind":null}),
+        json!({"op":"start","catalog_epoch":"1","device_id":"","mode_id":"","audio_mode":"real_paired","source_kind":"obs_backup"}),
         json!({"op":"start","catalog_epoch":"1","device_id":"a","mode_id":"b","audio_mode":"silent_synthetic","source_kind":{"direct":null}}),
         json!({"op":"start","catalog_epoch":"1","device_id":"a","mode_id":"b","audio_mode":{"silent_synthetic":null}}),
     ] {
@@ -730,58 +731,93 @@ fn reconnect_requires_unique_non_factory_serial_and_unchanged_identity() {
     }
 }
 
+/// OBS, as far as the server can tell.
+fn sender(port: u16) -> std::process::Child {
+    Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-re"])
+        .args(["-f", "lavfi", "-i", "testsrc2=s=160x96:r=30"])
+        .args(["-f", "lavfi", "-i", "sine=r=48000"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt"])
+        .args(["yuv420p", "-bf", "0", "-g", "30", "-c:a", "aac", "-ac", "2"])
+        .args(["-f", "flv", &format!("rtmp://127.0.0.1:{port}/live/retake")])
+        .spawn()
+        .unwrap()
+}
+fn soon(what: &str, seconds: u64, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while !check() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
-fn obs_backup_owns_the_run_and_stale_stop_cannot_cancel_its_successor() {
-    let state = app();
+fn obs_can_always_send_except_while_a_camera_runs() {
+    let state = AppState::new_pilot_with(SourceId::mint, Arc::new(Instant::now())).unwrap();
     let feed = state.pilot.as_ref().unwrap().feed.clone();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let server = Arc::new(
         crate::rtmp::RtmpServer::new(
-            0,
+            port,
             state.buffer.clone(),
             state.stats.clone(),
             state.is_paused.clone(),
         )
         .with_dvr(feed.clone()),
     );
-    let service = CaptureService::new(feed, server.clone());
-    let empty = || Ok(Vec::new());
-    service.dispatch(CaptureRequest::List {}, empty).unwrap();
-    let start = || CaptureRequest::Start {
-        catalog_epoch: 1,
-        device_id: String::new(),
-        mode_id: String::new(),
-        source_kind: SourceKind::ObsBackup,
-        audio_mode: AudioMode::RealPaired,
+    let service = CaptureService::new(feed.clone(), server.clone());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let listening = server.clone();
+    runtime.spawn(async move { listening.start().await });
+    soon("the server listens", 5, || server.is_running());
+
+    let seen = || match service.step(CaptureRequest::Look {}).unwrap() {
+        CaptureReply::Seen { obs, .. } => obs,
+        other => panic!("{other:?}"),
     };
-    for id in [1, 2] {
-        let reply = service.dispatch(start(), empty).unwrap();
-        let status = serde_json::to_value(reply).unwrap();
-        assert_eq!(status["run_id"], id.to_string());
-        assert_eq!(status["audio_provenance"], "real_paired");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !server.is_running() && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(server.is_running());
-        assert_eq!(service.dispatch(start(), empty).unwrap_err(), Reject::Busy);
-        let probe = CaptureRequest::ProbeStart {
-            catalog_epoch: 1,
-            device_id: "camera".into(),
-            mode_id: "mode".into(),
-            duration_secs: 60,
-        };
-        assert_eq!(service.dispatch(probe, empty).unwrap_err(), Reject::Busy);
-        assert_eq!(
-            service
-                .step(CaptureRequest::Stop { run_id: id - 1 })
-                .unwrap_err(),
-            Reject::StaleRun
-        );
-        assert!(server.is_running());
-        let stopped = service.step(CaptureRequest::Stop { run_id: id }).unwrap();
-        assert_eq!(serde_json::to_value(stopped).unwrap()["state"], "stopped");
-        assert!(!server.is_running());
+    let video = || feed.view().unwrap().edge().is_some();
+    assert_eq!(seen(), ObsVideo::None);
+
+    // Nobody has pressed Start, and the video of OBS is already there.
+    let mut obs = sender(port);
+    soon("video from OBS", 10, video);
+    assert_eq!(seen(), ObsVideo::Arriving);
+    assert!(!service.is_active(), "OBS must not count as a camera");
+
+    // A camera starts, so the connection ends and the feed is free for it.
+    let turn = server.camera_turn();
+    soon("the end of the video from OBS", 3, || !video());
+    drop(feed.publish().expect("the feed is free for the camera"));
+    let _ = obs.wait();
+
+    // OBS tries again while the picture before the start still uses the camera. It waits, and then it gets in.
+    let mut obs = sender(port);
+    soon("OBS asks", 10, || seen() == ObsVideo::Arriving);
+    assert!(!video());
+    drop(turn);
+    soon("video from OBS after the camera", 10, video);
+    let _ = obs.kill();
+    let _ = obs.wait();
+    soon("the end of OBS", 3, || seen() == ObsVideo::None);
+
+    // Live Delay keeps the camera, so OBS is turned away after a moment.
+    let turn = server.camera_turn();
+    let mut obs = sender(port);
+    let refused = Instant::now() + Duration::from_secs(15);
+    while obs.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < refused, "OBS is turned away");
+        std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(!video());
+    drop(turn);
 }
 
 #[test]

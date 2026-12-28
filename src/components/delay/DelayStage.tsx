@@ -26,7 +26,7 @@ import { tvClipsPortLive, type TvClipsPort } from "../../ipc/tvClips";
 import { createTvClips, TvClipsNote, TvClipsRows } from "./TvClipsSetting";
 import { createStageReport } from "../../lib/keepAwake";
 import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
-import { AudioMutedGlyph, CameraChoices, CameraLine, createCameraSetup } from "./CameraSetup";
+import { AudioMutedGlyph, CameraChoices, CameraLine, createCameraSetup, type CameraMemory } from "./CameraSetup";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
 import { createMenuPress, LiveMenu } from "./LiveMenu";
 import { createStageKeys } from "./stageKeys";
@@ -160,7 +160,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   let stage: Playback | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
   let cameraPoll: ReturnType<typeof setInterval> | undefined;
-  const [camera, setCamera] = createSignal(createCameraSetup(capture));
+  const memory: CameraMemory = {};
+  const [camera, setCamera] = createSignal(createCameraSetup(capture, memory));
   const [status, showStatus] = createSignal<SessionStatus>("identify");
   const [awakeRefused, setAwakeRefused] = createSignal(false);
   const reportRunning = createStageReport(sleep.port, (sleep.io ?? browserIO).timer, setAwakeRefused);
@@ -188,7 +189,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       const old = stage, lens = camera();
       stage = undefined;
       // OBS may only come back if its connection stays open. A camera is always opened again.
-      const release = lens.legacy() || lens.identity()?.source === "obs_backup" ? undefined : lens.stop();
+      const release = lens.fromObs() ? undefined : lens.stop();
       tornDown = Promise.allSettled([old?.stop(), release]);
       batch(() => {
         setWakes(n => n + 1);
@@ -216,7 +217,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   /** Whatever ended Live Delay, a person can go back to the start screen and begin again. */
   const ended = () => status() === "stopped" || status() === "unsupported";
   const canSwitch = () => !reviewing() && (ended() ||
-    (!camera().legacy() && status() === "warming" && (camera().reconnecting() || !!retryNotice(detail()))));
+    (!camera().fromObs() && status() === "warming" && (camera().reconnecting() || !!retryNotice(detail()))));
 
   function stopStagePoll() {
     clearInterval(poll);
@@ -240,12 +241,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     let problem = await display();
     if (problem || !current()) return problem;
     let lens = camera();
-    const connected = lens.legacy() || (kept.camera.source === "obs_backup" && lens.running() && await lens.check());
-    if (!current()) return;
-    if (!connected) {
+    const connected = kept.camera.source === "obs";
+    if (kept.camera.source === "direct") {
       if (!await lens.stop()) return "camera";
       if (!current()) return;
-      lens = createCameraSetup(capture);
+      lens = createCameraSetup(capture, memory);
       setCamera(lens);
       const started = await lens.restore(kept.camera);
       if (!current()) { void lens.stop(); return; }
@@ -261,7 +261,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     }
     target = ready;
     forgetDesk(); // The screen was dark for a moment, so what was seen then does not count.
-    if (!lens.legacy()) cameraPoll = setInterval(checkCamera, 1000);
+    if (!lens.fromObs()) cameraPoll = setInterval(checkCamera, 1000);
     launchStage(lens, kept.delay, false, kept.playNowAt);
   }
   function keepRunning(current: ReturnType<typeof createCameraSetup>, delay: StageDelay) {
@@ -320,7 +320,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     const before = lifecycle;
     const current = camera();
     try {
-      if (!current.legacy() && !current.running()) {
+      if (!current.fromObs() && !current.running()) {
         setStatus("stopped");
         return;
       }
@@ -331,13 +331,13 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         setStatus("stopped");
         return;
       }
-      if (!current.legacy() && !current.running()) {
+      if (!current.fromObs() && !current.running()) {
         setStatus("stopped");
         return;
       }
       target = display.target;
       setReviewRefused(false);
-      if (!current.legacy() && cameraPoll === undefined) {
+      if (!current.fromObs() && cameraPoll === undefined) {
         cameraPoll = setInterval(checkCamera, 1000);
       }
       launchStage(current, delay);
@@ -357,7 +357,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       });
       return;
     }
-    if (!current.legacy()) {
+    if (!current.fromObs()) {
       const before = lifecycle;
       keepRunning(current, delay);
       if (!(await current.start())) {
@@ -367,7 +367,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (before !== lifecycle || current !== camera()) return void current.stop();
       if (hidden() || status() !== "identify") return interrupt();
       cameraPoll = setInterval(checkCamera, 1000);
-    }
+    } else void current.start(); // From here on, a camera that turns up changes nothing.
     launchStage(current, delay, true);
   }
   /** A person stopped it, or the window is going away. */
@@ -552,7 +552,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       if (reviewing()) await (releasedMedia ?? review.close());
       if (before !== lifecycle || hidden()) return;
 
-      const keepCamera = status() === "parked" && (camera().running() || camera().legacy());
+      const keepCamera = status() === "parked" && (camera().running() || camera().fromObs());
       if (destination === "review" && keepCamera) {
         stopStagePoll();
         const ready = await review.checkAvailability();
@@ -582,11 +582,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
             setStatus("stopped");
             return;
           }
-          if (camera().running() || camera().legacy()) {
+          if (camera().running() || camera().fromObs()) {
             target = display.target;
             setStatus("warming");
             setReviewing(false);
-            if (!camera().legacy() && cameraPoll === undefined) {
+            if (!camera().fromObs() && cameraPoll === undefined) {
               cameraPoll = setInterval(checkCamera, 1000);
             }
             launchStage(camera(), resumeDelay);
@@ -619,7 +619,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         return;
       }
       target = display.target;
-      const next = createCameraSetup(capture);
+      const next = createCameraSetup(capture, memory);
       if (!reviewing()) void review.close(); // Also drops a check that is still on its way.
       batch(() => {
         if (!revoked) forgetDesk();
@@ -738,7 +738,7 @@ export function DelayStage(props: {
   const heldMode = () => deskPrivate() && activeStartView() === "held_frame";
   const timing = () => heldMode() ? startMode() : "auto";
   const previewEligible = () => status() === "identify" && previewSetting() === "desk" && heldMode() &&
-    !camera().legacy() && camera().choice()?.source_kind === "direct" && !camera().probing() &&
+    !!camera().choice() && !camera().probing() &&
     !switching() && !reviewing() && visible() && !liveStillUnsupported();
   const previewActive = () => previewEligible() && camera().previewing();
   const elapsed = () => {
@@ -1072,9 +1072,9 @@ export function DelayStage(props: {
     toggling = false;
   }
   // Only a person can start the stream in OBS again.
-  const obsHelp = () => afterWake() && (camera().legacy() || camera().backup())
+  const obsHelp = () => afterWake() && camera().fromObs()
     ? "If the video does not come back, stop and start streaming in OBS." : "";
-  const formatHelp = () => detail() === videoFormatRejected && camera().legacy()
+  const formatHelp = () => detail() === videoFormatRejected && camera().fromObs()
     ? "In OBS, use 30 fps, a 1-second keyframe interval, no B-frames and 48 kHz stereo audio."
     : "";
   // Set while Live Delay waits before it starts the player again, or while the video format does not fit.
@@ -1110,7 +1110,7 @@ export function DelayStage(props: {
     if (progress === "waiting") {
       return {
         indeterminate: true,
-        ...(camera().legacy() || camera().backup()
+        ...(camera().fromObs()
           ? { label: "No video is coming from OBS yet",
               sub: obsHelp() || "On the computer, open OBS and press Start Streaming. The picture then starts here by itself." }
           : { label: "Waiting for the camera", sub: "If this takes long, check that its cable is plugged in at both ends." }),
@@ -1247,6 +1247,15 @@ export function DelayStage(props: {
       ac.abort();
     });
   });
+  // Not while the camera window is open, because a person is choosing there.
+  createEffect(() => {
+    const current = camera();
+    if (status() !== "identify" || reviewing() || cameraOpen() || switching() || !visible() || !current.searched()) return;
+    const timer = setInterval(() => void current.look(), 1000);
+    onCleanup(() => clearInterval(timer));
+  });
+  // An OK that is on its way was meant for the picture before.
+  createEffect(on(() => camera().moves(), count => { if (count) stageKeys.changed(); }));
   /** What the next press does, for someone with keys or a remote. */
   const keyHint = () => {
     if (!stageKeys.keys() || moreMenuOpen() || settingsOpen() || cameraOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || issueSheetOpen()) return "";
@@ -1467,7 +1476,7 @@ export function DelayStage(props: {
         )}</Show>
         <div class="rf-capture-slate absolute inset-0 grid content-center-safe justify-items-center overflow-auto px-5 py-6 text-center sm:px-6 sm:py-8"
           data-fr="rf-capture-slate"
-          data-preview={status() === "identify" && heldMode() && previewSetting() === "desk" && !camera().legacy() && !camera().backup() ? "true" : undefined}
+          data-preview={status() === "identify" && heldMode() && previewSetting() === "desk" && !camera().fromObs() ? "true" : undefined}
           data-frame={hadFrame() && status() === "warming" && !camera().reconnecting() ? "true" : undefined}
           data-held={holding() && !!heldStill() ? "true" : undefined}
           role="status">
@@ -1595,7 +1604,7 @@ export function DelayStage(props: {
                 <p class="rf-cap-lead">Do something in front of the camera, then look at the screen to see it.</p>
                 <p class="rf-cap-corner" data-rf-corner="true">If you can read this on the TV, the TV is connected.{justStopped() ? " Live Delay is stopped." : ""}</p>
               </div>
-              <Show when={heldMode() && previewSetting() === "desk" && !camera().legacy() && !camera().backup()}>
+              <Show when={heldMode() && previewSetting() === "desk" && !camera().fromObs()}>
                 <div class="rf-live-preview-frame" data-rf-preview-frame="true">
                   <Show
                     when={previewActive() && liveStill()}

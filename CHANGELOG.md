@@ -6,8 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **Everyone can use a camera in Replay without OBS:** Until now, the installed app could only show the video from OBS. Now a camera that is plugged into the computer works too, and "Change camera" is there for everybody. If video is already arriving from OBS, Replay keeps using OBS. Otherwise it uses the camera. If OBS begins to send or a camera is plugged in while the start screen is open, Replay follows, unless you chose something yourself. On Windows and macOS, choose "Look for cameras again" after you plug one in. Nothing changes while Live Delay runs. This has been tried with a virtual camera on Linux only, and not yet with a real camera.
+- **Replay says when FFmpeg is missing:** A camera needs the FFmpeg program, version 5.1 or later. If it is missing or too old, the start screen says so and names the way to get it on your system. The video from OBS works without it.
+
 ### Changed
-- **The start screen says what it does:** The headline in RetakeForge Replay is now "This screen shows the camera 12 seconds late". One line names the camera in the same size as the other text, so it can be read on a TV. If no camera is found, the line says so and offers "Look for cameras again".
+- **Replay stays open when another program uses the connection for OBS:** It used to close without a word if port 1935 was busy, for example because RetakeForge was open. It now says so, and OBS can connect as soon as the port is free.
+- **The start screen says what it does:** The headline in RetakeForge Replay is now "This screen shows the camera 12 seconds late". One line names the camera in the same size as the other text, so it can be read on a TV. If no camera is found, the screen says so and offers "Look for cameras again".
 - **Camera choices in their own window:** "Change camera" opens the list of cameras, which now also contains the video from OBS. The picture quality is chosen automatically unless you pick one there. The one minute test of the camera moved into this window and is now called "Test the camera". Closing the window stops the test. On a remote, Up from Start goes to "Change camera".
 - **Plain words in the Replay settings:** "Ring" is now "Show a countdown", and "Held frame" is now "Show the camera picture". The three choices that only work with the camera picture appear below it and are hidden otherwise, because they did nothing with the countdown. Everything you chose before stays stored and keeps its meaning.
 - **The waiting screen says what happens next:** With the camera picture, it says when the delayed video starts. The button is now "Start now, about 7 seconds late", because the time you have waited becomes the delay.

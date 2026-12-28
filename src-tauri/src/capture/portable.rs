@@ -68,6 +68,12 @@ pub(super) fn inventory(_selected: Option<&Camera>) -> Result<Vec<Camera>, Rejec
     Err(Reject::UnsupportedPlatform)
 }
 
+/// Asking costs a program start here, and on Windows it opens the drivers. So nobody asks every second.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn plugged_in() -> Option<String> {
+    None
+}
+
 #[cfg(not(target_os = "linux"))]
 pub(super) fn can_reconnect(_: &Camera, _: &[Camera]) -> bool {
     false

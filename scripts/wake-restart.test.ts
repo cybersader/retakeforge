@@ -380,7 +380,7 @@ describe("OBS after a wake", () => {
       await b.sleep();
       expect(b.starts).toHaveLength(2);
       expect(b.session.camera()).toBe(lens);
-      expect(b.captured).toHaveLength(1);
+      expect(b.captured).toHaveLength(0);
       expect(b.camera.steps).not.toContain("stop");
     } finally { b.session.stop(); }
   });
@@ -391,7 +391,7 @@ describe("OBS after a wake", () => {
       await b.play(); await b.sleep();
       expect(b.starts).toHaveLength(2);
       expect(b.starts[1].target.revision).toBe("1");
-      expect(b.camera.steps.every(op => op === "list")).toBeTrue();
+      expect(b.camera.steps.every(op => op === "look")).toBeTrue();
     } finally { b.session.stop(); }
   });
 });

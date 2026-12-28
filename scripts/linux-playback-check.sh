@@ -43,6 +43,16 @@ id="rf-playback-$$"
 tools="$id-tools"
 app="$id-app"
 mkdir -p "$out"
+# linux-camera-check.sh sets this, plugs in a virtual camera and lends plug_in and unplug.
+camera=
+tools_extra=()
+app_extra=()
+if [[ ${CHECK:-} == camera ]]; then
+  camera=yes
+  extra+=(--device "$node")
+  tools_extra=(tesseract-ocr)
+  if [[ $system == fedora ]]; then app_extra=(ffmpeg-free); else app_extra=(ffmpeg); fi
+fi
 
 cleanup() {
   "$engine" rm -f "$app" >/dev/null 2>&1 || true
@@ -68,13 +78,14 @@ common=(-d --init --security-opt label=disable -v "$id:/tmp/.X11-unix" ${extra[@
   timeout -s KILL 1500 sleep infinity >/dev/null || setup_failed "could not start the app container"
 
 "$engine" cp "$here/linux-playback-check.py" "$tools:/check.py"
+[[ -z $camera ]] || "$engine" cp "$here/linux-camera-check.py" "$tools:/camera.py"
 "$engine" cp "$package" "$app:/tmp/$(basename "$package")"
 
 prepare_tools() {
-  "$engine" exec "$tools" bash -euc '
+  "$engine" exec -e EXTRA="${tools_extra[*]-}" "$tools" bash -euc '
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o Acquire::Retries=5 update -qq
-    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends xvfb xdotool ffmpeg dbus-daemon pipewire pipewire-pulse wireplumber python3
+    apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends xvfb xdotool ffmpeg dbus-daemon pipewire pipewire-pulse wireplumber python3 $EXTRA
     chmod 1777 /tmp/.X11-unix
     install -d -o 1000 -g 1000 -m 700 /rf
   '
@@ -83,7 +94,7 @@ prepare_tools() {
 
 # Hard dependencies only: a person who turned off weak or recommended packages must still get video.
 install_app() {
-  "$engine" exec -e KIND="$kind" -e SYSTEM="$system" -e FILE="/tmp/$(basename "$package")" "$app" bash -euc '
+  "$engine" exec -e KIND="$kind" -e SYSTEM="$system" -e FILE="/tmp/$(basename "$package")" -e EXTRA="${app_extra[*]-}" "$app" bash -euc '
     fedora_install() {
       dnf -y --setopt=retries=10 --setopt=install_weak_deps=False install "$@"
     }
@@ -94,6 +105,7 @@ install_app() {
     }
     install -d -o 1000 -g 1000 -m 700 /rf /rf/run
     chmod 0755 "$FILE"
+    if [[ -n "$EXTRA" ]]; then "${SYSTEM}_install" $EXTRA; fi
     case "$KIND" in
       rpm) fedora_install "$FILE" ;;
       deb) ubuntu_install "$FILE" ;;
@@ -159,6 +171,36 @@ stop_app() {
     sleep 1
   ' || true
 }
+
+if [[ -n $camera ]]; then
+  person() { "$engine" exec --user 1000:1000 -e HOME=/rf -e PYTHONDONTWRITEBYTECODE=1 "$tools" timeout -s KILL 600 python3 /camera.py "$1"; }
+  steps() {
+    person camera && start_app && person first &&
+      unplug && person gone &&
+      plug_in && person camera && person back
+  }
+  status=0
+  steps || status=1
+  "$engine" cp "$tools:/rf/shots" "$out/shots" >/dev/null 2>&1 || true
+  "$engine" cp "$app:/rf/app.log" "$out/app.log" >/dev/null 2>&1 || true
+  # One Save made one clip, and FFmpeg can play it from the first to the last picture.
+  "$engine" exec "$app" bash -c '
+    cd /rf/.local/share/retakeforge/dvr-library
+    mapfile -t clips < <(find . -name "*.mp4")
+    [[ ${#clips[@]} -eq 1 ]] || { find . ; echo "Expected one clip, found ${#clips[@]}."; exit 1; }
+    ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames:format=duration -of compact "${clips[0]}"
+    ffmpeg -v error -xerror -i "${clips[0]}" -f null -
+    cp "${clips[0]}" /tmp/clip.mp4
+  ' || status=1
+  "$engine" cp "$app:/tmp/clip.mp4" "$out/clip.mp4" >/dev/null 2>&1 || true
+  if [[ $status -eq 0 ]]; then
+    echo "PASS: $(basename "$package") showed the camera on $system."
+  else
+    echo "::error::$(basename "$package") failed the camera check on $system."
+    tail -n 25 "$out/app.log" 2>/dev/null || true
+  fi
+  exit "$status"
+fi
 
 starts=0
 status=1

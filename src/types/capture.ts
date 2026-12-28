@@ -1,8 +1,14 @@
 import { isU64, type U64 } from "./delayLoop";
 
-// capture_step v1 uses the same decimal identities as delay_step, not JS numbers.
+// capture_step v2 uses the same decimal identities as delay_step, not JS numbers.
 export type { U64 };
-const sources = ["direct", "obs_backup"] as const;
+const sources = ["direct"] as const;
+const obsStates = ["none", "arriving", "port_busy"] as const;
+const ffmpegStates = ["ready", "missing", "too_old"] as const;
+const systems = ["debian", "fedora", "arch", "linux", "windows", "macos"] as const;
+export type ObsVideo = typeof obsStates[number];
+export type FfmpegState = typeof ffmpegStates[number];
+export type CaptureSystem = typeof systems[number];
 const audioModes = ["silent_synthetic", "real_paired"] as const;
 const states = ["idle", "opening", "warming", "streaming", "lost", "stopped"] as const;
 const reasons = ["denied", "stale_catalog", "stale_run", "device_unavailable", "unsupported_mode",
@@ -38,6 +44,8 @@ export interface CaptureDeviceDto {
 }
 export type CaptureRequest =
   | { op: "list" }
+  /** Cheap enough to ask every second. Opens no camera. */
+  | { op: "look" }
   | { op: "start"; catalog_epoch: U64; device_id: string; mode_id: string;
       audio_mode: typeof audioModes[number]; source_kind?: typeof sources[number] }
   | { op: "status" }
@@ -48,7 +56,9 @@ export type CaptureRequest =
 export type CaptureReply =
   | ProbeReply
   | { kind: "disabled" }
-  | { kind: "devices"; catalog_epoch: U64; devices: CaptureDeviceDto[]; obs_backup_available: boolean }
+  | { kind: "devices"; catalog_epoch: U64; devices: CaptureDeviceDto[]; ffmpeg: FfmpegState; system: CaptureSystem }
+  /** `cameras` changes when one is plugged in or pulled out. Null where nobody can tell cheaply. */
+  | { kind: "seen"; obs: ObsVideo; cameras: U64 | null }
   | { kind: "status"; run_id: U64 | null; state: typeof states[number]; source_kind: typeof sources[number] | null;
       device_name: string | null; mode_label: string | null; audio_provenance: "none" | typeof audioModes[number];
       encoder: string | null; detail: string | null }
@@ -80,7 +90,7 @@ const count = (v: unknown): v is number => typeof v === "number" && Number.isInt
 const seconds = (v: unknown): v is number => count(v) && v <= 60;
 const attempt = shape<ProbeAttemptDto>({ encoder: text, outcome: oneOf(...outcomes), reason: nullable(text) });
 const requests = [
-  shape<Extract<CaptureRequest, { op: "list" | "status" | "probe_status" }>>({ op: oneOf("list", "status", "probe_status") }),
+  shape<Extract<CaptureRequest, { op: "list" | "look" | "status" | "probe_status" }>>({ op: oneOf("list", "look", "status", "probe_status") }),
   shape<Extract<CaptureRequest, { op: "probe_start" }>>({ op: oneOf("probe_start"), catalog_epoch: isU64,
     device_id: text, mode_id: text, duration_secs: v => seconds(v) && v >= 5 }),
   shape<Extract<CaptureRequest, { op: "probe_cancel" }>>({ op: oneOf("probe_cancel"), probe_id: isU64 }),
@@ -97,7 +107,8 @@ const replies = [
     sealed_gops: count, dropped_or_gap_events: count, hdmi_mirror_ready: nullable(bool),
     attempts: list(attempt), issues: list(oneOf(...issues)), summary: nullable(text), report_json: nullable(text) }),
   shape<Variant<"disabled">>({ kind: oneOf("disabled") }),
-  shape<Variant<"devices">>({ kind: oneOf("devices"), catalog_epoch: isU64, devices: list(device), obs_backup_available: bool }),
+  shape<Variant<"devices">>({ kind: oneOf("devices"), catalog_epoch: isU64, devices: list(device), ffmpeg: oneOf(...ffmpegStates), system: oneOf(...systems) }),
+  shape<Variant<"seen">>({ kind: oneOf("seen"), obs: oneOf(...obsStates), cameras: nullable(isU64) }),
   shape<Variant<"status">>({ kind: oneOf("status"), run_id: nullable(isU64), state: oneOf(...states),
     source_kind: nullable(oneOf(...sources)), device_name: nullable(text), mode_label: nullable(text),
     audio_provenance: oneOf("none", ...audioModes), encoder: nullable(text), detail: nullable(text) }),
