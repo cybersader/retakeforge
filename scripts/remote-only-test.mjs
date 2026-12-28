@@ -815,6 +815,22 @@ async function windowsAndForms(page, base, title, wanted) {
       goneLine === "Studio Camera A is not connected" && locked && gone.starts === 0, none: none.text, gone: gone.text, goneLine, locked };
   });
 
+  await run("obsCanBeChosenWhenTheCamerasDoNotAnswer", async () => {
+    await page.setViewport({ width: 1280, height: 720 }); await open("setup", "tv"); await selected("Start Live Delay"); await sleep(1100);
+    const pick = async text => { await page.select("[data-rf-camera-source]", text); };
+    await press("ArrowUp"); await press("Enter"); await windowIs(true); await pick("Studio Camera A");
+    await fixture("setCameraManners", { listMs: 60_000 });
+    await page.evaluate(() => document.querySelector("[data-rf-camera-window] [data-rf-camera-search]").click());
+    await waitFor(page, () => document.querySelector("[data-rf-camera-window]")?.innerText.includes("The cameras have not answered yet"), 6000);
+    const before = await page.evaluate(() => [...document.querySelector("[data-rf-camera-source]").options].map(o => `${o.selected ? "*" : ""}${o.textContent}`)); await snap("45-no-answer-1280");
+    // With a remote: down to the list, and OK goes to the next entry.
+    for (let i = 0; i < 6 && !(await list("source")).on; i++) await press("ArrowUp");
+    for (let i = 0; i < 6 && !(await list("source")).on; i++) await press("ArrowDown");
+    await sleep(1100); await press("Enter"); await sleep(200); await press("Escape"); await windowIs(false); const now = await line();
+    const ready = await page.evaluate(() => !document.querySelector("[data-rf-start-delay]").disabled);
+    return { PASS: before.join() === "*No camera is ready,Video from OBS" && now === "Video from OBS" && ready, before, now, ready };
+  });
+
   for (const [width, height] of [[1000, 640], [1280, 720], [1920, 1080]]) await run(`obsAsksWhileACameraRuns_${width}`, async () => {
     await page.setViewport({ width, height }); await open("setup", "tv", 2); await selected("Start Live Delay"); await sleep(1100); await press("Enter");
     await selected("Stop"); await fixture("setObs", "arriving");

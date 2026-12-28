@@ -262,6 +262,114 @@ describe("OBS was used last time", () => {
   });
 });
 
+describe("nothing is left without a way on", () => {
+  test("a camera that goes away during a test is not connected afterwards", async () => {
+    const b = bench();
+    await b.camera.refresh();
+    b.world.hang = true; b.world.plugged = "78";
+    const listing = look(b); await settle();
+    const testing = b.camera.startProbe(); // It waits for the list, and gives up waiting if that takes too long.
+    await Promise.race([testing, new Promise(done => setTimeout(done, 2300))]);
+    b.sim.setNoDevices(true); b.world.answer!(); await listing;
+    expect(b.camera.probing()).toBe(true);
+    await b.camera.stopTest();
+    expect(b.camera.line()).toBe("Studio Camera A is not connected");
+    expect(b.camera.unset()).toBe("Studio Camera A is not connected");
+  });
+
+  test("a chosen camera with a list that fails leaves an entry, so OBS can be chosen", async () => {
+    const b = bench();
+    await b.camera.refresh(); await b.camera.selectDevice(b.camera.catalog()!.devices[0]);
+    expect(b.camera.unset()).toBe("");
+    b.world.fail = true;
+    await b.camera.searchAll();
+    expect(b.camera.unset()).toBe("No camera is ready");
+    await b.camera.setBackup(true);
+    expect([b.camera.unset(), b.camera.canStart(), b.camera.line()]).toEqual(["", true, "Video from OBS"]);
+  });
+
+  test("OBS that arrives during the picture before the start says nothing over its own video", async () => {
+    const b = bench();
+    await b.camera.refresh(); await b.camera.startPreview();
+    expect(b.camera.previewing()).toBe(true);
+    b.sim.setObs("arriving");
+    await b.camera.check(); await settle();
+    expect(b.camera.obsWaited()).toBe(false);
+    await look(b);
+    expect(b.camera.line()).toBe("Video from OBS");
+    expect(await b.camera.start()).toBe(true);
+    await b.camera.check(); await settle();
+    expect(b.camera.obsWaited()).toBe(false);
+    await b.camera.stop();
+  });
+
+  for (const what of ["start", "startProbe"] as const) {
+    test(`${what} waits for a list that is under way, and a second press does nothing`, async () => {
+      const b = bench();
+      await b.camera.refresh();
+      b.world.hang = true; b.world.plugged = "79";
+      const listing = look(b); await settle();
+      const op = what === "start" ? "start" : "probe_start";
+      const first = b.camera[what]();
+      expect([b.camera.canStart(), b.camera.busy()]).toEqual([false, true]);
+      const second = b.camera[what](); await settle();
+      expect(b.world.steps).not.toContain(op);
+      b.world.answer!();
+      expect(await first).toBe(true);
+      expect(await second).toBe(false);
+      await listing;
+      expect(b.world.steps.filter(step => step === op)).toHaveLength(1);
+      await b.camera.stop();
+    });
+  }
+
+  test("a start does not wait for ever, and a window that closes meanwhile starts no test", async () => {
+    jest.useFakeTimers();
+    try {
+      const b = bench();
+      await b.camera.refresh();
+      b.world.hang = true; b.world.plugged = "79";
+      void look(b); await settle();
+      const testing = b.camera.startProbe(); await settle();
+      const stopped = b.camera.stopTest();
+      jest.advanceTimersByTime(2000); await settle();
+      expect([await testing, await stopped, b.world.steps.includes("probe_start")]).toEqual([false, true, false]);
+      const starting = b.camera.start(); await settle();
+      jest.advanceTimersByTime(2000); await settle();
+      expect(await starting).toBe(true); // The simulator is not busy. The real one answers as before.
+      await b.camera.stop();
+    } finally { jest.clearAllTimers(); jest.useRealTimers(); }
+  });
+
+  test("the camera that was pressed is gone after the wait, so nothing starts", async () => {
+    const b = bench();
+    await b.camera.refresh();
+    b.world.hang = true; b.world.plugged = "79"; b.sim.setNoDevices(true);
+    const listing = look(b); await settle();
+    const starting = b.camera.start(); await settle();
+    b.world.answer!(); await listing;
+    expect(await starting).toBe(false);
+    expect(b.world.steps).not.toContain("start");
+    expect(b.camera.message()).toBe("");
+  });
+
+  test("the camera window says what the cameras do, also while OBS sends", async () => {
+    jest.useFakeTimers();
+    try {
+      const b = bench({ obs: "arriving" });
+      b.world.hang = true;
+      void b.camera.refresh(); await settle();
+      expect(b.camera.help(true)[1]).toBe("Looking for cameras");
+      jest.advanceTimersByTime(2000); await settle();
+      expect(b.camera.help(true)[1]).toBe("The cameras have not answered yet.");
+      expect(b.camera.help()).toHaveLength(1);
+      b.sim.setNoDevices(true); b.world.answer!(); await settle();
+      expect(b.camera.help(true)[1]).toContain("No camera was found");
+      expect(b.camera.help()).toHaveLength(1);
+    } finally { jest.clearAllTimers(); jest.useRealTimers(); }
+  });
+});
+
 describe("FFmpeg", () => {
   for (const [system, how] of [["debian", "sudo apt install ffmpeg"], ["fedora", "sudo dnf install ffmpeg-free"],
     ["arch", "sudo pacman -S ffmpeg"], ["macos", "brew install ffmpeg"], ["windows", "winget install Gyan.FFmpeg"]] as const) {
