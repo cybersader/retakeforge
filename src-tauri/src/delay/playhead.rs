@@ -347,6 +347,8 @@ pub struct Pilot {
     pub(super) media: Arc<Semaphore>,
     pub(super) thumb: Mutex<Option<ThumbSession>>,
     pub(super) live_still: Mutex<LiveStillState>,
+    pub(super) live_pass: super::live::Pass,
+    pub(super) live_permit: Arc<Semaphore>,
     pub(crate) health_permit: Arc<Semaphore>,
     pub(super) thumb_permit: Arc<Semaphore>,
     pub(super) live_still_permit: Arc<Semaphore>,
@@ -403,6 +405,8 @@ impl Pilot {
             media: Arc::new(Semaphore::new(1)),
             thumb: Mutex::new(None),
             live_still: Mutex::default(),
+            live_pass: Default::default(),
+            live_permit: Arc::new(Semaphore::new(1)),
             health_permit: Arc::new(Semaphore::new(1)),
             thumb_permit: Arc::new(Semaphore::new(1)),
             live_still_permit: Arc::new(Semaphore::new(1)),
@@ -709,7 +713,8 @@ impl Pilot {
                     return Err(InvalidMode);
                 }
                 if !(1..=MAX_MS).contains(&delay_ms)
-                    || (mode == Mode::Stage && !matches!(delay_ms, 12000 | 45000))
+                    || (mode == Mode::Stage
+                        && !(super::MIN_PLAY_MS..=super::MAX_PLAY_MS).contains(&delay_ms))
                 {
                     return Err(InvalidDelay);
                 }

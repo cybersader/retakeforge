@@ -323,6 +323,10 @@ pub mod stage {
         if selected.next().is_some() || cursor != tick(end)? {
             return Err(InvalidMedia);
         }
+        Ok(boxes(n, id, base, run, data))
+    }
+
+    fn boxes(n: u32, id: u32, base: u64, mut run: Vec<u8>, data: Vec<u8>) -> Vec<u8> {
         let mfhd = build_mfhd(n);
         let tfhd = write_full_box(b"tfhd", 0, 0x020000, &id.to_be_bytes());
         let tfdt = build_tfdt(base);
@@ -335,7 +339,34 @@ pub mod stage {
         put_u32(&mut bytes, (data.len() + 8) as u32);
         bytes.extend_from_slice(b"mdat");
         bytes.extend(data);
-        Ok(bytes)
+        bytes
+    }
+
+    /// Consecutive pictures without sound, also from the middle of an interval. The last one only says how long
+    /// the picture before it lasts, so it is not part of the result.
+    pub fn live(frames: &[Arc<dvr::LiveFrame>]) -> Result<Vec<u8>, ReadError> {
+        let (shown, first) = (frames.len().saturating_sub(1), frames.first());
+        let first = first.filter(|_| shown > 0).ok_or(InvalidMedia)?;
+        let base = first.ms.checked_mul(90).ok_or(Limit)?;
+        let mut run = Vec::new();
+        put_u32(&mut run, shown as u32);
+        put_u32(&mut run, 0);
+        let mut data = Vec::new();
+        for pair in frames.windows(2) {
+            let (frame, next) = (&pair[0], &pair[1]);
+            let span = next.ms.checked_sub(frame.ms).ok_or(InvalidMedia)?;
+            if frame.n + 1 != next.n || !(1..=1000).contains(&span) {
+                return Err(InvalidMedia);
+            }
+            let prefix = [if frame.idr { 0x17 } else { 0x27 }, 1, 0, 0, 0];
+            let sample = frame.data.strip_prefix(&prefix).ok_or(InvalidMedia)?;
+            ordered(sample, frame.idr).ok_or(InvalidMedia)?;
+            put_u32(&mut run, (span * 90) as u32);
+            put_u32(&mut run, sample.len() as u32);
+            put_u32(&mut run, if frame.idr { 0x0200_0000 } else { 0x0101_0000 });
+            data.extend_from_slice(sample);
+        }
+        Ok(boxes(first.n as u32, 1, base, run, data))
     }
 }
 

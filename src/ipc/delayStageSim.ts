@@ -4,7 +4,7 @@ import { streamRun, type SaveStep } from "../lib/delaySave";
 import type { StageIO } from "../lib/delayStage";
 import type { LibrarySource } from "../lib/librarySource";
 import {
-  MIN_PLAY_MS,
+  MAX_PLAY_MS, MIN_PLAY_MS,
   isU64,
   parseReply,
   parseRequest,
@@ -913,7 +913,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         if (request.anchor === "held" && surface !== "desk") return { kind: "rejected", reason: "denied" };
         reviewOpen = false;
         if (request.mode !== "stage") return { kind: "rejected", reason: "invalid_mode" };
-        if (request.delay_ms !== 12_000 && request.delay_ms !== 45_000) {
+        if (request.delay_ms < MIN_PLAY_MS || request.delay_ms > MAX_PLAY_MS) {
           return { kind: "rejected", reason: "invalid_delay" };
         }
         target = {
