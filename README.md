@@ -7,9 +7,9 @@
 
 # RetakeForge
 
-**RetakeForge is an open-source, modular DVR platform for live video, running entirely on your own computer.**
+**RetakeForge is an open-source DVR platform where you edit as you record and curate as you capture.**
 
-It keeps live video in a rolling buffer, so you can rewind it, redo it, delay it or keep a piece of it while the camera is still running.
+It keeps live video in a rolling buffer on your own computer. You can redo a part, watch it with a delay, look back or save a clip while the camera keeps running.
 
 [![Latest release](https://img.shields.io/github/v/release/cybersader/retakeforge?include_prereleases&label=release&color=f97316)](https://github.com/cybersader/retakeforge/releases)
 [![App tests](https://img.shields.io/github/actions/workflow/status/cybersader/retakeforge/sim-test.yml?branch=main&label=app%20tests)](https://github.com/cybersader/retakeforge/actions/workflows/sim-test.yml)
@@ -23,7 +23,7 @@ It keeps live video in a rolling buffer, so you can rewind it, redo it, delay it
 
 ![The RetakeForge recording screen. A list of named segments shows which takes are good and which are backups, next to the live picture from OBS.](docs/assets/retakeforge-recording.png)
 
-Two apps are built on that one engine, and the installer includes both:
+Two apps run on the same engine, **RetakeForge Core**, and the installer includes both. Core does the buffering, the delay, the saving and the clip library.
 
 | | What it is | Who it is for |
 | --- | --- | --- |

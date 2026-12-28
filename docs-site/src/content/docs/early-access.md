@@ -19,7 +19,7 @@ RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agre
 
 ## What is ready to test today
 
-The `0.1.0-alpha.17` release line ships two separate desktop launchers that share one local engine:
+The `0.1.0-alpha.17` release line ships two separate desktop launchers that share one local engine, RetakeForge Core:
 
 - **RetakeForge (creator recorder with OBS):** Rewind while recording over local RTMP, keep every take without overwriting earlier attempts, and export MP4 files without re-encoding on Windows, macOS, and Linux.
 - **RetakeForge Replay (delayed TV playback):** Run Live Delay, look back temporarily without saving, and, on Linux, save chosen clips to local storage. Linux (`x86_64`) is the primary pilot target.
