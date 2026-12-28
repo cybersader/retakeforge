@@ -260,11 +260,13 @@ def minute():
     click("Change camera")
     reads("Where the picture comes from")
     key("Down")
-    for _ in range(6):
-        if place("vivi", words()):
+    # Its name is hard to read in some fonts, but only this camera has 1080p.
+    for _ in range(3):
+        if place("1080p", words()):
             break
         key("Return")
-    reads("vivi", 5)
+    reads("1080p", 5)
+    shot("second-camera-chosen")
     # One frame that is 2 ms early or late ends the test, and a shared build server does that to any camera. So the
     # check asks for a result, and says which one it was.
     click("Test the camera")
