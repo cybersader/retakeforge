@@ -750,7 +750,6 @@ export function DelayStage(props: {
     const picture = document.createElement("canvas");
     Object.assign(picture, { width, height, className: "rf-held-frame" });
     picture.setAttribute("aria-hidden", "true");
-    picture.dataset.rfHeldFrame = "true";
     picture.getContext("2d")?.drawImage(now, 0, 0, width, height);
     setHeldPicture(picture);
   }
@@ -836,6 +835,16 @@ export function DelayStage(props: {
     if (holding() && arriving()) return { screen: "held", moment, latest: lastDelay() ?? MAX_PLAY_MS, waited: elapsed(), picture: heldPicture() };
     if (status() === "playing" && now.mode() === "live") return { screen: "playing", moment, delay: now.delay, corner: corner() === "on" };
   }
+  /** The picture stays on the page, hidden, as long as Undo can need it. WebKit does not draw one again that was away. */
+  const still = createMemo(() => {
+    const before = undoable();
+    return deskPrivate() ? heldPicture() ?? (before?.screen === "held" ? before.picture : undefined) : undefined;
+  });
+  createEffect(() => {
+    const picture = still(), on = holding();
+    picture?.toggleAttribute("data-rf-held-frame", on);
+    if (picture) picture.style.visibility = on ? "visible" : "hidden";
+  });
   /** Takes the last press back. Whatever cannot be put back is said, and nothing pretends to be the old picture. */
   function undo(event?: Event) {
     const before = undoable();
@@ -846,6 +855,7 @@ export function DelayStage(props: {
     return true;
   }
   function putBack(before: Before, at: StartScreen, event?: Event) {
+    if (before.screen === "held") setHeldPicture(before.picture);
     noUndo();
     setPressedEarly(false);
     logPress("undo", pressFrom(event), at, before.screen === "held" ? before.latest : before.screen === "playing" ? before.delay : 0);
@@ -859,10 +869,10 @@ export function DelayStage(props: {
         setHeldPicture(undefined);
         tell(held ? "The camera has started again, so that moment is gone. A new one is held." : "The camera has started again, so Live Delay begins again.");
       };
-      const picture = held ? before.picture : undefined;
       void goOn(held ? before.latest : before.delay, { ...before.moment, play: !held, gone }).then(done => {
-        if (done) return batch(() => { if (deskPrivate() && status() === "warming") setHeldPicture(picture); setCorner(held || before.corner ? "on" : "gone"); });
+        if (done) return void setCorner(held || before.corner ? "on" : "gone");
         logPress("undo", "itself", screenNow(), 0, "camera");
+        setHeldPicture(undefined);
         tell("The camera is not there any more, so this could not be undone.");
         void toStart();
       });
@@ -1522,7 +1532,7 @@ export function DelayStage(props: {
     >
     <main ref={stageKeys.attach} data-rf-keys={stageKeys.keys() ? "true" : undefined} class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
       <div class="absolute inset-0" ref={host} />
-      <Show when={holding() && deskPrivate() && heldPicture()} keyed>{picture => picture}</Show>
+      <Show when={still()} keyed>{picture => picture}</Show>
       <div class="rf-live-room"><div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
         data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
         data-offset={topRightOccupied() ? "true" : undefined} data-receipt={receiptActive() ? "true" : undefined}>
