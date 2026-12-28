@@ -96,8 +96,8 @@ export async function startHoldTest(page, base) {
       await open("corner=stay"); await liveIs("full");
       if (when === "playing") { await hold(); await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing(); await fixture("freezeClock", false); await sleep(1500); }
       const where = when === "start" ? "full" : "corner"; await liveIs(where);
-      await fixture("setSurface", "room_tv"); await fixture("changeScreens"); const plugged = await live(); await sleep(4000); const later = await live();
-      await fixture("setSurface", "desk"); await fixture("changeScreens"); await liveIs(where);
+      await fixture("setSurface", "room_tv", { remount: false }); await fixture("changeScreens"); const plugged = await live(); await sleep(4000); const later = await live();
+      await fixture("setSurface", "desk", { remount: false }); await fixture("changeScreens"); await liveIs(where);
       seen[when] = { plugged, later, back: await live(), playing: when === "start" || !!(await look()).playing };
     }
     return { PASS: Object.values(seen).every(s => s.plugged === 0 && s.later === 0 && s.back === 1 && s.playing), seen };
