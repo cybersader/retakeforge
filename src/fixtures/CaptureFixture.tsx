@@ -107,6 +107,7 @@ export interface CaptureFixtureHandle {
   refuseLookBack(times: number): void;
   refusePlay(times: number): void;
   setSignalLost(lost: boolean): void;
+  newRun(): void;
   failPlayer(): void;
   /** What the desktop side says when a screen was added, removed or moved. */
   changeScreens(): void;
@@ -468,6 +469,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       setSignalLost,
       failPlayer: () => world.failPlayer(),
       changeScreens: screensChanged,
+      newRun: world.newRun,
       sleep: world.sleep,
       setDisplay: world.setDisplay,
       setAwakeRefused: world.setAwakeRefused,
@@ -521,6 +523,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
                 liveCorner: props.params.get("corner") === "stay" ? "stay_up" : "hide_10s",
                 delaySeconds: props.params.get("last") ?? DEMO_DELAY.delaySeconds }}
               adjustClips={props.params.get("adjust") === "off" ? false : undefined}
+              undoMs={props.params.get("undo") === "1" || (!props.params.get("undo") && (initialPreset === "setup" || initialPreset === "obs")) ? undefined : Number(props.params.get("undo") ?? 0)}
             />
           )}
         </Show>

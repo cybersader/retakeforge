@@ -81,6 +81,7 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   let turn = Promise.resolve();
+  let waiting = 0;
   let unsub: (() => void) | undefined;
 
   function flushNow(next: PublicRemoteState) {
@@ -184,7 +185,8 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
     const until = now() + SETTLE_MS, before = turn, backs = stage.backs?.();
     const wanted = () => stage.backs?.() === backs;
     let done!: () => void;
-    turn = new Promise(resolve => { done = resolve; });
+    waiting++;
+    turn = new Promise(resolve => { done = () => { waiting--; resolve(); }; });
     await before;
     // Live ends an entry that waits, so it need not.
     const ready = () => stage.canControl() && !(action.op !== "return_live" && stage.entryWaits?.());
@@ -193,8 +195,7 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
     }
     if (closed) return done();
     const allowed = ready() && wanted() && now() < until + 200;
-    if (allowed) press(action);
-    done();
+    try { if (allowed) press(action); } finally { done(); }
 
     if (!allowed) {
       await port.ackCommand({
@@ -238,6 +239,8 @@ export function createRemoteBridge(options: RemoteBridgeOptions) {
     start,
     pushState,
     handleCommand,
+    /** Whether a press from a phone still waits for the picture. */
+    waiting: () => waiting > 0,
     close,
   };
 }

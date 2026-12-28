@@ -109,7 +109,8 @@ let host: Window | undefined;
 export function pageEvent(message: string, fault = false, line?: number, operation?: string, ms?: number) {
   if (!host || typeof window === "undefined" || host !== window) return;
   const now = performance.now();
-  if (fault && !operation && !message.startsWith("playback_")) {
+  // Every failed Undo is an answer to a press, and the desktop side ends its session with it.
+  if (fault && !operation && !/^(playback|undo)_/.test(message)) {
     if (now - (recent.get(message) ?? -Infinity) < 5000) return;
     recent.set(message, now);
   }

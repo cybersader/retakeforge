@@ -31,20 +31,21 @@ import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeI
 import { AudioMutedGlyph, CameraButton, CameraChoices, CameraNeeds, createCameraSetup, type CameraMemory } from "./CameraSetup";
 import { createLiveVideo, type LiveState } from "../../lib/liveVideo";
 import { onScreensChanged } from "../../ipc/screens";
-import { logBegan, logLive, logPress, logScreen, sourceOf, type LiveOff, type StartScreen } from "../../lib/startLog";
+import { logBegan, logLive, logPress, logScreen, logUndo, logUndoFailed, sourceOf, type LiveOff, type PressSource, type StartScreen } from "../../lib/startLog";
 import { Rehearsal } from "./Rehearsal";
 import { createHint } from "../../lib/hint";
 import { seconds, StartBar } from "./StartBar";
+import { UNDO_MS, undoTime, type Before } from "../../lib/undo";
 import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayback";
 import { createMenuPress, LiveMenu } from "./LiveMenu";
 import { createStageKeys } from "./stageKeys";
 import { LookBackOverlay } from "./LookBackOverlay";
 import { RemotePairingSheet } from "./RemotePairingSheet";
 import { createRoomSave, currentSaveRange, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
-import { browserStage, retryNotice, videoFormatRejected, warmMediaSource, type createStage, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
+import { browserStage, retryNotice, videoFormatRejected, warmMediaSource, type createStage, type GoOn, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
 import { streamRun, wholeRange, type SaveState, type SaveStep } from "../../lib/delaySave";
 import { createRemoteBridge, type RemoteHostPort } from "../../lib/remoteBridge";
-import { MAX_PLAY_MS, MIN_PLAY_MS, type Target } from "../../types/delayLoop";
+import { MAX_PLAY_MS, MIN_PLAY_MS, wholeSeconds, type Target } from "../../types/delayLoop";
 import type { PublicRemoteState, RemoteControlReply, RemotePlaybackMode, SaveWindow } from "../../types/remote";
 import { closedOnTv, confirmsPrivateDisplay, deniesPrivateDisplay, type ReviewReply } from "../../types/review";
 import { libraryProblemMessage } from "../../lib/clipLibrary";
@@ -134,7 +135,7 @@ export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, 
 }
 
 export function createDelaySession(port: DelayPort, initial: Target, capture: CapturePort,
-  openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean, playNowAt?: number) => Playback,
+  openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean, playNowAt?: number, from?: GoOn) => Playback,
   hidden = () => document.hidden, reviewHost: ReviewPort = reviewPortLive,
   sleep: { port?: SleepPort; io?: WakeIO } = {}, memory: CameraMemory = {}) {
   const [reviewing, setReviewing] = createSignal(false);
@@ -271,7 +272,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     if (identity) wake.keep({ delay, camera: identity });
     else wake.forget();
   }
-  function launchStage(current: ReturnType<typeof createCameraSetup>, delay: StageDelay, freshStart = false, playNowAt?: number) {
+  function launchStage(current: ReturnType<typeof createCameraSetup>, delay: StageDelay, freshStart = false, playNowAt?: number, from?: GoOn) {
     const launch = ++launches;
     keepRunning(current, delay);
     setLastDelay(delay);
@@ -295,7 +296,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       setDetail(message);
       if (next === "unsupported" || next === "stopped") void releaseCamera();
       setStatus(next);
-    }, freshStart, playNowAt);
+    }, freshStart, playNowAt, from);
     stage.setSignalLost(current.reconnecting());
     stopStagePoll();
     poll = setInterval(() => void stage?.tick(), 250);
@@ -650,19 +651,67 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       setSwitching(false);
     }
   }
-  async function switchCamera() { if (canSwitch()) await transition("camera"); }
-  /** Stop from the menu. The stopped screen would only ask to go on, so go on at once. The screen is checked again. */
-  async function stopToStart() {
-    if (reviewing() || switching()) return;
-    stop();
-    await switchCamera();
+  /** Gives the reader back and keeps the camera and its video, so everything can be put back. */
+  async function letGo() {
+    const before = ++lifecycle, old = stage;
+    launches++;
+    parking = false;
+    wake.forget();
+    stopPolls();
+    stage = undefined;
+    const released = old ? await old.stop() : true;
+    if (before !== lifecycle || hidden()) return false;
+    const display = await port.step({ op: "describe" }).catch(() => undefined);
+    if (before !== lifecycle || hidden()) return false;
+    if (!released || display?.kind !== "described" || display.target.reader !== null) return false;
+    target = display.target;
+    return camera().fromObs() || camera().running();
   }
+  /** Back to the start screen, with the same camera. If that is not possible, it is opened again. */
+  async function toStart() {
+    if (reviewing() || switching()) return;
+    setSwitching(true);
+    const kept = await letGo().catch(() => false);
+    if (!kept) {
+      setSwitching(false);
+      if (hidden()) return;
+      stop();
+      return switchCamera();
+    }
+    batch(() => {
+      setLastDelay(undefined);
+      setDetail(undefined);
+      setAfterWake(false);
+      camera().keepOpen();
+      setStatus("identify");
+      setSwitching(false);
+    });
+  }
+  /** Undo is putting Live Delay back, so the camera belongs to it already. */
+  const [goingOn, setGoingOn] = createSignal(false);
+  /** Goes on where a press ended it. False if the camera or the screen is not there any more. */
+  async function goOn(delay: StageDelay, from: GoOn) {
+    if (reviewing() || switching() || hidden()) return false;
+    const lens = camera();
+    batch(() => { setGoingOn(true); setSwitching(true); });
+    try {
+      if (!await letGo().catch(() => false) || lens !== camera()) return false;
+      batch(() => {
+        if (lens.previewing()) lens.takePreview();
+        if (!lens.fromObs()) cameraPoll = setInterval(checkCamera, 1000);
+        else void lens.start();
+        launchStage(lens, delay, !from.play, undefined, from);
+      });
+      return true;
+    } finally { batch(() => { setSwitching(false); setGoingOn(false); }); }
+  }
+  async function switchCamera() { if (canSwitch()) await transition("camera"); }
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
   return { screenAsked, onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
-    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips };
+    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, toStart, goOn, goingOn, offersClips };
 }
 
 export function DelayStage(props: {
@@ -674,6 +723,8 @@ export function DelayStage(props: {
   contained?: boolean;
   /** Fixtures only: overrides the setting and the private Desk check. */
   adjustClips?: boolean;
+  /** Fixtures only: Undo ends after this time already. With 0 a demo that begins in the middle offers none, so Back has its later meaning at once. */
+  undoMs?: number;
   /** What was chosen before. Without it, this browser keeps the choices. */
   settings?: StartSettings;
 }) {
@@ -724,7 +775,6 @@ export function DelayStage(props: {
     const picture = document.createElement("canvas");
     Object.assign(picture, { width, height, className: "rf-held-frame" });
     picture.setAttribute("aria-hidden", "true");
-    picture.dataset.rfHeldFrame = "true";
     picture.getContext("2d")?.drawImage(now, 0, 0, width, height);
     setHeldPicture(picture);
   }
@@ -732,13 +782,22 @@ export function DelayStage(props: {
     () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked");
   const { screenAsked, onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
     review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
-    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips } = createDelaySession(
+    refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, toStart, goOn, goingOn, offersClips } = createDelaySession(
     props.port, props.expected, capturePort,
-    (target, delay, show, freshStart, playNowAt) => {
+    (target, delay, show, freshStart, playNowAt, from) => {
       const io = openStageIO(host);
       setHeldReader(freshStart);
       const playback = createPublicPlayback(room.playbackPort, target, delay, io, show,
-        () => !!camera().audioLabel(), heldReader() || playNowAt !== undefined ? "held" : "buffered", playNowAt);
+        () => !!camera().audioLabel(), heldReader() || playNowAt !== undefined || from ? "held" : "buffered", playNowAt, from);
+      // Everything that a person presses for Live goes through here: the button, Back and the phone. The way back by itself does not.
+      const { returnLive } = playback;
+      playback.returnLive = () => {
+        if (playback.mode() === "replay") {
+          logPress("back_to_live", pressFrom(), "look_back", playback.delay);
+          offerUndo({ screen: "look_back", cursor: playback.cursor(), paused: playback.paused(), speed: playback.speed() });
+        }
+        returnLive();
+      };
       setPlayer(playback);
       setShows({ playback, from: camera().fromObs() ? "obs" : "auto" });
       return playback;
@@ -757,7 +816,7 @@ export function DelayStage(props: {
   const liveBefore = () => settings.get("liveBeforeStart") === "on";
   const screenEmpty = () => !waited() && status() === "identify" && (!screenAsked() || !camera().searched());
   const beforeStart = () => status() === "identify" && liveBefore() && deskPrivate() &&
-    !switching() && !reviewing() && visible();
+    (!switching() || goingOn()) && !reviewing() && visible();
   /** The camera opens before the start. OBS needs nothing like that. */
   const previewEligible = () => beforeStart() && !!camera().choice() && !camera().probing();
   /** Somebody may see the camera as it is now, and there is a place for it. The desktop side checks the screen as well. */
@@ -767,7 +826,7 @@ export function DelayStage(props: {
   const liveOff = (): LiveOff => !visible() ? "hidden" : !deskPrivate() ? "shared"
     : reviewing() ? "clips" : status() === "identify" ? liveBefore() ? "camera" : "setting"
     : camera().reconnecting() ? "camera" : corner() === "on" || corner() === "leaving" ? "ended"
-    : corner() === "lost" || status() === "warming" ? "recovery" : corner() === "away" ? "press" : "time";
+    : corner() === "lost" || status() === "warming" && !goingOn() ? "recovery" : corner() === "away" ? "press" : "time";
   createEffect(on(liveOn, (now, before) => { if (now !== !!before) logLive(now ? undefined : untrack(liveOff)); }));
   const elapsed = () => {
     const progress = player()?.warmup();
@@ -780,6 +839,134 @@ export function DelayStage(props: {
   };
   /** False while the camera or OBS sends nothing. Then there is nothing to count. */
   const arriving = () => player()?.warmup() !== "waiting";
+  /** What Undo would put back, and until when. */
+  const [undoable, setUndoable] = createSignal<Before>();
+  const [undoNote, setUndoNote] = createSignal("");
+  let undoEnds: ReturnType<typeof setTimeout> | undefined, noteEnds: ReturnType<typeof setTimeout> | undefined;
+  /** The phone says so itself, and everything else is an event of this window. */
+  let byPhone = false;
+  const pressFrom = (event?: Event): PressSource => byPhone ? "phone" : sourceOf(event ?? window.event);
+  function noUndo() { clearTimeout(undoEnds); setUndoable(undefined); }
+  type Unsaid<T> = T extends unknown ? Omit<T, "delaySeconds"> : never;
+  function offerUndo(what: Unsaid<Before>) {
+    const before = { ...what, delaySeconds: settings.get("delaySeconds") } as Before, ms = Math.min(undoTime(before), props.undoMs ?? Infinity);
+    noUndo();
+    setUndoNote("");
+    if (!ms) return;
+    setUndoable(before);
+    undoEnds = setTimeout(noUndo, ms);
+  }
+  function tell(text: string) {
+    clearTimeout(noteEnds);
+    setUndoNote(text);
+    noteEnds = setTimeout(() => setUndoNote(""), 7000);
+  }
+  onCleanup(() => { clearTimeout(undoEnds); clearTimeout(noteEnds); });
+  /** What a press is about to change, or nothing if it could not be put back. */
+  function current(): Unsaid<Before> | undefined {
+    const now = player(), moment = now?.heldMoment();
+    if (status() === "identify") return { screen: "live" };
+    if (!now || !moment) return;
+    if (holding() && arriving()) return { screen: "held", moment, latest: lastDelay() ?? MAX_PLAY_MS, ends: latest(), waited: elapsed(), same: sameTime(), picture: heldPicture() };
+    if (status() === "playing" && now.mode() === "live") return { screen: "playing", moment, delay: now.delay, corner: corner() === "on" || corner() === "lost" };
+  }
+  /** The picture stays on the page, hidden, as long as Undo can need it. WebKit does not draw one again that was away. */
+  const still = createMemo(() => {
+    const before = undoable();
+    return deskPrivate() ? heldPicture() ?? (before?.screen === "held" ? before.picture : undefined) : undefined;
+  });
+  createEffect(() => {
+    const picture = still(), on = holding();
+    picture?.toggleAttribute("data-rf-held-frame", on);
+    if (picture) picture.style.visibility = on ? "visible" : "hidden";
+  });
+  /** Takes the last press back. Whatever cannot be put back is said, and nothing pretends to be the old picture. */
+  function undo(event?: Event) {
+    const before = undoable();
+    if (!before || switching()) return false;
+    // Whatever still waits for the picture was pressed for a screen that Undo takes away.
+    presses?.drop();
+    backs++;
+    const at = screenNow();
+    // In one step, or the camera would be released between the offer that ends and the picture that comes back.
+    batch(() => putBack(before, at, event));
+    return true;
+  }
+  /** The delay that Undo wants back. At a higher bitrate the buffer may not hold it any more, and then the true one is named. */
+  let late: number | undefined;
+  createEffect(() => {
+    const now = status(), delay = player()?.delay;
+    if (now === "identify" || now === "stopped") late = undefined;
+    if (now !== "playing" || late === undefined || !delay) return;
+    if (wholeSeconds(delay) !== wholeSeconds(late)) tell(`Live Delay is now ${seconds(delay)} late.`);
+    late = undefined;
+  });
+  function putBack(before: Before, at: StartScreen, event?: Event) {
+    if (before.screen === "held") { setHeldPicture(before.picture); heldClosed = !before.picture; setSameTime(before.same); }
+    noUndo();
+    setPressedEarly(false);
+    logPress("undo", pressFrom(event), at, before.screen === "held" ? before.latest : before.screen === "playing" ? before.delay : 0);
+    logUndo(at, before.screen);
+    if (settings.get("delaySeconds") !== before.delaySeconds) settings.set("delaySeconds", before.delaySeconds);
+    if (before.screen === "live") void toStart();
+    else if (before.screen === "look_back") setLookBackWanted(before);
+    else {
+      const held = before.screen === "held";
+      if (held) pressedPlay = false;
+      const gone = () => {
+        logPress("undo", "itself", screenNow(), 0, "gone");
+        logUndoFailed("gone");
+        setHeldPicture(undefined);
+        heldClosed = !deskPrivate();
+        tell(held ? "That moment is gone. A new one is held." : "That video is gone, so Live Delay begins again.");
+      };
+      // Before the player starts, or the live picture would close and open again.
+      setCorner(held || before.corner ? "on" : "gone");
+      late = held ? undefined : before.delay;
+      void goOn(held ? before.latest : before.delay, { ...before.moment, play: !held, gone }).then(done => {
+        if (done) return;
+        setCorner("on");
+        logPress("undo", "itself", screenNow(), 0, "camera");
+        logUndoFailed("camera");
+        setHeldPicture(undefined);
+        tell("This could not be undone.");
+        void toStart();
+      });
+    }
+  }
+  const [lookBackWanted, setLookBackWanted] = createSignal<Extract<Before, { screen: "look_back" }>>();
+  // The delayed picture needs a moment after Look-Back. A press on Undo waits for it.
+  createEffect(() => {
+    const wanted = lookBackWanted(), now = player();
+    if (!wanted) return;
+    // The way back to Live can take some seconds, and then the video begins again by itself.
+    if (status() !== "playing" && status() !== "warming") return void setLookBackWanted(undefined);
+    if (status() !== "playing" || !now || now.mode() !== "live" || now.shield()) return;
+    if (now.lookBackAt(wanted)) setLookBackWanted(undefined);
+  });
+  createEffect(() => {
+    if (!lookBackWanted()) return;
+    const late = setTimeout(() => setLookBackWanted(undefined), UNDO_MS);
+    onCleanup(() => clearTimeout(late));
+  });
+  // Something else happened, so the press before is not the last thing any more.
+  createEffect(on(() => `${status()} ${player()?.mode()}`, () => {
+    const before = untrack(undoable), s = status(), mode = player()?.mode();
+    if (!before) return;
+    if (s === "stopped" || s === "unsupported" || s === "parked" || s === "waking" || (s === "playing" && mode === "entering")) noUndo();
+  }));
+  createEffect(() => { if (reviewing() || !visible()) noUndo(); });
+  // After Stop, the video that Undo needs comes from the camera that is still open. Another source, a camera that was
+  // closed, or the choice not to show it ends the offer, and the camera is released at once.
+  createEffect(on(() => [camera(), camera().fromObs(), camera().device()?.device_id, camera().mode()?.mode_id, settings.get("liveBeforeStart")].map((v, i) => i ? v : camera()),
+    (now, before) => { if (before && untrack(undoable) && untrack(status) === "identify" && now.some((v, i) => v !== before[i])) noUndo(); }));
+  createEffect(() => {
+    const before = undoable();
+    if (before && (before.screen === "held" || before.screen === "playing") && status() === "identify" && !switching() &&
+      !camera().fromObs() && !camera().previewing()) noUndo();
+  });
+  /** After Stop on a screen that others may see, the camera stays open as long as Undo is offered, and no longer. */
+  const keptForUndo = createMemo(() => { const before = undoable(); return !!before && before.screen !== "live" && status() === "identify" && visible(); });
   const screenNow = (): StartScreen => status() === "identify" ? "live" : holding() ? "held"
     : status() === "playing" ? player()?.mode() === "live" ? "playing" : "look_back" : "other";
   createEffect(on(screenNow, (now, before) => { if (before) logScreen(before, now, untrack(() => player()?.delay)); }));
@@ -788,6 +975,7 @@ export function DelayStage(props: {
     const ready = !screenEmpty() && camera().canStart() && !switching() && !document.hidden;
     logPress(press, sourceOf(event), screenNow(), latest, ready ? "none" : "not_ready");
     if (!ready) return;
+    offerUndo({ screen: "live" });
     pressedPlay = false;
     heldClosed = !deskPrivate(); // A screen that becomes private later has no picture of this moment.
     batch(() => {
@@ -818,13 +1006,17 @@ export function DelayStage(props: {
     playHint.learned();
     const early = !arriving() || elapsed() < MIN_PLAY_MS;
     logPress("play", sourceOf(event), screenNow(), elapsed(), early ? "too_early" : "none");
+    const before = current();
+    if (before) offerUndo(before);
     setPressedEarly(early);
     player()?.playNow();
   }
   function stopHere(event?: Event) {
     logPress("stop", sourceOf(event), screenNow(), player()?.delay);
-    // Someone who holds a moment by mistake wants the live picture back, not a page that says it stopped.
-    if (holding()) void stopToStart(); else stop();
+    const before = current();
+    // Without a moment there is nothing to put back, and an older offer does not belong to this press.
+    if (before) offerUndo(before); else noUndo();
+    void toStart();
   }
   const tvClips = createTvClips(props.host ? props.host.tvClips : tvClipsPortLive, () => { screenChanged(); void refreshReview(); });
   createEffect(() => { if (settingsOpen()) void tvClips.read(); });
@@ -916,7 +1108,10 @@ export function DelayStage(props: {
       : "Saved clips are private, so they do not open on this screen.";
   const menuPress = createMenuPress();
   let lookBackBack: (() => boolean) | undefined;
-  let presses: { wait(run: () => void): void; rewindNow(): void } | undefined, backs = 0;
+  /** Presses of Back that are closer together belong to one wish. */
+  const BACKS_IN_A_ROW_MS = 600;
+  let lastBack = -Infinity;
+  let presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void } | undefined, backs = 0;
   const stageKeys = createStageKeys({
     whole: !props.contained,
     screen: createMemo(() => {
@@ -936,9 +1131,11 @@ export function DelayStage(props: {
     if (menuOpen()) setMenuRefused(true);
   }
   function stopFromMenu() {
-    logPress("stop", "keys", screenNow(), player()?.delay);
+    logPress("stop", pressFrom(), screenNow(), player()?.delay);
+    const before = current();
+    if (before) offerUndo(before); else noUndo();
     setMenuWanted(false);
-    void stopToStart();
+    void toStart();
   }
   /** The last picture stays while another one loads, so a press then counts too. */
   const canUsePhysicalInput = () => onStage() && !!player() && !reviewing() && !(
@@ -1025,7 +1222,7 @@ export function DelayStage(props: {
       setPaused: paused => { room.otherInput(); if (player()?.paused() !== paused) player()?.togglePause(); },
       rewind10s: () => { room.otherInput(); presses?.rewindNow(); },
       setSpeed: speed => { room.otherInput(); player()?.setSpeed(speed); },
-      returnLive: () => { room.otherInput(); player()?.returnLive(); },
+      returnLive: () => { room.otherInput(); byPhone = true; try { player()?.returnLive(); } finally { byPhone = false; } },
       async saveFrozenIntent(intent) {
         setActiveRemoteSaveOp(intent.operation_id);
         try {
@@ -1217,7 +1414,7 @@ export function DelayStage(props: {
       if (!untrack(onStage)) setChromeHidden(false);
       ensureDeskPrivate();
       // The delayed video comes first. If it was lost with a second picture on the screen, it comes back alone.
-      if (untrack(hadFrame) && !untrack(onStage) && untrack(corner) !== "gone" && untrack(corner) !== "away")
+      if (untrack(hadFrame) && !untrack(onStage) && !untrack(goingOn) && untrack(corner) !== "gone" && untrack(corner) !== "away")
         setCorner(performance.now() - cornerBack < CORNER_PROVES_MS ? "gone" : "lost");
     } else if (s === "identify" || s === "stopped" || s === "parked" || s === "unsupported" || s === "waking") {
       setHadFrame(false);
@@ -1236,7 +1433,7 @@ export function DelayStage(props: {
   createEffect(() => {
     const current = camera();
     if (!previewEligible()) {
-      if (current.previewing()) void current.releasePreview();
+      if (current.previewing() && !keptForUndo() && !goingOn()) void current.releasePreview();
       return;
     }
     if (current.previewing()) {
@@ -1264,6 +1461,7 @@ export function DelayStage(props: {
   function closeHeldPicture() {
     heldClosed = true;
     setHeldPicture(undefined);
+    setUndoable(before => before?.screen === "held" ? { ...before, picture: undefined } : before);
   }
   createEffect(() => { if (!deskPrivate()) closeHeldPicture(); });
   // The live player empties itself then. Nothing that was drawn from it may stay either.
@@ -1371,6 +1569,19 @@ export function DelayStage(props: {
             backToCamera();
             return true;
           }
+          const inARow = performance.now() - lastBack < BACKS_IN_A_ROW_MS;
+          lastBack = performance.now();
+          if (undoable()) {
+            // A press that still waits is the newest thing somebody did, so Back takes that back first.
+            // Several quick presses out of Look-Back mean Live. Only a press on its own takes the one before back.
+            if (!menuPress.isSecondForm(form)) {
+              menuPress.used(form);
+              const dropped = presses?.drop();
+              if (remoteBridge.waiting()) backs++; // The same for a press from a phone.
+              else if (!dropped && !inARow) undo();
+            }
+            return true;
+          }
           if (menuOpen()) {
             if (menuPress.isSecondForm(form)) return true;
             menuPress.used(form);
@@ -1461,7 +1672,7 @@ export function DelayStage(props: {
     <main ref={stageKeys.attach} data-rf-keys={stageKeys.keys() ? "true" : undefined} class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
       <div class="absolute inset-0" ref={host} />
       <Show when={holding()}><Rehearsal /></Show>
-      <Show when={holding() && deskPrivate() && heldPicture()}>{picture => picture()}</Show>
+      <Show when={still()} keyed>{picture => picture}</Show>
       <div class="rf-live-room"><div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
         data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
         data-receipt={receiptActive() ? "true" : undefined}>
@@ -1822,6 +2033,11 @@ export function DelayStage(props: {
           onClose={() => setIssueSheetOpen(false)}
         />
       </Show>
+      <Show when={!screenEmpty()}><div class="rf-undo" data-rf-undo-place="true">
+        <Show when={undoNote()}><p class="rf-undo-note" role="status" data-rf-undo-note="true">{undoNote()}</p></Show>
+        <button type="button" class="rf-cap-btn rf-start-quiet rf-undo-button" data-rf-undo="true" data-on={undoable() ? "true" : undefined}
+          disabled={!undoable()} inert={!undoable()} onClick={undo}>Undo</button>
+      </div></Show>
       <Show when={keyHint()}>{hint => <p class="rf-cap-keys" data-rf-key-hint="true">{hint()}</p>}</Show>
       <Show when={menuOpen()}>
         <LiveMenu clipsNote={clipsNote()} live={putAway()} onLive={() => { toggleLive(); setMenuWanted(false); }} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />

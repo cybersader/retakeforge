@@ -120,6 +120,12 @@ def click(text, seconds=20, below=0):
     time.sleep(1)
 
 
+def press_at(spot):
+    """Reading the screen takes seconds, so quick presses use a place that was read before."""
+    subprocess.run(["xdotool", "mousemove", str(round(spot[0])), str(round(spot[1])), "click", "1"], check=True, env=env)
+    time.sleep(0.7)
+
+
 def key(name):
     subprocess.run(["xdotool", "key", name], check=True, env=env)
     time.sleep(0.6)
@@ -209,6 +215,7 @@ def step(text):
 
 def back_to_start():
     """Escape opens the menu over the delayed picture. The first one may only hide the controls."""
+    time.sleep(11)  # For ten seconds after a press, Escape takes it back instead.
     for _ in range(6):
         key("Escape")
         spot = place("Stop", [w for w in words() if w[0] == "Stop"])
@@ -272,10 +279,27 @@ def back():
     click("Test camera")
     reads("Where the picture comes from")
     shot("camera-window")
-    step("Change camera, to the video from OBS")
-    click("Test camera")
+    source = reads("Test camera", below=HEIGHT * 0.1)
+    key("Escape")
+    step("Stop a held moment, and choose the video from OBS while Undo is still offered")
+    name = reads("Test camera")
+    # After Escape the selected button is white, and that is the camera.
+    press_at(reads("Start the delay", below=HEIGHT * 0.8))
+    time.sleep(5)
+    stop = reads("Stop", below=HEIGHT * 0.8)
+    press_at(stop)
+    stopped = time.monotonic()
+    press_at(name)
+    press_at(source)
     key("Down")
     key("Return")
+    time.sleep(1)
+    picture = shot("source-changed-after-stop")
+    if time.monotonic() - stopped > 9:
+        sys.exit("The change of the source took too long, so this says nothing about Undo.")
+    if place("Undo", words(picture)):
+        sys.exit("Undo is still offered, although its camera is not the source any more.")
+    print("      Undo ended with its camera", flush=True)
     reads("No video is coming from OBS yet")
     shot("obs-chosen")
     click("Done")
@@ -300,6 +324,14 @@ def again():
     white_button("Start the delay")
     reads("No video is coming from OBS yet")
     shot("obs-remembered-waiting")
+    step("Stop before any video arrived leads to the start screen, without an offer to undo it")
+    press_at(reads("Stop", below=HEIGHT * 0.8))
+    reads("Same as before")
+    seen = words(shot("stopped-without-a-moment"))
+    if place("Live Delay stopped", seen) or place("Undo", seen):
+        sys.exit("Stop without a moment led to the old page, or offers Undo.")
+    time.sleep(1)
+    white_button("Start the delay")
     obs_on()
     play()
     delayed("obs")

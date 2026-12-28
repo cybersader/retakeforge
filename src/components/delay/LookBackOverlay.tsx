@@ -45,7 +45,7 @@ export function LookBackOverlay(props: {
   startByKeys: boolean;
   onChromeHiddenChange?: (hidden: boolean) => void;
   /** For presses from elsewhere: `wait` runs one in its turn, `rewindNow` is -10s as on this screen. */
-  bindPresses: (presses: { wait(run: () => void): void; rewindNow(): void } | undefined) => void;
+  bindPresses: (presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void } | undefined) => void;
   /** Live Delay is on its way back, and its picture is not there yet. */
   starting: () => boolean;
   /** The element showing the video right now. */
@@ -211,15 +211,17 @@ export function LookBackOverlay(props: {
   function runPresses() {
     clearTimeout(next);
     while (later.length) {
-      if (!props.canControl() || props.menuOpen() || performance.now() >= later[0].until) return dropPresses();
+      if (!props.canControl() || props.menuOpen() || performance.now() >= later[0].until) return void dropPresses();
       if (comingLive() || p.entryWaits()) { next = setTimeout(runPresses, 30); return; }
       running = true;
       try { later.shift()!.run(); } finally { running = false; }
     }
   }
   function dropPresses() {
-    if (later.length) pageEvent("waiting_press_dropped");
+    const waited = later.length > 0;
+    if (waited) pageEvent("waiting_press_dropped");
     later = [];
+    return waited;
   }
   onCleanup(() => { clearTimeout(next); dropPresses(); props.bindPresses(undefined); });
   onCleanup(() => { if (held) held.width = held.height = 0; range.dispose(); room.film.away(); room.choose(); room.watch(false); });
@@ -296,7 +298,7 @@ export function LookBackOverlay(props: {
   }
   function rewindNow() { range.clear(); p.rewind10s(); }
   const rewind = () => act(rewindNow);
-  props.bindPresses({ wait: act, rewindNow });
+  props.bindPresses({ wait: act, drop: dropPresses, rewindNow });
   const togglePause = () => act(p.togglePause), setSpeed = (rate: ReplayRate) => act(() => p.setSpeed(rate));
   function pointerDown(e: PointerEvent) {
     if (e.button === 3 || e.button === 4) return; // Back and Forward, see `backNav`.

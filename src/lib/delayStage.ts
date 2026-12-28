@@ -27,6 +27,8 @@ const steadyMs = 500;
 export const LINGER_MS = 80;
 export type StageStatus = "warming" | "gesture" | "playing" | "stopped" | "unsupported";
 export type StageReporter = (status: StageStatus, detail?: string) => void;
+/** Where to go on. `gone` tells that this video is not there any more, so a new moment is held instead. */
+export type GoOn = Moment & { gone?: () => void };
 /** Whole milliseconds from `MIN_PLAY_MS` to `MAX_PLAY_MS`. */
 export type StageDelay = number;
 export const validDelay = (ms: number) => Number.isInteger(ms) && ms >= MIN_PLAY_MS && ms <= MAX_PLAY_MS;
@@ -659,7 +661,7 @@ export async function releaseReader(port: DelayPort, target: Target): Promise<Re
 
 /** The mount owns only the CAS results of its own starts. Polls never confer ownership. */
 export function createStage(port: DelayPort, expected: Target, delay_ms: StageDelay, io: StageIO,
-  show: StageReporter, anchor: Anchor = "buffered", playNowAt?: number, from?: Moment) {
+  show: StageReporter, anchor: Anchor = "buffered", playNowAt?: number, from?: GoOn) {
   return stageController(port, expected, playNowAt ?? delay_ms, io, show, anchor, undefined, delay_ms, from);
 }
 
@@ -679,7 +681,7 @@ export function createStageAfterFailure(port: DelayPort, from: Target, released:
   return stageController(port, from, delay_ms, io, show, anchor, { released, clock }, ceiling, moment);
 }
 function stageController(port: DelayPort, expected: Target, delay_ms: number, io: StageIO,
-  show: StageReporter, anchor: Anchor, boot?: Boot, ceilingOverride?: StageDelay, from?: Moment) {
+  show: StageReporter, anchor: Anchor, boot?: Boot, ceilingOverride?: StageDelay, from?: GoOn) {
   const life = new AbortController();
   let owned: Target | undefined, decoder: Decoder | undefined, busy = false, restart = true;
   let clock: Clock | undefined, nextClock = -Infinity;
@@ -800,7 +802,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     delay_ms = ceiling;
     playRequested = false;
     const answer = port.step({ op: "start", target, mode: "stage", delay_ms,
-      ...(anchor === "held" ? { anchor } : {}), ...(goesOn ? { from: goesOn } : {}) }).then(reply => {
+      ...(anchor === "held" ? { anchor } : {}), ...(goesOn ? { from: { axis: goesOn.axis, seq: goesOn.seq, play: goesOn.play } } : {}) }).then(reply => {
       if (reply.kind === "rejected") return { reply };
       requireStage(reply.kind === "snapshot" && reply.target.reader !== null && reply.target.reader !== target.reader &&
         sameTarget(reply.target, { ...target, reader: reply.target.reader, revision: String(BigInt(target.revision) + 1n) }));
@@ -822,6 +824,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     } else if (reply.kind === "rejected") {
       if (goesOn && reply.reason === "stale_plan") {
         moment = undefined; // Another run of the camera, or too late. A new moment begins.
+        goesOn.gone?.();
         return reply;
       }
       if (acquiredOnce && (reply.reason === "busy" || reply.reason === "unavailable")) throw new Error("Stage is busy");

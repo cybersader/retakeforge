@@ -1,9 +1,9 @@
 import { batch, createSignal } from "solid-js";
 import type { DelayPort } from "../ipc/delayLoop";
-import { sameAxis, type Anchor, type Bounds, type Moment, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
+import { sameAxis, type Anchor, type Bounds, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
 import {
   bounded, createStage, createStageAfterFailure, createStageFromReplay, lostDisplay, releaseReader,
-  type Released, type StageDelay, type StageIO, type StageReporter, type StageStatus,
+  type GoOn, type Released, type StageDelay, type StageIO, type StageReporter, type StageStatus,
 } from "./delayStage";
 import { sameTarget } from "./delayLoopController";
 import { createLookBack } from "./lookBack";
@@ -36,7 +36,7 @@ function successor(before: Target, after: Target) {
  * A single reader changes hands by CAS. Metadata polls and describe never confer
  * ownership. During a switch the predecessor and nonce are the cleanup handle. */
 export function createPublicPlayback(port: DelayPort, expected: Target, delay: StageDelay, io: StageIO,
-  show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number, from?: Moment) {
+  show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number, from?: GoOn) {
   const [configuredDelay, setConfiguredDelay] = createSignal<number>(delay);
   const [mode, setMode] = createSignal<Mode>("live");
   const [paused, setPaused] = createSignal(false);
@@ -65,7 +65,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   let beforeCover = () => {};
   function cover(set: (on: boolean) => void) { beforeCover(); set(true); }
   /** The held moment, once the desktop side has one, also while it plays. */
-  const [held, setHeld] = createSignal<{ axis: Moment["axis"]; seq: string } | undefined>(undefined, { equals: (a, b) => !!a && !!b && a.seq === b.seq && sameAxis(a.axis, b.axis) });
+  const [held, setHeld] = createSignal<Omit<GoOn, "play" | "gone"> | undefined>(undefined, { equals: (a, b) => !!a && !!b && a.seq === b.seq && sameAxis(a.axis, b.axis) });
   const livePort: DelayPort = { step(request) {
     const result = port.step(request);
     if (request.op !== "start" && request.op !== "query" && request.op !== "play") return result;
@@ -336,6 +336,17 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     });
     void switchReader(true);
   }
+  /** Back to a place in Look-Back, as it was left. */
+  function lookBackAt(at: { cursor: number; paused: boolean; speed: ReplayRate }) {
+    if (mode() !== "live" || !liveReady || stopped || lost) return false;
+    const go = () => {
+      enter("scrub", at.cursor);
+      if (mode() === "entering") transport(at.paused, at.speed);
+      else if (queuedEntry) queuedEntry = go; // It waits for the video, and comes back here.
+    };
+    go();
+    return true;
+  }
   function seek(ms: number) {
     const b = bounds();
     if (!b) return;
@@ -427,6 +438,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
   }
   return { tick, stop, setSignalLost, resume: () => stage.resume(), mode, paused, speed, frames, bounds, cursor,
     shield, jumping, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames,
+    lookBackAt,
     /** Someone asked for Look-Back, and it opens as soon as it can. */
     leaving: () => mode() !== "live" && join(),
     entryWaits: () => mode() === "live" && !!queuedEntry,

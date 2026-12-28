@@ -44,6 +44,10 @@ async function clickButtonByText(page, matchText) {
   if (!clicked) throw new Error(`Button not found or disabled: ${matchText}`);
 }
 
+function onTheStart() {
+  return [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Start the delay");
+}
+
 /** One movement has to bring the controls back. Give them a moment to appear, as a person would. */
 async function moveThenClick(page, text) {
   await page.mouse.move(400, 300); await page.mouse.move(420, 310);
@@ -638,7 +642,6 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
       const named = text => () => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
       await press(named("Stop"));
       window.__RF_CAPTURE_FIXTURE__.setSignalLost(false);
-      await press(named("Start again"));
       await press(() => document.querySelector("[data-rf-same]"));
     });
     await waitFor(page, () => document.body.innerText.includes("Starts by itself at 12 seconds"), 5_000);
@@ -701,7 +704,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await snap(page, "07b-waiting-to-return-1440.png");
     const look = () => page.evaluate(() => ({
       picture: document.querySelectorAll("main.rf-capture canvas, main.rf-capture video").length,
-      buttons: [...document.querySelectorAll("main.rf-capture button")].map(b => b.textContent?.trim()),
+      buttons: [...document.querySelectorAll("main.rf-capture button:not([inert])")].map(b => b.textContent?.trim()),
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     }));
     const during = await look();
@@ -715,7 +718,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await waitForSettledLayout(page, { selectors: ["main.rf-capture"] });
     const phone = await look();
     await clickButtonByText(page, "Stop");
-    await waitFor(page, () => document.body.innerText.includes("Live Delay stopped."), 1_000);
+    await waitFor(page, onTheStart, 5_000); // Stop leads to the start.
     const stopped = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "delay.stop").length);
 
     return {
@@ -734,7 +737,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     const look = () => page.evaluate(() => ({
       text: document.querySelector("main.rf-capture")?.innerText ?? "",
       picture: document.querySelectorAll("main.rf-capture canvas, main.rf-capture video, main.rf-capture img").length,
-      buttons: [...document.querySelectorAll("main.rf-capture button")].map(b => b.textContent?.trim()),
+      buttons: [...document.querySelectorAll("main.rf-capture button:not([inert])")].map(b => b.textContent?.trim()),
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       starts: window.__RF_CAPTURE_FIXTURE__.getState().captureStarts,
     }));
@@ -784,7 +787,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await snap(page, "07e-after-sleep-other-screen-390.png");
     const phone = await look();
     await clickButtonByText(page, "Stop");
-    await waitFor(page, () => document.body.innerText.includes("Live Delay stopped."), 1_000);
+    await waitFor(page, onTheStart, 5_000); // Stop leads to the start.
     await page.evaluate(() => { window.__RF_CAPTURE_FIXTURE__.setDisplay("same"); });
     await page.evaluate(() => new Promise(done => setTimeout(done, 3000)));
     const stopped = await look();
@@ -793,7 +796,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
       PASS: saves === 1 && during.picture === 0 && during.buttons.includes("Stop") && during.overflowX === 0 &&
         filling.picture === 0 && filling.starts === during.starts + 1 && back.picture > 0 &&
         phone.picture === 0 && phone.overflowX === 0 && phone.buttons.join() === "Stop" &&
-        stopped.text.includes("Live Delay stopped.") && !stopped.text.includes("Waiting") && stopped.starts === phone.starts,
+        stopped.text.includes("Start the delay") && !/Waiting|Starting|starts in/.test(stopped.text),
       during, filling, back, phone, stopped, saves,
     };
   });
@@ -808,7 +811,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
       await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Stop"), 5_000);
       const waiting = await kept();
       await clickButtonByText(page, "Stop");
-      await waitFor(page, () => document.body.innerText.includes("Live Delay stopped."), 3_000);
+      await waitFor(page, onTheStart, 5_000); // Stop leads to the start.
       return waiting;
     };
     await page.setViewport({ width: 1920, height: 1080 });

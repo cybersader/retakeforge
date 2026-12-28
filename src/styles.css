@@ -934,6 +934,17 @@ label[for] {
 .rf-start-end { display: flex; align-items: center; margin-left: auto; min-width: 0; }
 .rf-start .rf-start-note, .rf-capture .rf-start-bar .rf-start-camera { color: var(--token-media-text); font-size: clamp(14px, 1.35vw, 28px); overflow-wrap: anywhere; }
 
+/* One place for Undo on every screen. It is always kept free, so nothing moves when the button comes and goes. */
+.rf-undo { position: absolute; right: var(--edge); bottom: var(--edge); z-index: 32; display: grid; justify-items: end; gap: 10px; pointer-events: none; }
+.rf-capture .rf-undo .rf-undo-button { min-height: clamp(48px, 6.4vh, 84px); padding: 0 1.15em; font-size: clamp(16px, 1.55vw, 32px); visibility: hidden; }
+.rf-capture .rf-undo .rf-undo-button[data-on="true"] { visibility: visible; pointer-events: auto; opacity: 1; }
+.rf-undo-note { max-width: 24em; padding: 0.6em 0.9em; border-radius: 12px; background: var(--token-media-dock-bg); color: var(--token-media-text); font-size: clamp(15px, 1.35vw, 28px); line-height: 1.35; }
+.rf-start-bar { padding-right: calc(clamp(16px, 1.55vw, 32px) * 5.2); }
+@media (max-width: 999px) {
+  .rf-undo { bottom: 50%; }
+  .rf-start-bar { padding-right: 0; }
+}
+
 /* The camera as it is now, on a private screen only. Large before the start, then small in the corner. The room is as
    large as the screen, and the picture is the largest 16:9 in its middle, so the corner has no black bars either. */
 .rf-live-room { position: absolute; inset: 0; z-index: 1; container-type: size; pointer-events: none; }
@@ -1202,10 +1213,10 @@ label[for] {
 }
 
 /* The selection of a remote. White and a thick ring, so it shows from across a room. A mouse never sees it. */
-.rf-capture:not([data-rf-keys]) :is(.rf-capture-slate, .rf-start, .rf-cap-top-actions, .rf-live-menu) :is(button, select):focus-visible {
+.rf-capture:not([data-rf-keys]) :is(.rf-capture-slate, .rf-start, .rf-cap-top-actions, .rf-undo, .rf-live-menu) :is(button, select):focus-visible {
   outline: none;
 }
-.rf-capture[data-rf-keys] :is(.rf-capture-slate, .rf-start, .rf-cap-top-actions) :is(button, select):focus,
+.rf-capture[data-rf-keys] :is(.rf-capture-slate, .rf-start, .rf-cap-top-actions, .rf-undo) :is(button, select):focus,
 .rf-capture[data-rf-keys] .rf-live-menu button:focus {
   outline: 5px solid var(--token-media-focus);
   outline-offset: 4px;
@@ -1214,7 +1225,7 @@ label[for] {
   opacity: 1;
 }
 /* Only the selected button is white. */
-.rf-capture[data-rf-keys] :is(.rf-capture-slate, .rf-start, .rf-cap-top-actions) .rf-cap-btn--emphasis:not(:focus) {
+.rf-capture[data-rf-keys] :is(.rf-capture-slate, .rf-start, .rf-cap-top-actions, .rf-undo) .rf-cap-btn--emphasis:not(:focus) {
   background: var(--token-media-control);
   color: var(--token-media-text);
 }

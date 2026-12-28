@@ -25,6 +25,16 @@ export function logScreen(from: StartScreen, to: StartScreen, delayMs = 0) {
   flightRecorder.recordTransition("mode_transition", screens[from], screens[to], Math.round(delayMs));
   if (to === "held") pageEvent("moment_held");
 }
+/** What was on the screen at the press on Undo, and what comes back. */
+export function logUndo(from: StartScreen, to: StartScreen) {
+  pageEvent(`undo_from_${from}`);
+  pageEvent(`undo_to_${to}`);
+}
+/** The person reads that it did not work: the moment is gone and a new one is held, or the camera is gone. */
+export function logUndoFailed(why: "gone" | "camera") {
+  const gone = why === "gone";
+  pageEvent(gone ? "undo_moment_gone" : "undo_no_camera", true);
+}
 /** The delayed video began after a held moment, with the delay that it really has. */
 export function logBegan(pressed: boolean, delayMs = 0) {
   pageEvent(pressed ? "delay_playing" : "delay_by_itself", false, undefined, undefined, Math.round(delayMs));
