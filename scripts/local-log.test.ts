@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
-import { cameraMessage, invoke, watchPage } from "../src/logger";
+import { cameraMessage, invoke, pageEvent, watchPage } from "../src/logger";
 
 test("page faults keep their code and line but cannot send private text or call arguments", async () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -26,6 +26,9 @@ test("page faults keep their code and line but cannot send private text or call 
     let displayed = "";
     cameraMessage(text => { displayed = text; }, {})(`The camera did not open. ${secret}`);
     expect(displayed).toContain(secret);
+    // Two failed Undos in a row are two answers, and neither is swallowed as a repetition.
+    const before = calls.length; pageEvent("undo_no_camera", true); pageEvent("undo_no_camera", true);
+    expect(calls.splice(before).map(call => call.message)).toEqual(["undo_no_camera", "undo_no_camera"]);
     expect(calls.map(call => call.message)).toEqual(["page_error", "unhandled_rejection", "capture_step", "camera_open_failed"]);
     expect(calls[0].line).toBe(47);
     expect(JSON.stringify(calls)).not.toContain(secret);

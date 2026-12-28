@@ -353,7 +353,7 @@ export function RemoteFixture(props: { params: URLSearchParams }) {
               expected={expectedTarget()}
               host={delayHost}
               contained={true}
-              fixed={DEMO_DELAY} noUndo={true}
+              fixed={DEMO_DELAY}
             />
           )}
         </Show>

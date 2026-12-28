@@ -6,7 +6,7 @@ const target: Target = { station_id: "local-program", session_id: "2".repeat(32)
 const axis = { station_id: "local-program", session_id: target.session_id,
   fence: { source_id: "3".repeat(32), ring_generation: "1", publisher_epoch: "1", codec_epoch: "1" } };
 const held = (waited: number, latest = 45_000): Before =>
-  ({ screen: "held", delaySeconds: "none", moment: { axis, seq: "27" }, latest, waited, picture: undefined });
+  ({ screen: "held", delaySeconds: "none", moment: { axis, seq: "27" }, latest: 45_000, ends: latest, waited, same: false, picture: undefined });
 
 describe("Undo", () => {
   test("is offered for about ten seconds, and never for something that could not be put back", () => {

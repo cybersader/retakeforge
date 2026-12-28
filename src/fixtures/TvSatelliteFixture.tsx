@@ -349,7 +349,7 @@ export function TvSatelliteFixture(props: { params: URLSearchParams }) {
             expected={expectedTarget()}
             host={delayHost}
             contained={true}
-            fixed={DEMO_DELAY} noUndo={true}
+            fixed={DEMO_DELAY} undoMs={0}
           />
         </div>
 

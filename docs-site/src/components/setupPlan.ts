@@ -197,7 +197,7 @@ export function plan(params: URLSearchParams) {
     notes.push('For budget capture, verify MS2130 USB 3.0. Avoid MS2109 USB 2.0 sticks that compress 1080p video.');
   }
   if (camera.id !== 'obs') {
-    notes.push('Direct Capture accepts 30 or 29.97 fps, not 60 fps. Choose “Change camera” on the start screen and run “Test the camera” with the actual USB device before relying on it.');
+    notes.push('Direct Capture accepts 30 or 29.97 fps, not 60 fps. Press the name of the camera on the start screen and run “Test the camera” with the actual USB device before relying on it.');
   } else if (node.id === 'mac' || node.id === 'laptop') {
     notes.push('If you switch from OBS to Direct Capture, choose a camera mode with 30 or 29.97 fps.');
   }

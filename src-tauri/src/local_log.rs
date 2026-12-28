@@ -37,7 +37,8 @@ pub fn playback(code: &str) {
         "undo_to_held" | "undo_to_playing" if SESSION.load(Relaxed) == 0 => {
             AGAIN.store(LAST.load(Relaxed), Relaxed);
         }
-        "undo_no_camera" => AGAIN.store(0, Relaxed),
+        // A new start is never the old practice, whatever happened to an Undo before it.
+        "undo_no_camera" | "press_start" | "press_same" => AGAIN.store(0, Relaxed),
         "playback_warming" | "playback_playing" | "playback_gesture" | "playback_waking"
             if SESSION.load(Relaxed) == 0 =>
         {
@@ -492,7 +493,13 @@ mod tests {
             ] {
                 playback(code);
             }
-            assert!(SESSION.load(Relaxed) > next);
+            let failed = SESSION.load(Relaxed);
+            assert!(failed > next);
+            // The answer to a failed Undo can be missing. The next press on Start still begins a new one.
+            for code in ["playback_identify", back, "press_start", "playback_warming"] {
+                playback(code);
+            }
+            assert!(SESSION.load(Relaxed) > failed);
         }
         playback("playback_identify");
     }

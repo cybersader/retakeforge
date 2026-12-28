@@ -6,7 +6,7 @@ import { hasDelayHost } from "./delayLoop";
  * `start_settings.rs` has the same list. */
 export const startSettingValues = {
   liveBeforeStart: ["on", "off"],
-  liveCorner: ["hide_10s", "stay_up", "buffering_only"],
+  liveCorner: ["hide_10s", "stay_up"],
   adjustOnTv: ["on", "off"],
   /** How late Live Delay was last, for "Same as before". Any other length that is possible fits too, in seconds. */
   delaySeconds: ["none", "12", "45"],

@@ -9,7 +9,7 @@ if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 
 /** Sections about what is on the screen. They run as a scenario of their own, so that both stay within the time limit. */
 const screens = new Set(["whatCannotBePutBackIsSaid", "nothingIsOfferedThatCouldNotBeKept", "thePlaceIsFixedAndTheOfferEnds", "theLivePictureCoversNothing",
-  "aChangeOfTheScreensEmptiesTheLivePictureAndTheHeldOne"]);
+  "aChangeOfTheScreensEmptiesTheLivePictureAndTheHeldOne", "anotherSourceOrNoPictureBeforeTheStartEndsUndo", "stopWithoutAMomentLeadsToTheStartAndOffersNothing"]);
 export const undoScreensTest = (page, base) => undoTest(page, base, "undo-screens", name => screens.has(name));
 export const undoPressesTest = (page, base) => undoTest(page, base, "undo-presses", name => !screens.has(name));
 
@@ -167,7 +167,39 @@ export async function undoTest(page, base, title = "undo-test", wanted = () => t
     if (still) await ways.button();
     await until(() => !!document.querySelector("[data-rf-undo-note]"), 6000);
     const said = await page.evaluate(() => document.querySelector("[data-rf-undo-note]").textContent); await snap("08-could-not-be-undone");
-    return { PASS: still && said === "The camera has started again, so that moment is gone. A new one is held.", still, said };
+    return { PASS: still && said === "That moment is gone. A new one is held.", still, said };
+  });
+
+  await run("anotherSourceOrNoPictureBeforeTheStartEndsUndo", async () => {
+    const seen = {};
+    const closed = async () => { const from = performance.now(); await until(() => !document.querySelector('[data-rf-undo][data-on="true"]'), 3000); return Math.round(performance.now() - from); };
+    for (const surface of ["desk", "tv"]) for (const what of ["camera", "obs", "setting"]) {
+      if (surface === "tv" && what === "setting") continue; // The settings are only on a private screen.
+      await open("", surface); await hold(); await advance(6000); await sleep(400); const run = (await state()).activeCaptureRunId;
+      await page.click("[data-rf-hold-stop]"); await isLive(); await canUndo(); const kept = (await state()).activeCaptureRunId === run;
+      if (what === "setting") {
+        await page.click("[data-rf-more-trigger]"); await page.click("[data-rf-start-settings-trigger]"); await until(() => !!document.querySelector("[data-overlay], dialog[open]"));
+        await page.evaluate(() => [...document.querySelectorAll('[role="switch"], input[type="checkbox"]')].find(e => (e.closest("label") ?? e).textContent.includes("Show the camera before the start") || e.getAttribute("aria-label")?.includes("Show the camera"))?.click());
+      } else {
+        await page.click("[data-rf-change-camera]"); await until(() => document.querySelector("[data-rf-camera-source]")?.options.length > 1);
+        await page.evaluate(w => { const list = document.querySelector("[data-rf-camera-source]"), at = [...list.options].findIndex((o, i) => w === "obs" ? /OBS/.test(o.textContent) : i !== list.selectedIndex && !/OBS/.test(o.textContent) && !o.disabled);
+          list.selectedIndex = at; list.dispatchEvent(new Event("change", { bubbles: true })); }, what);
+      }
+      const ms = await closed(); await sleep(1500); const after = await state();
+      seen[`${surface}_${what}`] = { kept, ms, camera: after.activeCaptureRunId === run ? "the old one is still open" : "released", again: await offered() };
+    }
+    return { PASS: Object.values(seen).every(s => s.kept && s.ms < 1500 && s.camera === "released" && !s.again), seen };
+  });
+
+  await run("stopWithoutAMomentLeadsToTheStartAndOffersNothing", async () => {
+    const seen = {};
+    for (const surface of ["desk", "tv"]) {
+      await open("", surface); await fixture("setSignalLost", true); await sleep(300); await page.click("[data-rf-start-delay]");
+      await until(() => !!document.querySelector("[data-rf-no-moment]"), 4000); const started = await offered();
+      await page.click("[data-rf-hold-stop]"); await isLive(); const after = await offered();
+      seen[surface] = { started, after, old: await page.evaluate(() => /stopped/i.test(document.querySelector(".rf-capture-slate")?.innerText ?? "")) };
+    }
+    return { PASS: Object.values(seen).every(s => s.started && !s.after && !s.old), seen };
   });
 
   await run("nothingIsOfferedThatCouldNotBeKept", async () => {

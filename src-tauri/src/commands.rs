@@ -1607,7 +1607,7 @@ pub fn log_frontend(
             press_start press_same press_play press_stop press_back_to_live press_refused moment_held delay_playing delay_by_itself
             undo_from_live undo_from_held undo_from_playing undo_from_look_back undo_from_other
             undo_to_live undo_to_held undo_to_playing undo_to_look_back undo_moment_gone undo_no_camera
-            live_on live_off_shared live_off_hidden live_off_setting live_off_time live_off_recovery live_off_camera
+            live_on live_off_shared live_off_hidden live_off_setting live_off_time live_off_press live_off_recovery live_off_camera
             live_off_clips live_off_ended
             live_emptied
             wake_screen wake_screen_changed wake_screen_unknown wake_camera wake_video

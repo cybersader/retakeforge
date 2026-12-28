@@ -523,7 +523,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
                 liveCorner: props.params.get("corner") === "stay" ? "stay_up" : "hide_10s",
                 delaySeconds: props.params.get("last") ?? DEMO_DELAY.delaySeconds }}
               adjustClips={props.params.get("adjust") === "off" ? false : undefined}
-              noUndo={props.params.get("undo") ? props.params.get("undo") === "0" : initialPreset !== "setup" && initialPreset !== "obs"}
+              undoMs={props.params.get("undo") === "1" || (!props.params.get("undo") && (initialPreset === "setup" || initialPreset === "obs")) ? undefined : Number(props.params.get("undo") ?? 0)}
             />
           )}
         </Show>

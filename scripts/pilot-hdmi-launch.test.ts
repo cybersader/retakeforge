@@ -52,7 +52,7 @@ test("HDMI pilot help is non-launching and the script has no dot separators", ()
 
 test("read-only preflight describes OBS and the manual Stage selection", () => {
   const output = check(["--check-only"], 0);
-  for (const hint of ["12 seconds late", "Start Live Delay", "rtmp://127.0.0.1:1935/live", "key retake", "1080p30 CFR",
+  for (const hint of ["12 seconds late", "Start the delay", "rtmp://127.0.0.1:1935/live", "key retake", "1080p30 CFR",
     "zerolatency", "30 frames", "0 B-frames", "AAC-LC 48 kHz stereo 160 kbps", "HDMI", "ffmpeg", "ffprobe"]) {
     expect(output).toContain(hint);
   }
@@ -105,7 +105,7 @@ test("Direct Camera checks need neither OBS nor a free or verifiable backup port
   try {
     const output = preflight("direct", "busy", 0);
     for (const hint of ["Direct Camera", "start screen on the TV", "USB webcam", "HDMI capture card", "video from OBS",
-      "Change camera", "Test the camera", "Start Live Delay", "12 seconds late", "Look-Back", "-10s", "0.25x", "0.5x", "Frames", "Live",
+      "name of the camera", "Test the camera", "Start the delay", "12 seconds late", "Look-Back", "-10s", "0.25x", "0.5x", "Frames", "Live",
       "Advisory: TCP port 1935 is busy", "/dev/dri/renderD128", "No app started"]) {
       expect(output).toContain(hint);
     }

@@ -16,8 +16,14 @@ function sections(page, title) {
   return { results, run: async (name, fn) => { if (!only || only.some(part => name.startsWith(part))) await section(name, fn); } };
 }
 
+/** Undo is there as people have it, only for a shorter time. Back takes the last press back that long. */
+const undo = 1000;
+const undoOver = page => waitFor(page, () => !document.querySelector('[data-rf-undo][data-on="true"]'), 4000).catch(() => { throw new Error("The offer of Undo never ended"); });
+
 function helpers(page, base) {
   const press = async (key, times = 1) => {
+    // `undo-test.mjs` covers Back while Undo is offered. Here it has its later meaning.
+    if (["Escape", "BrowserBack", "Backspace"].includes(key)) await undoOver(page);
     for (let i = 0; i < times; i++) {
       // The browser driver does not know this key, which many remotes send for Back.
       if (key === "BrowserBack") await page.evaluate(() => (document.activeElement ?? document.body).dispatchEvent(
@@ -60,7 +66,7 @@ function helpers(page, base) {
   const controlsHidden = () => waitFor(page, () => document.querySelector(".lb-panel")?.hasAttribute("data-hidden"), 8000);
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   async function open(state, surface = "tv", history = 55) {
-    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}&undo=0&history=${history}`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&surface=${surface}&state=${state}&undo=${undo}&history=${history}`);
     await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__, 8000);
   }
   /** From Start: "Same as before" with OK. It then starts by itself after 12 seconds. */
@@ -378,7 +384,7 @@ async function windowsAndForms(page, base, title, wanted) {
   const { same, toCamera, toStart, press, fixture, look, selected, badge, menuIs, controlsHidden, snap, open, live, menu } = helpers(page, base);
   await page.setViewport({ width: 1280, height: 720 });
   /** One physical press can arrive in several forms, a few milliseconds apart. */
-  const send = (...forms) => page.evaluate(async forms => {
+  const send = async (...forms) => { if (forms[0] === "BrowserBack") await undoOver(page); return page.evaluate(async forms => {
     for (const form of forms) {
       const on = document.activeElement ?? document.body, init = { bubbles: true, cancelable: true };
       if (form === "history") history.back();
@@ -393,7 +399,7 @@ async function windowsAndForms(page, base, title, wanted) {
       }
       await new Promise(done => setTimeout(done, 12));
     }
-  }, forms);
+  }, forms); };
   const where = () => page.evaluate(() => {
     const windows = [...document.querySelectorAll("[data-overlay], dialog[open]")], active = document.activeElement;
     return { open: windows.length > 0, inside: windows.some(w => w.contains(active)), ring: !!active && getComputedStyle(active).outlineStyle !== "none" && parseFloat(getComputedStyle(active).outlineWidth) >= 3,
