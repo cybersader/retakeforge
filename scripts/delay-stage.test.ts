@@ -4,7 +4,7 @@ import { LIVE_STILL_MAX_BYTES, stageBytes, StageHttpError, stageLiveStill, type 
 import { createCameraSetup } from "../src/components/delay/CameraSetup";
 import { createCaptureSim } from "../src/ipc/captureSim";
 import { createPublicPlayback } from "../src/lib/publicPlayback";
-import { createDelaySession, readLiveCornerLifetime, readStartView } from "../src/components/delay/DelayStage";
+import { createDelaySession } from "../src/components/delay/DelayStage";
 import { parseReply, parseRequest, type Reject, type Reply, type Request, type Target } from "../src/types/delayLoop";
 import { failures, reduceProof } from "./hdmi-delay-proof.mjs";
 
@@ -1143,12 +1143,7 @@ describe("proof_limits", () => {
   });
 });
 
-describe("live still transport and start view defaults", () => {
-  test("readStartView defaults to ring only and live corner lifetime defaults to hide_10s", () => {
-    expect(readStartView()).toBe("ring");
-    expect(readLiveCornerLifetime()).toBe("hide_10s");
-  });
-
+describe("live still transport", () => {
   test("stageLiveStill validates headers, size cap, and propagates HTTP refusals", async () => {
     const jpeg = new Uint8Array([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9]);
     const makeTransport = (response: Response): StageTransport => ({

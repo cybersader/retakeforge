@@ -1,0 +1,127 @@
+import { batch, createSignal } from "solid-js";
+import { hasDelayHost } from "./delayLoop";
+
+/** Every setting that Replay keeps, with its allowed values. The first one counts until a person chooses.
+ * `start_settings.rs` has the same list. */
+export const startSettingValues = {
+  startView: ["ring", "held_frame"],
+  startMode: ["auto", "manual", "early_play"],
+  liveCorner: ["hide_10s", "stay_up", "buffering_only"],
+  previewBeforeStart: ["off", "desk"],
+  adjustOnTv: ["on", "off"],
+  delaySeconds: ["12", "45"],
+} as const;
+export type SettingName = keyof typeof startSettingValues;
+export type SettingValue<N extends SettingName> = typeof startSettingValues[N][number];
+
+type Choices = { [N in SettingName]: SettingValue<N> };
+const names = Object.keys(startSettingValues) as SettingName[];
+
+/** A choice is saved exactly if it is the same in `chosen` and in `stored`, which is what the next start would use.
+ * `revision` grows with every change, so an old answer that arrives late is recognized. */
+export interface StartSettingsReply { revision: number; chosen: Choices; stored: Choices; readable: boolean }
+export interface StartSettingsPort {
+  read(): Promise<StartSettingsReply>;
+  set(name: SettingName, value: string): Promise<StartSettingsReply>;
+}
+export interface StartSettings {
+  get<N extends SettingName>(name: N): SettingValue<N>;
+  set<N extends SettingName>(name: N, value: SettingValue<N>): void;
+  /** What counts now is not what the next start would use, and no change of it is on its way. */
+  notStored(name: SettingName): boolean;
+  /** Something is stored that nobody can read, and the person has not chosen anything since. */
+  unreadable(): boolean;
+}
+
+function choices(value: (name: SettingName) => unknown): Choices {
+  return Object.fromEntries(names.map(name => [name, value(name)])) as Choices;
+}
+function complete(v: unknown): v is Choices {
+  return typeof v === "object" && v !== null && Object.keys(v).length === names.length &&
+    names.every(name => (startSettingValues[name] as readonly unknown[]).includes((v as Record<string, unknown>)[name]));
+}
+export function parseStartSettingsReply(v: unknown): StartSettingsReply {
+  const r = v as StartSettingsReply | null;
+  if (typeof r === "object" && r !== null && Object.keys(r).length === 4 && Number.isSafeInteger(r.revision) &&
+    complete(r.chosen) && complete(r.stored) && typeof r.readable === "boolean" &&
+    // Nobody can say that the limit was lifted if nobody could read it.
+    (r.readable || r.stored.adjustOnTv === "off")) return r;
+  throw new TypeError("Invalid start_settings_step reply");
+}
+
+async function step(request: { op: "read" } | { op: "set"; name: SettingName; value: string }) {
+  if (!hasDelayHost()) throw new Error("The settings require the desktop app.");
+  const { invoke } = await import("@tauri-apps/api/core");
+  return parseStartSettingsReply(await invoke("start_settings_step", { request }));
+}
+export const startSettingsPortLive: StartSettingsPort = {
+  read: () => step({ op: "read" }),
+  set: (name, value) => step({ op: "set", name, value }),
+};
+
+/** The app. Its window forgets everything when it closes, so the desktop side keeps the choices.
+ * It never waits longer than `patience`, because Replay has to start in any case. */
+export async function openStartSettings(port: StartSettingsPort, patience = 2000): Promise<StartSettings> {
+  // Someone may have limited what people can do on the TV. Until there is an answer, the limit counts.
+  const safe = choices(name => name === "adjustOnTv" ? "off" : startSettingValues[name][0]);
+  const [last, setLast] = createSignal<StartSettingsReply>({ revision: 0, chosen: safe, stored: safe, readable: false });
+  /** Chosen here and not answered yet. Everything else is what the desktop side says. */
+  const [open, setOpen] = createSignal<Partial<Record<SettingName, string>>>({});
+  const [sending, setSending] = createSignal(false), [touched, setTouched] = createSignal(false);
+  const used = (name: SettingName) => open()[name] ?? last().chosen[name];
+  const take = (reply: StartSettingsReply) => { if (reply.revision >= last().revision) setLast(reply); };
+
+  /** One after the other. A choice without an answer stays open and is sent again with the next one. */
+  async function send() {
+    if (sending()) return;
+    setSending(true);
+    const sent: Partial<Record<SettingName, string>> = {};
+    for (;;) {
+      const name = names.find(n => open()[n] !== undefined && open()[n] !== sent[n]);
+      if (!name) break;
+      const value = sent[name] = open()[name]!;
+      const reply = await port.set(name, value).catch(() => undefined);
+      if (reply) batch(() => {
+        take(reply);
+        if (open()[name] === value) setOpen(({ [name]: _, ...rest }) => rest);
+      });
+    }
+    setSending(false);
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    port.read().then(take, () => {}), // An answer that comes late still counts.
+    new Promise<void>(done => { timer = setTimeout(() => done(), patience); }),
+  ]);
+  clearTimeout(timer);
+  return {
+    get: <N extends SettingName>(name: N) => used(name) as SettingValue<N>,
+    set(name, value) {
+      batch(() => { setTouched(true); setOpen(old => ({ ...old, [name]: value })); });
+      void send();
+    },
+    notStored: name => used(name) !== last().stored[name] && !(sending() && open()[name] !== undefined),
+    unreadable: () => !last().readable && !touched(),
+  };
+}
+
+/** The simulator. The browser keeps the choices, except how late the picture is and those in `silent`. */
+export function browserStartSettings(start: Partial<Choices> = {}, silent: readonly SettingName[] = []): StartSettings {
+  const key = (name: SettingName) => `rf.delay.${name}`;
+  const [used, setUsed] = createSignal(choices(name => {
+    let value: unknown = start[name];
+    if (!value && name !== "delaySeconds") try { value = localStorage.getItem(key(name)); } catch { /* Optional in sandboxed contexts. */ }
+    return startSettingValues[name].find(v => v === value) ?? startSettingValues[name][0];
+  }));
+  return {
+    get: name => used()[name],
+    set(name, value) {
+      setUsed(old => ({ ...old, [name]: value }));
+      if (start[name] || name === "delaySeconds" || silent.includes(name)) return;
+      try { localStorage.setItem(key(name), value); } catch { /* Optional in sandboxed contexts. */ }
+    },
+    notStored: () => false,
+    unreadable: () => false,
+  };
+}

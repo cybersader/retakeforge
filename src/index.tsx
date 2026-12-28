@@ -2,6 +2,7 @@ import { render } from "solid-js/web";
 import { delayPortLive, hasDelayHost } from "./ipc/delayLoop";
 import { installNavigationGuard } from "./lib/backNav";
 import { desktopDelayBoot } from "./lib/delayLoopController";
+import { openStartSettings, startSettingsPortLive } from "./ipc/startSettings";
 import "./styles.css";
 
 /**
@@ -33,8 +34,11 @@ async function boot() {
       if (result.kind === "shielded") throw new Error("Desktop mode unavailable");
       if (result.kind === "described") {
         document.title = "RetakeForge Replay";
-        const { DelayStage } = await import("./components/delay/DelayStage");
-        render(() => <DelayStage port={delayPortLive} expected={result.target} />, root);
+        // Read while the page loads its code, so the first picture already shows what was chosen.
+        const [{ DelayStage }, settings] = await Promise.all([
+          import("./components/delay/DelayStage"), openStartSettings(startSettingsPortLive),
+        ]);
+        render(() => <DelayStage port={delayPortLive} expected={result.target} settings={settings} />, root);
         return;
       }
     } catch {

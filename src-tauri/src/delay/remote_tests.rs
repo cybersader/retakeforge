@@ -18,7 +18,7 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 /// SHA-256 of the version 2 recipe with nonce ab.., session 22.., source 33.., run 2:5:1, 16000 to 22000.
@@ -635,14 +635,21 @@ async fn p06_save_idempotency_and_instant_sse_revocation() {
     )
     .await
     .unwrap();
-    let mut init_buf = vec![0u8; 2048];
-    let n = tokio::time::timeout(Duration::from_secs(2), sse.read(&mut init_buf))
-        .await
-        .unwrap()
-        .unwrap();
-    let init_text = String::from_utf8_lossy(&init_buf[..n]);
-    assert!(init_text.contains("text/event-stream"));
-    assert!(init_text.contains("event: state"));
+    // The HTTP headers and the first event can arrive in separate TCP reads.
+    let mut sse = BufReader::new(sse);
+    let mut init_text = String::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        // HTTP headers end in CRLF CRLF. The server ends each SSE event with LF LF.
+        while !init_text.ends_with("\n\n") {
+            let n = sse.read_line(&mut init_text).await.unwrap();
+            assert_ne!(n, 0, "stream closed before the first event: {init_text}");
+        }
+    })
+    .await
+    .expect("timed out waiting for the first event");
+    let (headers, first_event) = init_text.split_once("\r\n\r\n").unwrap();
+    assert!(headers.contains("text/event-stream"));
+    assert!(first_event.starts_with("event: state\n"));
 
     // Send Save6s twice with identical operation_id -> dispatched once, second returns cached Saved
     let nonce = "cd".repeat(16);
@@ -690,12 +697,15 @@ async fn p06_save_idempotency_and_instant_sse_revocation() {
 
     // RevokeAll immediately delivers `event: revoked` and closes the SSE connection.
     svc.revoke_all().unwrap();
-    let mut rev_buf = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(2), sse.read_to_end(&mut rev_buf))
+    let mut rev_text = String::new();
+    tokio::time::timeout(Duration::from_secs(2), sse.read_to_string(&mut rev_text))
         .await
-        .unwrap();
-    let rev_text = String::from_utf8_lossy(&rev_buf);
-    assert!(rev_text.contains("event: revoked"), "got: {rev_text}");
+        .expect("stream stayed open after revocation")
+        .expect("failed to read through EOF");
+    assert!(
+        rev_text.lines().any(|line| line == "event: revoked"),
+        "got: {rev_text}"
+    );
 
     // Old session cookie is now 401
     let (st_old, _, _) = raw_http(
@@ -706,6 +716,13 @@ async fn p06_save_idempotency_and_instant_sse_revocation() {
     assert_eq!(st_old, 401);
 
     svc.shutdown();
+}
+
+async fn expect_stream_ok(s: &mut TcpStream) {
+    let mut head = [0u8; 15];
+    let read = tokio::time::timeout(Duration::from_secs(2), s.read_exact(&mut head)).await;
+    assert!(matches!(read, Ok(Ok(_))), "no answer to a new stream");
+    assert_eq!(&head, b"HTTP/1.1 200 OK");
 }
 
 #[tokio::test]
@@ -741,12 +758,7 @@ async fn sse_40_stream_cap_and_slow_reader_does_not_block_publishers() {
             )
             .await
             .unwrap();
-            let mut head = [0u8; 256];
-            let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut head))
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 200 OK"));
+            expect_stream_ok(&mut s).await;
             streams.push(s);
         }
     }
@@ -804,10 +816,7 @@ async fn one_phone_never_holds_more_than_its_two_streams() {
         )
         .await
         .unwrap();
-        let mut head = [0u8; 15];
-        let read = tokio::time::timeout(Duration::from_secs(2), s.read_exact(&mut head)).await;
-        assert!(matches!(read, Ok(Ok(_))), "no answer to a new stream");
-        assert_eq!(&head, b"HTTP/1.1 200 OK");
+        expect_stream_ok(&mut s).await;
         s
     };
     let settles_at = |wanted: usize, within: Duration| {

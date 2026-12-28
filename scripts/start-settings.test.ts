@@ -1,0 +1,166 @@
+import { describe, expect, test } from "bun:test";
+import {
+  browserStartSettings, openStartSettings, parseStartSettingsReply, startSettingValues, type SettingName, type StartSettingsPort,
+} from "../src/ipc/startSettings";
+import { NativeStartSettings, usualChoices } from "./fixtures/start-settings-native";
+
+const names = Object.keys(startSettingValues) as SettingName[];
+const wait = (ms = 5) => new Promise(done => setTimeout(done, ms));
+const portOf = (native: NativeStartSettings): StartSettingsPort => ({
+  read: async () => parseStartSettingsReply(native.read()),
+  set: async (name, value) => parseStartSettingsReply(native.set(name, value)),
+});
+/** A new start of the app. */
+const open = (native: NativeStartSettings) => { native.boot(); return openStartSettings(portOf(native)); };
+/** Lets the test decide when an answer arrives. */
+function gate() {
+  let letGo!: () => void;
+  const opened = new Promise<void>(done => { letGo = done; });
+  return { opened, letGo };
+}
+const saved = (choices: Record<string, string>) => JSON.stringify({ version: 1, settings: { ...usualChoices(), ...choices } });
+
+describe("the settings of Replay", () => {
+  test("the page and the desktop side know the same names and values", async () => {
+    const shared: unknown = await Bun.file(new URL("./fixtures/replay-settings.json", import.meta.url)).json();
+    expect(startSettingValues as unknown).toEqual(shared);
+  });
+
+  test("every choice is there again after a restart", async () => {
+    const native = new NativeStartSettings(), first = await open(native);
+    expect(names.map(name => first.get(name))).toEqual(names.map(name => startSettingValues[name][0]));
+    for (const name of names) first.set(name, startSettingValues[name][1]);
+    await wait();
+    const second = await open(native);
+    expect(names.map(name => second.get(name))).toEqual(names.map(name => startSettingValues[name][1]));
+    expect([second.unreadable(), ...names.map(second.notStored)]).toEqual([false, ...names.map(() => false)]);
+  });
+
+  test("Save on the TV stays limited whenever nobody can say what was chosen", async () => {
+    const answers = (reply: unknown): StartSettingsPort => ({ ...portOf(new NativeStartSettings()), read: async () => parseStartSettingsReply(reply) });
+    const lifted = { revision: 0, chosen: usualChoices(), stored: usualChoices(), readable: false };
+    const cases: [string, StartSettingsPort][] = [
+      ["a damaged file", portOf(new NativeStartSettings("{"))],
+      ["no answer", { ...portOf(new NativeStartSettings()), read: () => new Promise(() => {}) }],
+      ["an error", { ...portOf(new NativeStartSettings()), read: async () => { throw new Error("gone"); } }],
+      ["an unreadable file without values", answers({ settings: {}, ok: false })],
+      ["an unreadable file, but lifted", answers(lifted)],
+      ["a value that nobody knows", answers({ ...lifted, readable: true, chosen: { ...usualChoices(), adjustOnTv: "maybe" } })],
+    ];
+    for (const [what, port] of cases) {
+      const settings = await openStartSettings(port, 20);
+      expect([what, settings.get("adjustOnTv"), settings.get("startView"), settings.unreadable()]).toEqual([what, "off", "ring", true]);
+    }
+    expect((await open(new NativeStartSettings())).get("adjustOnTv")).toBe("on");
+  });
+
+  test("an answer that comes late is still used, but not for what the person chose meanwhile", async () => {
+    const native = new NativeStartSettings(saved({ delaySeconds: "45", startView: "held_frame" })), late = gate();
+    native.boot();
+    const reply = native.read();
+    const settings = await openStartSettings({ ...portOf(native), read: async () => { await late.opened; return parseStartSettingsReply(reply); } }, 5);
+    expect([settings.get("adjustOnTv"), settings.get("delaySeconds"), settings.unreadable()]).toEqual(["off", "12", true]);
+    late.letGo(); await wait();
+    expect([settings.get("adjustOnTv"), settings.get("delaySeconds"), settings.unreadable()]).toEqual(["on", "45", false]);
+
+    // The same, but someone was faster than the answer.
+    native.boot();
+    const slow = gate(), next = await openStartSettings({ ...portOf(native), read: async () => { await slow.opened; return parseStartSettingsReply(reply); } }, 5);
+    next.set("startView", "ring"); await wait();
+    slow.letGo(); await wait();
+    expect(names.map(name => next.get(name))).toEqual(names.map(name => native.read().chosen[name] as never));
+    expect([next.get("startView"), next.get("delaySeconds")]).toEqual(["ring", "45"]);
+  });
+
+  test("a choice that was not saved says so exactly as long as that is true", async () => {
+    const native = new NativeStartSettings(), settings = await open(native);
+    const marked = () => names.filter(settings.notStored);
+    native.full = true;
+    settings.set("startView", "held_frame"); await wait();
+    settings.set("startMode", "manual"); await wait();
+    expect(marked()).toEqual(["startView", "startMode"]);
+    // Back to what the file has. Nothing is lost at the next start.
+    settings.set("startView", "ring"); await wait();
+    expect(marked()).toEqual(["startMode"]);
+    native.full = false;
+    settings.set("delaySeconds", "45"); await wait();
+    expect(marked()).toEqual([]);
+    expect((await open(native)).get("startMode")).toBe("manual");
+  });
+
+  test("a quick second choice does not hide the first one, and nothing is said while a choice is on its way", async () => {
+    const native = new NativeStartSettings(), first = gate(), second = gate(), gates = [first, second];
+    native.full = true;
+    const port = portOf(native), settings = await openStartSettings({ ...port, async set(name, value) {
+      await gates.shift()!.opened;
+      return port.set(name, value);
+    } });
+    settings.set("startView", "held_frame");
+    settings.set("startMode", "manual");
+    expect(names.filter(settings.notStored)).toEqual([]);
+    first.letGo(); await wait();
+    expect(names.filter(settings.notStored)).toEqual(["startView"]);
+    second.letGo(); await wait();
+    expect(names.filter(settings.notStored)).toEqual(["startView", "startMode"]);
+  });
+
+  test("a choice without an answer stays, says so, and goes along with the next one", async () => {
+    const native = new NativeStartSettings(), port = portOf(native);
+    let gone = true;
+    const settings = await openStartSettings({ ...port, async set(name, value) {
+      if (gone) throw new Error("gone");
+      return port.set(name, value);
+    } });
+    settings.set("adjustOnTv", "off"); await wait();
+    expect([settings.get("adjustOnTv"), settings.notStored("adjustOnTv")]).toEqual(["off", true]);
+    gone = false;
+    settings.set("startView", "held_frame"); await wait();
+    expect(names.filter(settings.notStored)).toEqual([]);
+    expect((await open(native)).get("adjustOnTv")).toBe("off");
+  });
+
+  test("the words about the unreadable file go away with the first choice, even if that cannot be saved", async () => {
+    const native = new NativeStartSettings("{"), settings = await open(native);
+    expect([settings.unreadable(), names.filter(settings.notStored)]).toEqual([true, []]);
+    native.full = true;
+    settings.set("startView", "held_frame"); await wait();
+    expect([settings.unreadable(), names.filter(settings.notStored)]).toEqual([false, ["startView"]]);
+  });
+
+  test("a screen that others see cannot lift the limit, and the page shows that", async () => {
+    const native = new NativeStartSettings(saved({ adjustOnTv: "off" })), settings = await open(native);
+    native.private = false;
+    settings.set("adjustOnTv", "on"); await wait();
+    expect([settings.get("adjustOnTv"), settings.notStored("adjustOnTv")]).toEqual(["off", false]);
+  });
+
+  test("the last of several quick choices is the one that is stored", async () => {
+    const native = new NativeStartSettings(), port = portOf(native);
+    let slow = 20;
+    const settings = await openStartSettings({ ...port, async set(name, value) {
+      const ms = slow; slow = 0;
+      await wait(ms);
+      return port.set(name, value);
+    } });
+    for (const value of ["manual", "early_play", "auto", "manual", "early_play"] as const) settings.set("startMode", value);
+    await wait(60);
+    expect([native.read().stored.startMode, native.writes.at(-1), settings.notStored("startMode")]).toEqual(["early_play", "startMode=early_play", false]);
+  });
+
+  test("the answer is complete or it is no answer", () => {
+    const good = new NativeStartSettings().read();
+    expect(parseStartSettingsReply(good)).toEqual(good as never);
+    const { adjustOnTv: _, ...some } = usualChoices();
+    for (const bad of [null, [], {}, { settings: {}, ok: false }, { ...good, stored: some }, { ...good, chosen: { ...good.chosen, title: "A name" } },
+      { ...good, revision: "1" }, { ...good, readable: 1 }, { ...good, readable: false }, { ...good, path: "x" }]) {
+      expect(() => parseStartSettingsReply(bad)).toThrow();
+    }
+  });
+
+  test("a browser without storage uses the usual values, and a fixture can fix one", () => {
+    const settings = browserStartSettings({ startMode: "manual" });
+    expect(names.map(name => settings.get(name))).toEqual(names.map(name => name === "startMode" ? "manual" : startSettingValues[name][0]));
+    settings.set("delaySeconds", "45");
+    expect(settings.get("delaySeconds")).toBe("45");
+  });
+});

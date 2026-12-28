@@ -314,6 +314,7 @@ impl AppState {
         .map_err(|_| "cannot initialize isolated DVR")?;
         pilot.configure_saves(clip_folders.clone());
         pilot.tv_clips.load(&data_dir);
+        pilot.start_settings.load(&data_dir);
         let settings = AppSettings::load(&data_dir);
         Ok(Self::assemble(
             data_dir,
@@ -820,6 +821,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
                 }
                 if let Some(pilot) = &window.state::<AppState>().pilot {
                     pilot.detach();
+                    pilot.start_settings.finish();
                 }
             }
         })
@@ -849,6 +851,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
             delay::toggle_pilot_fullscreen,
             delay::wake::sleep_status,
             delay::tv_clips::tv_clips_step,
+            delay::start_settings::start_settings_step,
             delay::awake::stage_running,
             capture::ipc::capture_step,
             diag_ipc::diag_clock,
