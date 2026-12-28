@@ -89,6 +89,20 @@ export async function startHoldTest(page, base) {
     return { PASS: before && alone && back >= 4000 && back < 8000 && away, before, alone, back, away };
   });
 
+  await run("theLivePictureComesBackAfterTheTvIsUnplugged", async () => {
+    const live = () => page.evaluate(() => document.querySelectorAll("[data-rf-live-host] video, [data-rf-live-host] canvas").length);
+    const seen = {};
+    for (const when of ["start", "playing"]) {
+      await open("corner=stay"); await liveIs("full");
+      if (when === "playing") { await hold(); await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing(); await fixture("freezeClock", false); await sleep(1500); }
+      const where = when === "start" ? "full" : "corner"; await liveIs(where);
+      await fixture("setSurface", "room_tv"); await fixture("changeScreens"); const plugged = await live(); await sleep(4000); const later = await live();
+      await fixture("setSurface", "desk"); await fixture("changeScreens"); await liveIs(where);
+      seen[when] = { plugged, later, back: await live(), playing: when === "start" || !!(await look()).playing };
+    }
+    return { PASS: Object.values(seen).every(s => s.plugged === 0 && s.later === 0 && s.back === 1 && s.playing), seen };
+  });
+
   await run("theControlsAreDrawnOnceBehindTheHeldMoment", async () => {
     const seen = {};
     for (const surface of ["desk", "tv"]) {

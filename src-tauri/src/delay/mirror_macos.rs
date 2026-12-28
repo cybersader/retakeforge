@@ -504,6 +504,18 @@ pub(super) fn should_start_fullscreen() -> bool {
 mod tests {
     use super::*;
 
+    /// Every request for live pictures reads them again, ten times a second.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reading_the_displays_is_quick() {
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            let _ = native::query_displays();
+        }
+        let each = start.elapsed() / 50;
+        assert!(each < std::time::Duration::from_millis(20), "{each:?}");
+    }
+
     const BUILTIN_RECT: LogicalRect = LogicalRect {
         x: 0,
         y: 0,

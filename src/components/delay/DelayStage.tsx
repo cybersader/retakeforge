@@ -467,6 +467,12 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     setDeskPrivate(false);
     setDeskReviewEligible(false);
   }
+  /** The screens changed. If this one is private again, everything for a private screen comes back, also during Live Delay. */
+  function lookAgain() {
+    if (idle() || reviewing()) return void refreshReview(true);
+    deskChecked = false;
+    ensureDeskPrivate();
+  }
   function revokeDeskPrivate() {
     setDeskPrivate(false);
     setDeskReviewEligible(false);
@@ -655,7 +661,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
   return { screenAsked, onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
-    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
+    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips };
 }
 
@@ -721,7 +727,7 @@ export function DelayStage(props: {
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
     () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked");
   const { screenAsked, onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
-    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, revokeDeskPrivate,
+    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, stopToStart, offersClips } = createDelaySession(
     props.port, props.expected, capturePort,
     (target, delay, show, freshStart, playNowAt) => {
@@ -1248,6 +1254,13 @@ export function DelayStage(props: {
   createEffect(() => { if (!deskPrivate()) closeHeldPicture(); });
   // The live player empties itself then. Nothing that was drawn from it may stay either.
   onCleanup(onScreensChanged(closeHeldPicture));
+  // It can take a moment until the system knows all about a change.
+  let looks: ReturnType<typeof setTimeout>[] = [];
+  onCleanup(onScreensChanged(() => {
+    looks.forEach(clearTimeout);
+    looks = [200, 1000, 3000].map(ms => setTimeout(lookAgain, ms));
+  }));
+  onCleanup(() => looks.forEach(clearTimeout));
   // Not while the camera window is open, because a person is choosing there.
   createEffect(() => {
     const current = camera();
