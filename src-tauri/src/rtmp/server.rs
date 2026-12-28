@@ -1260,7 +1260,8 @@ mod tests {
             stats.clone(),
             Arc::new(AtomicBool::new(false)),
         ));
-        assert!(server.start().await.is_err());
+        let tried = tokio::time::timeout(Duration::from_secs(5), server.start()).await;
+        assert!(matches!(tried, Ok(Err(_))), "it shared a busy port");
         // Replay tells people one address for OBS, so it never moves to the next port.
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let after_busy = free.local_addr().unwrap().port();
