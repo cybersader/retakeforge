@@ -3941,6 +3941,7 @@ fn a_slow_look_at_the_screens_holds_up_nothing() {
             mode: Mode::Stage,
             delay_ms: 12000,
             anchor: Anchor::Buffered,
+            from: None,
         }));
         let first = route(&target, &plan, Track::V, None);
         let window = || Some(VerifiedBinding::desk_stage());
