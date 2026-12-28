@@ -193,13 +193,13 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       });
     },
     restart,
+    // Whatever the delay became, it comes back after exactly that time.
+    playNowAt: () => status() === "playing" ? stage?.delay : undefined,
     waiting: problem => { setDetail(waitingFor[problem]); },
     giveUp(problem) {
       stopRun();
       setDetail(gaveUp(problem));
     },
-    // Whatever the delay was, it comes back after exactly that time.
-    playNowAt: () => status() === "playing" ? stage?.delay : undefined,
   }, sleep.io);
   const idle = () => status() === "identify" || status() === "stopped" || status() === "parked";
   const canReview = () => deskPrivate() && idle() && !reviewing() && !switching() && !checkingReview() && review.availability() === "ready";
@@ -254,7 +254,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     target = ready;
     forgetDesk(); // The screen was dark for a moment, so what was seen then does not count.
     if (!lens.fromObs()) cameraPoll = setInterval(checkCamera, 1000);
-    launchStage(lens, kept.delay, false, kept.playNowAt);
+    launchStage(lens, kept.delay, false, kept.playNowAt ?? kept.delay);
   }
   function keepRunning(current: ReturnType<typeof createCameraSetup>, delay: StageDelay) {
     const identity = current.identity();
@@ -1126,10 +1126,8 @@ export function DelayStage(props: {
     const s = status();
     if (s === "playing") {
       // A start that hides its picture again returns to the plain waiting screen, not to a blurred still.
-      const settled = setTimeout(() => {
-        setHadFrame(true);
-        setHeldReader(false); // From here on Live Delay returns to the chosen delay by itself.
-      }, 1000);
+      const settled = setTimeout(() => setHadFrame(true), 1000);
+      setHeldReader(false); // From here on Live Delay returns to the chosen delay by itself, without buttons.
       onCleanup(() => clearTimeout(settled));
       setHeldPicture(undefined);
       const late = untrack(() => player()?.delay);
@@ -1377,7 +1375,7 @@ export function DelayStage(props: {
         data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
         data-offset={topRightOccupied() ? "true" : undefined} data-receipt={receiptActive() ? "true" : undefined}>
         <div class="rf-live-picture" ref={liveHost} />
-        <Show when={status() !== "identify"}><span class="rf-live-label">Live</span></Show>
+        <Show when={status() !== "identify" && liveState() === "showing"}><span class="rf-live-label">Live</span></Show>
       </div>
       <Show when={status() === "playing" && player()} keyed>
         {playback => (

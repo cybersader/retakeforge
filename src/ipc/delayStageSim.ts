@@ -718,7 +718,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       pendingDiscontinuity = undefined;
     } else if (signalLost || ring.length === 0 || completedStart === null) {
       state = { kind: "waiting_for_source" };
-    } else if (held?.row && !ring.includes(held.row)) {
+    } else if (held?.row && !held.locked && !ring.includes(held.row)) { // Once it plays, its start may leave the buffer.
       state = { kind: "discontinuity", reason: "evicted" };
     } else if (held && !held.locked && elapsed < configuredDelayMs) {
       state = { kind: "warming", buffered_ms: elapsed, required_ms: configuredDelayMs };
@@ -784,6 +784,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
       mode: "stage",
       configured_delay_ms: configuredDelayMs,
       anchor_seq: held?.row?.seq ?? null,
+      ...(held?.row ? { anchor_axis: currentAxis() } : {}),
       buffer_sufficient: sufficient && state.kind === "ready",
       completed_start_ms: completedStart,
       edge_pts_ms: signalLost ? null : edgePtsMs,
@@ -914,6 +915,15 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         if (request.delay_ms < MIN_PLAY_MS || request.delay_ms > MAX_PLAY_MS) {
           return { kind: "rejected", reason: "invalid_delay" };
         }
+        const moment = request.from, first = ring[0];
+        let row: RingRow | undefined;
+        if (moment) {
+          row = ring.find(r => r.seq === moment.seq) ?? (moment.play && first && BigInt(first.seq) > BigInt(moment.seq) ? first : undefined);
+          if (signalLost || !sameAxis(moment.axis, currentAxis()) || !row || moment.play !== (edgePtsMs - row.v_end_ms >= request.delay_ms)) {
+            log("delay.start_refused", "stale_plan");
+            return { kind: "rejected", reason: "stale_plan" };
+          }
+        }
         target = {
           ...target,
           reader: `${READER_HEX}-${++readerSerial}`,
@@ -921,7 +931,7 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         };
         readerMode = "live";
         configuredDelayMs = request.delay_ms;
-        held = request.anchor === "held" ? { row: signalLost ? undefined : ring.at(-1), locked: false } : undefined;
+        held = moment ? { row, locked: moment.play } : request.anchor === "held" ? { row: signalLost ? undefined : ring.at(-1), locked: false } : undefined;
         liveOriginSeq = undefined;
         liveOriginMs = undefined;
         lastLivePlannedMs = 0;

@@ -249,6 +249,7 @@ mod binding_tests {
         ] {
             let target = pilot.lock(&before, None).unwrap().target.clone();
             let start = Request::Start {
+                from: None,
                 anchor: Default::default(),
                 target,
                 mode: Mode::Stage,
@@ -703,10 +704,14 @@ impl Pilot {
                 mode,
                 delay_ms,
                 anchor,
+                from,
                 ..
             } => {
                 self.review.revoke();
                 if mode == Mode::Stage && binding.output.is_none() {
+                    return Err(InvalidMode);
+                }
+                if from.is_some() && (mode != Mode::Stage || anchor != wire::Anchor::Held) {
                     return Err(InvalidMode);
                 }
                 if !(1..=MAX_MS).contains(&delay_ms)
@@ -726,14 +731,16 @@ impl Pilot {
                 // Also on a mirrored screen. What plays from the held moment is late, and `serve_live` and
                 // `serve_live_still` refuse everything that is not.
                 if anchor == wire::Anchor::Held && matches!(active.mode, ReaderMode::Stage) {
-                    let row = history
-                        .coverage(&history.axis())
-                        .ok()
-                        .and_then(|c| c.rows.last().map(|r| AnchorRow::from_row(r)));
-                    active.floor = Floor::Held {
-                        ceiling: delay_ms,
-                        row,
-                        locked: false,
+                    active.floor = match &from {
+                        Some(moment) => history.go_on(moment, delay_ms).ok_or(StalePlan)?,
+                        None => Floor::Held {
+                            ceiling: delay_ms,
+                            row: history
+                                .coverage(&history.axis())
+                                .ok()
+                                .and_then(|c| c.rows.last().map(|r| AnchorRow::from_row(r))),
+                            locked: false,
+                        },
                     };
                 }
                 let reply = active.tick(&history);
@@ -1005,6 +1012,26 @@ impl Pilot {
         })
     }
 }
+impl LiveHistory<'_> {
+    /// The held moment as it was, or `None` if this video is gone or too much time has passed.
+    fn go_on(&self, moment: &wire::Moment, delay_ms: u64) -> Option<Floor> {
+        let coverage = self.coverage(&moment.axis).ok()?;
+        let held = coverage.rows.iter().find(|r| r.row.seq == moment.seq);
+        // Once it plays, its start may leave the buffer. What is left is newer.
+        let left = coverage
+            .rows
+            .first()
+            .filter(|r| moment.play && r.row.seq > moment.seq);
+        let row = AnchorRow::from_row(held.or(left)?);
+        let elapsed = self.fresh_edge().ok()?.checked_sub(row.end_ms)?;
+        // A moment that is still held would start by itself at once, somewhere else.
+        (moment.play == (elapsed >= delay_ms)).then_some(Floor::Held {
+            ceiling: delay_ms,
+            row: Some(row),
+            locked: moment.play,
+        })
+    }
+}
 fn invalidate(plan: Option<ScopedReadPlan>) {
     if let Some(plan) = plan {
         NoPreview.invalidate(&plan.dto.range.axis, plan.target.revision);
@@ -1267,6 +1294,7 @@ impl Playhead {
             target: h.target.clone(),
             mode: if stage { Mode::Stage } else { Mode::Probe },
             anchor_seq: self.floor.row().map(|row| row.seq),
+            anchor_axis: self.floor.row().map(|_| h.axis()),
             configured_delay_ms: self.delay.configured_delay_ms(),
             buffer_sufficient: sufficient,
             completed_start_ms,

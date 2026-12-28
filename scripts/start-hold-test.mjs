@@ -68,12 +68,12 @@ export async function startHoldTest(page, base) {
 
   await run("theCornerGoesAwayByItselfUnlessItShallStay", async () => {
     await open(); await liveIs("full"); await hold(); await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing();
-    await sleep(8500); const still = await look();
+    await fixture("freezeClock", false); await sleep(8500); const still = await look();
     await until(() => !document.querySelector("[data-rf-live-host]").querySelector("canvas, video"), 4000);
     const gone = await look(), asked = (await state()).liveStillRequests; await sleep(700);
     const quiet = (await state()).liveStillRequests === asked;
     await open("corner=stay"); await liveIs("full"); await hold(); await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing();
-    await sleep(11_500); const stays = await look();
+    await fixture("freezeClock", false); await sleep(11_500); const stays = await look();
     return { PASS: still.live?.place === "corner" && gone.live === null && !!gone.playing && quiet && stays.live?.place === "corner", still, gone, quiet, stays };
   });
 
@@ -105,7 +105,7 @@ export async function startHoldTest(page, base) {
     const same = (await state()).configuredDelayMs;
     // A shorter press still counts, and the next start offers that length.
     await open("last=20"); await liveIs("full"); await hold("[data-rf-same]"); await advance(9000); await waited(9000); await press("[data-rf-play-now]"); await playing();
-    const earlier = (await state()).configuredDelayMs;
+    const earlier = (await state()).configuredDelayMs; await fixture("freezeClock", false);
     await page.keyboard.press("Escape"); await until(() => !!document.querySelector("[data-rf-menu-stop]")).catch(() => page.keyboard.press("Escape"));
     await until(() => !!document.querySelector("[data-rf-menu-stop]")); await press("[data-rf-menu-stop]");
     await until(() => !!document.querySelector("[data-rf-same]:not(:disabled)"));

@@ -484,6 +484,7 @@ async fn delayed_plan_and_fragments_never_leak_prefetch_preroll_or_pre_anchor() 
     };
     let Reply::Snapshot { anchor_seq, .. } = r2.pilot.step(
         Request::Start {
+            from: None,
             target: target2,
             anchor: Anchor::Held,
             mode: Mode::Stage,

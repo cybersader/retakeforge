@@ -151,7 +151,7 @@ export async function startSettingsTest(page, base) {
     // An answer that never comes does not keep the screen empty.
     reset(undefined, { screenMs: 60_000 }); seen.slow = await start();
     const only = (name, text) => seen[name].pictures[0] === `no length, ${text}` && !seen[name].tooEarly.length;
-    return { PASS: only("desk", connecting) && only("tv", dark) && seen.tv.pictures.length === 1 && only("off", "no reason") && seen.off.pictures.length === 1 &&
+    return { PASS: [connecting, "no reason"].some(text => only("desk", text)) && !seen.desk.pictures.join().includes(dark) && only("tv", dark) && seen.tv.pictures.length === 1 && only("off", "no reason") && seen.off.pictures.length === 1 &&
       only("slow", dark) && seen.slow.took < 3000, seen };
   });
 

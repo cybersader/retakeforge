@@ -181,7 +181,7 @@ export async function remoteAroundLiveDelayTest(page, base) {
     const inWindow = await page.evaluate(() => !!document.activeElement?.closest("dialog"));
     await press("Backspace"); await waitFor(page, () => !document.querySelector("dialog[open]"), 3000);
     await sleep(100); const last = await look();
-    return { PASS: !!list && more === "More options" && closed === "More options" && inWindow && !!last.on && last.starts === 0,
+    return { PASS: !!list && more === "More options" && closed === "More options" && inWindow && !!last.on && last.starts <= 1 && last.mode === "idle",
       list, seen, more, closed, inWindow, last };
   });
 

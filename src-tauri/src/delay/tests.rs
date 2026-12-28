@@ -106,6 +106,7 @@ impl Rig {
     }
     fn start(&self, delay_ms: u64) -> Reply {
         self.step(Request::Start {
+            from: None,
             anchor: Default::default(),
             target: self.target(),
             mode: Mode::Probe,
@@ -730,6 +731,7 @@ fn pilot_hold() {
     };
     assert!(!app.hold_active());
     let Reply::Snapshot { target, .. } = step(Request::Start {
+        from: None,
         anchor: Default::default(),
         target,
         mode: Mode::Probe,
@@ -740,6 +742,7 @@ fn pilot_hold() {
     assert!(app.hold_active());
     assert_eq!(app.capture_hold.hold_epoch(), 1);
     let Reply::Snapshot { target: next, .. } = step(Request::Start {
+        from: None,
         anchor: Default::default(),
         target: target.clone(),
         mode: Mode::Probe,
@@ -1003,6 +1006,7 @@ impl Rig {
             panic!()
         };
         self.stage_step(Request::Start {
+            from: None,
             anchor: Default::default(),
             target,
             mode: Mode::Stage,
@@ -1938,6 +1942,7 @@ fn delayed_get_cannot_revoke_replacement_before_acquisition() {
         idle.reader = None;
         idle.revision += 1;
         let started = step(Request::Start {
+            from: None,
             anchor: Default::default(),
             target: idle.clone(),
             mode: Mode::Stage,
@@ -2011,6 +2016,7 @@ fn feedback_before_query_reports_stale_plan_on_source_break() {
     let mut fresh = Program::new(&r, 0, 30);
     fresh.until(24000);
     let (replacement, _) = stage_ready(r.stage_step(Request::Start {
+        from: None,
         anchor: Default::default(),
         target: t.clone(),
         mode: Mode::Stage,
@@ -3296,6 +3302,7 @@ fn live_still_refuses_mirror_unproven_privacy_busy_and_short_interval_without_pl
         ..
     } = r.pilot.step(
         Request::Start {
+            from: None,
             anchor: Default::default(),
             target,
             mode: Mode::Stage,
@@ -3418,6 +3425,7 @@ impl Rig {
     }
     fn held_start(&self, delay_ms: u64) -> Reply {
         self.desk(Request::Start {
+            from: None,
             target: self.target(),
             mode: Mode::Stage,
             delay_ms,
@@ -3529,6 +3537,7 @@ fn play_invalid_mode_when_ready_buffered_or_probe() {
         let mut src = Program::new(&r, 0, 30);
         src.until(1000);
         let Reply::Snapshot { target, .. } = r.desk(Request::Start {
+            from: None,
             mode,
             anchor,
             target: r.target(),
@@ -3561,6 +3570,94 @@ fn play_after_the_screen_became_a_mirror_is_denied() {
         }
     ));
 }
+impl Rig {
+    fn go_on(&self, seq: u64, play: bool, delay_ms: u64, axis: &super::fenced::StreamAxis) -> Reply {
+        self.desk(Request::Start {
+            target: self.target(),
+            mode: Mode::Stage,
+            delay_ms,
+            anchor: Anchor::Held,
+            from: Some(super::wire::Moment {
+                axis: axis.clone(),
+                seq,
+                play,
+            }),
+        })
+    }
+}
+/// The delay, the held moment, and how much of the wait is over.
+fn held_state(reply: &Reply) -> (u64, Option<u64>, Option<u64>) {
+    let Reply::Snapshot {
+        configured_delay_ms,
+        anchor_seq,
+        state,
+        ..
+    } = reply
+    else {
+        panic!("{reply:?}")
+    };
+    let waited = match state {
+        State::Warming { buffered_ms, .. } => Some(*buffered_ms),
+        _ => None,
+    };
+    (*configured_delay_ms, *anchor_seq, waited)
+}
+#[test]
+fn a_new_player_goes_on_at_once_from_the_same_moment() {
+    let r = Rig::new();
+    let (mut src, target) = r.held_program();
+    src.until(35000);
+    let played = r.desk(Request::Play { target });
+    let (_, plan) = stage_ready(played);
+    let axis = plan.range.axis;
+    src.until(37000);
+    let again = r.go_on(27, true, 7000, &axis);
+    assert_eq!(held_state(&again), (7000, Some(27), None));
+    assert_eq!(stage_ready(again).1.planned_target_ms, 30000);
+    // Long after its start has left the buffer.
+    src.until(120000);
+    let later = r.go_on(27, true, 7000, &axis);
+    assert_eq!(stage_ready(later).1.planned_target_ms, 113000);
+    // Without the moment, it would wait for the whole delay again.
+    let (delay, _, waited) = held_state(&r.held_start(7000));
+    assert!(delay == 7000 && waited.is_some_and(|ms| ms < 1000));
+}
+#[test]
+fn a_played_moment_can_be_held_again_until_its_time_is_over() {
+    let r = Rig::new();
+    let (mut src, target) = r.held_program();
+    src.until(35000);
+    let (_, plan) = stage_ready(r.desk(Request::Play { target }));
+    let axis = plan.range.axis;
+    src.until(38000);
+    let held = r.go_on(27, false, 45000, &axis);
+    assert_eq!(held_state(&held), (45000, Some(27), Some(10000)));
+    let Reply::Snapshot {
+        target,
+        anchor_axis,
+        ..
+    } = held
+    else {
+        panic!()
+    };
+    assert_eq!(anchor_axis.as_ref(), Some(&axis));
+    src.until(40000);
+    let played = r.desk(Request::Play { target });
+    assert_eq!(held_state(&played), (12000, Some(27), None));
+    // It would start by itself at 45 seconds, so after that nothing can be held any more.
+    let stale = Reply::Rejected {
+        reason: Reject::StalePlan,
+    };
+    src.until(73000);
+    assert_eq!(r.go_on(27, false, 45000, &axis), stale);
+    // Another run of the camera has other pictures under the same numbers.
+    let mut other = axis.clone();
+    other.fence.publisher_epoch += 1;
+    assert_eq!(r.go_on(60, false, 45000, &other), stale);
+    assert_eq!(r.go_on(900, false, 45000, &axis), stale);
+    r.pilot.feed.reset().unwrap();
+    assert_eq!(r.go_on(60, true, 7000, &axis), stale);
+}
 #[test]
 fn a_mirrored_screen_plays_from_the_held_moment_and_gets_no_live_picture() {
     use super::live::LiveGet;
@@ -3571,6 +3668,7 @@ fn a_mirrored_screen_plays_from_the_held_moment_and_gets_no_live_picture() {
         panic!()
     };
     let Reply::Snapshot { target, .. } = r.stage_step(Request::Start {
+        from: None,
         target,
         mode: Mode::Stage,
         delay_ms: 45000,

@@ -1,6 +1,6 @@
 import { batch, createSignal } from "solid-js";
 import type { DelayPort } from "../ipc/delayLoop";
-import { sameAxis, type Anchor, type Bounds, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
+import { sameAxis, type Anchor, type Bounds, type Moment, type ReplayRate, type Reply, type Target } from "../types/delayLoop";
 import {
   bounded, createStage, createStageAfterFailure, createStageFromReplay, lostDisplay, releaseReader,
   type Released, type StageDelay, type StageIO, type StageReporter, type StageStatus,
@@ -32,7 +32,7 @@ function successor(before: Target, after: Target) {
  * A single reader changes hands by CAS. Metadata polls and describe never confer
  * ownership. During a switch the predecessor and nonce are the cleanup handle. */
 export function createPublicPlayback(port: DelayPort, expected: Target, delay: StageDelay, io: StageIO,
-  show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number) {
+  show: StageReporter, silent = () => false, anchor: Anchor = "buffered", playNowAt?: number, from?: Moment) {
   const [configuredDelay, setConfiguredDelay] = createSignal<number>(delay);
   const [mode, setMode] = createSignal<Mode>("live");
   const [paused, setPaused] = createSignal(false);
@@ -88,7 +88,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     if (next === "unsupported" || next === "stopped") stopped = true;
     show(next, detail);
   }
-  let stage = createStage(livePort, expected, delay, io, status, anchor, playNowAt);
+  let stage = createStage(livePort, expected, delay, io, status, anchor, playNowAt, from);
   function stopIdle() { warn?.(); idle?.(); }
   function activity() {
     stopIdle(); hideNotice?.(); setNotice("");
@@ -145,7 +145,8 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     shortcut = undefined; join = false;
     target = handoff = undefined;
     setPaused(false); setRate(1); setMode("live");
-    stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, delay);
+    stage = createStageAfterFailure(livePort, op.target, released, configuredDelay(), io, status, clock, anchor, configuredDelay(),
+      snapshot?.anchor_seq != null && snapshot.anchor_axis ? { axis: snapshot.anchor_axis, seq: snapshot.anchor_seq, play: true } : undefined);
     setShield(false);
     if (lost) stage.setSignalLost(true);
   }
