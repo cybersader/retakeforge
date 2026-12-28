@@ -3,7 +3,7 @@ import type { PublicPlayback } from "../../lib/publicPlayback";
 import type { SaveChooser } from "../../lib/saveChooser";
 import { seconds, selectableFrom, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
 import { saveText } from "../../lib/delaySave";
-import { currentSaveRange, saveNews, type RoomSave } from "./SaveControl";
+import { saveNews, type RoomSave } from "./SaveControl";
 
 const parts: readonly SpanPart[] = ["whole", "start", "end"];
 const partLabel: Record<SpanPart, string> = {
@@ -38,12 +38,13 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
     const b = c.bounds();
     return c.span() && b ? pct(b.keys.find(k => k.start_ms >= selectableFrom(b))?.start_ms ?? b.oldest_ms) : 0;
   };
-  const ticks = createMemo(() => {
-    const v = c.shownView();
-    if (!v) return [];
-    const step = spanMs(v) > 16_000 ? 10_000 : 5000;
-    const out: { at: number; label: string }[] = [];
-    for (let back = step; back <= spanMs(v); back += step) out.push({ at: 100 - back / spanMs(v) * 100, label: `${back / 1000}s earlier` });
+  /** Seconds before the newest video. A chosen part keeps its place while time goes on, so then the marks move. */
+  const marks = createMemo(() => {
+    const v = c.shownView(), newest = c.bounds()?.keys.at(-1)?.end_ms;
+    if (!v || newest === undefined) return [];
+    const step = spanMs(v) > 16_000 ? 10_000 : 5000, out: { at: number; label: string }[] = [];
+    if (newest - v.end_ms < 1500) out.push({ at: 100, label: "Now" });
+    for (let ms = newest - step; ms >= v.start_ms; ms -= step) if (ms <= v.end_ms) out.push({ at: pct(ms), label: `${(newest - ms) / 1000} s` });
     return out;
   });
   function down(part: SpanPart, e: PointerEvent) {
@@ -163,13 +164,6 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
   return <div class="lb-range" data-fr="lb-range" data-state={c.dragging() ? "dragging" : live() ? "live" : "chosen"}
     data-start-ms={c.shown()?.start_ms} data-end-ms={c.shown()?.end_ms} data-view-ms={c.shownView() && spanMs(c.shownView()!)}
     role="group" aria-label="What Save keeps" inert={props.hidden} onPointerDown={e => { e.stopPropagation(); props.onPointer(); }}>
-    <div class="lb-range-label rf-num">
-      <Show when={c.shown()}>{s =>
-        <b style={{ left: `clamp(5.5em, ${(pct(s().start_ms) + pct(s().end_ms)) / 2}%, 100% - 5.5em)` }}>
-          {c.saved() ? "Saved, " : "Save keeps this "}{length()}s
-        </b>
-      }</Show>
-    </div>
     <div class="lb-range-strip" ref={strip} data-film={live() ? "" : undefined} onPointerDown={pressFilm}
       onPointerMove={film} onPointerUp={e => film(e, true)} onPointerCancel={e => film(e, true)}>
       <canvas ref={canvas} width="0" height="0" aria-hidden="true" />
@@ -178,7 +172,7 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
         <i class="lb-range-shade" style={{ right: "0", width: `${100 - pct(s().end_ms)}%` }} />
       </>}</Show>
       <Show when={gone() > 0}><i class="lb-range-gone" style={{ width: `${gone()}%` }} /></Show>
-      <Show when={p.mode() === "replay"}><i class="lb-range-head" style={{ left: `${pct(p.cursor())}%` }} /></Show>
+      <Show when={c.shown()}><i class="lb-range-head" style={{ left: `${p.mode() === "replay" || p.mode() === "entering" ? pct(p.cursor()) : 100}%` }} /></Show>
       <For each={parts}>{part =>
         <div ref={el => { handles[part] = el; }} class={`lb-range-${part}`} role="slider" tabindex="0"
           aria-label={partLabel[part]} aria-orientation="horizontal" aria-disabled={!c.shown() || locked()}
@@ -192,23 +186,20 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
       }</For>
     </div>
     <div class="lb-range-axis rf-num" aria-hidden="true">
-      <For each={ticks()}>{tick => <span style={{ left: `clamp(3em, ${tick.at}%, 100%)` }}>{tick.label}</span>}</For>
-      <span class="last">{p.mode() === "live" ? "now on screen" : "newest"}</span>
+      <For each={marks()}>{mark => <span style={{ left: `${mark.at}%` }}>{mark.label}</span>}</For>
     </div>
   </div>;
 }
 
-/** The hint and Save, at the end of the usual controls. */
+/** Messages, hints and Save, at the end of the usual controls. The place for the text is always there, mostly empty. */
 export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave;
   /** The last input was a key or a remote, so hints name keys. */
-  byKeys: boolean; focus: SpanPart | "save" | "other" | undefined }) {
+  byKeys: boolean; focus: SpanPart | "save" | "other" | undefined;
+  hidden: boolean; steady: boolean; ready: boolean; press: () => void }) {
   const { chooser: c, player: p, room } = props;
   const saving = () => room.state().kind === "saving" || room.state().kind === "retry";
   const length = () => c.shown() ? ` ${seconds(spanMs(c.shown()!))}s` : "";
-  const cutStep = () => {
-    const keys = c.bounds()?.keys, last = keys?.[keys.length - 1];
-    return last ? seconds(last.end_ms - last.start_ms) : "1";
-  };
+  const dragHint = room.dragHint.during(() => !props.hidden && props.steady && !props.byKeys && !c.span());
   const keys = () => {
     switch (props.focus) {
       case "start": return "Left or right moves the start, OK goes to the end, down goes to Save.";
@@ -216,7 +207,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
       case "whole": return "Left or right moves the whole clip, OK goes to Save.";
       case "save": return `OK saves this${length()}. Up changes it.`;
       case "other": return "OK presses the outlined button. Left or right picks another.";
-      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes what Save keeps, and down goes to Save. ${p.mode() === "live" ? "Back twice opens the menu." : "Back returns to Live."}`;
+      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes the clip, down goes to Save. ${p.mode() === "live" ? "Back twice opens the menu." : "Back returns to Live."}`;
     }
   };
   const tip = () => {
@@ -225,16 +216,13 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     if (state.kind === "retry") return state.hint;
     // Old news once another stream plays, unless that is the very thing it is about.
     if (state.kind === "failed" && (state.continuity === room.continuity() || state.hint === saveText.otherCamera.hint)) return state.hint;
-    if (state.kind === "saving") return "Saving...";
-    if (c.saved() && props.byKeys) return "Saved. OK goes back to Live. Up changes the clip.";
-    if (c.saved()) return "Saved. Go back to Live, or move an edge to save another part.";
+    if (state.kind === "saving") return "";
+    if (c.saved()) return props.byKeys ? "OK goes back to Live. Up changes the clip." : "";
     if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";
     if (c.shortened()) return "The oldest video has rolled off, so this clip now starts later.";
     if (c.span() && c.longest() && props.focus !== "save") return "12 seconds is the longest clip you can save.";
     if (props.byKeys) return keys();
-    if (c.dragging()) return `Edges move about ${cutStep()}s at a time, because that is where the video can be cut.`;
-    if (c.span()) return "This part repeats until you save it or go back to Live.";
-    return "Drag an edge to change the clip.";
+    return dragHint();
   };
   // While a Save runs, the button only looks disabled. A disabled button would drop the outline of a
   // remote, and then the arrows and OK reach nothing.
@@ -242,7 +230,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     <p class="lb-range-tip" role="status">{tip()}</p>
     <div class="lb-save-slot" data-fr="lb-save">
       <button class="lb-save rf-num" data-range-save="" disabled={c.saved()}
-        aria-disabled={saving() || !currentSaveRange(room, p)} onClick={() => void room.press(p)}>
+        aria-disabled={saving() || !props.ready} onClick={() => props.press()}>
         {saving() ? "Saving..." : c.saved() ? "Saved" : `Save${length()}`}
       </button>
     </div>

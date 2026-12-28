@@ -229,7 +229,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await waitFor(page, () => {
       const badge = document.querySelector(".lb-badge")?.textContent ?? "";
       const drawer = document.querySelector("#delay-frames");
-      return badge.includes("Look-Back") && badge.includes("Temporary") && drawer && !drawer.hasAttribute("inert");
+      return badge.includes("Look-Back") && / s back$/.test(document.querySelector(".lb-where")?.textContent ?? "") && drawer && !drawer.hasAttribute("inert");
     }, 10_000);
 
     await clickButtonByText(page, "0.5x");

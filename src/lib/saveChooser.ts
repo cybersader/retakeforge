@@ -27,7 +27,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
   let submitted: Span | undefined, cancelSettle: (() => void) | undefined;
   let early: { part: SpanPart; direction: -1 | 1; times: number }[] = [];
 
-  const bounds = () => player.mode() === "live" ? quick()?.bounds ?? player.bounds() : player.bounds();
+  const bounds = () => player.mode() === "live" ? quick()?.bounds ?? player.bounds() : player.bounds() ?? quick()?.bounds;
   const shown = () => span() ?? quick()?.span;
   const shownView = () => {
     const s = shown(), b = bounds();

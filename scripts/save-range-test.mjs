@@ -19,7 +19,7 @@ function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 /** Sections about playback changing hands. They run as a scenario of their own, so that both stay within the
  * time limit for one scenario. A section that is not named here runs with the others. */
-const handover = new Set(["aHungReloadIsCoveredSoon", "repeatingAChosenClipDoesNotReloadOrCover", "aPressWhileLookBackOpensCounts",
+const handover = new Set(["aHungReloadKeepsThePictureAndSaysSo", "repeatingAChosenClipDoesNotReloadOrCover", "aPressWhileLookBackOpensCounts",
   "rollOffShortensThenReturnsToLive", "aPartThatRollsOffPlaysUntilItIsGone", "lettingGoWhileTheSwitchWaitsPlaysThePart",
   "aFailedSwitchLeavesNoReturnMessage", "aRefusedSwitchNeverTouchesTheLivePicture",
   "walkingAwayGoesBackToLive"]);
@@ -37,7 +37,6 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     const fixture = window.__RF_CAPTURE_FIXTURE__, panel = document.querySelector(".lb-panel");
     return {
       state: strip?.dataset.state, start: Number(strip?.dataset.startMs), end: Number(strip?.dataset.endMs),
-      label: strip?.querySelector(".lb-range-label")?.textContent?.trim(),
       save: save?.textContent?.trim(), saveDisabled: save?.disabled, hidden: panel?.hasAttribute("data-hidden"),
       tip: document.querySelector(".lb-range-tip")?.textContent, badge: document.querySelector(".lb-badge")?.textContent,
       receipt: document.querySelector(".rf-save-receipt")?.textContent?.trim(),
@@ -164,7 +163,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     await waitFor(page, () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Saved clip"), 6000);
     const saved = await state();
     return {
-      PASS: first.badge.includes("Live Delay") && first.label === "Save keeps this 6s" && first.save === "Save 6s" && area.share <= 1 / 6 &&
+      PASS: first.badge.includes("Live Delay") && first.save === "Save 6s" && area.share <= 1 / 6 &&
         area.bars === 1 && ["Pause", "1x", "0.5x", "0.25x", "Live", "Save 6s"].every(name => area.buttons.includes(name)) &&
         !area.buttons.includes("Frames") && !area.buttons.includes("Adjust") && a11y.PASS &&
         idleMs > 2000 && idleMs < 4500 && away.badge.includes("Live Delay") && !away.commits.length &&
@@ -183,18 +182,18 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     await hiddenIs(false);
     const cameUpMs = Date.now() - from;
     await hiddenIs(true);
-    // Coming back from Look-Back leaves the picture alone, and loads nothing.
+    // Coming back from Look-Back keeps the controls for a moment, leaves the picture alone, and loads nothing.
     await page.keyboard.press("j"); await sleep(1500); await page.keyboard.press("Escape"); await sleep(150); await live();
     const back = await state(), seen = [];
     for (let i = 0; i < 20; i++) { await sleep(200); seen.push((await state()).hidden); }
     const later = await state();
     // Someone who does want them gets the marked part and Save at once. Pictures wait for a steady player.
-    await page.keyboard.press("j"); await sleep(1500); await page.keyboard.press("Escape"); await sleep(150); await live();
+    await page.keyboard.press("j"); await sleep(1500); await page.keyboard.press("Escape"); await sleep(150); await live(); await page.keyboard.press("Escape");
     const before = (await state()).thumbs, asked = Date.now();
     await page.mouse.move(700, 300); await page.mouse.move(720, 310); await hiddenIs(false); await saveReady();
     const readyMs = Date.now() - asked; await sleep(800);
     const early = (await state()).thumbs - before;
-    return { PASS: atStart.hidden && cameUpMs > 2000 && cameUpMs < 4500 && seen.every(Boolean) && later.thumbs === back.thumbs &&
+    return { PASS: atStart.hidden && cameUpMs > 2000 && cameUpMs < 4500 && !seen[0] && seen.slice(16).every(Boolean) && later.thumbs === back.thumbs &&
       !later.commits.length && readyMs < 1000 && early === 0, cameUpMs, seen, readyMs, early, back, later };
   });
 
@@ -216,7 +215,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     await live(); await stateIs("live"); await saveReady();
     const late = await state();
     await snap("03-thumbnails-late-1920x1080");
-    return { PASS: first >= 10 && first <= 14 && hidden === 0 && again <= 6 && late.label === "Save keeps this 6s", first, hidden, again, late };
+    return { PASS: first >= 10 && first <= 14 && hidden === 0 && again <= 6 && late.save === "Save 6s", first, hidden, again, late };
   });
 
   await run("lookBackThenSaveOnTheSameStrip", async () => {
@@ -291,7 +290,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     };
   });
 
-  await run("aHungReloadIsCoveredSoon", async () => {
+  await run("aHungReloadKeepsThePictureAndSaysSo", async () => {
     await open(1920, 1080, TV);
     await drag(".lb-range-start", -2); await stateIs("chosen"); await sleep(1000);
     const timeline = await page.evaluate(async () => {
@@ -302,14 +301,15 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
       while (performance.now() - from < 2500) {
         const held = document.querySelector(".lb-held"), now = held && !held.hidden ? "held"
           : document.querySelector(".lb .bg-media-hold") ? "covered" : "picture";
-        if (seen.at(-1)?.now !== now) seen.push({ now, at: Math.round(performance.now() - from) });
+        const said = document.querySelector(".lb-where").textContent;
+        if (seen.at(-1)?.now !== now || seen.at(-1).said !== said) seen.push({ now, said, at: Math.round(performance.now() - from) });
         await new Promise(resolve => setTimeout(resolve, 10));
       }
       window.__RF_CAPTURE_FIXTURE__.setSeekStall(false);
       return seen;
     });
-    const at = timeline.findIndex(t => t.now === "held"), heldMs = timeline[at + 1]?.at - timeline[at]?.at;
-    return { PASS: at >= 0 && timeline[at + 1]?.now === "covered" && heldMs >= 450 && heldMs <= 800, heldMs, timeline };
+    const held = timeline.find(t => t.now === "held")?.at, saidMs = timeline.find(t => t.said === "Loading...")?.at - held;
+    return { PASS: timeline.every(t => t.now !== "covered") && saidMs >= 900 && saidMs <= 1300, saidMs, timeline };
   });
 
   await run("repeatingAChosenClipDoesNotReloadOrCover", async () => {
