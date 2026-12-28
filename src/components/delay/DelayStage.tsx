@@ -813,7 +813,7 @@ export function DelayStage(props: {
   const playHint = createHint("Press when you are ready to watch", 6000);
   const playNote = playHint.during(() => holding() && arriving() && !pressedEarly());
   function play(event?: Event) {
-    if (pressedEarly() || noMoment()) return;
+    if (pressedEarly() || !player()?.heldMoment()) return;
     pressedPlay = true;
     playHint.learned();
     const early = !arriving() || elapsed() < MIN_PLAY_MS;
