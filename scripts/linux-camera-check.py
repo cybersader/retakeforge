@@ -165,12 +165,15 @@ def step(text):
 
 def back_to_start():
     """Escape opens the menu over the delayed picture. The first one may only hide the controls."""
-    for _ in range(4):
+    for _ in range(6):
         key("Escape")
         spot = place("Stop", [w for w in words() if w[0] == "Stop"])
         if spot:
             subprocess.run(["xdotool", "mousemove", str(round(spot[0])), str(round(spot[1])), "click", "1"], check=True, env=env)
-            return reads("Change camera")
+            if wait_for("the start screen", lambda: place("Change camera", words()), 12):
+                return
+            # Live Delay closes the menu when the picture is gone for a moment, and reading the screen takes seconds.
+            print("      NOTE: the menu was gone before the click, so it is opened again", flush=True)
         time.sleep(1)
     shot("no-menu")
     sys.exit("The menu with Stop did not open.")
