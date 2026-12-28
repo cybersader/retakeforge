@@ -36,7 +36,7 @@ pub fn playback(code: &str) {
         {
             BUFFER.store(0, Relaxed);
             SESSION.store(NEXT.fetch_add(1, Relaxed), Relaxed);
-            tracing::info!(name: "rf.delay_start");
+            tracing::info!(name: "rf.delay_start", reason=code);
         }
         "playback_stopped" | "playback_identify" | "playback_unsupported"
             if SESSION.load(Relaxed) != 0 =>

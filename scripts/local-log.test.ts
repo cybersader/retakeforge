@@ -46,7 +46,7 @@ test("every page event and wrapped native command has a named code in Rust", () 
     for (const match of matches) codes.add(prefix + match[1]);
   };
   const src = (path: string) => read(`src/${path}`);
-  const page = readdirSync(new URL("../src/", import.meta.url), { recursive: true })
+  const page = readdirSync(new URL("../src/", import.meta.url), { recursive: true, encoding: "utf8" }).map(String)
     .filter(path => /\.tsx?$/.test(path)).map(src).filter(s => s.includes("/logger\"") || s.includes("function pageEvent("));
   const all = page.join("\n");
   const wrapped = page.filter(s => /(?:import\(|invoke \} from )"[./]+logger"/.test(s)).join("\n");
