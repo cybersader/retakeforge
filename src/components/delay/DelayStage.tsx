@@ -780,7 +780,14 @@ export function DelayStage(props: {
   /** Start now was used for this start, so its button does not come back. */
   const [startedNow, setStartedNow] = createSignal(false);
   /** The player has taken the press, and its delay is fixed. Before that, nothing is promised. */
-  const accepted = () => (player()?.delay ?? 0) < (lastDelay() ?? 0);
+  const accepted = () => hasPlayed() || (player()?.delay ?? 0) < (lastDelay() ?? 0);
+  /** Once it has played, the delay is what it is, also when the video has to begin again. */
+  const [hasPlayed, setHasPlayed] = createSignal(false);
+  createEffect(() => {
+    const now = status();
+    if (now === "playing") setHasPlayed(true);
+    else if (now === "identify" || now === "stopped" || now === "unsupported") setHasPlayed(false);
+  });
   /** The words over the picture that stands still. */
   const countsDown = () => arriving() && (timing() !== "manual" || startedNow() || accepted() || elapsed() >= 40000);
   const holdTitle = () => !arriving() ? warming().label
