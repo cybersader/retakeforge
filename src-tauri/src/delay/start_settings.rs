@@ -51,9 +51,13 @@ fn usual() -> Choices {
 
 /// None only if there is nothing at all under this name. A link, a folder or a pipe is not a file.
 fn content(dir: &Path) -> io::Result<Option<Map<String, Value>>> {
+    let absent = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
     let file = match regular(&dir.join(FILE)) {
-        // A folder behind a broken link is not the same as no folder.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && (dir.is_dir() || !dir.is_symlink()) => {
+        // Something else in the place of the folder is not the same as no folder.
+        Err(e)
+            if absent(&e)
+                && (dir.is_dir() || dir.symlink_metadata().is_err_and(|e| absent(&e))) =>
+        {
             return Ok(None)
         }
         file => file?,
