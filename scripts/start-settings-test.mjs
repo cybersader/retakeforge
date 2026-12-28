@@ -3,6 +3,7 @@
 // picture of the start screen is compared, so a choice that appears late is found.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { NativeStartSettings, usualChoices } from "./fixtures/start-settings-native.ts";
 import { createSectionRunner, navigate, standalone, waitFor, withBase } from "./lib/browser.mjs";
 
 const shotsDir = process.env.START_SETTINGS_SHOTS_DIR || "";
@@ -18,37 +19,38 @@ const CHOICES = [
 
 export async function startSettingsTest(page, base) {
   const { results, run } = createSectionRunner(page, "start-settings-test");
-  /** Lives outside the page, as the file of the real app does. */
-  const native = { settings: {}, ok: true, full: false, silent: false, screenMs: 0, shared: false, remote: false };
-  const reset = (next = {}) => Object.assign(native, { settings: {}, ok: true, full: false, silent: false, screenMs: 0, shared: false, remote: false }, next);
+  /** Lives outside the page, as the real app does. */
+  let native, host;
+  const reset = (file, next = {}) => {
+    native = new NativeStartSettings(file);
+    host = { silent: false, screenMs: 0, shared: false, remote: false, remoteFails: false, remoteFull: false, starts: 0, ...next };
+  };
+  const stored = choices => JSON.stringify({ version: 1, settings: { ...usualChoices(), ...choices } });
+  reset();
   await page.exposeFunction("__rfNative", async (command, args) => {
     const request = args?.request;
     if (command === "delay_step" && request?.op === "describe") return { value: { kind: "described",
       target: { station_id: "local-program", session_id: "1".repeat(32), binding_epoch: "1", reader: null, revision: "0" } } };
     if (command === "review_step" && request?.op === "describe") {
-      await new Promise(done => setTimeout(done, native.screenMs));
-      return { value: native.shared ? { kind: "blocked", code: "mirrored_display", message: "", only_tv: false }
+      await new Promise(done => setTimeout(done, host.screenMs));
+      return { value: host.shared ? { kind: "blocked", code: "mirrored_display", message: "", only_tv: false }
         : { kind: "ready", saved_count: 0, min_trim_ms: 500, library_ready: true, only_tv: false } };
     }
     if (command === "capture_step" && request?.op === "list") return { value: { kind: "devices", catalog_epoch: "1", obs_backup_available: true,
       devices: [{ device_id: "a", name: "Studio Camera A", subtitle: "", modes: [{ mode_id: "m", label: "1080p30", width: 1920, height: 1080,
         fps_num: 30, fps_den: 1, pixel_format: "h264", copy_eligible: true, supported: true, unsupported_reason: null }] }] } };
+    if (command === "capture_step" && request?.op === "start") host.starts++;
     if (command === "tv_clips_step") return { value: { allowed: false, saved: true } };
     if (command === "pilot_window_fullscreen") return { value: false };
     if (command === "plugin:event|listen") return { value: 1 };
-    if (command === "physical_remote_get_global_preference") return { value: { enabled: native.remote } };
+    if (command === "physical_remote_get_global_preference") return { value: { enabled: host.remote } };
     if (command === "physical_remote_set_global_bindings") {
-      if (!native.full && request.persist !== false) native.remote = request.enabled;
-      return { value: { enabled: false, backend: "none", configurable: false, results: [], saved: !native.full } };
+      if (!host.remoteFull && request.persist !== false) host.remote = request.enabled;
+      return host.remoteFails ? {} : { value: { enabled: false, backend: "none", configurable: false, results: [] } };
     }
     if (command === "start_settings_step") {
-      if (native.silent) return { silent: true };
-      if (request.op === "set") {
-        native.settings[request.name] = request.value;
-        if (!native.full) native.ok = true;
-        return { value: { settings: native.settings, ok: !native.full } };
-      }
-      return { value: { settings: native.settings, ok: native.ok } };
+      if (host.silent) return { silent: true };
+      return { value: request.op === "set" ? native.set(request.name, request.value) : native.read() };
     }
     return {};
   });
@@ -65,34 +67,35 @@ export async function startSettingsTest(page, base) {
         return reply.value;
       },
     };
-    // What a person can see of the start screen, once for every painted picture.
+    // What a person can see of the start screen, once for every painted picture. Before that there is nothing at all.
     window.__pictures = [];
+    window.__tooEarly = [];
     const look = () => {
-      const setup = document.querySelector(".rf-cap-setup"), title = setup?.querySelector("h1");
-      if (title && getComputedStyle(setup).opacity !== "0") {
-        const now = [title.textContent, setup.querySelector('[data-rf-duration] [aria-pressed="true"]')?.textContent ?? "no choice",
-          setup.querySelector("[data-rf-preview-frame]") ? "picture" : "no picture"].join(", ");
+      const stage = document.querySelector("main.rf-capture"), title = stage?.querySelector("h1");
+      if (title) {
+        const now = [title.textContent, stage.querySelector('[data-rf-duration] [aria-pressed="true"]')?.textContent ?? "no choice",
+          stage.querySelector("[data-rf-preview-frame]") ? "picture" : "no picture"].join(", ");
         if (window.__pictures.at(-1) !== now) window.__pictures.push(now);
-      }
+      } else if (stage && !window.__pictures.length && (stage.innerText.trim() || stage.querySelector("button"))) window.__tooEarly.push(stage.innerText);
       requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
   });
 
-  const settled = (ms = 5000) => waitFor(page, () => {
-    const start = document.querySelector("[data-rf-start-delay]");
-    return !!start && getComputedStyle(start.closest(".rf-cap-setup")).opacity !== "0";
-  }, ms);
-  /** A new start. The private window has nothing left from before. */
-  async function start() {
+  /** A new start. The private window has nothing left from before, and the desktop side only has its file. */
+  async function load() {
     await navigate(page, base);
     await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
-    const began = performance.now();
+    native.boot(); host.starts = 0;
     await navigate(page, base);
-    await settled();
+  }
+  async function start() {
+    const began = performance.now();
+    await load();
+    await waitFor(page, () => !!document.querySelector("[data-rf-start-delay]"), 5000);
     const took = performance.now() - began;
     await new Promise(done => setTimeout(done, 700));
-    return { took, pictures: await page.evaluate(() => window.__pictures) };
+    return { took, ...await page.evaluate(() => ({ pictures: window.__pictures, tooEarly: window.__tooEarly })) };
   }
   async function openSettings() {
     await waitFor(page, () => !!document.querySelector("[data-rf-more-trigger]"));
@@ -114,51 +117,81 @@ export async function startSettingsTest(page, base) {
 
   await run("everyChoiceIsSetAgainAfterClosing", async () => {
     reset();
-    const first = await start();
+    const first = await start(), untouched = native.read().chosen;
+    // The choice on the start screen, through closing and opening.
     await page.click('[data-rf-delay-ms="45000"]');
+    const late = await start(); await snap("01-forty-five");
     await openSettings();
-    const before = await chosen(); await snap("01-first-start");
-    for (const [, , text] of CHOICES) await press(text);
-    await waitFor(page, () => document.querySelector('[aria-label="Saving a clip on the TV"] [aria-pressed="true"]')?.textContent.startsWith("Save always"));
+    await press("Show the camera picture");
+    const before = await chosen();
+    for (const [, , text] of CHOICES.slice(1)) await press(text);
     await new Promise(done => setTimeout(done, 200));
     const inPage = await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("rf.delay.")));
     const again = await start(); await snap("02-second-start");
     await openSettings();
     const after = await chosen(); await snap("03-second-start-settings");
-    const kept = CHOICES.every(([name, value, text]) => native.settings[name] === value && after.includes(text) && !before.includes(text));
-    return { PASS: kept && native.settings.delaySeconds === "45" && inPage.length === 0 && first.pictures.length === 1 &&
-      again.pictures.length === 1 && again.pictures[0] === "This screen shows the camera with a delay, no choice, picture",
-      before, after, first, again, native: native.settings, inPage };
+    // Back to the countdown, so 12 or 45 seconds can be chosen again. It is still 45.
+    await press("Show a countdown");
+    const back = await start();
+    const usual = ["Show the camera picture", "By itself", "10 seconds longer", "People can choose which part to save", "Off, the clips stay closed"];
+    return { PASS: JSON.stringify(untouched) === JSON.stringify(usualChoices()) && first.pictures.join() === "This screen shows the camera 12 seconds late, 12 seconds late, no picture" &&
+      late.pictures.join() === "This screen shows the camera 45 seconds late, 45 seconds late, no picture" &&
+      JSON.stringify(before) === JSON.stringify(usual) && CHOICES.every(([, , text]) => after.includes(text)) && inPage.length === 0 &&
+      again.pictures.join() === "This screen shows the camera with a delay, no choice, picture" && back.pictures.join() === late.pictures.join(),
+      untouched, before, after, first, late, again, back, inPage };
   });
 
   await run("theFirstPictureIsAlreadyRight", async () => {
-    const seen = {};
-    reset({ settings: { delaySeconds: "45" }, screenMs: 400 });
-    seen.countdown = await start(); await snap("04-forty-five");
+    const seen = {}, picture = stored({ startView: "held_frame", startMode: "manual", previewBeforeStart: "desk" });
     // The computer needs a moment to say who sees this screen.
-    reset({ settings: { startView: "held_frame", startMode: "manual", previewBeforeStart: "desk" }, screenMs: 400 });
+    reset(stored({ delaySeconds: "45" }), { screenMs: 400 });
+    seen.countdown = await start();
+    reset(picture, { screenMs: 400 });
     seen.picture = await start();
     // Everybody sees a mirrored TV, so the countdown is right there.
-    native.shared = true;
+    host.shared = true;
     seen.tv = await start();
     // An answer that never comes does not keep the screen empty.
-    Object.assign(native, { shared: false, screenMs: 60_000 });
+    Object.assign(host, { shared: false, screenMs: 60_000 });
     seen.slow = await start();
-    const only = (name, picture) => seen[name].pictures.length === 1 && seen[name].pictures[0] === picture;
+    const only = (name, text) => seen[name].pictures.length === 1 && seen[name].pictures[0] === text && !seen[name].tooEarly.length;
     return { PASS: only("countdown", "This screen shows the camera 45 seconds late, 45 seconds late, no picture") &&
       only("picture", "This screen shows the camera with a delay, no choice, picture") &&
       only("tv", "This screen shows the camera 12 seconds late, 12 seconds late, no picture") && seen.slow.took < 3000, seen };
   });
 
+  await run("theEmptyScreenTakesNoKeys", async () => {
+    const early = {};
+    for (const key of ["Enter", "Space", "ArrowRight", "Tab"]) {
+      reset(stored({ startView: "held_frame", startMode: "manual" }), { screenMs: 800 });
+      await load();
+      await waitFor(page, () => !!document.querySelector("main.rf-capture"));
+      const empty = await page.evaluate(() => !document.querySelector("h1"));
+      await page.keyboard.press(key); await page.keyboard.press("ArrowRight"); await page.keyboard.press("Enter");
+      await waitFor(page, () => !!document.querySelector("[data-rf-start-delay]:not(:disabled)"));
+      await page.waitForFunction(() => document.activeElement?.matches("[data-rf-start-delay]"));
+      // An OK that was meant for the screen before arrives right after the start screen appeared.
+      await page.keyboard.press("Enter");
+      await new Promise(done => setTimeout(done, 150));
+      early[key] = { empty, starts: host.starts, writes: [...native.writes], still: await page.evaluate(() => !!document.querySelector("h1")) };
+    }
+    await new Promise(done => setTimeout(done, 1000));
+    await page.keyboard.press("Enter");
+    await new Promise(done => setTimeout(done, 300));
+    return { PASS: Object.values(early).every(e => e.empty && e.still && e.starts === 0 && !e.writes.length) && host.starts === 1, early, starts: host.starts };
+  });
+
   await run("aDamagedFileKeepsTheLimitOnTheTv", async () => {
-    reset({ settings: { adjustOnTv: "off" }, ok: false });
+    // What is left of it even says that people can choose.
+    reset(stored({ adjustOnTv: "on" }).slice(0, -1));
     await start(); await openSettings();
     const note = () => page.evaluate(() => document.querySelector("[data-rf-settings-unreadable]")?.textContent ?? "");
     const said = await note(), limited = await chosen(); await snap("05-damaged-file");
+    native.full = true;
     await press("People can choose which part to save");
-    await waitFor(page, () => !document.querySelector("[data-rf-settings-unreadable]"));
+    await waitFor(page, () => !document.querySelector("[data-rf-settings-unreadable]") && !!document.querySelector("[data-rf-not-stored]"));
     // Without any answer, Replay starts all the same, and the limit stays.
-    reset({ settings: { adjustOnTv: "on" }, silent: true });
+    reset(stored({ adjustOnTv: "on" }), { silent: true });
     const silent = await start(); await openSettings();
     const unsure = await chosen();
     return { PASS: said.includes("could not read") && limited.includes("Save always keeps the last 6 seconds") && limited.includes("Show a countdown") &&
@@ -166,30 +199,51 @@ export async function startSettingsTest(page, base) {
   });
 
   await run("aChoiceThatCannotBeStoredSaysSoRightThere", async () => {
-    reset({ full: true });
+    reset(); native.full = true;
     await start();
     await page.click('[data-rf-delay-ms="45000"]');
     await waitFor(page, () => !!document.querySelector(".rf-cap-setup [data-rf-not-stored]"));
     const onStart = await complaints(); await snap("06-not-stored-start-screen");
-    const late = await page.evaluate(() => document.querySelector("h1").textContent);
     await openSettings();
     const said = {};
     for (const [name, , text] of CHOICES) {
       const count = (await complaints()).length;
       await press(text);
-      await waitFor(page, n => document.querySelectorAll("[data-rf-not-stored]").length > n, 3000, count);
+      // "When I press Start now" hides 12 and 45 seconds, and with them the words about them.
+      await waitFor(page, (n, hides) => document.querySelectorAll("[data-rf-not-stored]").length === n + (hides ? 0 : 1), 3000, count, name === "startMode");
       said[name] = await complaints();
     }
     await snap("07-not-stored-settings");
-    await press("Use the remote while another window is in front");
-    await waitFor(page, () => !!document.querySelector('[aria-label="Remote"] [data-rf-not-stored]'));
-    const used = await chosen();
+    const hidden = !said.adjustOnTv.includes("start screen");
     // Space is free again. One more choice stores everything.
     native.full = false;
     await press("10 seconds longer");
-    await waitFor(page, () => !document.querySelector(".rf-cap-setup [data-rf-not-stored], [data-rf-start-settings] section:not([aria-label='Remote']) [data-rf-not-stored]"));
-    return { PASS: onStart.join() === "start screen" && late.includes("45 seconds late") && used.includes("Show the camera picture") &&
-      said.startView.includes("While the delayed video gets ready") && said.adjustOnTv.includes("Saving a clip on the TV"), onStart, late, said, used };
+    await waitFor(page, () => !document.querySelector("[data-rf-not-stored]"));
+    // What could not be saved really is gone after closing.
+    native.full = true;
+    await press("Show a countdown");
+    await waitFor(page, () => !!document.querySelector("[data-rf-not-stored]"));
+    await start(); await openSettings();
+    const next = await chosen();
+    return { PASS: onStart.join() === "start screen" && hidden && said.startView.includes("While the delayed video gets ready") &&
+      said.adjustOnTv.includes("Saving a clip on the TV") && next.includes("Show the camera picture"), onStart, said, next };
+  });
+
+  await run("theRemoteSaysExactlyWhatTheNextStartWouldUse", async () => {
+    const shown = () => page.evaluate(() => ({ on: document.querySelector('[aria-label="Remote"] [role="switch"]').getAttribute("aria-checked"),
+      said: !!document.querySelector('[aria-label="Remote"] [data-rf-not-stored]') }));
+    const flip = async () => { await press("Use the remote while another window is in front"); await new Promise(done => setTimeout(done, 200)); return shown(); };
+    // Stored, but the computer refuses the buttons in the next step.
+    reset(undefined, { remoteFails: true });
+    await start(); await openSettings();
+    const refused = await flip();
+    Object.assign(host, { remoteFails: false, remoteFull: true });
+    const offNotSaved = await flip(), backOn = await flip();
+    host.remoteFull = false;
+    const offSaved = await flip();
+    const is = (state, on, said) => state.on === String(on) && state.said === said;
+    return { PASS: is(refused, true, false) && is(offNotSaved, false, true) && is(backOn, true, false) && is(offSaved, false, false) && !host.remote,
+      refused, offNotSaved, backOn, offSaved };
   });
 
   await page.removeScriptToEvaluateOnNewDocument(script.identifier);

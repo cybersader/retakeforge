@@ -820,6 +820,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
                 }
                 if let Some(pilot) = &window.state::<AppState>().pilot {
                     pilot.detach();
+                    pilot.start_settings.finish();
                 }
             }
         })

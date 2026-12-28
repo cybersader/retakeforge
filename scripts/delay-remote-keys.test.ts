@@ -617,10 +617,9 @@ describe("focus-independent Room TV remote", () => {
         { kind: "scrub", delta_ms: 2147483648 }, { kind: "scrub", deltaMs: 1000 }, { kind: "scrub", delta_ms: 1.5 },
         { kind: "set_frames", open: 1 }].map(action => ({ ...event, action })),
     ]) expect(() => parsePhysicalRemoteEvent(invalid)).toThrow();
-    const reply = { enabled: true, backend: "portal", configurable: true, results: [row], saved: true };
+    const reply = { enabled: true, backend: "portal", configurable: true, results: [row] };
     expect(parsePhysicalRemoteGlobalReply(reply)).toEqual(reply);
     expect(() => parsePhysicalRemoteGlobalReply({ ...reply, extra: 1 })).toThrow();
-    expect(() => parsePhysicalRemoteGlobalReply({ ...reply, saved: undefined })).toThrow();
     for (const invalid of [{ ...row, ok: 1 }, { ...row, id: "capture.pause" }, { ...row, extra: true },
       { ...row, accelerator: "Space", id: "replay.Space" }]) {
       expect(() => parsePhysicalRemoteGlobalReply({ ...reply, results: [invalid] })).toThrow();
@@ -640,7 +639,7 @@ describe("focus-independent Room TV remote", () => {
   test("browser fixtures never request native bindings or listen for native commands", async () => {
     expect(await getPhysicalRemoteGlobalPreference()).toEqual({ enabled: false });
     expect(await setPhysicalRemoteGlobalBindings({ enabled: true })).toEqual({
-      enabled: false, backend: "none", configurable: false, results: [], saved: true,
+      enabled: false, backend: "none", configurable: false, results: [],
     });
     await configurePhysicalRemoteGlobalShortcuts();
     const stop = await listenPhysicalRemote(() => { throw new Error("unexpected event"); }, () => {});

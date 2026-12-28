@@ -44,7 +44,7 @@ export function nearestBox(from: Box, boxes: readonly Box[], arrow: Arrow): numb
 export function createStageKeys(options: {
   /** False where the screen is only a part of a page, so it never takes the keys of the rest. */
   whole: boolean;
-  /** Names what is on the screen. `playing` is the picture alone, `clips` is not ours. */
+  /** Names what is on the screen. `playing` is the picture alone, `clips` is not ours, `empty` shows nothing yet. */
   screen: () => string;
   /** Left or right on the start button. Returns false when there is nothing to pick. */
   pickDelay: (arrow: "left" | "right") => boolean;
@@ -65,7 +65,7 @@ export function createStageKeys(options: {
   let walkedTo: Element | undefined;
   let mouse: { x: number; y: number } | undefined;
 
-  const ours = () => screen() !== "playing" && screen() !== "clips";
+  const ours = () => !["playing", "clips", "empty"].includes(screen());
   /** Any window over the stage: the settings, the camera, the phone, sharing, Updates and the problem report. */
   const topWindow = () => root && [...root.querySelectorAll<HTMLElement>(WINDOW)].pop();
   const settled = () => performance.now() - since >= OK_GUARD_MS;
@@ -160,6 +160,8 @@ export function createStageKeys(options: {
     if (!root || screen() === "clips") return;
     if (target !== document.body && target !== document.documentElement && !root.contains(target)) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
+    // Nobody can mean something that is not on the screen yet.
+    if (screen() === "empty") { e.preventDefault(); e.stopImmediatePropagation(); return; }
     // A window belongs to the stage even when a click left the selection nowhere.
     const area = topWindow();
     const arrow = arrows[e.key], ok = e.key === "Enter" || e.key === " ", text = !!target.closest(TEXT);

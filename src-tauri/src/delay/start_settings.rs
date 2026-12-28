@@ -1,16 +1,21 @@
 //! What a person chose in the settings and on the start screen. The page cannot keep it, because its
 //! private window forgets everything when it closes. Only the names and values below are ever stored.
-use super::playhead::trusted_document;
+use super::playhead::{trusted_document, VerifiedBinding};
+use super::save_store::{patiently, regular, replace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use tauri::Manager;
 
 const FILE: &str = "replay-settings.json";
+/// Always the same name, so a crash leaves at most one, and the next start removes it.
+const NEW_FILE: &str = "replay-settings.json.new";
 const VERSION: u8 = 1;
 const MAX_BYTES: u64 = 4096;
 
@@ -24,12 +29,13 @@ const KNOWN: &[(&str, &[&str])] = &[
     ("delaySeconds", &["12", "45"]),
 ];
 /// Someone may have limited what people can do on the TV. If that cannot be read, the limit stays.
-const WHEN_UNSURE: (&str, &str) = ("adjustOnTv", "off");
+const LIMIT: (&str, &str) = ("adjustOnTv", "off");
 
-type Chosen = BTreeMap<&'static str, &'static str>;
+/// Always all known names.
+type Choices = BTreeMap<&'static str, &'static str>;
 
 #[derive(Serialize, Deserialize)]
-struct Stored<T> {
+struct File<T> {
     version: u8,
     settings: T,
 }
@@ -39,114 +45,164 @@ fn known(name: &str, value: &str) -> Option<(&'static str, &'static str)> {
     Some((*name, *values.iter().find(|known| **known == value)?))
 }
 
-/// None if nobody has chosen anything yet.
-fn stored(dir: &Path) -> io::Result<Option<Map<String, Value>>> {
-    let path = dir.join(FILE);
-    match fs::metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-        // Opening something like a pipe could wait forever.
-        Ok(found) if !found.is_file() => return Err(io::ErrorKind::InvalidData.into()),
-        Ok(_) => {}
-    }
+fn usual() -> Choices {
+    KNOWN.iter().map(|(name, all)| (*name, all[0])).collect()
+}
+
+/// None only if there is nothing at all under this name. A link, a folder or a pipe is not a file.
+fn content(dir: &Path) -> io::Result<Option<Map<String, Value>>> {
+    let file = match regular(&dir.join(FILE)) {
+        // A folder behind a broken link is not the same as no folder.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && (dir.is_dir() || !dir.is_symlink()) => {
+            return Ok(None)
+        }
+        file => file?,
+    };
     let mut json = String::new();
-    fs::File::open(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_string(&mut json)?;
+    file.take(MAX_BYTES + 1).read_to_string(&mut json)?;
     // Serde also accepts positional arrays for structs.
     if json.len() as u64 > MAX_BYTES || !json.trim_start().starts_with('{') {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let stored: Stored<Map<String, Value>> = serde_json::from_str(&json)?;
-    if stored.version != VERSION {
+    let file: File<Map<String, Value>> = serde_json::from_str(&json)?;
+    if file.version != VERSION {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(Some(stored.settings))
+    Ok(Some(file.settings))
 }
 
-/// The choices, and whether the file could be read.
-fn read(dir: &Path) -> (Chosen, bool) {
-    let (name, limit) = WHEN_UNSURE;
-    match stored(dir) {
-        Ok(None) => (Chosen::new(), true),
-        Ok(Some(settings)) => {
-            let mut chosen: Chosen = settings
-                .iter()
-                .filter_map(|(name, value)| known(name, value.as_str()?))
-                .collect();
-            if settings.contains_key(name) {
-                chosen.entry(name).or_insert(limit);
-            }
-            (chosen, true)
-        }
+/// The choices for the next start, and whether they could be read.
+fn read(dir: &Path) -> (Choices, bool) {
+    let mut choices = usual();
+    let settings = match content(dir) {
+        Ok(None) => return (choices, true),
+        Ok(Some(settings)) => Some(settings),
         Err(error) => {
             tracing::warn!("Could not read the stored settings: {error}");
-            (Chosen::from([WHEN_UNSURE]), false)
+            None
         }
-    }
+    };
+    choices.extend([LIMIT]);
+    let readable = settings.is_some();
+    let settings = settings.unwrap_or_default();
+    choices.extend(
+        settings
+            .iter()
+            .filter_map(|(name, value)| known(name, value.as_str()?)),
+    );
+    (choices, readable)
 }
 
-fn write(dir: &Path, settings: &Chosen) -> io::Result<()> {
+fn write(dir: &Path, settings: &Choices) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let _ = fs::remove_file(dir.join(NEW_FILE));
+    let mut new = tempfile::Builder::new()
+        .prefix(NEW_FILE)
+        .rand_bytes(0)
+        .tempfile_in(dir)?;
     let version = VERSION;
-    serde_json::to_writer(&mut tmp, &Stored { version, settings })?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(dir.join(FILE)).map_err(|e| e.error)?;
+    serde_json::to_writer(&mut new, &File { version, settings })?;
+    new.as_file().sync_all()?;
+    replace(new, &dir.join(FILE))?;
     // The new name has to survive a power cut as well.
     #[cfg(unix)]
     fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 
-#[derive(Default)]
 struct Current {
     dir: Option<PathBuf>,
-    chosen: Chosen,
-    /// False while the file holds something that could not be read.
+    revision: u64,
+    /// What counts until Replay closes.
+    chosen: Choices,
+    /// What the next start would use.
+    stored: Choices,
     readable: bool,
 }
 
-#[derive(Default)]
-pub(crate) struct StartSettings(Mutex<Current>);
+pub(crate) struct StartSettings {
+    current: Mutex<Current>,
+    under_way: Arc<AtomicUsize>,
+}
+
+impl Default for StartSettings {
+    fn default() -> Self {
+        Self {
+            current: Mutex::new(Current {
+                dir: None,
+                revision: 0,
+                chosen: usual(),
+                stored: usual(),
+                readable: true,
+            }),
+            under_way: Arc::default(),
+        }
+    }
+}
+
+/// A request that has arrived and is not finished yet.
+struct UnderWay(Arc<AtomicUsize>);
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
 
 impl StartSettings {
     pub(crate) fn load(&self, dir: &Path) {
-        let (chosen, readable) = read(dir);
+        let _ = fs::remove_file(dir.join(NEW_FILE));
+        let (choices, readable) = read(dir);
         *self.current() = Current {
             dir: Some(dir.to_path_buf()),
-            chosen,
+            revision: 0,
+            chosen: choices.clone(),
+            stored: choices,
             readable,
         };
     }
 
-    fn current(&self) -> std::sync::MutexGuard<'_, Current> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    fn current(&self) -> MutexGuard<'_, Current> {
+        self.current.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A known choice counts until Replay closes, even if it cannot be stored. The next one that can
-    /// be stored takes it along.
-    fn set(&self, name: &str, value: &str) -> io::Result<()> {
-        let (name, value) = known(name, value).ok_or(io::ErrorKind::InvalidInput)?;
-        let mut current = self.current();
-        current.chosen.insert(name, value);
-        let dir = current.dir.as_ref().ok_or(io::ErrorKind::NotFound)?;
-        write(dir, &current.chosen)?;
-        current.readable = true;
-        Ok(())
+    fn begin(&self) -> UnderWay {
+        self.under_way.fetch_add(1, SeqCst);
+        UnderWay(self.under_way.clone())
     }
 
-    fn answer(&self, request: &Request) -> Reply {
-        let ok = match request {
-            Request::Read {} => self.current().readable,
-            Request::Set { name, value } => self
-                .set(name, value)
-                .inspect_err(|e| tracing::warn!("Could not store a setting: {e}"))
-                .is_ok(),
-        };
+    /// The window is gone. A change that was made right before still gets its moment.
+    pub(crate) fn finish(&self) {
+        let end = Instant::now() + Duration::from_secs(2);
+        while self.under_way.load(SeqCst) > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `private` is asked only before the limit on the TV is lifted.
+    fn answer(&self, request: &Request, private: impl FnOnce() -> bool) -> Reply {
+        let mut now = self.current();
+        if let Request::Set { name, value } = request {
+            now.revision += 1;
+            match known(name, value) {
+                Some((name, value)) if name != LIMIT.0 || value == LIMIT.1 || private() => {
+                    now.chosen.insert(name, value);
+                    let stored = now.dir.as_deref().ok_or(io::ErrorKind::NotFound.into());
+                    match stored.and_then(|dir| patiently(|| write(dir, &now.chosen))) {
+                        Ok(()) => {
+                            now.stored = now.chosen.clone();
+                            now.readable = true;
+                        }
+                        Err(error) => tracing::warn!("Could not store a setting: {error}"),
+                    }
+                }
+                _ => tracing::warn!("A change of a setting was refused"),
+            }
+        }
         Reply {
-            settings: self.current().chosen.clone(),
-            ok,
+            revision: now.revision,
+            chosen: now.chosen.clone(),
+            stored: now.stored.clone(),
+            readable: now.readable,
         }
     }
 }
@@ -158,12 +214,14 @@ pub enum Request {
     Set { name: String, value: String },
 }
 
+/// A choice is saved exactly if it is the same in `chosen` and in `stored`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Reply {
-    /// Only what a person chose. For everything else the page knows the usual value.
-    settings: Chosen,
-    /// False if the file could not be read, or if this change could not be stored.
-    ok: bool,
+    /// Grows with every change, so the page can tell an old answer from a new one.
+    revision: u64,
+    chosen: Choices,
+    stored: Choices,
+    readable: bool,
 }
 
 #[tauri::command]
@@ -171,52 +229,87 @@ pub async fn start_settings_step(
     request: Request,
     window: tauri::WebviewWindow,
 ) -> Result<Reply, String> {
+    // Ask now. The window can be gone by the time the file is written.
+    if window.label() != "main" || !window.url().is_ok_and(|url| trusted_document(&url)) {
+        return Err("Untrusted window".into());
+    }
+    let state = window.state::<crate::AppState>();
+    let under_way = state
+        .pilot
+        .as_ref()
+        .ok_or("Not Replay")?
+        .start_settings
+        .begin();
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if window.label() != "main" || !window.url().is_ok_and(|url| trusted_document(&url)) {
-            return Err("Untrusted window");
-        }
-        let state = window.state::<crate::AppState>();
+        let _under_way = under_way;
+        let state = app.state::<crate::AppState>();
         let pilot = state.pilot.as_ref().ok_or("Not Replay")?;
-        Ok(pilot.start_settings.answer(&request))
+        Ok(pilot.start_settings.answer(&request, || {
+            VerifiedBinding::verify_review(&window).is_some_and(|b| b.private_review_allowed())
+        }))
     })
     .await
     .map_err(|_| "The settings are not available.".to_string())?
-    .map_err(str::to_string)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const YES: fn() -> bool = || true;
     fn loaded(dir: &Path) -> StartSettings {
         let settings = StartSettings::default();
         settings.load(dir);
         settings
     }
-    fn get(settings: &StartSettings, name: &str) -> Option<&'static str> {
-        settings.current().chosen.get(name).copied()
+    fn ask(settings: &StartSettings) -> Reply {
+        settings.answer(&Request::Read {}, || panic!("reading asks nothing"))
+    }
+    fn set(settings: &StartSettings, name: &str, value: &str) -> Reply {
+        let (name, value) = (name.into(), value.into());
+        settings.answer(&Request::Set { name, value }, YES)
     }
     fn file(dir: &Path, text: impl AsRef<[u8]>) {
         fs::write(dir.join(FILE), text).unwrap();
+    }
+    fn unsure() -> Choices {
+        let mut choices = usual();
+        choices.extend([LIMIT]);
+        choices
+    }
+    fn is_unreadable(dir: &Path, what: &str) {
+        let reply = ask(&loaded(dir));
+        assert!(!reply.readable, "{what}");
+        assert_eq!(
+            (&reply.chosen, &reply.stored),
+            (&unsure(), &unsure()),
+            "{what}"
+        );
     }
 
     #[test]
     fn every_choice_is_still_set_after_a_restart() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("not-created-yet");
-        assert!(loaded(&dir).current().chosen.is_empty());
+        let first = ask(&loaded(&dir));
+        assert_eq!(
+            (&first.chosen, &first.stored, first.readable),
+            (&usual(), &usual(), true)
+        );
+        assert!(!dir.exists(), "reading creates nothing");
         for (name, values) in KNOWN {
+            assert_eq!(ask(&loaded(&dir)).chosen[name], values[0], "{name}");
             for value in values.iter().rev() {
-                loaded(&dir).set(name, value).unwrap();
-                assert_eq!(get(&loaded(&dir), name), Some(*value), "{name}");
+                let reply = set(&loaded(&dir), name, value);
+                assert_eq!((reply.chosen[name], reply.stored[name]), (*value, *value));
+                assert_eq!(ask(&loaded(&dir)).chosen[name], *value, "{name}");
             }
-            loaded(&dir).set(name, values[1]).unwrap();
+            set(&loaded(&dir), name, values[1]);
         }
         // One file holds them all, and nothing else is left in the folder.
-        let settings = loaded(&dir);
-        for (name, values) in KNOWN {
-            assert_eq!(get(&settings, name), Some(values[1]), "{name}");
-        }
+        let last = ask(&loaded(&dir));
+        assert!(KNOWN.iter().all(|(name, all)| last.chosen[name] == all[1]));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         assert!(fs::metadata(dir.join(FILE)).unwrap().len() < MAX_BYTES / 4);
     }
@@ -245,25 +338,25 @@ mod tests {
             ("title", "A name"),
             ("", ""),
         ] {
-            assert!(settings.set(name, value).is_err(), "{name}={value}");
+            assert_eq!(
+                set(&settings, name, value).chosen,
+                usual(),
+                "{name}={value}"
+            );
         }
-        assert!(settings.current().chosen.is_empty());
         assert!(!dir.path().join(FILE).exists());
     }
 
     #[test]
     fn a_damaged_file_never_stops_the_start_and_keeps_the_limit_on_the_tv() {
         let good = r#"{"version":1,"settings":{"startView":"held_frame","adjustOnTv":"on"}}"#;
-        let check = |dir: &Path, what: &str| {
-            let settings = loaded(dir);
-            let reply = settings.answer(&Request::Read {});
-            assert!(!reply.ok, "{what}");
-            assert_eq!(reply.settings, Chosen::from([WHEN_UNSURE]), "{what}");
-        };
         let dir = tempfile::tempdir().unwrap();
         file(dir.path(), good);
-        assert_eq!(get(&loaded(dir.path()), "startView"), Some("held_frame"));
-        assert_eq!(get(&loaded(dir.path()), "adjustOnTv"), Some("on"));
+        let reply = ask(&loaded(dir.path()));
+        assert_eq!(
+            (reply.chosen["startView"], reply.chosen["adjustOnTv"]),
+            ("held_frame", "on")
+        );
         for text in [
             "",
             "{}",
@@ -276,13 +369,35 @@ mod tests {
             &format!("{good}{}", " ".repeat(5000)),
         ] {
             file(dir.path(), text);
-            check(dir.path(), text);
+            is_unreadable(dir.path(), text);
         }
         file(dir.path(), [0xff, 0xfe, 0]);
-        check(dir.path(), "not text");
+        is_unreadable(dir.path(), "not text");
         fs::remove_file(dir.path().join(FILE)).unwrap();
         fs::create_dir(dir.path().join(FILE)).unwrap();
-        check(dir.path(), "a folder");
+        is_unreadable(dir.path(), "a folder");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_nothing_at_all_is_a_first_start() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("data");
+        fs::create_dir(&dir).unwrap();
+        symlink(root.path().join("gone"), dir.join(FILE)).unwrap();
+        is_unreadable(&dir, "a link to nothing");
+        // The next choice replaces the link and leaves alone what it pointed to.
+        assert!(set(&loaded(&dir), "delaySeconds", "45").readable);
+        assert!(!root.path().join("gone").exists());
+        assert_eq!(ask(&loaded(&dir)).chosen["adjustOnTv"], "off");
+        fs::rename(dir.join(FILE), root.path().join("elsewhere")).unwrap();
+        symlink(root.path().join("elsewhere"), dir.join(FILE)).unwrap();
+        is_unreadable(&dir, "a link to a file");
+        let away = root.path().join("away");
+        symlink(root.path().join("gone"), &away).unwrap();
+        is_unreadable(&away, "a folder behind a broken link");
+        assert_eq!(ask(&loaded(&root.path().join("never"))).chosen, usual());
     }
 
     #[test]
@@ -290,12 +405,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         file(dir.path(), "{");
         let settings = loaded(dir.path());
-        settings.set("startView", "held_frame").unwrap();
-        assert!(settings.answer(&Request::Read {}).ok);
-        assert_eq!(get(&loaded(dir.path()), "adjustOnTv"), Some("off"));
-        // Only a person opens it again.
-        settings.set("adjustOnTv", "on").unwrap();
-        assert_eq!(get(&loaded(dir.path()), "adjustOnTv"), Some("on"));
+        assert!(set(&settings, "startView", "held_frame").readable);
+        assert_eq!(ask(&loaded(dir.path())).chosen["adjustOnTv"], "off");
+        // Only a person lifts it again.
+        set(&settings, "adjustOnTv", "on");
+        assert_eq!(ask(&loaded(dir.path())).chosen["adjustOnTv"], "on");
+    }
+
+    #[test]
+    fn a_screen_that_others_see_can_set_the_limit_but_not_lift_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = loaded(dir.path());
+        let from_tv = |name: &str, value: &str| {
+            let (name, value) = (name.into(), value.into());
+            settings.answer(&Request::Set { name, value }, || false)
+        };
+        assert_eq!(from_tv("adjustOnTv", "off").stored["adjustOnTv"], "off");
+        let refused = from_tv("adjustOnTv", "on");
+        assert_eq!(
+            (refused.chosen["adjustOnTv"], refused.stored["adjustOnTv"]),
+            ("off", "off")
+        );
+        assert_eq!(ask(&loaded(dir.path())).chosen["adjustOnTv"], "off");
+        assert_eq!(from_tv("delaySeconds", "45").stored["delaySeconds"], "45");
     }
 
     #[test]
@@ -306,33 +438,97 @@ mod tests {
             r#"{"version":1,"later":1,"settings":{"startView":"cinema","startMode":"manual",
             "liveCorner":3,"adjustOnTv":"maybe","clip":"A name"}}"#,
         );
-        let reply = loaded(dir.path()).answer(&Request::Read {});
-        assert_eq!(
-            reply.settings,
-            Chosen::from([("startMode", "manual"), WHEN_UNSURE])
-        );
-        assert!(reply.ok);
+        let reply = ask(&loaded(dir.path()));
+        let mut expected = unsure();
+        expected.insert("startMode", "manual");
+        assert_eq!((reply.chosen, reply.readable), (expected, true));
     }
 
     #[test]
-    fn a_choice_that_cannot_be_stored_says_so_and_counts_until_the_end() {
+    fn a_choice_that_cannot_be_stored_counts_until_the_end_and_is_not_called_stored() {
         let root = tempfile::tempdir().unwrap();
         let blocked = root.path().join("a-file");
         fs::write(&blocked, "").unwrap(); // A file cannot hold the settings folder.
         let settings = loaded(&blocked);
-        let set = |name: &str, value: &str| {
-            settings.answer(&Request::Set {
-                name: name.into(),
-                value: value.into(),
+        let reply = set(&settings, "startView", "held_frame");
+        assert_eq!(
+            (reply.chosen["startView"], reply.stored["startView"]),
+            ("held_frame", "ring")
+        );
+        assert!(!reply.readable);
+        fs::remove_file(&blocked).unwrap();
+        let later = set(&settings, "delaySeconds", "45");
+        assert_eq!(later.chosen, later.stored);
+        assert!(later.revision > reply.revision);
+        let next = ask(&loaded(&blocked)).chosen;
+        assert_eq!(
+            (next["startView"], next["delaySeconds"]),
+            ("held_frame", "45")
+        );
+    }
+
+    #[test]
+    fn what_a_crash_left_behind_goes_away() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(NEW_FILE), "{").unwrap();
+        let settings = loaded(dir.path());
+        assert!(!dir.path().join(NEW_FILE).exists());
+        fs::write(dir.path().join(NEW_FILE), "{").unwrap();
+        set(&settings, "delaySeconds", "45");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn closing_waits_for_a_change_that_has_arrived() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Arc::new(loaded(dir.path()));
+        let (under_way, writer) = (settings.begin(), settings.clone());
+        let write = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            set(&writer, "delaySeconds", "45");
+            drop(under_way);
+        });
+        settings.finish();
+        assert_eq!(ask(&loaded(dir.path())).chosen["delaySeconds"], "45");
+        write.join().unwrap();
+        // It never waits forever, and not at all without a change.
+        let (stuck, began) = (settings.begin(), Instant::now());
+        settings.finish();
+        assert!(began.elapsed() < Duration::from_secs(4));
+        drop(stuck);
+        let began = Instant::now();
+        settings.finish();
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    /// As a virus scanner does right after a file was written.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_another_program_holds_for_a_moment_is_still_read_and_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        set(&loaded(dir.path()), "startView", "held_frame");
+        let hold = || {
+            let held = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(dir.path().join(FILE))
+                .unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                drop(held);
             })
         };
-        let reply = set("startView", "held_frame");
-        assert!(!reply.ok);
-        assert_eq!(reply.settings.get("startView"), Some(&"held_frame"));
-        fs::remove_file(&blocked).unwrap();
-        assert!(set("delaySeconds", "45").ok);
-        assert_eq!(get(&loaded(&blocked), "startView"), Some("held_frame"));
-        assert_eq!(get(&loaded(&blocked), "delaySeconds"), Some("45"));
+        let scanner = hold();
+        let settings = loaded(dir.path());
+        assert_eq!(ask(&settings).chosen["startView"], "held_frame");
+        scanner.join().unwrap();
+        let scanner = hold();
+        assert_eq!(
+            set(&settings, "delaySeconds", "45").stored["delaySeconds"],
+            "45"
+        );
+        scanner.join().unwrap();
     }
 
     #[test]

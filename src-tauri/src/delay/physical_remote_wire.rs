@@ -68,8 +68,6 @@ pub struct PhysicalRemoteGlobalReply {
     pub backend: String,
     pub configurable: bool,
     pub results: Vec<GlobalBindResult>,
-    /// False if the choice could not be stored for the next start.
-    pub saved: bool,
 }
 
 pub fn is_allowed_global_remote_accelerator(key: &str) -> bool {

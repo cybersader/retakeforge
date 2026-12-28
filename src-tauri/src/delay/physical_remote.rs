@@ -125,15 +125,13 @@ async fn apply(
 ) -> Result<PhysicalRemoteGlobalReply, String> {
     let (keys, dispatch) = prepare(bindings)?;
     // Save validated intent independently of desktop approval or individual key grants.
-    let mut saved = true;
     if let Some(request) = preference {
-        let stored = app
+        let saved = app
             .path()
             .app_config_dir()
             .map_err(io::Error::other)
             .and_then(|dir| save_preference(&dir, request));
-        if let Err(error) = stored {
-            saved = false;
+        if let Err(error) = saved {
             tracing::warn!("Could not save Room TV shortcut preference: {error}");
         }
     }
@@ -143,7 +141,6 @@ async fn apply(
         backend: results.first().map_or("none", |r| r.backend).into(),
         configurable: results.iter().any(|r| r.configurable),
         results,
-        saved,
     })
 }
 

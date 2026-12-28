@@ -146,7 +146,7 @@ jobs:
       # folder, a second process, and a crash at every step of a Save.
       - name: cargo test (saved clips)
         working-directory: src-tauri
-        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake
+        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake start_settings
 
       # Downloads the newest published alpha from GitHub and checks its signature, as the app does.
       - name: cargo test (real update channel)
@@ -185,7 +185,7 @@ jobs:
       # folder, a second process, and a crash at every step of a Save.
       - name: cargo test (saved clips)
         working-directory: src-tauri
-        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake
+        run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake start_settings
 
       # Downloads the newest published alpha from GitHub and checks its signature, as the app does.
       - name: cargo test (real update channel)

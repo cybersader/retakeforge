@@ -228,8 +228,17 @@ fn publish_json(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<Fi
     Ok(file)
 }
 
+/// Tries again for a moment if another program holds a file, which only happens on Windows.
+#[cfg_attr(windows, allow(unused_mut))]
+pub(super) fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(windows)]
+    return host::patiently(action);
+    #[cfg(not(windows))]
+    action()
+}
+
 /// Swaps in a new version of an edit. The caller must sync the folder afterwards.
-fn replace(tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+pub(super) fn replace(tmp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     return host::replace(tmp, path);
     #[cfg(not(windows))]
