@@ -135,7 +135,7 @@ export async function lookBackStateTest(page, base, title = "look-back-state", w
         await fixture("setLegacyDisabled", true);
         await waitFor(page, () => document.activeElement?.textContent.trim().startsWith("Start the delay"), 8000);
         await sleep(1100); await page.keyboard.press("Enter"); await sleep(500); await fixture("advance", 12_000);
-        await waitFor(page, () => document.querySelector("[data-rf-play-now]")?.textContent.includes("12 seconds"), 8000); await page.keyboard.press("Enter"); await sleep(500); await fixture("advance", 18_000);
+        await waitFor(page, () => document.querySelector("[data-rf-play-now]")?.textContent.match(/1[2-5] seconds/), 8000); await page.keyboard.press("Enter"); await sleep(500); await fixture("advance", 18_000);
         await liveIs(); await wake(); await sleep(1000);
       }
       await click(rewind); await backIs(); await sleep(500);

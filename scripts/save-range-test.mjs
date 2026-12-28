@@ -563,7 +563,8 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     const after = await state();
     // The badge alone proves nothing. The one player left has to be on the screen.
     await sleep(600);
-    const players = await page.evaluate(() => [...document.querySelectorAll("canvas[data-rf-stage-canvas]")].map(el => {
+    // The live picture in the corner is a player of its own.
+    const players = await page.evaluate(() => [...document.querySelectorAll("canvas[data-rf-stage-canvas]")].filter(el => !el.closest("[data-rf-live-host]")).map(el => {
       const r = el.getBoundingClientRect();
       return { top: r.top, left: r.left, width: r.width, height: r.height };
     }));
