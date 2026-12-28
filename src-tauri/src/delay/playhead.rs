@@ -331,6 +331,7 @@ pub struct PlayheadRegistry {
 pub struct Pilot {
     pub(super) review: super::review::Service,
     pub(crate) tv_clips: super::tv_clips::TvClips,
+    pub(crate) start_settings: super::start_settings::StartSettings,
     pub(crate) remote: super::remote::Service,
     pub(crate) tv_satellite: super::tv_satellite::Service,
     pub(super) pack_permit: Arc<Semaphore>,
@@ -380,6 +381,7 @@ impl Pilot {
         Ok(Self {
             review: super::review::Service::new(),
             tv_clips: Default::default(),
+            start_settings: Default::default(),
             remote: super::remote::Service::new(),
             tv_satellite: super::tv_satellite::Service::new(),
             pack_permit: Arc::new(Semaphore::new(1)),
