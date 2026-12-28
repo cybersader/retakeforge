@@ -39,11 +39,11 @@ export function stillTransport(): StageTransport {
 export class StageHttpError extends Error {
   constructor(readonly status: number) { super(`Stage request failed (${status})`); }
 }
-async function stageGet(io: StageTransport, path: string, signal: AbortSignal) {
+async function stageGet(io: StageTransport, path: string, signal: AbortSignal, orStatus = 200) {
   const base = io.windows ? "http://rfcache.localhost" : "rfcache://localhost";
   const response = await io.fetch(base + path, { method: "GET", cache: "no-store", credentials: "omit",
     redirect: "error", referrerPolicy: "no-referrer", signal });
-  if (path !== "/health" && response.status !== 200) throw new StageHttpError(response.status);
+  if (path !== "/health" && response.status !== 200 && response.status !== orStatus) throw new StageHttpError(response.status);
   if (response.redirected || response.headers.get("x-rf-proto") !== "1") throw new Error("Stage protocol mismatch");
   return response;
 }
@@ -103,6 +103,22 @@ export async function stageLiveStill(io: StageTransport, signal: AbortSignal): P
     seq,
     ptsMs: Number(pts),
   };
+}
+export const LIVE_PART_MAX_BYTES = 8 * 1024 * 1024;
+export interface LivePart { run: string; last: string; codec: string | null; bytes: Uint8Array | null }
+/** The header of the live video, or its pictures after `after`. No bytes means that there is no newer picture yet. */
+export async function stageLive(io: StageTransport, signal: AbortSignal, from?: { run: string; after: string }): Promise<LivePart> {
+  if (from && (!/^\d+\/\d+\/\d+$/.test(from.run) || !isU64(from.after))) throw new Error("Invalid live route");
+  const response = await stageGet(io, from ? `/live/v1/frames/${from.run}/${from.after}` : "/live/v1/init", signal, 204);
+  const h = response.headers, run = h.get("x-rf-run"), last = h.get("x-rf-last"), codec = h.get("x-rf-codec");
+  if (h.get("cache-control") !== "no-store" || !run || !/^\d+\/\d+\/\d+$/.test(run) || !isU64(last) ||
+    (from ? run !== from.run : !codec || !/^avc1\.[\da-f]{6}$/i.test(codec) || response.status !== 200) ||
+    Number(h.get("content-length")) > LIVE_PART_MAX_BYTES) throw new Error("Invalid live response");
+  if (response.status === 204 || !response.body) return { run, last, codec, bytes: null };
+  // Only a few pictures at a time, so nothing is reserved for the largest possible answer.
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > LIVE_PART_MAX_BYTES || signal.aborted) throw new Error("Invalid live response");
+  return { run, last, codec, bytes };
 }
 async function readStageBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, reservation: Uint8Array) {
   const limit = reservation.byteLength;
