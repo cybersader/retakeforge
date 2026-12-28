@@ -43,14 +43,13 @@ id="rf-playback-$$"
 tools="$id-tools"
 app="$id-app"
 mkdir -p "$out"
-# linux-camera-check.sh sets this, plugs in a virtual camera and lends plug_in and unplug.
+# linux-camera-check.sh sets this, plugs in a virtual camera and lends plug_in, unplug and plug_in_second.
 camera=
 tools_extra=()
 app_extra=()
 if [[ ${CHECK:-} == camera ]]; then
   camera=yes
-  # The test picture runs at a fixed priority, so it is as steady as a real camera.
-  extra+=(--device "$node" --cap-add SYS_NICE --ulimit rtprio=20)
+  extra+=(--device "$node" --device "$second")
   tools_extra=(tesseract-ocr)
   if [[ $system == fedora ]]; then app_extra=(ffmpeg-free); else app_extra=(ffmpeg); fi
 fi
@@ -175,12 +174,14 @@ stop_app() {
 
 if [[ -n $camera ]]; then
   # On a real desktop, the person at the screen may use the cameras.
-  for container in "$tools" "$app"; do "$engine" exec "$container" chmod 666 "$node"; done
+  for container in "$tools" "$app"; do "$engine" exec "$container" chmod 666 "$node" "$second"; done
   person() { "$engine" exec --user 1000:1000 -e HOME=/rf -e PYTHONDONTWRITEBYTECODE=1 "$tools" timeout -s KILL 600 python3 /camera.py "$1"; }
+  sudo modprobe -r vivid
   steps() {
     person camera && start_app && person first &&
       unplug && person gone &&
-      plug_in && person camera && person back
+      plug_in && person camera && person back &&
+      plug_in_second && person minute
   }
   status=0
   steps || status=1

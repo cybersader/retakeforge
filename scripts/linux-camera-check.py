@@ -39,10 +39,8 @@ def begin(name, *output, sound=()):
     """Start sending, and remember when, so a later step knows which moment should be visible."""
     os.makedirs(STATE, exist_ok=True)
     picture = ["-re", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30"]
-    # A camera has its own clock. Without this, a busy computer makes the test picture stutter.
-    steady = ["chrt", "--fifo", "10"] if name == "camera" else []
     with open(f"{STATE}/{name}.log", "w", encoding="utf-8") as log:
-        writer = subprocess.Popen([*steady, "ffmpeg", "-nostdin", "-v", "error", *picture, *sound, "-vf", squares(name == "obs"), *output],
+        writer = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", *picture, *sound, "-vf", squares(name == "obs"), *output],
                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     with open(f"{STATE}/{name}", "w", encoding="ascii") as state:
         state.write(f"{writer.pid} {time.time()}")
@@ -214,15 +212,6 @@ def back():
     click("Change camera")
     reads("Where the picture comes from")
     shot("camera-window")
-    step("The test of one minute")
-    click("Test the camera")
-    time.sleep(20)
-    shot("test-running")
-    ended = wait_for("the end of the test", lambda: place("The camera works", words()) or place("not smooth", words())
-                     or place("did not succeed", words()) or place("cannot use", words()), 120)
-    shot("test-result")
-    print(f"      the test says: {' '.join(w[0] for w in words())[:900]}", flush=True)
-    result = "The camera works" if ended and place("The camera works", words()) else "The test did not pass"
     step("Change camera, to the video from OBS")
     click("Test camera")
     key("Down")
@@ -250,11 +239,34 @@ def back():
     delayed("camera")
     shot("camera-after-obs")
     end("obs")
-    if result != "The camera works":
-        sys.exit("The test of one minute did not pass. Everything else did.")
 
 
-STEPS = {"camera": camera_on, "first": first, "gone": gone, "back": back}
+def minute():
+    """The picture of `camera` comes from a program and stutters. This one has its own clock, as real cameras do."""
+    step("A second camera is plugged in. It is chosen and tested for one minute")
+    back_to_start()
+    reads("Test camera, without sound")
+    time.sleep(4)
+    click("Change camera")
+    reads("Where the picture comes from")
+    key("Down")
+    for _ in range(3):
+        if place("vivid", words()):
+            break
+        key("Return")
+    reads("vivid", 5)
+    click("Test the camera")
+    time.sleep(20)
+    shot("test-running")
+    reads("The camera works", 120)
+    shot("test-passed")
+    click("Done")
+    click("Start Live Delay")
+    reads("Live Delay 12s", 60)
+    shot("second-camera-delayed")
+
+
+STEPS = {"camera": camera_on, "first": first, "gone": gone, "back": back, "minute": minute}
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in STEPS:
         sys.exit(f"usage: linux-camera-check.py {'|'.join(STEPS)}")
