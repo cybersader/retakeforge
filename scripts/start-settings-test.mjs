@@ -111,7 +111,7 @@ export async function startSettingsTest(page, base) {
     .map(b => b.querySelector("span").firstChild.textContent));
   /** Where the words about a choice that was not stored stand. */
   const complaints = () => page.evaluate(() => [...document.querySelectorAll("[data-rf-not-stored]")]
-    .map(p => p.closest("section")?.getAttribute("aria-label") ?? "start screen"));
+    .map(p => p.closest("section") ? p.closest("section").getAttribute("aria-label") ?? "a switch" : "start screen"));
   const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
   await page.setViewport({ width: 1280, height: 900 });
 
