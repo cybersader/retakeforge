@@ -11,6 +11,7 @@ import {
 } from "../ipc/delayStageSim";
 import { createRemoteSim } from "../ipc/remoteSim";
 import { createFixtureRemoteShare } from "../lib/fixtureRemoteShare";
+import { screensChanged } from "../ipc/screens";
 import type { UpdaterPort, UpdaterStatusDto } from "../ipc/updater";
 import type { Request, Target } from "../types/delayLoop";
 
@@ -108,6 +109,8 @@ export interface CaptureFixtureHandle {
   setSignalLost(lost: boolean): void;
   newRun(): void;
   failPlayer(): void;
+  /** What the desktop side says when a screen was added, removed or moved. */
+  changeScreens(): void;
   sleep(ms: number): void;
   setDisplay(display: "same" | "other" | "missing"): void;
   setAwakeRefused(refused: boolean): void;
@@ -465,6 +468,7 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       refusePlay: world.refusePlay,
       setSignalLost,
       failPlayer: () => world.failPlayer(),
+      changeScreens: screensChanged,
       newRun: world.newRun,
       sleep: world.sleep,
       setDisplay: world.setDisplay,

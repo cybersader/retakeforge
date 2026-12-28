@@ -813,6 +813,7 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .on_window_event(|window, event| {
+            delay::screen_events::on_window(window, event);
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 delay::physical_remote::shutdown(window.app_handle().clone());
                 if let Some(capture) = &window.state::<AppState>().capture {
@@ -916,7 +917,8 @@ fn run_pilot(mut context: tauri::Context<tauri::Wry>) -> Result<(), Box<dyn std:
                         && load_once.swap(false, Ordering::SeqCst)
                 })
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-                .build()?;
+                .build()
+                .map(|window| delay::screen_events::watch(&window))?;
             let sampler = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticks = tokio::time::interval(std::time::Duration::from_millis(8));

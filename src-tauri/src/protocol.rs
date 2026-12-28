@@ -480,11 +480,13 @@ pub(crate) mod pilot {
         } else {
             StatusCode::OK
         };
+        let length = part.bytes.len();
         let mut res = pilot_response(origin, status, part.bytes);
         let headers = res.headers_mut();
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
         headers.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("x-rf-proto, x-rf-run, x-rf-last, x-rf-codec"),
+            HeaderValue::from_static("content-length, x-rf-proto, x-rf-run, x-rf-last, x-rf-codec"),
         );
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
         let Run {

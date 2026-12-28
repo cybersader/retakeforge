@@ -880,18 +880,27 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     }
     if (play && reply.kind === "snapshot" && reply.anchor_seq != null) {
       requireStage(reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms <= ceiling);
-      delay_ms = reply.configured_delay_ms;
-      if (asked) chosen = delay_ms; else chosen ??= delay_ms;
-      asked = false;
+      settle(reply.configured_delay_ms);
     }
     accept(reply, sent);
+  }
+  /** From here on the delay is what it is. Every later start of the reader or the player gets the same one. */
+  function settle(ms: number) {
+    delay_ms = ceiling = ms;
+    chosen = undefined;
+    asked = false;
   }
   function accept(reply: Reply, sent: number) {
     // Another poll was still running. If this goes on, the read lease ends playback.
     if (reply.kind === "rejected" && reply.reason === "busy") return;
     requireOwner(reply, owned!);
-    requireStage(reply.kind === "snapshot" && reply.mode === "stage" &&
-      reply.configured_delay_ms === delay_ms && io.now() - sent < 1000);
+    requireStage(reply.kind === "snapshot" && reply.mode === "stage" && io.now() - sent < 1000);
+    if (reply.configured_delay_ms !== delay_ms) {
+      // At a high bitrate the buffer holds less, and then a held moment plays by itself earlier.
+      requireStage(!decoder && reply.anchor_seq != null &&
+        reply.configured_delay_ms >= MIN_PLAY_MS && reply.configured_delay_ms < delay_ms);
+      settle(reply.configured_delay_ms);
+    }
     // One bad interval can still roll out of the buffer, so invalid media keeps
     // retrying. Name the cause only before first playback, when it is most likely
     // the source settings rather than a passing glitch. A limit always means the settings.
@@ -930,15 +939,13 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
         rebuilds.push(now);
       }
       pacedStart = false;
-      const { anchor_seq, anchor_axis } = reply, at = delay_ms;
+      if (anchor === "held") {
+        // From here on the delay is what it is. A new player goes on at the same distance, even if this one never shows a picture.
+        settle(delay_ms);
+        moment = reply.anchor_seq != null && reply.anchor_axis ? { axis: reply.anchor_axis, seq: reply.anchor_seq, play: true } : undefined;
+      }
       const current: Decoder = new Decoder(io, owned!, grant, () => clock!, status => {
         trackPlaying(status === "playing");
-        if (status === "playing" && anchor === "held") {
-          // From here on the delay is what it is. A new player goes on at the same distance.
-          ceiling = at;
-          chosen = undefined;
-          moment = anchor_seq != null && anchor_axis ? { axis: anchor_axis, seq: anchor_seq, play: true } : undefined;
-        }
         show(status);
       }, () => {
         if (decoder === current) relock();

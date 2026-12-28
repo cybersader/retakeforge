@@ -198,6 +198,21 @@ export async function undoTest(page, base) {
     return { PASS: Object.values(seen).every(size => Object.values(size).every(s => s.there && s.under.length === 0)), seen };
   });
 
+  await run("aChangeOfTheScreensEmptiesTheLivePictureAndTheHeldOne", async () => {
+    // Everything that shows or holds an undelayed picture, looked at in the same step as the change.
+    const change = () => page.evaluate(() => {
+      const video = [...document.querySelectorAll("[data-rf-live-host] video, [data-rf-live-host] canvas")]; window.__RF_CAPTURE_FIXTURE__.changeScreens();
+      return { before: video.length, live: document.querySelectorAll("[data-rf-live-host] video, [data-rf-live-host] canvas").length, held: document.querySelectorAll(".rf-held-frame").length, kept: video.filter(v => v.isConnected || v.src).length };
+    });
+    const none = seen => seen.before === 1 && seen.live === 0 && seen.held === 0 && seen.kept === 0;
+    await open(); const start = await change(); await until(() => document.querySelector("[data-rf-live-host]").dataset.showing === "true"); // Still private, so it comes back.
+    await hold(); const held = await change(); await advance(5000); await sleep(1200);
+    const later = await page.evaluate(() => document.querySelectorAll(".rf-held-frame").length); // A later picture would not be the held moment.
+    await open(); await hold(); await play(7300); await canUndo(); const playing = await change();
+    await ways.button(); await isHeld(); await sleep(1200); const undone = await page.evaluate(() => document.querySelectorAll(".rf-held-frame").length);
+    return { PASS: none(start) && none(held) && later === 0 && none(playing) && undone === 0, start, held, later, playing, undone };
+  });
+
   await run("quickPressesNeverUndoTheUndo", async () => {
     await open(); await hold(); await play(7300); await canUndo();
     await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await page.keyboard.press("Escape"); await isHeld(); await sleep(700);
