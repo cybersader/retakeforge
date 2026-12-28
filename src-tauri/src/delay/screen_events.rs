@@ -71,7 +71,7 @@ pub(crate) fn watch(window: &WebviewWindow) {
     moved(window);
     #[cfg(target_os = "linux")]
     if linux::watch(window).is_none() {
-        tracing::warn!(name: "rf.screens_unwatched");
+        tracing::warn!(name: "rf.screens_unwatched", reason = "signals");
     }
 }
 
