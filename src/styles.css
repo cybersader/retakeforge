@@ -930,7 +930,7 @@ label[for] {
 /* A real picture can be bright everywhere, so nothing here is only light text on it. */
 .rf-capture .rf-cap-btn.rf-start-quiet, .rf-capture .rf-start-bar .rf-start-camera { background: var(--token-media-chip); box-shadow: inset 0 0 0 1px var(--token-media-dock-border); font-weight: 520; }
 .rf-capture .rf-cap-top-actions:has(~ .rf-start) :is(.rf-cap-fullscreen, .rf-cap-more-btn) { background: var(--token-media-chip); box-shadow: inset 0 0 0 1px var(--token-media-dock-border); }
-.rf-start-end:has(.rf-start-note) { padding: 0.7em 0.9em; border-radius: 12px; background: var(--token-media-chip); }
+.rf-start-end:has(.rf-start-note:not([data-empty])) { padding: 0.7em 0.9em; border-radius: 12px; background: var(--token-media-chip); }
 .rf-start-end { display: flex; align-items: center; margin-left: auto; min-width: 0; }
 .rf-start .rf-start-note, .rf-capture .rf-start-bar .rf-start-camera { color: var(--token-media-text); font-size: clamp(14px, 1.35vw, 28px); overflow-wrap: anywhere; }
 

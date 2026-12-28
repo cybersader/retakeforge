@@ -59,7 +59,7 @@ export function StartBar(props: {
           <button type="button" class="rf-cap-btn rf-start-quiet" data-rf-hold-stop="true" data-rf-stop="true" onClick={props.stop}>Stop</button>
         </Show>
         <div class="rf-start-end" data-rf-start-end="true">
-          <Show when={props.held} fallback={props.camera}><span class="rf-start-note rf-num" role="status" data-rf-hold-note="true">{note()}</span></Show>
+          <Show when={props.held} fallback={props.camera}><span class="rf-start-note rf-num" role="status" data-rf-hold-note="true" data-empty={note() ? undefined : "true"}>{note()}</span></Show>
         </div>
       </div>
     </div>
