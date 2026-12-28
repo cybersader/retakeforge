@@ -56,8 +56,18 @@ impl Control {
         detail: Option<&'static str>,
     ) {
         if let Ok(mut s) = self.status.lock() {
-            if s.state != state || s.detail.as_deref() != detail {
-                tracing::info!(name: "rf.camera_state", phase=?state, encoder=?encoder, stopped=self.stopped());
+            // Clearing the status text after a stop is not a second camera stop.
+            if s.state != state || (state != Phase::Stopped && s.detail.as_deref() != detail) {
+                if state == Phase::Stopped && !self.stopped() && detail.is_some() {
+                    let code = if detail == Some(SELECT_AGAIN) {
+                        "choose_again"
+                    } else {
+                        "reconnect_failed"
+                    };
+                    tracing::warn!(name: "rf.camera_state", phase=?state, code);
+                } else {
+                    tracing::info!(name: "rf.camera_state", phase=?state, encoder=?encoder, stopped=self.stopped());
+                }
             }
             s.state = state;
             s.encoder = encoder.map(Into::into);
@@ -107,6 +117,8 @@ pub(super) fn spawn(
         .map_err(|_| Reject::Unavailable)
 }
 
+const SELECT_AGAIN: &str = "Could not confirm the same camera. Choose your camera again.";
+
 fn direct(
     device: Device,
     mode: CaptureModeDto,
@@ -114,14 +126,15 @@ fn direct(
     feed: &Arc<DvrFeed>,
     control: &Control,
 ) {
-    const SELECT_AGAIN: &str = "Could not confirm the same camera. Choose your camera again.";
     'attempts: for delay in [0, 1, 2, 4] {
         if delay != 0 {
             if !reconnect {
                 control.update(Phase::Stopped, None, Some(SELECT_AGAIN));
                 return;
             }
-            tracing::warn!(name: "rf.camera_restart", delay_s=delay);
+            if !control.stopped() {
+                tracing::warn!(name: "rf.camera_restart", delay_s=delay);
+            }
             control.update(
                 Phase::Lost,
                 None,
