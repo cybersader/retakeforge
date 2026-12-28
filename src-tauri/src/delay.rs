@@ -773,8 +773,16 @@ pub async fn delay_step(
             configured_delay_ms,
             ..
         } => {
+            // A relock replaces the reader, not the Live Delay session. Broken media
+            // can trigger repeated relocks several times a second.
             if action == "start" {
-                crate::local_log::SESSION.store(target.reader.map_or(0, |r| r.serial), Relaxed);
+                let reader = target.reader.map_or(0, |r| r.serial);
+                if crate::local_log::SESSION
+                    .compare_exchange(0, reader, Relaxed, Relaxed)
+                    .is_err()
+                {
+                    tracing::debug!(name: "rf.reader_restart", reader);
+                }
             }
             let (phase, reason) = match state {
                 State::WaitingForSource {} => (1, None),
@@ -782,7 +790,7 @@ pub async fn delay_step(
                 State::Ready { .. } => (3, None),
                 State::Discontinuity { reason } => (4 + *reason as u8, Some(reason)),
             };
-            if LAST.swap(phase, Relaxed) != phase || action != "poll" {
+            if LAST.swap(phase, Relaxed) != phase || matches!(action, "return_live" | "press") {
                 let buffer = match phase {
                     1 => "waiting",
                     2 => "warming",
