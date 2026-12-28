@@ -1,3 +1,4 @@
+import { pageEvent } from "../logger";
 import { MIN_PLAY_MS, type Anchor } from "../types/delayLoop";
 import { stageBytes, stageHealth, type DelayPort, type StageTransport } from "../ipc/delayLoop";
 import type { Plan, Presented, Reject, Reply, StagePlan, StageRow, Target, TraceEvent } from "../types/delayLoop";
@@ -482,6 +483,7 @@ class Decoder {
     this.steadyNeeded = steadyMs;
     if (this.visible) {
       this.visible = false;
+      pageEvent("freeze", true);
       this.show("warming");
     }
     this.advanceTimer = this.io.timer(this.gapLimit - freezeMs, this.fail);
@@ -747,6 +749,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     shield();
     const reader = owned, start = starting;
     owned = starting = undefined;
+    pageEvent(formatRejected ? "format_rejected" : everPlayed ? "picture_lost" : "start_failed", true);
     waiting = restart = true;
     pacedStart = playRequested = settled = false;
     nextClock = -Infinity;
@@ -817,7 +820,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
     if (result.kind === "rejected" && result.reason === "stale_plan") return relock();
     requireOwner(result, owned!);
     requireStage(result.kind === "accepted");
-    if (result.drift_ms !== null && Math.abs(result.drift_ms) > 2000) relock();
+    if (result.drift_ms !== null && Math.abs(result.drift_ms) > 2000) { pageEvent("drift", true); relock(); }
     else current.correct(result.drift_ms);
   }
   async function step(own: number) {
@@ -906,6 +909,7 @@ function stageController(port: DelayPort, expected: Target, delay_ms: number, io
       const now = io.now();
       if (createdDecoder) {
         if (!pacedStart && rebuildLimit(now)) return wait();
+        pageEvent("decoder_restart");
         rebuilds.push(now);
       }
       pacedStart = false;

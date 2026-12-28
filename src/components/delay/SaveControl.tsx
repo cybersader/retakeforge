@@ -22,7 +22,7 @@ import { keptSpan, seconds, type Span } from "../../lib/saveSpan";
 import type { RemoteSaveAction, RemoteSaveStatus } from "../../types/remote";
 
 export const saveStepLive: SaveStep = async request => {
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke } = await import("../../logger");
   return invoke("save_step", { request });
 };
 

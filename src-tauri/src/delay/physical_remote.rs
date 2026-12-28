@@ -132,7 +132,7 @@ async fn apply(
             .map_err(io::Error::other)
             .and_then(|dir| save_preference(&dir, request));
         if let Err(error) = saved {
-            tracing::warn!("Could not save Room TV shortcut preference: {error}");
+            tracing::warn!(name: "rf.shortcut_write", code=?error.kind());
         }
     }
     let results = global_shortcuts::apply_shortcuts(app, keys, dispatch).await?;

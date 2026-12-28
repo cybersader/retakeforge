@@ -9,7 +9,7 @@
  *   log.poll({ buffer_duration_seconds: 8.3, gop_count: 2 });
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as native } from "@tauri-apps/api/core";
 
 type LogLevel = "info" | "warn" | "error" | "debug";
 
@@ -23,7 +23,7 @@ function send(level: LogLevel, message: string) {
   else console.log(prefix, message);
 
   // Pipe to Rust — fire and forget, never await
-  invoke("log_frontend", { level, message }).catch(() => {});
+  native("log_frontend", { level, message }).catch(() => {});
 }
 
 function fmt(category: string, msg: string, data?: Record<string, unknown>): string {
@@ -102,3 +102,35 @@ export const log = {
     }
   },
 };
+
+// The page never forwards exception text, arguments, URLs or stack traces.
+const recent = new Map<string, number>();
+export function pageEvent(message: string, fault = false, line?: number, operation?: string) {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+  const now = performance.now();
+  if (fault && now - (recent.get(message) ?? -Infinity) < 5000) return;
+  if (fault) recent.set(message, now);
+  void native("log_frontend", { level: fault ? "fault" : "event", message, line, operation }).catch(() => {});
+}
+
+export function watchPage() {
+  window.addEventListener("error", e => pageEvent("page_error", true, e.lineno));
+  window.addEventListener("unhandledrejection", () => pageEvent("unhandled_rejection", true));
+}
+
+/** Preserve the native rejection and never recursively report bridge failures. */
+export async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const update = command.startsWith("updater_") && command !== "updater_status";
+  if (update) pageEvent(command);
+  try {
+    const reply = await native<T>(command, args);
+    if (update) {
+      const kind = (reply as { kind?: string })?.kind ?? "done";
+      pageEvent(`update_${kind}`, ["error", "download_unusable", "refused_downgrade"].includes(kind));
+    }
+    return reply;
+  } catch (error) {
+    pageEvent(command, true);
+    throw error;
+  }
+}

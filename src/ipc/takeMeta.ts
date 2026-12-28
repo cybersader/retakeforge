@@ -10,7 +10,7 @@ export const metaPortLive: MetaPort = {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       return { kind: "disabled", reason: "not_pilot" };
     }
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     let reply: unknown;
     try {
       reply = await invoke("meta_step", { request });

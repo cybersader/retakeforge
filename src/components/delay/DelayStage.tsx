@@ -1,3 +1,4 @@
+import { pageEvent } from "../../logger";
 import { batch, createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, untrack, Show, Switch, type JSX } from "solid-js";
 import { reviewPortLive, type ReviewPort } from "../../ipc/review";
 import { createPrivateReview } from "../../lib/privateReview";
@@ -162,6 +163,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const [awakeRefused, setAwakeRefused] = createSignal(false);
   const reportRunning = createStageReport(sleep.port, (sleep.io ?? browserIO).timer, setAwakeRefused);
   function setStatus(next: SessionStatus) {
+    if (untrack(status) !== next) pageEvent(`playback_${next}`, next === "unsupported");
     showStatus(next);
     // Everything else is a screen that nobody is meant to watch for hours.
     reportRunning(next === "warming" || next === "gesture" || next === "playing" || next === "waking");

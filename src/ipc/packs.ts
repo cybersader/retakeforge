@@ -10,7 +10,7 @@ export const packPortLive: PackPort = {
     if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
       return { kind: "disabled", reason: "not_pilot" };
     }
-    const { invoke } = await import("@tauri-apps/api/core");
+    const { invoke } = await import("../logger");
     return parsePackReply(await invoke("pack_step", { request }));
   },
 };

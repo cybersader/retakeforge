@@ -124,6 +124,7 @@ impl Awake {
                         Ok(hold) => held = Some(hold),
                         Err(error) if !logged => {
                             logged = true;
+                            tracing::warn!(name: "rf.awake_failed", code="screen_inhibit");
                             eprintln!("The screen may go dark during Live Delay: {error}");
                         }
                         Err(_) => {}

@@ -84,7 +84,7 @@ fn read(dir: &Path) -> (Choices, bool) {
         Ok(None) => return (choices, true),
         Ok(Some(settings)) => Some(settings),
         Err(error) => {
-            tracing::warn!("Could not read the stored settings: {error}");
+            tracing::warn!(name: "rf.settings_read", code=?error.kind());
             None
         }
     };
@@ -198,10 +198,10 @@ impl StartSettings {
                             now.stored = now.chosen.clone();
                             now.readable = true;
                         }
-                        Err(error) => tracing::warn!("Could not store a setting: {error}"),
+                        Err(error) => tracing::warn!(name: "rf.settings_write", code=?error.kind()),
                     }
                 }
-                _ => tracing::warn!("A change of a setting was refused"),
+                _ => tracing::warn!(name: "rf.settings_refused", code="denied"),
             }
         }
         Reply {

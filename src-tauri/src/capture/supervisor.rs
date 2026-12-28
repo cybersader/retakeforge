@@ -56,6 +56,9 @@ impl Control {
         detail: Option<&'static str>,
     ) {
         if let Ok(mut s) = self.status.lock() {
+            if s.state != state || s.detail.as_deref() != detail {
+                tracing::info!(name: "rf.camera_state", phase=?state, encoder=?encoder, stopped=self.stopped());
+            }
             s.state = state;
             s.encoder = encoder.map(Into::into);
             s.detail = detail.map(Into::into);
@@ -87,6 +90,7 @@ pub(super) fn spawn(
         .name("pilot-producer".into())
         .spawn(move || {
             let _turn = turn;
+            tracing::info!(name: "rf.camera_start", reconnect=camera.reconnect);
             direct(
                 camera.device,
                 camera.mode,
@@ -97,6 +101,8 @@ pub(super) fn spawn(
             if control.stopped() {
                 control.update(Phase::Stopped, None, None);
             }
+            tracing::info!(name: "rf.camera_end", cancelled=control.stopped());
+            crate::local_log::CAMERA.store(0, Ordering::Relaxed);
         })
         .map_err(|_| Reject::Unavailable)
 }
@@ -115,6 +121,7 @@ fn direct(
                 control.update(Phase::Stopped, None, Some(SELECT_AGAIN));
                 return;
             }
+            tracing::warn!(name: "rf.camera_restart", delay_s=delay);
             control.update(
                 Phase::Lost,
                 None,
@@ -160,14 +167,18 @@ fn direct(
             if delay == 0 {
                 control.update(Phase::Opening, None, Some("Checking camera timing"));
             }
-            let mut pipe = match Pipe::camera(current, &mode, encoder, false) {
+            tracing::info!(name: "rf.encoder_try", encoder);
+            let mut pipe = match Pipe::camera(current, &mode, encoder, false).inspect_err(
+                |reason| tracing::warn!(name: "rf.encoder_open", encoder, code=?reason),
+            ) {
                 Ok(pipe) => pipe,
                 Err(Reject::Unavailable) => continue,
                 Err(_) => break,
             };
-            let _ = pipe.stream(control, feed, encoder, &mut admitted, || {
+            let result = pipe.stream(control, feed, encoder, &mut admitted, || {
                 platform::verify(current)
             });
+            tracing::info!(name: "rf.encoder_end", encoder, admitted, cancelled=control.stopped(), code=?result.err());
             drop(pipe);
             if admitted {
                 break;
@@ -184,7 +195,28 @@ fn direct(
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) struct Pipe(Child, Option<File>);
+pub(crate) struct Pipe(Child, Option<File>, &'static str);
+
+// Never copy bytes from stderr. Even the last line can contain a device serial or credentials.
+#[cfg(target_os = "linux")]
+pub(crate) fn ffmpeg_code(bytes: &[u8]) -> &'static str {
+    let text = String::from_utf8_lossy(bytes);
+    let last = text.lines().next_back().unwrap_or_default();
+    [
+        "Permission denied",
+        "Device or resource busy",
+        "No such device",
+        "No such file or directory",
+        "Input/output error",
+        "Unknown encoder",
+        "Cannot load libcuda",
+        "Invalid argument",
+        "Conversion failed",
+    ]
+    .into_iter()
+    .find(|reason| last.contains(reason))
+    .unwrap_or("other")
+}
 #[cfg(target_os = "linux")]
 impl Pipe {
     pub(super) fn camera(
@@ -231,7 +263,12 @@ impl Pipe {
                 Ok(())
             });
         }
-        let pipe = Self(cmd.spawn()?, None);
+        let pipe = Self(
+            cmd.spawn()
+                .inspect_err(|e| tracing::warn!(name: "rf.ffmpeg_spawn", code=?e.kind()))?,
+            None,
+            "none",
+        );
         for fd in [
             pipe.0.stdout.as_ref().map(AsRawFd::as_raw_fd),
             pipe.0.stderr.as_ref().map(AsRawFd::as_raw_fd),
@@ -358,15 +395,15 @@ impl Pipe {
             if control.stopped() {
                 break;
             }
+            if poll[1].revents != 0 {
+                match stderr.read(&mut bytes[..4096]) {
+                    Ok(n @ 1..) => self.2 = ffmpeg_code(&bytes[..n]),
+                    _ => poll[1].fd = -1,
+                }
+            }
             if poll[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
                 // Do not flush buffered tail bytes on a dead pipe.
                 return consume(&[]);
-            }
-            if poll[1].revents != 0 {
-                // Redact completely: stderr can include device names, paths and argv.
-                if !matches!(stderr.read(&mut bytes[..4096]), Ok(1..)) {
-                    poll[1].fd = -1;
-                }
             }
             if poll[0].revents & libc::POLLIN != 0 {
                 let count = stdout.read(&mut bytes).map_err(|_| SignalLost)?;
@@ -388,6 +425,8 @@ impl Drop for Pipe {
             libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL);
         }
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        use std::os::unix::process::ExitStatusExt;
+        let status = self.0.wait().ok();
+        tracing::info!(name: "rf.ffmpeg_exit", exit=status.and_then(|s| s.code()), signal=status.and_then(|s| s.signal()), last=self.2);
     }
 }

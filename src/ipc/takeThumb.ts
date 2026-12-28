@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../logger";
 import { parseThumbReply, parseThumbRequest, type ThumbReply, type ThumbRequest } from "../types/takeThumb";
 
 export interface ThumbPort {

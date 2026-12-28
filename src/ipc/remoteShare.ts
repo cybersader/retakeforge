@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../logger";
 
 export type ConsentBasis = "self_subject" | "guardian" | "adult_subject";
 

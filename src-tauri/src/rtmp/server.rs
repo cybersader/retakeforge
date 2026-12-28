@@ -251,6 +251,9 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
             #[cfg(unix)]
             let _ = socket.set_reuseaddr(true);
             if let Err(e) = socket.bind(sockaddr) {
+                if self.dvr.is_some() && !self.stats.rtmp_bind_failed.load(Ordering::SeqCst) {
+                    tracing::warn!(name: "rf.obs_bind", port, code=?e.kind());
+                }
                 tracing::warn!("RTMP port {} busy ({}); trying next port", port, e);
                 last_err = Some(e);
                 continue;
@@ -277,6 +280,9 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
             }
         };
 
+        if self.dvr.is_some() {
+            tracing::info!(name: "rf.obs_listen", port=bound_port);
+        }
         if bound_port == self.port {
             info!("RTMP server listening on 127.0.0.1:{}", bound_port);
         } else {
@@ -300,6 +306,9 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
         while self.running.load(std::sync::atomic::Ordering::SeqCst) {
             match listener.accept().await {
                 Ok((stream, addr)) => {
+                    if self.dvr.is_some() {
+                        tracing::info!(name: "rf.obs_connect", port=bound_port);
+                    }
                     info!("New RTMP connection from {}", addr);
                     let buffer = Arc::clone(&self.buffer);
                     let event_tx = self.event_tx.clone();
@@ -310,7 +319,8 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                     let dvr = self.dvr.clone();
                     let turn = self.turn();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_client(
+                        let replay = dvr.is_some();
+                        let result = handle_client(
                             stream,
                             buffer,
                             stats,
@@ -321,8 +331,11 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                             dvr,
                             turn,
                         )
-                        .await
-                        {
+                        .await;
+                        if replay {
+                            tracing::info!(name: "rf.obs_end", failed=result.is_err());
+                        }
+                        if let Err(e) = result {
                             error!("Client handler error: {}", e);
                         }
                     });
@@ -878,6 +891,9 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
         } => {
             info!("Publish requested: app={}, key={}", app_name, stream_key);
             if !turn.acquire(publisher_lease).await? {
+                if publisher_lease.feed.is_some() {
+                    tracing::warn!(name: "rf.obs_refused", code="publisher_busy");
+                }
                 warn!(
                     "Rejecting RTMP publisher app={} key={}: another publisher is active",
                     app_name, stream_key
@@ -903,6 +919,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 }
             };
             if let Some(feed) = &publisher_lease.feed {
+                tracing::info!(name: "rf.source", kind="obs");
                 publisher_lease.publisher = Some(
                     feed.publish_with_audio(super::dvr::AudioOrigin::RealPaired)
                         .map_err(|_| RtmpError::Session("DVR unavailable".into()))?,

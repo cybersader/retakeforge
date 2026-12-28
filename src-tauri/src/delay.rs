@@ -649,6 +649,32 @@ pub async fn save_step(
     request: save_wire::Request,
     window: tauri::WebviewWindow,
 ) -> save_wire::Reply {
+    use save_wire::{Reply, Request};
+    let save = match &request {
+        Request::Save(intent) => Some(crate::local_log::save_id(&intent.operation_id)),
+        Request::Status { operation_id } => Some(crate::local_log::save_id(operation_id)),
+        Request::Describe {} => None,
+    };
+    if matches!(request, Request::Save(_)) {
+        tracing::info!(name: "rf.save_start", save);
+    }
+    let reply = dispatch_save(request, window).await;
+    match &reply {
+        Reply::Saved { bytes, reused, .. } => {
+            tracing::info!(name: "rf.save_committed", save, bytes, reused)
+        }
+        Reply::Rejected { code, .. } => tracing::warn!(name: "rf.save_failed", save, code=?code),
+        Reply::Disabled { reason } => tracing::warn!(name: "rf.save_disabled", save, code=?reason),
+        Reply::NotFound { .. } => tracing::warn!(name: "rf.save_missing", save),
+        _ => (),
+    }
+    reply
+}
+
+async fn dispatch_save(
+    request: save_wire::Request,
+    window: tauri::WebviewWindow,
+) -> save_wire::Reply {
     use save_wire::{Code, Disabled, Reply};
     use tauri::Manager;
     let state = window.state::<AppState>();
@@ -719,6 +745,16 @@ pub async fn delay_step(
             },
         });
     };
+    use wire::{Reply, Request, State};
+    let action = match &request {
+        Request::Start { .. } => "start",
+        Request::Play { .. } => "press",
+        Request::LookBack { .. } => "look_back",
+        Request::ReturnLive { .. } => "return_live",
+        Request::Stop { .. } => "stop",
+        Request::CancelSwitch { .. } => "cancel_switch",
+        _ => "poll",
+    };
     let started_us = state.diag.now_us();
     let reply = pilot.step(
         request,
@@ -727,6 +763,50 @@ pub async fn delay_step(
         || crate::transcription::commands::preempt_for_capture(&app, state.inner()),
     );
     let elapsed_us = state.diag.now_us().saturating_sub(started_us) as i64;
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    static LAST: AtomicU8 = AtomicU8::new(0);
+    match &reply {
+        Reply::Snapshot {
+            target,
+            state,
+            configured_delay_ms,
+            ..
+        } => {
+            if action == "start" {
+                crate::local_log::SESSION.store(target.reader.map_or(0, |r| r.serial), Relaxed);
+            }
+            let (phase, reason) = match state {
+                State::WaitingForSource {} => (1, None),
+                State::Warming { .. } => (2, None),
+                State::Ready { .. } => (3, None),
+                State::Discontinuity { reason } => (4 + *reason as u8, Some(reason)),
+            };
+            if LAST.swap(phase, Relaxed) != phase || action != "poll" {
+                let buffer = match phase {
+                    1 => "waiting",
+                    2 => "warming",
+                    3 => "ready",
+                    _ => "discontinuity",
+                };
+                tracing::info!(name: "rf.delay", action, buffer, code=?reason, delay_ms=configured_delay_ms);
+            }
+        }
+        Reply::ReplayWindow { .. } if action == "look_back" => {
+            tracing::info!(name: "rf.look_back", action)
+        }
+        Reply::Stopped { .. } => {
+            tracing::info!(name: "rf.delay_end", action);
+            crate::local_log::SESSION.store(0, Relaxed);
+            LAST.store(0, Relaxed);
+        }
+        Reply::Rejected { reason } => {
+            tracing::warn!(name: "rf.delay_refused", action, code=?reason)
+        }
+        Reply::ReplayLost { reason, .. } | Reply::ReadFailed { reason, .. } => {
+            tracing::warn!(name: "rf.read_failed", code=?reason)
+        }
+        _ => (),
+    }
     match &reply {
         wire::Reply::Rejected { .. } => {
             state.diag.record(

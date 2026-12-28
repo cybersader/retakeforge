@@ -1,3 +1,4 @@
+import { pageEvent } from "../logger";
 import type { DelayPort } from "../ipc/delayLoop";
 import { sameAxis, type Bounds, type Plan, type Reply, type StreamAxis, type Target } from "../types/delayLoop";
 import { parseSaveReply, parseSaveRequest, type SaveIntent, type LibraryProblem, type SaveRange, type SaveRequest } from "../types/save";
@@ -501,8 +502,9 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
       const fields = { ...wireRange, nonce: nonce() };
       const operation_id = await operationId(fields);
       if (closed) return;
+      pageEvent("save_press", false, undefined, operation_id);
       return await settle({ wire: Object.freeze({ op: "save", operation_id, ...fields }), continuity, began });
-    } catch { set({ kind: "failed", source_id, continuity, ...saveText.refused }); }
+    } catch { pageEvent("save_refused", true); set({ kind: "failed", source_id, continuity, ...saveText.refused }); }
   }
   return { describe, save,
     /** Ask about a running Save now instead of after the pause, for example when the computer wakes up. */

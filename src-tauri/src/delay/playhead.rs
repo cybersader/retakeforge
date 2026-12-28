@@ -120,6 +120,7 @@ impl VerifiedBinding {
         };
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let (private_review_allowed, only_tv) = (false, false);
+        crate::local_log::screen(private_review_allowed, only_tv);
         Some(Self {
             private_review_allowed,
             only_tv,
