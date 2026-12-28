@@ -1371,12 +1371,12 @@ export function DelayStage(props: {
     <main ref={stageKeys.attach} data-rf-keys={stageKeys.keys() ? "true" : undefined} class={props.contained ? "rf-capture absolute inset-0" : "rf-capture fixed inset-0"}>
       <div class="absolute inset-0" ref={host} />
       <Show when={holding() && deskPrivate() && heldPicture()}>{picture => picture()}</Show>
-      <div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
+      <div class="rf-live-room"><div class="rf-live" data-rf-live-host="true" data-fr="rf-live-inset" data-showing={liveState() === "showing" ? "true" : undefined}
         data-place={status() === "identify" ? "full" : corner() === "on" ? "corner" : "leaving"}
         data-offset={topRightOccupied() ? "true" : undefined} data-receipt={receiptActive() ? "true" : undefined}>
         <div class="rf-live-picture" ref={liveHost} />
         <Show when={status() !== "identify" && liveState() === "showing"}><span class="rf-live-label">Live</span></Show>
-      </div>
+      </div></div>
       <Show when={status() === "playing" && player()} keyed>
         {playback => (
           <LookBackOverlay

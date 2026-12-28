@@ -930,20 +930,26 @@ label[for] {
 .rf-start-end { display: flex; align-items: center; margin-left: auto; min-width: 0; }
 .rf-start-note, .rf-capture .rf-start-bar .rf-start-camera { color: var(--token-media-text-secondary); font-size: clamp(14px, 1.35vw, 28px); overflow-wrap: anywhere; }
 
-/* The camera as it is now, on a private screen only. Large before the start, then small in the corner. */
+/* The camera as it is now, on a private screen only. Large before the start, then small in the corner. The room is as
+   large as the screen, and the picture is the largest 16:9 in its middle, so the corner has no black bars either. */
+.rf-live-room { position: absolute; inset: 0; z-index: 1; container-type: size; pointer-events: none; }
+.rf-live-room:has(> .rf-live:not([data-place="full"])) { z-index: 20; }
 .rf-live {
   --down: 0px;
+  --wide: min(100cqw, 177.78cqh);
+  --small: 0.24;
   position: absolute;
-  inset: 0;
-  z-index: 1;
+  top: calc((100cqh - var(--wide) * 0.5625) / 2);
+  right: calc((100cqw - var(--wide)) / 2);
+  width: var(--wide);
+  aspect-ratio: 16 / 9;
   opacity: 0;
-  pointer-events: none;
   transform-origin: 100% 0;
-  transition: transform 500ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 400ms var(--token-ease);
+  transition: transform 500ms cubic-bezier(0.2, 0.7, 0.2, 1), top 500ms cubic-bezier(0.2, 0.7, 0.2, 1), right 500ms cubic-bezier(0.2, 0.7, 0.2, 1), opacity 400ms var(--token-ease);
 }
 .rf-live[data-showing="true"] { opacity: 1; }
 .rf-live-picture { position: absolute; inset: 0; background: var(--token-media-stage); }
-.rf-live:not([data-place="full"]) { z-index: 20; transform: translate(-1.6%, calc(2.8% + var(--down))) scale(0.24); }
+.rf-live:not([data-place="full"]) { top: calc(var(--edge) + var(--down)); right: var(--edge); transform: scale(var(--small)); }
 .rf-live[data-place="leaving"] { opacity: 0; }
 .rf-live:not([data-place="full"]) .rf-live-picture { box-shadow: 0 0 0 8px var(--token-media-text); }
 .rf-live[data-offset="true"] { --down: 46px; }
@@ -953,7 +959,7 @@ label[for] {
 @media (prefers-reduced-motion: reduce) { .rf-live { transition: none; } }
 @media (max-width: 640px) {
   .rf-start-end { margin-left: 0; width: 100%; }
-  .rf-live:not([data-place="full"]) { transform: translate(-3%, calc(9% + var(--down))) scale(0.36); }
+  .rf-live { --small: 0.36; }
 }
 
 .rf-capture-slate {
