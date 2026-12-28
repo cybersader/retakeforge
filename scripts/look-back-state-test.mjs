@@ -14,10 +14,15 @@ if (import.meta.main) await withBase(async base => {
   await standalone(lookBackStateTest);
 });
 
-export async function lookBackStateTest(page, base) {
-  const { results, run: section } = createSectionRunner(page, "look-back-state");
+/** Sections about presses. They run as a scenario of their own, so that both stay within the time limit for one scenario. */
+const presses = new Set(["backTakesWaitingPressesBack", "quickPressesEndWhereSlowOnesDo", "quickPressesBeforeLookBackOpensAllCount", "savedClipsWaitForLive"]);
+export const lookBackScreenTest = (page, base) => lookBackStateTest(page, base, "look-back-screen", name => !presses.has(name));
+export const lookBackPressesTest = (page, base) => lookBackStateTest(page, base, "look-back-presses", name => presses.has(name));
+
+export async function lookBackStateTest(page, base, title = "look-back-state", wanted = () => true) {
+  const { results, run: section } = createSectionRunner(page, title);
   const only = process.env.LOOK_BACK_STATE_ONLY?.split(",");
-  const run = async (name, fn) => { if (!only || only.includes(name)) await section(name, fn); };
+  const run = async (name, fn) => { if (wanted(name) && (!only || only.includes(name))) await section(name, fn); };
   const fixture = (name, ...args) => page.evaluate((n, a) => window.__RF_CAPTURE_FIXTURE__[n](...a), name, args);
   await page.evaluateOnNewDocument(() => {
     // The held picture remembers which moment was drawn into it.
@@ -233,7 +238,7 @@ export async function lookBackStateTest(page, base) {
           await fixture("setSeekStall", true); await click(".lb-live"); await sleep(300);
         } else { await page.mouse.move(700, 200); await until("a hidden bar", "s => s.hidden"); }
         if (from === "a hidden bar") await fixture("holdReply", "replay_bounds");
-        for (const press of presses) { await press(); await sleep(from === "slowly" ? 700 : 30); }
+        for (const press of presses) { await press(); await sleep(from === "slowly" ? 400 : 30); } // Paused, every moment of waiting adds to the position.
         await fixture("setSeekStall", false); await fixture("releaseReply"); await sleep(1500);
         ends[from] = await now();
       }

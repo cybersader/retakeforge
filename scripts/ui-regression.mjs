@@ -19,7 +19,7 @@ import { backAndStartAgainTest, captureComingBackTest, captureScreensTest } from
 import { remoteAroundLiveDelayTest, remoteEdgesTest, remoteOnePressTest, remoteStartScreensTest, remoteWindowsTest } from "./remote-only-test.mjs";
 import { saveRangeControlsTest, saveRangeHandoverTest } from "./save-range-test.mjs";
 import { coachKeysTest, coachPanelTest, coachSaveTest, coachTrimTest } from "./coach-habits-test.mjs";
-import { lookBackStateTest } from "./look-back-state-test.mjs";
+import { lookBackPressesTest, lookBackScreenTest } from "./look-back-state-test.mjs";
 import { calmLookBackTest } from "./calm-look-back-test.mjs";
 import { remoteControlTest } from "./remote-control-test.mjs";
 import { phoneMomentsTest, phoneStationTest, phoneWalkTest } from "./phone-page-test.mjs";
@@ -56,7 +56,8 @@ const scenarios = [
   { name: "save-range-controls", file: "save-range-test", run: saveRangeControlsTest, heavy: true },
   { name: "save-range-handover", file: "save-range-test", run: saveRangeHandoverTest, heavy: true },
   { name: "calm-look-back", file: "calm-look-back-test", run: calmLookBackTest, heavy: true },
-  { name: "look-back-state", file: "look-back-state-test", run: lookBackStateTest, heavy: true },
+  { name: "look-back-screen", file: "look-back-state-test", run: lookBackScreenTest, heavy: true },
+  { name: "look-back-presses", file: "look-back-state-test", run: lookBackPressesTest, heavy: true },
   { name: "coach-save", file: "coach-habits-test", run: coachSaveTest, heavy: false },
   { name: "coach-keys", file: "coach-habits-test", run: coachKeysTest, heavy: false },
   { name: "coach-panel", file: "coach-habits-test", run: coachPanelTest, heavy: false },
