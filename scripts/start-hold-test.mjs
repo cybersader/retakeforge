@@ -1,0 +1,198 @@
+#!/usr/bin/env bun
+// The start of Live Delay: the camera live, a held moment, and playing from it. Every state on a private and on a mirrored screen.
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { createSectionRunner, navigate, standalone, waitFor, withBase } from "./lib/browser.mjs";
+
+const shotsDir = process.env.START_HOLD_SHOTS_DIR || "";
+if (shotsDir) mkdirSync(shotsDir, { recursive: true });
+
+export async function startHoldTest(page, base) {
+  const { results, run } = createSectionRunner(page, "start-hold-test");
+  const snap = async name => { if (shotsDir) await page.screenshot({ path: join(shotsDir, `${name}.png`) }); };
+  const fixture = (name, ...args) => page.evaluate((n, a) => window.__RF_CAPTURE_FIXTURE__[n](...a), name, args);
+  const state = () => fixture("getState");
+  const advance = ms => fixture("advance", ms);
+  const sleep = ms => new Promise(done => setTimeout(done, ms));
+  /** Everything of the start that a person can see. */
+  const look = () => page.evaluate(() => {
+    const text = selector => { const el = document.querySelector(selector); return el && el.getClientRects().length ? el.textContent.trim() : null; };
+    const live = document.querySelector("[data-rf-live-host]"), box = live?.getBoundingClientRect(), held = document.querySelector("[data-rf-held-frame]");
+    const bar = document.querySelector("[data-rf-start]");
+    return {
+      phase: bar?.dataset.rfStart ?? null, start: text("[data-rf-start-delay]"), same: text("[data-rf-same]"), play: text("[data-rf-play-now]"),
+      note: text("[data-rf-hold-note]"), camera: text("[data-rf-camera-line]"), why: text("[data-rf-why]"), stop: text("[data-rf-hold-stop]"),
+      live: live?.dataset.showing === "true" ? { place: live.dataset.place, wide: Math.round(box.width / innerWidth * 100), pictures: live.querySelectorAll("canvas, video").length } : null,
+      players: live?.querySelectorAll("canvas, video").length ?? 0,
+      held: held ? Math.round(held.getBoundingClientRect().width / innerWidth * 100) : null,
+      headline: document.querySelectorAll("main.rf-capture h1").length, words: bar?.innerText.trim().split(/\s+/).length ?? 0,
+      playing: text(".lb-badge"),
+    };
+  });
+  const until = (what, ms = 8000) => waitFor(page, what, ms);
+  const liveIs = place => waitFor(page, p => { const l = document.querySelector("[data-rf-live-host]"); return l?.dataset.showing === "true" && l.dataset.place === p; }, 8000, place);
+  const playing = () => until(() => !!document.querySelector(".lb-badge"));
+  async function open(query = "", surface = "desk") {
+    await page.setViewport({ width: 1440, height: 810 });
+    await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&last=none&surface=${surface}&${query}`);
+    await until(() => !!document.querySelector("[data-rf-start-delay]:not(:disabled)"));
+  }
+  const press = selector => page.click(selector);
+  async function hold(selector = "[data-rf-start-delay]") {
+    await press(selector);
+    await until(() => !!document.querySelector("[data-rf-holding]") && !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq);
+  }
+  const waited = ms => waitFor(page, value => document.querySelector("[data-rf-elapsed]")?.dataset.rfElapsed === value, 5000, String(ms));
+
+  await run("theCameraIsLargeAndOneButtonStarts", async () => {
+    await open(); await liveIs("full"); await sleep(600);
+    const seen = await look(); await snap("01-live-before-the-start");
+    return { PASS: seen.live.wide === 100 && seen.live.pictures === 1 && seen.start === "Start the delay" && seen.same === null && seen.camera === "Studio Camera A" &&
+      seen.why === null && seen.headline === 0 && seen.words <= 8 && (await state()).captureStarts === 1, seen };
+  });
+
+  await run("theHeldMomentWaitsAndTheDelayIsTheTimeWaited", async () => {
+    await open(); await liveIs("full");
+    const run1 = (await state()).activeCaptureRunId;
+    await hold(); await liveIs("corner"); await sleep(700);
+    const first = await look(); await snap("02-held-moment");
+    await advance(7300); await waited(7300);
+    const seven = await look(); await snap("03-seven-seconds");
+    await press("[data-rf-play-now]"); await playing(); await sleep(400);
+    const after = await look(), now = await state(); await snap("04-playing-with-the-corner");
+    return { PASS: first.phase === "held" && first.held === 100 && first.live.wide === 24 && first.play === "Play from here, 4 seconds late" &&
+      first.note === "Press when you are ready to watch" && first.stop === "Stop" && seven.play === "Play from here, 7 seconds late" &&
+      after.playing && after.held === null && after.live?.place === "corner" && now.configuredDelayMs === 7300 &&
+      now.captureStarts === 1 && now.activeCaptureRunId === run1, first, seven, after, delay: now.configuredDelayMs };
+  });
+
+  await run("theCornerGoesAwayByItselfUnlessItShallStay", async () => {
+    await open(); await liveIs("full"); await hold(); await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing();
+    await sleep(8500); const still = await look();
+    await until(() => !document.querySelector("[data-rf-live-host]").querySelector("canvas, video"), 4000);
+    const gone = await look(), asked = (await state()).liveStillRequests; await sleep(700);
+    const quiet = (await state()).liveStillRequests === asked;
+    await open("corner=stay"); await liveIs("full"); await hold(); await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing();
+    await sleep(11_500); const stays = await look();
+    return { PASS: still.live?.place === "corner" && gone.live === null && !!gone.playing && quiet && stays.live?.place === "corner", still, gone, quiet, stays };
+  });
+
+  await run("aPressThatComesTooEarlyWaitsForItsTime", async () => {
+    await open(); await liveIs("full"); await hold(); await advance(1000); await waited(1000);
+    await press("[data-rf-play-now]"); await sleep(400);
+    const soon = await look(); await snap("05-pressed-too-early");
+    await press("[data-rf-play-now]"); await advance(2900); await sleep(600); const before = await look();
+    await advance(200); await playing();
+    const now = await state();
+    return { PASS: soon.phase === "held" && soon.note === "Starts in a moment" && soon.play === "Play from here, 4 seconds late" && before.playing === null &&
+      now.configuredDelayMs >= 4000 && now.configuredDelayMs <= 4100, soon, before, delay: now.configuredDelayMs };
+  });
+
+  await run("withoutAPressItStartsAtFortyFiveSecondsAndSaysSoOnlyAtTheEnd", async () => {
+    await open(); await liveIs("full"); await hold(); await advance(39_000); await waited(39_000);
+    const calm = await look(); await advance(3000); await waited(42_000);
+    const last = await look(); await snap("06-last-seconds");
+    await advance(3000); await playing();
+    return { PASS: calm.note === "Press when you are ready to watch" && last.note === "Starts by itself in 3 seconds" && (await state()).configuredDelayMs === 45_000, calm, last };
+  });
+
+  await run("sameAsBeforeStartsByItselfAfterTheSameTime", async () => {
+    await open("last=7.321"); await liveIs("full"); await sleep(600);
+    const offer = await look(); await snap("07-same-as-before");
+    await hold("[data-rf-same]"); await advance(3000); await waited(3000);
+    const wait = await look(); await snap("08-same-is-waiting");
+    await advance(4321); await playing();
+    const same = (await state()).configuredDelayMs;
+    // A shorter press still counts, and the next start offers that length.
+    await open("last=20"); await liveIs("full"); await hold("[data-rf-same]"); await advance(9000); await waited(9000); await press("[data-rf-play-now]"); await playing();
+    const earlier = (await state()).configuredDelayMs;
+    await page.keyboard.press("Escape"); await until(() => !!document.querySelector("[data-rf-menu-stop]")).catch(() => page.keyboard.press("Escape"));
+    await until(() => !!document.querySelector("[data-rf-menu-stop]")); await press("[data-rf-menu-stop]");
+    await until(() => !!document.querySelector("[data-rf-same]:not(:disabled)"));
+    const next = await look();
+    return { PASS: offer.same === "Same as before, 7 seconds late" && offer.start === "Start the delay" && wait.note === "Starts by itself at 7 seconds" && same === 7321 &&
+      earlier === 9000 && next.same === "Same as before, 9 seconds late", offer, wait, same, earlier, next };
+  });
+
+  await run("aMirroredScreenHasTheSameButtonsAndNoPicture", async () => {
+    await open("last=7", "tv"); await sleep(900);
+    const before = await look(); await snap("10-mirrored-before-the-start");
+    const opened = (await state()).activeCaptureRunId;
+    await hold(); await advance(7300); await waited(7300);
+    const held = await look(); await snap("11-mirrored-held");
+    await press("[data-rf-play-now]"); await playing(); await sleep(400);
+    const after = await look(), now = await state(); await snap("12-mirrored-playing");
+    const why = "Others may see this screen, so the live picture stays off.";
+    return { PASS: before.start === "Start the delay" && before.same === "Same as before, 7 seconds late" && before.why === why && before.players === 0 && !opened &&
+      held.held === null && held.players === 0 && held.why === why && held.play === "Play from here, 7 seconds late" &&
+      after.players === 0 && now.configuredDelayMs === 7300 && now.liveStillRequests === 0, before, held, after, asked: now.liveStillRequests };
+  });
+
+  await run("theLivePictureEndsWhenTheScreenIsNoLongerPrivate", async () => {
+    const seen = {};
+    for (const when of ["live", "held", "playing"]) {
+      await open("corner=stay"); await liveIs("full");
+      if (when !== "live") await hold();
+      if (when === "playing") { await advance(6000); await waited(6000); await press("[data-rf-play-now]"); await playing(); }
+      await fixture("setSurface", "room_tv", { remount: false });
+      const began = performance.now();
+      await until(() => !document.querySelector("[data-rf-held-frame]") && !document.querySelector("[data-rf-live-host]").querySelector("canvas, video"), 3000);
+      const ms = Math.round(performance.now() - began), asked = (await state()).liveStillRequests;
+      await sleep(900);
+      const now = await state();
+      seen[when] = { ms, more: now.liveStillRequests - asked, camera: !!now.activeCaptureRunId };
+    }
+    return { PASS: Object.values(seen).every(s => s.ms < 1500 && s.more <= 1) && !seen.live.camera && seen.playing.camera, seen };
+  });
+
+  await run("theCameraIsReleasedAtOnceWhenNobodyNeedsIt", async () => {
+    await open(); await liveIs("full");
+    const hide = on => page.evaluate(value => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, on);
+    await hide(true); await until(() => !window.__RF_CAPTURE_FIXTURE__.getState().activeCaptureRunId, 1500); const hidden = await look();
+    await hide(false); await liveIs("full");
+    // Another source.
+    await press("[data-rf-change-camera]"); await until(() => !!document.querySelector("[data-rf-camera-window]"));
+    await page.select("[data-rf-camera-source]", "Video from OBS");
+    await until(() => !window.__RF_CAPTURE_FIXTURE__.getState().activeCaptureRunId, 1500);
+    await fixture("setObs", "arriving"); await page.keyboard.press("Escape"); await liveIs("full"); await sleep(1300);
+    const obs = await look(), camera = !!(await state()).activeCaptureRunId; await snap("09-video-from-obs");
+    await open("preview=off"); await sleep(900);
+    const off = await look(), closed = !(await state()).captureStarts; await snap("13-no-picture-before-the-start");
+    await hold(); await until(() => !!document.querySelector("[data-rf-held-frame]")); await sleep(600);
+    const later = await look();
+    return { PASS: hidden.players === 0 && obs.live?.place === "full" && obs.camera === "Video from OBS" && !camera && off.players === 0 && closed && off.start === "Start the delay" &&
+      later.held === 100 && later.live?.place === "corner", hidden, obs, off, later };
+  });
+
+  await run("aRemoteReachesEverything", async () => {
+    await open("last=7"); await liveIs("full"); await sleep(1200);
+    const at = () => page.evaluate(() => { const a = document.activeElement; return a?.matches("[data-rf-same]") ? "same" : a?.matches("[data-rf-start-delay]") ? "start" :
+      a?.matches("[data-rf-change-camera]") ? "camera" : a?.matches("[data-rf-review-clips]") ? "clips" : a?.matches("[data-rf-more-trigger]") ? "more" :
+      a?.matches("[data-rf-play-now]") ? "play" : a?.matches("[data-rf-hold-stop]") ? "stop" : a?.textContent?.trim() ?? ""; });
+    const way = [await at()];
+    for (const key of ["ArrowRight", "ArrowRight"]) { await page.keyboard.press(key); way.push(await at()); }
+    const top = new Set();
+    await page.keyboard.press("ArrowUp"); top.add(await at());
+    for (const key of ["ArrowLeft", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowRight"]) { await page.keyboard.press(key); top.add(await at()); }
+    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowLeft");
+    const back = await at(); await snap("14-remote-selection");
+    await page.keyboard.press("Enter"); await until(() => !!document.querySelector("[data-rf-holding]")); await sleep(200);
+    // The same press must not go on to the next button.
+    await page.keyboard.press("Enter"); await sleep(1100);
+    const held = [await at()]; await page.keyboard.press("ArrowRight"); held.push(await at()); await page.keyboard.press("ArrowLeft"); held.push(await at());
+    await advance(6000); await waited(6000); await page.keyboard.press("Enter"); await playing();
+    return { PASS: way.join() === "start,same,camera" && top.has("clips") && top.has("more") && back === "start" && held.join() === "play,stop,play" &&
+      (await state()).configuredDelayMs === 6000, way, top: [...top], back, held };
+  });
+
+  return { PASS: Object.values(results).every(r => r.PASS), results };
+}
+
+if (import.meta.main) await withBase(async base => {
+  process.env.BASE = base;
+  await standalone(startHoldTest);
+});

@@ -770,7 +770,8 @@ export function DelayStage(props: {
   }
   function stopHere(event?: Event) {
     logPress("stop", sourceOf(event), screenNow(), player()?.delay);
-    stop();
+    // Someone who holds a moment by mistake wants the live picture back, not a page that says it stopped.
+    if (holding()) void stopToStart(); else stop();
   }
   const tvClips = createTvClips(props.host ? props.host.tvClips : tvClipsPortLive, () => { screenChanged(); void refreshReview(); });
   createEffect(() => { if (settingsOpen()) void tvClips.read(); });
@@ -1107,7 +1108,7 @@ export function DelayStage(props: {
       const ratio = Math.max(0, Math.min(1, progress.bufferedMs / progress.requiredMs));
       return { indeterminate: false, need, have, ratio,
         left, label: `Live Delay starts in about ${left} ${left === 1 ? "second" : "seconds"}`,
-        sub: `The video is arriving. It will play ${Math.round((player()?.delay ?? MAX_PLAY_MS) / 1000)} seconds late, and a little extra is collected first so it runs smoothly.` };
+        sub: `The video is arriving. It will play ${Math.round((player()?.delay ?? MAX_PLAY_MS) / 1000)} seconds late${progress.requiredMs > (player()?.delay ?? 0) ? ", and a little extra is collected first so it runs smoothly" : ""}.` };
     }
     if (progress === "waiting") {
       return {
@@ -1131,9 +1132,9 @@ export function DelayStage(props: {
       }, 1000);
       onCleanup(() => clearTimeout(settled));
       setHeldPicture(undefined);
-      const late = untrack(player)?.delay;
-      if (late) rememberDelay(settings, late);
-      const stays = settings.get("liveCorner");
+      const late = untrack(() => player()?.delay);
+      if (late) untrack(() => rememberDelay(settings, late));
+      const stays = untrack(() => settings.get("liveCorner"));
       if (untrack(corner) !== "on" || stays === "stay_up") return;
       const leave = setTimeout(() => setCorner("leaving"), stays === "buffering_only" ? 0 : CORNER_MS);
       onCleanup(() => clearTimeout(leave));
@@ -1408,10 +1409,9 @@ export function DelayStage(props: {
           </button>
         </div>
       </Show>
-      <Show when={status() !== "playing" && !screenEmpty()}>
-      <Show when={
+      <Show when={!screenEmpty() && status() !== "playing" && (
         (status() === "identify" && fullscreen() !== undefined) ||
-        (deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message()))
+        (deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message())))
       }>
         <div class="rf-cap-top-actions">
           <Show when={status() === "identify" && canReview()}>
@@ -1529,7 +1529,6 @@ export function DelayStage(props: {
             </div>
           </Show>
         </div>
-      </Show>
       </Show>
       <Show when={(status() === "identify" && !screenEmpty()) || holding()}>
         <StartBar held={holding()} why={whyDark()} canStart={camera().canStart() && !switching()}
