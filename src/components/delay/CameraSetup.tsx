@@ -43,7 +43,7 @@ export function probeText(result: ProbeReply) {
   return verdict + (mirror ? ` ${advice.hdmi_not_mirrored}` : "");
 }
 
-/** Linux often says a name twice, and cuts the second one short: "Insta360 Link 2: Insta360 Link". */
+/** Linux often says a name twice, and cuts the second one short: "Desk Cam 2: Desk Cam". */
 function once(name: string) {
   const at = name.indexOf(": "), first = name.slice(0, at).trim(), second = name.slice(at + 2).trim();
   if (at < 0 || !first || !second) return name;

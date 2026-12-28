@@ -11,11 +11,6 @@ const shotsDir = process.env.REMOTE_SHOTS_DIR || "";
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
-if (import.meta.main) await withBase(async base => {
-  process.env.BASE = base;
-  await standalone({ edges: remoteEdgesTest, windows: remoteWindowsTest, start: remoteStartScreensTest, press: remoteOnePressTest }[process.argv[2]] ?? remoteAroundLiveDelayTest);
-});
-
 function sections(page, title) {
   const { results, run: section } = createSectionRunner(page, title), only = process.env.REMOTE_ONLY?.split(",");
   return { results, run: async (name, fn) => { if (!only || only.some(part => name.startsWith(part))) await section(name, fn); } };
@@ -935,3 +930,9 @@ async function windowsAndForms(page, base, title, wanted) {
   });
   return finish(results);
 }
+
+// At the end, because the parts above are not all functions.
+if (import.meta.main) await withBase(async base => {
+  process.env.BASE = base;
+  await standalone({ edges: remoteEdgesTest, windows: remoteWindowsTest, start: remoteStartScreensTest, press: remoteOnePressTest }[process.argv[2]] ?? remoteAroundLiveDelayTest);
+});

@@ -34,7 +34,7 @@ export async function startHoldTest(page, base) {
   const playing = () => until(() => !!document.querySelector(".lb-badge"));
   async function open(query = "", surface = "desk") {
     await page.setViewport({ width: 1440, height: 810 });
-    await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&last=none&surface=${surface}&${query}`);
+    await navigate(page, `${base}/?fixture=capture&chrome=0&clock=manual&surface=${surface}&${query.includes("last=") ? "" : "last=none&"}${query}`);
     await until(() => !!document.querySelector("[data-rf-start-delay]:not(:disabled)"));
   }
   const press = selector => page.click(selector);
