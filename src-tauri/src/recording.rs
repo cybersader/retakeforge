@@ -252,9 +252,8 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
         Ok(project) => {
             if project.is_some() {
                 note_space_left(app);
-            } else if !armed {
-                settle(app);
             }
+            settle(app);
             Committed {
                 project,
                 stopped: false,
@@ -541,16 +540,28 @@ fn started(app: &AppState) {
 /// After a failure the index of the footage or the project file may only exist in memory. Write them
 /// as soon as there is room.
 pub fn settle(app: &AppState) {
+    // A file that was replaced after a failure can still owe a part of its index. Without it, the last
+    // groups in it could not be used after the next launch.
+    if let Ok(mut archived) = app.archived_spools.lock() {
+        archived.iter_mut().for_each(write_index);
+    }
+    if app.assignment_started.load(SeqCst) {
+        return;
+    }
     if app.recording_integrity_error.load(SeqCst) {
         if let Ok(mut slot) = app.spool.lock() {
-            if let Some(spool) = slot.as_mut().filter(|spool| spool.sidecar_pending()) {
-                // It is tried again with the next group, at the next start and at exit.
-                let _ = spool.flush_codec_sidecar();
-            }
+            slot.iter_mut().for_each(write_index);
         }
     }
     if app.autosave_failed.load(SeqCst) {
         project_commands::autosave_project(app);
+    }
+}
+
+fn write_index(spool: &mut GopSpool) {
+    if spool.sidecar_pending() {
+        // It is tried again with the next group and at exit.
+        let _ = spool.flush_codec_sidecar();
     }
 }
 
@@ -817,6 +828,30 @@ mod tests {
                 "room {room}"
             );
         }
+    }
+
+    #[test]
+    fn the_index_of_a_replaced_file_is_written_later() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        for _ in 0..4 {
+            r.second();
+        }
+        // The index cannot be replaced while a folder is in its place.
+        let index = crate::spool::sidecar_path(&r.footage_file());
+        std::fs::remove_file(&index).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        r.disk_takes(Some(10));
+        assert!(r.second().stopped);
+        r.press_start().unwrap();
+        r.second();
+        std::fs::remove_dir(&index).unwrap();
+        r.second();
+        let project = stream_stopped(&r.app, r.pts_ms).unwrap();
+        assert_eq!(
+            takes_on_disk(r.dir.path(), &project),
+            [vec![0, 1, 2, 3], vec![5, 6]]
+        );
     }
 
     #[test]
