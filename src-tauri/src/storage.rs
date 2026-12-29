@@ -4,7 +4,9 @@
 
 use crate::types::{Project, SettingsPatch, Workspace};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -28,12 +30,38 @@ fn rf_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), StorageError> {
+    let temp = write_beside(path, value)?;
+    install(&temp, path)
+}
+
+/// Write the whole document next to `path` first, so that a full disk leaves the old one as it is.
+fn write_beside<T: serde::Serialize>(path: &Path, value: &T) -> Result<PathBuf, StorageError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(value)?;
-    fs::write(path, json)?;
-    Ok(())
+    let temp = path.with_extension(format!(
+        "json.tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(json.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(temp)
+}
+
+fn install(temp: &Path, path: &Path) -> Result<(), StorageError> {
+    fs::rename(temp, path).map_err(|error| {
+        let _ = fs::remove_file(temp);
+        error.into()
+    })
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
@@ -53,10 +81,11 @@ pub fn load_project(project_dir: &Path) -> Result<Project, StorageError> {
 /// `project.json.bak` first so a mid-write crash leaves the prior snapshot recoverable.
 pub fn save_project_with_backup(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
     let path = rf_path(project_dir, "project.json");
+    let temp = write_beside(&path, p)?;
     if path.exists() {
         let _ = fs::rename(&path, rf_path(project_dir, "project.json.bak"));
     }
-    write_json(&path, p)
+    install(&temp, &path)
 }
 
 // workspace_root/.retakeforge/workspace.json

@@ -32,6 +32,8 @@ export interface TimelineProps {
   /** Show Start Recording in the transport when a stream is ingesting and recording is
    *  not yet armed, keeping the arming control beside recording status. */
   canStart?: boolean;
+  /** Said beside it instead of the hint about takes, while nothing is being recorded. */
+  idleNote?: string;
   onStart?: () => void;
   /** Real playback wiring: play/pause toggles the preview session and scrubber clicks seek.
    *  Absent in demo/sim mode where controls stay inert. */
@@ -97,7 +99,7 @@ function TakeScale(props: TimelineProps) {
           when={props.take}
           fallback={
             <div class="flex w-full items-center justify-center px-1 text-xs italic text-text-secondary opacity-70">
-              Click a take in the browser to preview it here
+              {props.idleNote ?? "Click a take in the browser to preview it here"}
             </div>
           }
         >

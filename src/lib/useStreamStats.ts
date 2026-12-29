@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
 import { hasTauri } from "./globalKeymap";
 import { log } from "../logger";
+import type { RecordingStop } from "./recordingState";
 
 /**
  * Live stream stats for the forge UI. The new UI's data layer is the ProjectStore
@@ -20,6 +21,14 @@ export interface StreamStats {
   ingest_generation?: number;
   /** Sticky fail-closed capture integrity state; optional with older backends. */
   recording_integrity_error?: boolean;
+  /** Why the last recording ended, until the person goes on. */
+  recording_stop?: RecordingStop | null;
+  /** Seconds of footage that still fit on the disk; only while recording. */
+  recording_space_left_s?: number | null;
+  /** The project file on disk is older than what the page shows. */
+  autosave_failed?: boolean;
+  /** Goes up with every new stream. Group numbers only go on, so they cannot show it. */
+  stream_session?: number;
   /** Immutable sequence bounds currently stored in the live ring. */
   oldestRingSeq?: number;
   newestRingSeq?: number;

@@ -131,6 +131,62 @@ pub fn remove_empty_recording_take(project: &mut Project) {
     }
 }
 
+/// What was saved of the Take that just ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndedTake {
+    pub saved_ms: u64,
+    pub last_group: u64,
+}
+
+/// Recording is over: the Take keeps what it has, nothing grows any more, and the project is a
+/// draft again. `keep_place` is for a stop nobody asked for. The next Take then lands where this one
+/// was, not at the end of the project.
+pub fn live_end_recording(
+    project: &mut Project,
+    ended_ms: Option<u64>,
+    keep_place: bool,
+    now: &str,
+) -> Option<EndedTake> {
+    let take_id = project.recording_take_id;
+    let segment = project
+        .segments
+        .iter()
+        .find(|s| s.takes.iter().any(|t| Some(t.id) == take_id))
+        .map(|s| s.id)
+        .or(project.recording_segment_id);
+    // A placeholder without footage must not stay as a 00:00 row.
+    remove_empty_recording_take(project);
+    let mut ended = None;
+    if let Some(take) = project
+        .segments
+        .iter_mut()
+        .flat_map(|s| s.takes.iter_mut())
+        .find(|t| Some(t.id) == project.recording_take_id)
+    {
+        if take.press_ended_ms.is_none() {
+            take.press_ended_ms = ended_ms;
+        }
+        ended = Some(EndedTake {
+            saved_ms: take.duration_ms,
+            last_group: take.buffer_range.last_gop_index,
+        });
+    }
+    project.recording_take_id = None;
+    let elsewhere = project.recording_insert_after.is_some()
+        || project.segments.last().map(|s| s.id) != segment;
+    if keep_place && elsewhere {
+        project.recording_segment_id = segment;
+    } else {
+        // An anchor of the last session must not redirect the next Start Recording.
+        project.recording_segment_id = None;
+        project.recording_insert_after = None;
+    }
+    project.pending_press_started_ms = None;
+    project.status = ProjectStatus::Draft;
+    project.modified_at = now.to_string();
+    ended
+}
+
 /// Insert `take` into `seg` honoring the take-level anchor: right after `insert_after`
 /// when that take lives in this segment, else append at the bottom. Returns true when a
 /// positioned insert happened (caller then chains the anchor to the new take so consecutive
@@ -762,14 +818,14 @@ pub fn live_apply_gop(
 
 /// Execute Project mutation only after the assigned GOP has a successful spool commit. A failure
 /// disarms assignment and leaves the Project untouched while ring ingest continues independently.
-pub fn after_durable_gop_commit<T>(
+pub fn after_durable_gop_commit<T, E>(
     assignment_started: &std::sync::atomic::AtomicBool,
     recording_integrity_error: &std::sync::atomic::AtomicBool,
     armed: bool,
     paused: bool,
-    spool_commit: Result<(), String>,
+    spool_commit: Result<(), E>,
     apply: impl FnOnce() -> T,
-) -> Result<T, String> {
+) -> Result<T, E> {
     if armed && !paused {
         if let Err(error) = spool_commit {
             assignment_started.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1520,11 +1576,17 @@ pub fn autosave_project(app: &crate::AppState, p: &Project) {
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
             app.last_autosave_epoch_ms.store(now_ms, SeqCst);
+            app.autosave_failed.store(false, SeqCst);
         }
-        Err(e) => tracing::warn!(
-            target: "retakeforge::project",
-            "Autosave failed (changes remain in memory): {e:?}"
-        ),
+        Err(e) => {
+            // It is tried again with every group while the disk is full. One line is enough.
+            if !app.autosave_failed.swap(true, SeqCst) {
+                tracing::warn!(
+                    target: "retakeforge::project",
+                    "Autosave failed (changes remain in memory): {e:?}"
+                );
+            }
+        }
     }
 }
 
@@ -1774,6 +1836,10 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
     }
     rstack.push(p.clone());
     *p = prev;
+    if !app.assignment_started.load(SeqCst) {
+        // The step can be from the time of the recording. It must not bring that state back.
+        not_recording(&mut p);
+    }
     let snap = p.clone();
     drop(p);
     drop(rstack);
@@ -1805,6 +1871,10 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     // Push current straight onto the undo stack (NOT push_undo — that clears redo).
     ustack.push(p.clone());
     *p = next;
+    if !app.assignment_started.load(SeqCst) {
+        // The step can be from the time of the recording. It must not bring that state back.
+        not_recording(&mut p);
+    }
     let snap = p.clone();
     drop(p);
     drop(rstack);
@@ -1813,21 +1883,25 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     Ok(snap)
 }
 
-/// Restore normalization: transient recording state must not survive a relaunch, because the
-/// stream, ring buffer, and spool of the previous run are gone and a restored project claiming to
-/// record into a take would point capture at GOPs that no longer exist.
-pub fn normalize_restored_project(p: &mut Project) {
+/// Nothing is being recorded, so the project must not say so.
+fn not_recording(p: &mut Project) {
     p.recording_take_id = None;
-    p.recording_segment_id = None;
-    p.recording_insert_after = None;
-    // The lazy press-stamp latch is transient like the pointers above: a relaunch means whatever
-    // verb armed it is gone and the take it would have stamped did not survive (`recording_take_id`
-    // is cleared right here). Leaving it set would mis-stamp the next session's first take with a
-    // stale press instant.
     p.pending_press_started_ms = None;
     if matches!(p.status, ProjectStatus::Recording) {
         p.status = ProjectStatus::Draft;
     }
+}
+
+/// Restore normalization: transient recording state must not survive a relaunch, because the
+/// stream, ring buffer, and spool of the previous run are gone and a restored project claiming to
+/// record into a take would point capture at GOPs that no longer exist.
+pub fn normalize_restored_project(p: &mut Project) {
+    // The lazy press-stamp latch is transient like the pointers: a relaunch means whatever verb
+    // armed it is gone and the take it would have stamped did not survive. Leaving it set would
+    // mis-stamp the next session's first take with a stale press instant.
+    not_recording(p);
+    p.recording_segment_id = None;
+    p.recording_insert_after = None;
     // Prune zero-duration takes: placeholders that never received a GOP (for example created by
     // "insert here" while paused, or saved before stream-stop cleanup existed). They have no
     // footage and render as unplayable 00:00 rows in the UI.
@@ -1951,6 +2025,14 @@ pub async fn project_start_recording(
     log_verb(app.inner(), "start-recording", None, None);
     let mutation_gate = app.obs_automation.mutation_gate();
     let gate = mutation_gate.lock().await;
+    // The footage file has to be ready first. Without it the project would say it is recording while
+    // nothing can be saved.
+    if !app.assignment_started.load(SeqCst) {
+        if let Err(failure) = crate::recording::prepare(app.inner()) {
+            crate::recording::refused(app.inner(), &failure);
+            return get_impl(&app.project);
+        }
+    }
     let was_armed = app.assignment_started.swap(true, SeqCst);
     // Transcription capture safety: this swap is the only site that arms assignment (the scene
     // actuator merely mirrors the flag, and pause/resume never re-arm), so it is the authoritative
@@ -1962,34 +2044,6 @@ pub async fn project_start_recording(
         tracing::warn!(target: "retakeforge::obs", "assignment safety update failed: {error}");
     }
     drop(gate);
-    // GOP disk spool: created lazily on the first arm of the app run (one spool per run because
-    // the global GOP seq is run-scoped, so all later sessions append to the same file). Preload the
-    // current registry once per arm so an exact O(1) append can begin on a nonzero codec epoch. If
-    // creation or registry persistence fails, the first assigned GOP disarms capture fail closed.
-    if let Ok(mut sp) = app.spool.lock() {
-        if sp.is_none() {
-            // The spool is bound to the same source identity the ring stamps on every row, so a
-            // take's `media_source_id` proves both its ring rows and its spool records.
-            match crate::spool::GopSpool::create_session(&app.data_dir, app.buffer.source_id()) {
-                Ok(s) => {
-                    tracing::info!(target: "retakeforge::project", "GOP spool created at {:?}", s.path());
-                    *sp = Some(s);
-                }
-                Err(e) => tracing::warn!(
-                    target: "retakeforge::project",
-                    "GOP spool unavailable; the first assigned GOP will disarm capture: {e}"
-                ),
-            }
-        }
-        if let Some(spool) = sp.as_mut() {
-            if let Err(error) = spool.merge_codec_sidecar(&app.buffer.codec_epochs()) {
-                tracing::warn!(
-                    target: "retakeforge::project",
-                    "GOP spool codec registry unavailable; the first assigned GOP will disarm capture: {error}"
-                );
-            }
-        }
-    }
     // Read the target setting BEFORE taking the project lock (no nested locks): append to the last
     // segment by default, or open a new segment when `start_recording_new_segment` is on.
     let new_segment = {
@@ -2012,6 +2066,9 @@ pub async fn project_start_recording(
     }
     let snap = p.clone();
     drop(p);
+    if !was_armed {
+        crate::recording::started(app.inner());
+    }
     autosave_project(app.inner(), &snap);
     Ok(snap)
 }
@@ -2496,6 +2553,7 @@ fn install_detached_project(app: &crate::AppState, project: &Project) -> Result<
     let mut directory_slot = app.current_project_dir.lock().map_err(|e| e.to_string())?;
     *project_slot = project.clone();
     *directory_slot = None;
+    crate::recording::forget_stop(app);
     Ok(())
 }
 
@@ -2512,6 +2570,7 @@ fn install_open_project(
         *project_slot = project.clone();
         *directory_slot = Some(dir);
     }
+    crate::recording::forget_stop(app);
     write_last_project_id(&app.data_dir, project.id);
     if let Ok(mut u) = app.undo_stack.lock() {
         u.clear();

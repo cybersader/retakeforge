@@ -702,6 +702,18 @@ pub struct StreamStatsInfo {
     /// Sticky fail-closed capture integrity state. Optional for older frontend/backend pairing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_integrity_error: Option<bool>,
+    /// Why recording is not going on, and how much of the last Take is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_stop: Option<crate::recording::RecordingStop>,
+    /// Seconds of footage that still fit on the disk while recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_space_left_s: Option<u64>,
+    /// The project file on disk is older than what the page shows.
+    #[serde(default)]
+    pub autosave_failed: bool,
+    /// Goes up with every new stream, unlike the group numbers, which only go on.
+    #[serde(default)]
+    pub stream_session: u64,
     /// Oldest immutable sequence identity currently stored in the live ring.
     #[serde(
         rename = "oldestRingSeq",
@@ -798,6 +810,11 @@ pub async fn get_stream_stats(state: State<'_, AppState>) -> Result<StreamStatsI
         gops_completed: stats.gops_completed.load(Ordering::SeqCst),
         ingest_generation: Some(buffer.ingest_generation()),
         recording_integrity_error: Some(state.recording_integrity_error.load(Ordering::SeqCst)),
+        recording_stop: state.recording_stop.lock().ok().and_then(|stop| *stop),
+        recording_space_left_s: Some(state.recording_space_left_s.load(Ordering::SeqCst))
+            .filter(|seconds| *seconds != crate::recording::SPACE_UNKNOWN),
+        autosave_failed: state.autosave_failed.load(Ordering::SeqCst),
+        stream_session: state.stream_session.load(Ordering::SeqCst),
         oldest_ring_seq,
         newest_ring_seq,
         last_autosave_epoch_ms: state.last_autosave_epoch_ms.load(Ordering::SeqCst),

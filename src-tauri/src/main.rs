@@ -21,6 +21,7 @@ mod playback_plan;
 mod project_commands;
 mod project_ops;
 mod protocol;
+mod recording;
 mod remote_share_ipc;
 mod settings_scope;
 mod spool;
@@ -67,6 +68,17 @@ pub struct AppState {
     pub assignment_started: Arc<AtomicBool>,
     /// Sticky fail-closed signal for lossy event delivery or durable spool failures.
     pub recording_integrity_error: AtomicBool,
+    /// Why the last recording ended, for the page. Stays until Start Recording, another project or
+    /// the person closes the message. Runtime only.
+    pub recording_stop: std::sync::Mutex<Option<recording::RecordingStop>>,
+    /// Seconds of footage that still fit on the disk at the bitrate of the stream, from the last
+    /// saved group. `recording::SPACE_UNKNOWN` while nothing is recorded.
+    pub recording_space_left_s: AtomicU64,
+    /// Asks the system for the free bytes on the disk of a path. A field so that tests can fill it.
+    pub free_space: fn(&std::path::Path) -> Option<u64>,
+    /// Counts the streams since launch. Group numbers go on across a reconnect, so this is what
+    /// tells the page that a new stream began.
+    pub stream_session: AtomicU64,
     /// One-shot latch: pause-to-resume (continue mode) arms this before un-pausing, and the
     /// first assigned GOP after resume consumes it via atomic swap so the recording take
     /// continues across the pause instead of auto-splitting on the resume PTS jump. Runtime only.
@@ -100,6 +112,8 @@ pub struct AppState {
     /// Wall-clock epoch (ms) of the last successful project autosave (0 if never), surfaced via
     /// `get_stream_stats` for the UI indicator.
     pub last_autosave_epoch_ms: AtomicU64,
+    /// The last autosave failed, so the file on disk is older than the project in memory.
+    pub autosave_failed: AtomicBool,
     /// Pre-mutation snapshots of `Project` for undo/redo, pushed on user verbs (not per-GOP
     /// growth) and bounded in size.
     pub undo_stack: std::sync::Mutex<Vec<types::Project>>,
@@ -426,6 +440,10 @@ impl AppState {
             is_paused,
             assignment_started,
             recording_integrity_error: AtomicBool::new(false),
+            recording_stop: std::sync::Mutex::new(None),
+            recording_space_left_s: AtomicU64::new(recording::SPACE_UNKNOWN),
+            free_space: recording::free_space,
+            stream_session: AtomicU64::new(0),
             resume_pending: Arc::new(AtomicBool::new(false)),
             markers: std::sync::RwLock::new(Vec::new()),
             next_marker_id: AtomicU64::new(1),
@@ -439,6 +457,7 @@ impl AppState {
             spool: std::sync::Mutex::new(None),
             archived_spools: std::sync::Mutex::new(archived),
             last_autosave_epoch_ms: AtomicU64::new(0),
+            autosave_failed: AtomicBool::new(false),
             undo_stack: std::sync::Mutex::new(Vec::new()),
             redo_stack: std::sync::Mutex::new(Vec::new()),
             current_project_dir: std::sync::Mutex::new(current_dir),
@@ -1195,6 +1214,7 @@ fn main() {
                     match gop_rx.recv().await {
                         Ok(rtmp::RtmpEvent::StreamStarted { .. }) => {
                             let st = app_handle.state::<AppState>();
+                            st.stream_session.fetch_add(1, SeqCst);
                             st.diag.record(retakeforge::diag::schema::DiagEvent::new(
                                 retakeforge::diag::schema::DiagCategory::RsGop,
                                 retakeforge::diag::schema::DiagEventKind::StreamStarted,
@@ -1249,95 +1269,25 @@ fn main() {
                                 )
                                 .with_flags((u32::from(armed)) | (u32::from(paused) << 1)),
                             );
-                            // Disk spool: a Project range is authoritative only after its GOP
-                            // payload commits. Missing, poisoned, or failing spool state fails closed.
-                            let spool_commit = if armed && !paused {
-                                match st.spool.lock() {
-                                    Err(error) => Err(format!("GOP spool lock poisoned: {error}")),
-                                    Ok(mut slot) => match slot.as_mut() {
-                                        None => Err("GOP spool is unavailable".to_string()),
-                                        Some(spool) => match st.buffer.codec_epoch(epoch_id) {
-                                            None => Err(format!(
-                                                "codec epoch {epoch_id} is unavailable for seq {seq}"
-                                            )),
-                                            // F5: the spool refuses payloads whose source identity
-                                            // differs from the identity in its sidecar, so a take can
-                                            // never be extended by footage the spool cannot prove.
-                                            Some(epoch) => spool
-                                                .append_evidenced_from_source(
-                                                    seq, epoch_id, &gop, &epoch, source_id,
-                                                )
-                                                .map_err(|error| error.to_string()),
-                                        },
-                                    },
-                                }
-                            } else {
-                                Ok(())
-                            };
-                            let gated = project_commands::after_durable_gop_commit(
-                                &st.assignment_started,
-                                &st.recording_integrity_error,
-                                armed,
-                                paused,
-                                spool_commit,
-                                || {
-                                    // CONTINUE-the-take latch is consumed only after durable gating.
-                                    let resume_continue =
-                                        !paused && st.resume_pending.swap(false, SeqCst);
-                                    if let Ok(mut proj) = st.project.write() {
-                                        let now = chrono::Utc::now().to_rfc3339();
-                                        // F5: bind the take from the committed event's OWN
-                                        // source id, never from whichever ring/spool is active
-                                        // when this (possibly delayed) event is dequeued.
-                                        match project_commands::live_apply_gop(
-                                            &mut proj,
-                                            !armed || paused,
-                                            seq,
-                                            pts_ms,
-                                            gop.duration.as_millis() as u64,
-                                            resume_continue,
-                                            source_id,
-                                            &now,
-                                        ) {
-                                            Ok(true) => Ok(Some(proj.clone())),
-                                            Ok(false) => Ok(None),
-                                            Err(bind) => Err(bind.to_string()),
-                                        }
-                                    } else {
-                                        Ok(None)
-                                    }
+                            // A Project range is authoritative only after its GOP payload commits.
+                            // If it does not, recording ends here and ring ingest continues.
+                            let committed = recording::commit(
+                                &st,
+                                recording::IncomingGop {
+                                    seq,
+                                    epoch_id,
+                                    source_id,
+                                    pts_ms,
+                                    gop: &gop,
                                 },
                             );
-                            // A source-binding refusal is a recording integrity failure too:
-                            // the Project stays untouched and assignment disarms fail closed.
-                            let gated = match gated {
-                                Ok(Ok(snap)) => Ok(snap),
-                                Ok(Err(bind_error)) => {
-                                    st.assignment_started.store(false, SeqCst);
-                                    st.recording_integrity_error.store(true, SeqCst);
-                                    Err(bind_error)
-                                }
-                                Err(error) => Err(error),
-                            };
-                            let (snap, integrity_failure) = match gated {
-                                Ok(snap) => (snap, None),
-                                Err(error) => {
-                                    st.resume_pending.store(false, SeqCst);
-                                    tracing::error!(
-                                        "Recording integrity failure at GOP seq {}: {}. Assignment disarmed; ring ingest continues.",
-                                        seq,
-                                        error
-                                    );
-                                    (None, Some(error))
-                                }
-                            };
                             drop(event_apply);
-                            if integrity_failure.is_some() {
+                            if committed.stopped {
                                 if let Err(error) = st.obs_automation.assignment_changed(false).await {
                                     tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
                                 }
                             }
-                            if let Some(p) = snap {
+                            if let Some(p) = committed.project {
                                 // Autosave per assigned GOP (~1/s) so a crash mid-recording
                                 // preserves curation up to the latest GOP.
                                 project_commands::autosave_project(&st, &p);
@@ -1349,11 +1299,6 @@ fn main() {
                                 session.end_current_take(last_pts_ms);
                                 tracing::info!("Closed active take on stream stop (last_pts_ms={})", last_pts_ms);
                             }
-                            // NEW model: the recorded take keeps its content + Active state (a
-                            // good part); it's just no longer RECORDING. Clear recording_take_id so
-                            // nothing is "growing" and the transport's recording indicator turns
-                            // off. Status → Draft (not recording, has content to curate). Disarm
-                            // assignment so a later stream start is ingest-only until Start Recording.
                             let st = app_handle.state::<AppState>();
                             st.diag.record(
                                 retakeforge::diag::schema::DiagEvent::new(
@@ -1363,57 +1308,14 @@ fn main() {
                                 .with_lane(retakeforge::diag::schema::DiagLane::Sticky)
                                 .with_metrics(last_pts_ms as i64, 0, 0),
                             );
-                            // delayed terminal header and flushes the sub-checkpoint assignment tail.
-                            let terminal_spool = match st.spool.lock() {
-                                Err(error) => Err(format!("GOP spool lock poisoned: {error}")),
-                                Ok(mut slot) => match slot.as_mut() {
-                                    None => Ok(()),
-                                    Some(spool) => spool
-                                        .merge_codec_sidecar(&st.buffer.codec_epochs())
-                                        .and_then(|()| spool.flush_codec_sidecar())
-                                        .map_err(|error| error.to_string()),
-                                },
-                            };
-                            if let Err(error) = terminal_spool {
-                                st.recording_integrity_error.store(true, SeqCst);
-                                tracing::error!(
-                                    "Recording integrity failure while finalizing codec sidecar: {}",
-                                    error
-                                );
-                            }
-                            st.assignment_started.store(false, SeqCst);
+                            // The take keeps its content and its Active state (a good part), but it is
+                            // no longer recording, and a later stream start is ingest-only until
+                            // Start Recording. The delayed terminal codec header and the tail of the
+                            // assignments go to disk here.
+                            let snap = recording::stream_stopped(&st, last_pts_ms);
                             if let Err(error) = st.obs_automation.assignment_changed(false).await {
                                 tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
                             }
-                            let snap = if let Ok(mut proj) = st.project.write() {
-                                // Drop any empty placeholder recording take (for example, created
-                                // while paused without receiving a GOP) so it does not remain as a
-                                // 00:00 row after stream stop.
-                                project_commands::remove_empty_recording_take(&mut proj);
-                                // Stamp the recording take with the stream's final pts (exact
-                                // encoder stop time rather than a later stats poll), if it was not
-                                // dropped as an empty placeholder above.
-                                if let Some(tid) = proj.recording_take_id {
-                                    if let Some(t) = proj
-                                        .segments
-                                        .iter_mut()
-                                        .flat_map(|s| s.takes.iter_mut())
-                                        .find(|t| t.id == tid)
-                                    {
-                                        if t.press_ended_ms.is_none() {
-                                            t.press_ended_ms = Some(last_pts_ms);
-                                        }
-                                    }
-                                }
-                                proj.recording_take_id = None;
-                                // Clear segment and take-level recording anchors so a previous
-                                // session's anchor does not silently redirect the next Start Recording.
-                                proj.recording_segment_id = None;
-                                proj.recording_insert_after = None;
-                                proj.status = crate::types::ProjectStatus::Draft;
-                                proj.modified_at = chrono::Utc::now().to_rfc3339();
-                                Some(proj.clone())
-                            } else { None };
                             if let Some(p) = snap {
                                 project_commands::autosave_project(&st, &p);
                                 let _ = app_handle.emit("project-updated", &p);
@@ -1430,15 +1332,16 @@ fn main() {
                                 .with_outcome(retakeforge::diag::schema::DiagOutcome::Error)
                                 .with_metrics(n as i64, 0, 0),
                             );
-                            st.assignment_started.store(false, SeqCst);
-                            st.resume_pending.store(false, SeqCst);
-                            st.recording_integrity_error.store(true, SeqCst);
-                            tracing::error!(
-                                "Authoritative GOP receiver lagged by {} event(s). Assignment disarmed; recording integrity requires recovery.",
-                                n
-                            );
-                            if let Err(error) = st.obs_automation.assignment_changed(false).await {
-                                tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
+                            tracing::error!("Authoritative GOP receiver lagged by {n} event(s)");
+                            let (stopped, snap) = recording::events_lost(&st);
+                            if stopped {
+                                if let Err(error) = st.obs_automation.assignment_changed(false).await {
+                                    tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
+                                }
+                            }
+                            if let Some(p) = snap {
+                                project_commands::autosave_project(&st, &p);
+                                let _ = app_handle.emit("project-updated", &p);
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -1687,6 +1590,7 @@ fn main() {
             project_commands::project_delete_segment,
             project_commands::project_create_segment,
             project_commands::project_start_recording,
+            recording::recording_stop_dismiss,
             project_commands::project_retry,
             project_commands::project_new_take,
             project_commands::project_record_into_segment,
@@ -1828,6 +1732,7 @@ fn main() {
                                 error
                             );
                         }
+                        recording::settle(&state);
                         exit_latch.allow_controlled_exit();
                         app_handle.exit(0);
                     });

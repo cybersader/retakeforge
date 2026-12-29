@@ -24,6 +24,9 @@ export interface VideoPlayerProps {
    *  tells us new video arrived: gopCount plateaus at the buffer cap, but gopTotal keeps
    *  climbing. Maps 1:1 to the backend's absolute GOP sequence number. */
   gopTotal: number;
+  /** Goes up with every new stream. The time of a new stream begins again, while `gopTotal` goes on,
+   *  so its video would land behind the old picture and the player would stay on that. */
+  session?: number;
 }
 
 /** How many seconds of MSE buffer to keep (evict older data) */
@@ -41,6 +44,7 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
   let disposed = false;
   let rafId: number | undefined;
   let isResetting = false;
+  let newStream = false; // a stream began, and none of its video is here yet
   // Byte transport for THIS MSE session (media-transport variant + probe) — resolved once at
   // sourceopen before the init fetch; the poll loop only runs after initDone, so a session is
   // wholly protocol or wholly invoke.
@@ -100,7 +104,7 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
     if (disposed) return;
     const now = performance.now();
 
-    if (videoEl && canvasEl && videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+    if (!newStream && videoEl && canvasEl && videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
       // 1) Compute target canvas buffer size, before any draw decision.
       //    Setting canvas.width / canvas.height wipes the pixel buffer,
       //    so we must always immediately redraw whenever the size changes
@@ -300,8 +304,28 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
   });
 
   createEffect(
+    on(() => props.session, (session, before) => {
+      if (before === undefined || session === before) return;
+      log.info("mse", "New stream: the old picture is cleared");
+      newStream = true;
+      isResetting = false; // a set-up that failed with the old stream must not block this one
+      canvasEl?.getContext("2d")?.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    })
+  );
+
+  createEffect(
     on(() => props.gopTotal, async (total) => {
       if (disposed || total <= 0) return;
+
+      // Set up again with the first video of a new stream. Its header is known by then.
+      if (newStream) {
+        if (isResetting) return;
+        lastAppendedSeq = total - 2;
+        lastVideoTime = -1;
+        await resetPipeline();
+        newStream = false;
+        return;
+      }
 
       // New stream: the monotonic counter resets to 0 on stream start, so a total below
       // what we've already appended means OBS restarted — tear down and rebuild MSE.

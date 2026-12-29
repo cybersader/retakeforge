@@ -1,0 +1,797 @@
+//! When recording stops, why, and how it can go on.
+//!
+//! The page may say "recording" only while groups of pictures reach the disk. Everything that ends
+//! that comes through here: the project becomes a draft again, the reason and the last saved time
+//! stay in `AppState::recording_stop` until the person starts again, opens another project or closes
+//! the message, and the log gets one line.
+
+use crate::buffer::SourceId;
+use crate::project_commands::{self, EndedTake};
+use crate::spool::GopSpool;
+use crate::types::Project;
+use crate::video::Gop;
+use crate::AppState;
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::Path;
+use std::sync::atomic::Ordering::SeqCst;
+
+/// Recording stops while this much is still free. The project file and the index of the footage have
+/// to fit after the last group, and a write that meets a full disk leaves a torn group behind.
+const KEEP_FREE: u64 = 8 * 1024 * 1024;
+
+/// `recording_space_left_s` while nobody knows.
+pub const SPACE_UNKNOWN: u64 = u64::MAX;
+
+#[cfg(all(test, unix))]
+pub const DISK_FULL: i32 = libc::ENOSPC;
+#[cfg(all(test, windows))]
+pub const DISK_FULL: i32 = 112;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopCause {
+    DiskFull,
+    /// The system refused the write for another reason.
+    WriteFailed,
+    /// The video belongs to another source than the Take.
+    SourceChanged,
+    /// Groups arrived faster than they could be handled, and some are gone.
+    TooSlow,
+    /// OBS stopped sending. Not a failure.
+    StreamEnded,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingStop {
+    pub cause: StopCause,
+    /// How much of the last Take is on the disk. `None` if it has nothing.
+    pub saved_ms: Option<u64>,
+}
+
+/// Why a group could not be saved. `step` is a fixed word for the log, never a path or a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Failure {
+    pub cause: StopCause,
+    pub step: &'static str,
+    pub os_error: Option<i32>,
+}
+
+impl Failure {
+    fn new(cause: StopCause, step: &'static str) -> Self {
+        Self {
+            cause,
+            step,
+            os_error: None,
+        }
+    }
+
+    fn io(step: &'static str, error: &io::Error) -> Self {
+        let os_error = error.raw_os_error();
+        let cause = match os_error {
+            Some(code) if means_full(code) => StopCause::DiskFull,
+            Some(_) => StopCause::WriteFailed,
+            None => StopCause::Unknown,
+        };
+        Self {
+            cause,
+            step,
+            os_error,
+        }
+    }
+}
+
+/// The disk is full, or this account may not use more of it.
+fn means_full(code: i32) -> bool {
+    #[cfg(unix)]
+    return code == libc::ENOSPC || code == libc::EDQUOT;
+    // ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED
+    #[cfg(windows)]
+    return matches!(code, 39 | 112 | 1295);
+}
+
+/// Bytes this account can still write on the disk that holds `path`. `None` if the system does not
+/// say, as some network drives do.
+#[cfg(unix)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path ends with a zero byte, and statvfs fills stat when it returns 0.
+    let stat = unsafe {
+        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    (stat.f_blocks != 0).then(|| (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+#[cfg(windows)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // SAFETY: path ends with a zero, free outlives the call, and the other two results may be null.
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free)
+}
+
+fn no_room_for(app: &AppState, dir: &Path, bytes: u64) -> bool {
+    (app.free_space)(dir).is_some_and(|free| free < KEEP_FREE.saturating_add(bytes))
+}
+
+/// One finished group, as the receiver published it.
+pub struct IncomingGop<'a> {
+    pub seq: u64,
+    pub epoch_id: u32,
+    pub source_id: SourceId,
+    pub pts_ms: u64,
+    pub gop: &'a Gop,
+}
+
+#[derive(Default)]
+pub struct Committed {
+    /// The project if it changed. The caller saves it and tells the page.
+    pub project: Option<Project>,
+    /// Recording has just ended because this group could not be saved.
+    pub stopped: bool,
+}
+
+/// Save one group and let the Take grow by it, or end the recording.
+pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
+    let armed = app.assignment_started.load(SeqCst);
+    let paused = app.is_paused.load(SeqCst);
+    let saved = if armed && !paused {
+        save(app, &incoming)
+    } else {
+        Ok(())
+    };
+    let applied = project_commands::after_durable_gop_commit(
+        &app.assignment_started,
+        &app.recording_integrity_error,
+        armed,
+        paused,
+        saved,
+        || {
+            if !armed || paused {
+                return Ok(None);
+            }
+            // The first group after Resume continues the Take. The latch is used up only now,
+            // after the group is on the disk.
+            let resume_continue = app.resume_pending.swap(false, SeqCst);
+            let mut project = app
+                .project
+                .write()
+                .map_err(|_| Failure::new(StopCause::Unknown, "project_lock"))?;
+            // The Take is bound to the source of this group, never to whichever is active now.
+            project_commands::live_apply_gop(
+                &mut project,
+                false,
+                incoming.seq,
+                incoming.pts_ms,
+                incoming.gop.duration.as_millis() as u64,
+                resume_continue,
+                incoming.source_id,
+                &now(),
+            )
+            .map(|changed| changed.then(|| project.clone()))
+            .map_err(|_| Failure::new(StopCause::SourceChanged, "take_source"))
+        },
+    );
+    match applied.and_then(|applied| applied) {
+        Ok(project) => {
+            if project.is_some() {
+                note_space_left(app);
+            } else if !armed {
+                settle(app);
+            }
+            Committed {
+                project,
+                stopped: false,
+            }
+        }
+        Err(failure) => Committed {
+            project: fail(app, &failure),
+            stopped: true,
+        },
+    }
+}
+
+fn save(app: &AppState, incoming: &IncomingGop<'_>) -> Result<(), Failure> {
+    let mut slot = app
+        .spool
+        .lock()
+        .map_err(|_| Failure::new(StopCause::Unknown, "footage_lock"))?;
+    let spool = slot
+        .as_mut()
+        .ok_or(Failure::new(StopCause::Unknown, "footage_missing"))?;
+    let dir = spool.path().parent().unwrap_or(&app.data_dir);
+    if no_room_for(app, dir, incoming.gop.total_size() as u64) {
+        return Err(Failure::new(StopCause::DiskFull, "space"));
+    }
+    let epoch = app
+        .buffer
+        .codec_epoch(incoming.epoch_id)
+        .ok_or(Failure::new(StopCause::Unknown, "codec_missing"))?;
+    // The spool refuses groups of another source, so a Take never grows by footage it cannot prove.
+    spool
+        .append_evidenced_from_source(
+            incoming.seq,
+            incoming.epoch_id,
+            incoming.gop,
+            &epoch,
+            incoming.source_id,
+        )
+        .map_err(|error| Failure::io("write", &error))
+}
+
+/// End the recording because of a failure.
+fn fail(app: &AppState, failure: &Failure) -> Option<Project> {
+    app.recording_integrity_error.store(true, SeqCst);
+    let (project, ended) = end(app, None, true);
+    remember(app, failure.cause, ended);
+    log_stop(failure.cause, failure.step, failure.os_error, ended);
+    project
+}
+
+/// Events were lost on the way from the receiver, so there may be a hole in the Take.
+/// Returns whether a recording ended, and the project to save and show.
+pub fn events_lost(app: &AppState) -> (bool, Option<Project>) {
+    if !app.assignment_started.load(SeqCst) {
+        return (false, None);
+    }
+    let failure = Failure::new(StopCause::TooSlow, "events_lost");
+    (true, fail(app, &failure))
+}
+
+/// OBS stopped sending.
+pub fn stream_stopped(app: &AppState, last_pts_ms: u64) -> Option<Project> {
+    let was_recording = app.assignment_started.load(SeqCst);
+    let finished = finish_index(app);
+    let (project, ended) = end(app, Some(last_pts_ms), false);
+    let (cause, step, os_error) = match finished {
+        Ok(()) => (StopCause::StreamEnded, "stream", None),
+        Err(failure) => {
+            app.recording_integrity_error.store(true, SeqCst);
+            (failure.cause, failure.step, failure.os_error)
+        }
+    };
+    if was_recording {
+        remember(app, cause, ended);
+    }
+    if was_recording || cause != StopCause::StreamEnded {
+        log_stop(cause, step, os_error, ended);
+    }
+    project
+}
+
+/// Late codec headers and the last assignments go into the index beside the footage.
+fn finish_index(app: &AppState) -> Result<(), Failure> {
+    let mut slot = app
+        .spool
+        .lock()
+        .map_err(|_| Failure::new(StopCause::Unknown, "footage_lock"))?;
+    let Some(spool) = slot.as_mut() else {
+        return Ok(());
+    };
+    spool
+        .merge_codec_sidecar(&app.buffer.codec_epochs())
+        .and_then(|()| spool.flush_codec_sidecar())
+        .map_err(|error| Failure::io("index", &error))
+}
+
+/// No Take grows after this, and nothing of the pause survives it: Resume could not continue anything.
+fn end(
+    app: &AppState,
+    ended_ms: Option<u64>,
+    keep_place: bool,
+) -> (Option<Project>, Option<EndedTake>) {
+    app.assignment_started.store(false, SeqCst);
+    app.resume_pending.store(false, SeqCst);
+    app.is_paused.store(false, SeqCst);
+    app.recording_space_left_s.store(SPACE_UNKNOWN, SeqCst);
+    let Ok(mut project) = app.project.write() else {
+        return (None, None);
+    };
+    let ended = project_commands::live_end_recording(&mut project, ended_ms, keep_place, &now());
+    (Some(project.clone()), ended)
+}
+
+fn remember(app: &AppState, cause: StopCause, ended: Option<EndedTake>) {
+    if let Ok(mut stop) = app.recording_stop.lock() {
+        *stop = Some(RecordingStop {
+            cause,
+            saved_ms: ended.map(|take| take.saved_ms),
+        });
+    }
+}
+
+pub fn forget_stop(app: &AppState) {
+    if let Ok(mut stop) = app.recording_stop.lock() {
+        *stop = None;
+    }
+}
+
+fn log_stop(cause: StopCause, step: &'static str, os_error: Option<i32>, ended: Option<EndedTake>) {
+    let last_group = ended.map(|take| take.last_group);
+    let saved_ms = ended.map(|take| take.saved_ms);
+    if cause == StopCause::StreamEnded {
+        tracing::info!(name: "rf.recording_end", code=?cause, step, last_group, saved_ms);
+    } else {
+        tracing::error!(name: "rf.recording_failed", code=?cause, step, os_error, last_group, saved_ms);
+    }
+}
+
+/// Make sure that the next group can be saved, before the project says that it is recording.
+///
+/// A file with a failed write is never continued. It keeps every group that was saved and moves to
+/// the read-only ones, and a new file takes over. Both belong to the same source, and group numbers
+/// only go up, so a Take finds its footage in either.
+pub fn prepare(app: &AppState) -> Result<(), Failure> {
+    if no_room_for(app, &app.data_dir, 0) {
+        return Err(Failure::new(StopCause::DiskFull, "space"));
+    }
+    let source = app.buffer.source_id();
+    let mut active = app
+        .spool
+        .lock()
+        .map_err(|_| Failure::new(StopCause::Unknown, "footage_lock"))?;
+    let usable = active
+        .as_ref()
+        .is_some_and(|spool| spool.can_append() && spool.source_id() == Some(source));
+    if !usable {
+        if let Some(old) = active.as_mut() {
+            if let Err(error) = old.flush_codec_sidecar() {
+                let failure = Failure::io("index", &error);
+                if failure.cause == StopCause::DiskFull {
+                    return Err(failure);
+                }
+                // The footage is safe, and a disk that stays broken shows with the next file.
+                tracing::warn!(name: "rf.recording_index", os_error=failure.os_error);
+            }
+        }
+        let fresh = GopSpool::create_session(&app.data_dir, source)
+            .map_err(|error| Failure::io("create", &error))?;
+        if let Some(old) = active.replace(fresh) {
+            app.archived_spools
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(old);
+        }
+    }
+    let Some(spool) = active.as_mut() else {
+        return Err(Failure::new(StopCause::Unknown, "footage_missing"));
+    };
+    // With the headers known so far, the first group can already belong to a later codec epoch.
+    spool
+        .merge_codec_sidecar(&app.buffer.codec_epochs())
+        .map_err(|error| Failure::io("index", &error))
+}
+
+/// Start Recording was pressed, and nothing could be saved. What the message said about the Take
+/// before stays true.
+pub fn refused(app: &AppState, failure: &Failure) {
+    if let Ok(mut stop) = app.recording_stop.lock() {
+        *stop = Some(RecordingStop {
+            cause: failure.cause,
+            saved_ms: stop.and_then(|before| before.saved_ms),
+        });
+    }
+    log_stop(failure.cause, failure.step, failure.os_error, None);
+}
+
+pub fn started(app: &AppState) {
+    forget_stop(app);
+    app.recording_integrity_error.store(false, SeqCst);
+    app.recording_space_left_s.store(SPACE_UNKNOWN, SeqCst);
+    let next_group = app.stats.gops_completed.load(SeqCst);
+    tracing::info!(name: "rf.recording_start", next_group);
+}
+
+/// After a failure the index of the footage or the project file may only exist in memory. Write them
+/// as soon as there is room.
+pub fn settle(app: &AppState) {
+    if app.recording_integrity_error.load(SeqCst) {
+        if let Ok(mut slot) = app.spool.lock() {
+            if let Some(spool) = slot.as_mut().filter(|spool| spool.sidecar_pending()) {
+                // It is tried again with the next group, at the next start and at exit.
+                let _ = spool.flush_codec_sidecar();
+            }
+        }
+    }
+    if app.autosave_failed.load(SeqCst) {
+        let project = app.project.read().ok().map(|project| project.clone());
+        if let Some(project) = project {
+            project_commands::autosave_project(app, &project);
+        }
+    }
+}
+
+/// How long the disk lasts at the bitrate of this stream.
+fn note_space_left(app: &AppState) {
+    let bytes = app.stats.bytes_received.load(SeqCst);
+    let ms = app.stats.streaming_duration_ms();
+    let left = (app.free_space)(&app.data_dir).filter(|_| bytes > 0 && ms > 0);
+    let seconds = left.map_or(SPACE_UNKNOWN, |free| {
+        let usable = u128::from(free.saturating_sub(KEEP_FREE));
+        (usable * u128::from(ms) / (u128::from(bytes) * 1000)) as u64
+    });
+    app.recording_space_left_s.store(seconds, SeqCst);
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+/// The person has read why recording stopped.
+#[tauri::command]
+pub async fn recording_stop_dismiss(app: tauri::State<'_, AppState>) -> Result<(), String> {
+    forget_stop(&app);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::GopBuffer as _;
+    use crate::types::ProjectStatus;
+    use crate::video::MediaFrame;
+    use std::time::Duration;
+
+    const PLENTY: u64 = 1 << 40;
+
+    struct Recorder {
+        app: AppState,
+        dir: tempfile::TempDir,
+        pts_ms: u64,
+    }
+
+    impl Recorder {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = AppState::new(dir.path().to_path_buf());
+            app.free_space = |_| Some(PLENTY);
+            app.buffer.set_avc_sequence_header(vec![1, 2, 3]);
+            app.buffer.set_aac_sequence_header(vec![4, 5]);
+            Self {
+                app,
+                dir,
+                pts_ms: 0,
+            }
+        }
+
+        /// What Start Recording does with the state.
+        fn press_start(&self) -> Result<(), Failure> {
+            prepare(&self.app).inspect_err(|failure| refused(&self.app, failure))?;
+            self.app.assignment_started.store(true, SeqCst);
+            let mut project = self.app.project.write().unwrap();
+            project_commands::live_start_segment(&mut project, false, &now());
+            started(&self.app);
+            Ok(())
+        }
+
+        /// One second of video arrives. Large frames go to the file directly, small ones through
+        /// the write buffer, so a full disk can meet either.
+        fn second(&mut self) -> Committed {
+            let frame = |data: Vec<u8>, is_video| MediaFrame {
+                data,
+                timestamp_ms: self.pts_ms as u32,
+                is_video,
+            };
+            let mark = (self.pts_ms / 1000) as u8;
+            let gop = Gop {
+                frames: vec![
+                    frame(vec![mark; 40_000], true),
+                    frame(vec![mark; 90], false),
+                    frame(vec![mark; 700], true),
+                ],
+                pts: Duration::from_millis(self.pts_ms),
+                dts: Duration::from_millis(self.pts_ms),
+                duration: Duration::from_millis(1000),
+                video_codec: Default::default(),
+                audio_codec: Default::default(),
+                arrival_time_us: 0,
+            };
+            let pushed = self.app.buffer.push_next(gop.clone());
+            let committed = commit(
+                &self.app,
+                IncomingGop {
+                    seq: pushed.seq,
+                    epoch_id: pushed.epoch_id,
+                    source_id: pushed.source_id,
+                    pts_ms: self.pts_ms,
+                    gop: &gop,
+                },
+            );
+            if let Some(project) = &committed.project {
+                project_commands::autosave_project(&self.app, project);
+            }
+            self.pts_ms += 1000;
+            committed
+        }
+
+        fn disk_takes(&self, bytes: Option<usize>) {
+            self.app.spool.lock().unwrap().as_mut().unwrap().room = bytes;
+        }
+
+        fn footage_file(&self) -> std::path::PathBuf {
+            let spool = self.app.spool.lock().unwrap();
+            spool.as_ref().unwrap().path().to_path_buf()
+        }
+
+        fn stop(&self) -> Option<RecordingStop> {
+            *self.app.recording_stop.lock().unwrap()
+        }
+
+        fn project(&self) -> Project {
+            self.app.project.read().unwrap().clone()
+        }
+    }
+
+    fn disk_full(saved_ms: Option<u64>) -> Option<RecordingStop> {
+        Some(RecordingStop {
+            cause: StopCause::DiskFull,
+            saved_ms,
+        })
+    }
+
+    /// The groups of every Take, read back from the disk only.
+    fn takes_on_disk(dir: &Path, project: &Project) -> Vec<Vec<u8>> {
+        let mut files: Vec<_> = GopSpool::existing_paths(dir)
+            .iter()
+            .map(|path| GopSpool::open(path).unwrap())
+            .collect();
+        let mut takes = Vec::new();
+        for take in project.segments.iter().flat_map(|s| &s.takes) {
+            let range = &take.buffer_range;
+            let mut marks = Vec::new();
+            for file in &mut files {
+                for (seq, gop) in file
+                    .read_range(range.first_gop_index, range.last_gop_index)
+                    .unwrap()
+                {
+                    let epochs = file.epoch_ids_for_seq_range(seq, seq);
+                    assert!(
+                        epochs == [Some(0)],
+                        "group {seq} has no codec proof: {epochs:?}"
+                    );
+                    assert!(gop
+                        .frames
+                        .iter()
+                        .all(|f| f.data.iter().all(|b| *b == f.data[0])));
+                    marks.push(gop.frames[0].data[0]);
+                }
+            }
+            takes.push(marks);
+        }
+        takes
+    }
+
+    #[test]
+    fn a_full_disk_in_the_middle_of_a_take_ends_the_recording() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        for _ in 0..9 {
+            assert!(!r.second().stopped);
+        }
+        r.disk_takes(Some(20_000));
+        let failed = r.second();
+
+        assert!(failed.stopped);
+        let shown = failed.project.expect("the page is told at once");
+        assert_eq!(shown.status, ProjectStatus::Draft);
+        assert_eq!(shown.recording_take_id, None);
+        assert_eq!(shown.segments[0].takes[0].duration_ms, 9_000);
+        assert_eq!(r.stop(), disk_full(Some(9_000)));
+        assert!(!r.app.assignment_started.load(SeqCst));
+        assert!(r.app.recording_integrity_error.load(SeqCst));
+
+        // More video changes nothing, and the reason stays.
+        assert!(!r.second().stopped);
+        assert_eq!(r.project().segments[0].takes[0].duration_ms, 9_000);
+        assert_eq!(r.stop(), disk_full(Some(9_000)));
+    }
+
+    /// The disk can fill at any byte of a group.
+    #[test]
+    fn earlier_footage_stays_byte_for_byte_and_a_new_take_can_begin() {
+        for room in [0, 1, 7, 36, 45, 8_192, 20_000, 40_050, 40_800] {
+            let mut r = Recorder::new();
+            r.press_start().unwrap();
+            for _ in 0..4 {
+                r.second();
+            }
+            let first = r.footage_file();
+            let before = std::fs::read(&first).unwrap();
+            r.disk_takes(Some(room));
+            assert!(r.second().stopped, "room {room}");
+            assert_eq!(std::fs::read(&first).unwrap(), before, "room {room}");
+
+            // Room is made. No new stream is needed.
+            r.disk_takes(None);
+            r.second();
+            r.press_start().unwrap();
+            assert_eq!(r.stop(), None);
+            assert!(!r.app.recording_integrity_error.load(SeqCst));
+            for _ in 0..3 {
+                assert!(!r.second().stopped, "room {room}");
+            }
+            assert_ne!(r.footage_file(), first, "a torn file is not continued");
+            assert_eq!(std::fs::read(&first).unwrap(), before, "room {room}");
+
+            let project = stream_stopped(&r.app, r.pts_ms).unwrap();
+            assert_eq!(project.segments.len(), 1);
+            assert_eq!(
+                takes_on_disk(r.dir.path(), &project),
+                [vec![0, 1, 2, 3], vec![6, 7, 8]],
+                "room {room}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_torn_end_does_not_hide_the_footage_before_it() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        for _ in 0..3 {
+            r.second();
+        }
+        let project = stream_stopped(&r.app, r.pts_ms).unwrap();
+        let path = r.footage_file();
+        let whole = std::fs::read(&path).unwrap();
+        // The power went while the fourth group was written.
+        for torn in [1, 8, 20, 36, 40, 45, 5_000] {
+            let mut bytes = whole.clone();
+            bytes.extend_from_slice(&whole[..torn]);
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(
+                takes_on_disk(r.dir.path(), &project),
+                [vec![0, 1, 2]],
+                "{torn}"
+            );
+            assert!(!GopSpool::open(&path).unwrap().can_append(), "{torn}");
+        }
+    }
+
+    #[test]
+    fn recording_stops_before_the_last_bytes_are_gone() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        for _ in 0..3 {
+            r.second();
+        }
+        let first = r.footage_file();
+        r.app.free_space = |_| Some(KEEP_FREE);
+        assert!(r.second().stopped);
+        assert_eq!(r.stop(), disk_full(Some(3_000)));
+
+        // Still full: the press is answered, and what is saved is not forgotten.
+        assert!(r.press_start().is_err());
+        assert_eq!(r.stop(), disk_full(Some(3_000)));
+        assert_eq!(r.project().status, ProjectStatus::Draft);
+
+        // The file was never torn, so it goes on.
+        r.app.free_space = |_| Some(PLENTY);
+        r.press_start().unwrap();
+        assert!(!r.second().stopped);
+        assert_eq!(r.footage_file(), first);
+        let project = stream_stopped(&r.app, r.pts_ms).unwrap();
+        assert_eq!(
+            takes_on_disk(r.dir.path(), &project),
+            [vec![0, 1, 2], vec![4]]
+        );
+    }
+
+    #[test]
+    fn the_next_take_lands_where_the_stopped_one_was() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        project_commands::create_segment_impl(&r.app.project).unwrap();
+        r.second();
+        let first = r.project().segments[0].id;
+        project_commands::live_record_into_segment(
+            &mut r.app.project.write().unwrap(),
+            first,
+            &now(),
+        );
+        r.second();
+        r.disk_takes(Some(10));
+        assert!(r.second().stopped);
+        r.press_start().unwrap();
+        r.second();
+        let project = r.project();
+        assert_eq!(project.segments[0].takes.len(), 3);
+        assert_eq!(project.segments[1].takes.len(), 1);
+    }
+
+    #[test]
+    fn a_stream_that_ends_while_paused_leaves_no_pause_behind() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        r.second();
+        r.app.is_paused.store(true, SeqCst);
+        let project = stream_stopped(&r.app, r.pts_ms).unwrap();
+        assert_eq!(project.status, ProjectStatus::Draft);
+        assert!(!r.app.is_paused.load(SeqCst));
+        assert_eq!(
+            r.stop(),
+            Some(RecordingStop {
+                cause: StopCause::StreamEnded,
+                saved_ms: Some(2_000),
+            })
+        );
+        // Not a failure, and the new stream does not record by itself.
+        assert!(!r.app.recording_integrity_error.load(SeqCst));
+        assert!(r.second().project.is_none());
+    }
+
+    #[test]
+    fn lost_events_end_a_recording_and_nothing_else() {
+        let mut r = Recorder::new();
+        assert!(!events_lost(&r.app).0);
+        assert_eq!(r.stop(), None);
+        r.press_start().unwrap();
+        r.second();
+        let (stopped, project) = events_lost(&r.app);
+        assert!(stopped);
+        assert_eq!(project.unwrap().status, ProjectStatus::Draft);
+        assert_eq!(r.stop().unwrap().cause, StopCause::TooSlow);
+    }
+
+    #[test]
+    fn undo_does_not_bring_the_recording_back() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        let during = r.project();
+        project_commands::push_undo(&r.app, during);
+        r.disk_takes(Some(0));
+        assert!(r.second().stopped);
+        let undone = project_commands::undo_impl(&r.app).unwrap();
+        assert_eq!(undone.status, ProjectStatus::Draft);
+        assert_eq!(undone.recording_take_id, None);
+    }
+
+    #[test]
+    fn space_left_follows_the_bitrate() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        // One million bytes a second.
+        r.app.stats.bytes_received.store(10_000_000, SeqCst);
+        r.app.stats.first_timestamp_ms.store(0, SeqCst);
+        r.app.stats.last_timestamp_ms.store(10_000, SeqCst);
+        r.app.free_space = |_| Some(KEEP_FREE + 300_000_000);
+        r.second();
+        assert_eq!(r.app.recording_space_left_s.load(SeqCst), 300);
+        stream_stopped(&r.app, r.pts_ms);
+        assert_eq!(r.app.recording_space_left_s.load(SeqCst), SPACE_UNKNOWN);
+    }
+
+    #[test]
+    fn the_system_reports_free_space() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_space(dir.path()).unwrap() > 0);
+        assert_eq!(free_space(&dir.path().join("missing")), None);
+    }
+
+    #[test]
+    fn causes_follow_the_system_error() {
+        let full = io::Error::from_raw_os_error(DISK_FULL);
+        assert_eq!(Failure::io("write", &full).cause, StopCause::DiskFull);
+        let denied = io::Error::from_raw_os_error(5);
+        assert_eq!(Failure::io("write", &denied).cause, StopCause::WriteFailed);
+        let refused = io::Error::other("refused");
+        assert_eq!(Failure::io("write", &refused).cause, StopCause::Unknown);
+    }
+}

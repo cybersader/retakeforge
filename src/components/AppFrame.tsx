@@ -10,6 +10,7 @@ import { shellUtilityCommands } from "../lib/shellCommands";
 import { noObsPort, obsServer } from "../lib/obsAddress";
 import { obsLocalTargetCopy } from "../lib/obsPresentation";
 import { useStreamStats } from "../lib/useStreamStats";
+import { saveFailed } from "../lib/recordingState";
 import { createKeyframeResolveTracker, keyframeIntervalAdvice } from "../lib/keyframeAdvice";
 import { Icon } from "./shared/Icon";
 import { BrandMark } from "./shared/BrandMark";
@@ -17,6 +18,7 @@ import { ProjectProvider, useProject, type ProjectSource } from "../state/projec
 import { HotkeyHelp } from "./overlays/HotkeyHelp";
 import { ForgeMenuBar } from "./chrome/ForgeMenuBar";
 import { ObsControl } from "./chrome/ObsControl";
+import { RecordingNotice } from "./chrome/RecordingNotice";
 import { EditableName } from "./shared/EditableName";
 import { ModuleHoverName } from "./shared/ModuleHoverName";
 import { ForgeSettings } from "./ForgeSettings";
@@ -71,10 +73,11 @@ export function AppFrame(props: { source?: ProjectSource; onHome?: () => void })
 
 /** Autosave indicator: shows a quiet "saved" chip once changes have been written
  *  to disk. Hidden until the first save (demo mode never saves, so it stays hidden).
- *  Polls slowly; the per-mode stats poller is separate. */
+ *  Also hidden after a failed save: footage or changes are missing then. */
 function AutosaveChip() {
-  const stats = useStreamStats(2000);
-  const ts = () => stats().last_autosave_epoch_ms ?? 0;
+  const stats = useStreamStats(1000);
+  const ts = () =>
+    stats().autosave_failed || saveFailed(stats().recording_stop) ? 0 : stats().last_autosave_epoch_ms ?? 0;
   return (
     <Show when={ts() > 0}>
       <span
@@ -92,6 +95,7 @@ const SRC_BADGE: Record<string, { label: string; cls: string }> = {
   demo: { label: "◆ DEMO DATA", cls: "bg-warn/15 text-warn border border-warn/40" },
   loading: { label: "connecting…", cls: "bg-surface-inset text-text-secondary border border-border" },
   live: { label: "● LIVE BACKEND", cls: "bg-success/15 text-success border border-success/40" },
+  "no-video": { label: "○ NO VIDEO", cls: "bg-surface-inset text-text-secondary border border-border" },
   error: { label: "✕ BACKEND ERROR", cls: "bg-danger/15 text-danger border border-danger/40" },
 };
 
@@ -124,6 +128,9 @@ function Shell(props: { onHome?: () => void }) {
   // RTMP port-conflict warning: poll stream stats to surface when port 1935 cannot be bound
   // (another process holds it, so OBS streams elsewhere and this window sees no stream).
   const liveStats = useStreamStats(1500);
+  // "LIVE" only while video arrives.
+  const sourceBadge = () =>
+    SRC_BADGE[proj.sourceStatus() === "live" && !liveStats().is_streaming ? "no-video" : proj.sourceStatus()];
   // Fallback-port banner: dismissible, and auto-resolves as soon as frames arrive on the
   // fallback port (meaning OBS has been repointed). Both latches are session-scoped.
   const [portNagDismissed, setPortNagDismissed] = createSignal(false);
@@ -326,17 +333,18 @@ function Shell(props: { onHome?: () => void }) {
         </button>
         <AutosaveChip />
         <span
-          class={"shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide " + SRC_BADGE[proj.sourceStatus()].cls}
+          class={"shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide " + sourceBadge().cls}
           title={proj.sourceError() ?? `Data source: ${proj.sourceStatus()} · DEMO means nothing is being recorded; this is placeholder data.`}
         >
           {/* Below compact widths, show the colored pill and leading glyph so the right
               cluster does not overflow the top bar. */}
-          <span class="standard:hidden">{SRC_BADGE[proj.sourceStatus()].label.slice(0, 1)}</span>
-          <span class="hidden standard:inline">{SRC_BADGE[proj.sourceStatus()].label}</span>
+          <span class="standard:hidden">{sourceBadge().label.slice(0, 1)}</span>
+          <span class="hidden standard:inline">{sourceBadge().label}</span>
         </span>
         <ObsControl />
       </div>
 
+      <RecordingNotice />
       {/* RTMP port conflict banners. Two states the backend can report:
           (1) rtmp_bind_failed: could not bind any port in the fallback range 1935-1940
               (for example, a stale process, a stuck kernel socket, or firewall filter holding

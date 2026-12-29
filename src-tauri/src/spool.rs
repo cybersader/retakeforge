@@ -206,7 +206,7 @@ pub struct SpoolAudioRecord {
 
 pub struct GopSpool {
     path: PathBuf,
-    writer: BufWriter<File>,
+    file: File,
     /// Duplicate of the writer's descriptor (same inode), handed to every `SpoolReadSnapshot` so
     /// snapshot reads are bound to the payload that was actually written, not to the path.
     payload: Arc<File>,
@@ -215,6 +215,9 @@ pub struct GopSpool {
     /// False when `open` discovers a legacy malformed ordering. Reads remain available so callers
     /// can recover the numeric high-water mark, but further appends are rejected.
     append_order_valid: bool,
+    /// A write failed part way, or `open` found the rest of such a write. What is in the index stays
+    /// readable, and nothing is ever written behind it: recording goes on in a new file.
+    append_closed: bool,
     bytes: u64,
     /// Memoized validated sidecar. Per-GOP assignment mutates only its tail range in memory.
     codec_memo: Option<CodecSidecarV2>,
@@ -237,6 +240,34 @@ pub struct GopSpool {
     source_id: Option<SourceId>,
     #[cfg(test)]
     sidecar_operations: SidecarOperationCounts,
+    /// Tests: the disk is full after this many more payload bytes.
+    #[cfg(test)]
+    pub(crate) room: Option<usize>,
+}
+
+/// The payload file as a full disk treats it: it takes a part of a write and refuses the rest.
+#[cfg(test)]
+struct SmallDisk<'a> {
+    file: &'a File,
+    room: &'a mut Option<usize>,
+}
+
+#[cfg(test)]
+impl Write for SmallDisk<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(room) = self.room.as_mut() else {
+            return self.file.write(bytes);
+        };
+        if *room == 0 && !bytes.is_empty() {
+            return Err(io::Error::from_raw_os_error(crate::recording::DISK_FULL));
+        }
+        let written = self.file.write(&bytes[..bytes.len().min(*room)])?;
+        *room -= written;
+        Ok(written)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
 }
 
 #[cfg(test)]
@@ -810,12 +841,11 @@ fn write_sidecar(path: &Path, sidecar: &CodecSidecarV2) -> io::Result<()> {
     let target = sidecar_path(path);
     let temp = target.with_extension(format!("json.tmp-{}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(sidecar).map_err(io::Error::other)?;
-    {
-        let mut file = File::create(&temp)?;
+    let written = File::create(&temp).and_then(|mut file| {
         file.write_all(&bytes)?;
-        file.sync_all()?;
-    }
-    if let Err(error) = replace_file(&temp, &target) {
+        file.sync_all()
+    });
+    if let Err(error) = written.and_then(|()| replace_file(&temp, &target)) {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
@@ -837,6 +867,23 @@ fn r_u32(reader: &mut impl Read) -> io::Result<u32> {
     let mut bytes = [0u8; 4];
     reader.read_exact(&mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
+}
+/// Step over one v1 record without reading its frames. Returns its seq and its length.
+fn skip_record(reader: &mut BufReader<File>) -> io::Result<(u64, u64)> {
+    let seq = r_u64(reader)?;
+    let _pts = r_u64(reader)?;
+    let _dts = r_u64(reader)?;
+    let _duration = r_u64(reader)?;
+    let frame_count = r_u32(reader)?;
+    let mut len = 8 * 4 + 4u64;
+    for _ in 0..frame_count {
+        let _is_video = r_u8(reader)?;
+        let _timestamp = r_u32(reader)?;
+        let frame = r_u32(reader)?;
+        reader.seek_relative(i64::from(frame))?;
+        len += 1 + 4 + 4 + u64::from(frame);
+    }
+    Ok((seq, len))
 }
 fn r_u8(reader: &mut impl Read) -> io::Result<u8> {
     let mut bytes = [0u8; 1];
@@ -1257,6 +1304,25 @@ impl SpoolSnapshotReader<'_> {
     }
 }
 
+/// Write one v1 record and flush it. Returns its length.
+fn encode_record(writer: &mut impl Write, seq: u64, gop: &Gop) -> io::Result<u64> {
+    w_u64(writer, seq)?;
+    w_u64(writer, gop.pts.as_micros() as u64)?;
+    w_u64(writer, gop.dts.as_micros() as u64)?;
+    w_u64(writer, gop.duration.as_micros() as u64)?;
+    w_u32(writer, gop.frames.len() as u32)?;
+    let mut written = 8 * 4 + 4u64;
+    for frame in &gop.frames {
+        writer.write_all(&[frame.is_video as u8])?;
+        w_u32(writer, frame.timestamp_ms)?;
+        w_u32(writer, frame.data.len() as u32)?;
+        writer.write_all(&frame.data)?;
+        written += 1 + 4 + 4 + frame.data.len() as u64;
+    }
+    writer.flush()?;
+    Ok(written)
+}
+
 impl GopSpool {
     /// Create a spool at an explicit path (parent dirs created) with a freshly minted source
     /// identity. Exclusive: an existing file at `path` is an `AlreadyExists` error, never
@@ -1301,13 +1367,19 @@ impl GopSpool {
         let payload = Arc::new(file.try_clone()?);
         let mut sidecar = CodecSidecarV2::empty();
         sidecar.source_session_id = Some(source_id);
-        write_sidecar(path, &sidecar)?;
+        if let Err(error) = write_sidecar(path, &sidecar) {
+            // Without its identity the empty file is useless, and retention would count it as one
+            // of the newest recordings.
+            let _ = fs::remove_file(path);
+            return Err(error);
+        }
         Ok(Self {
             path: path.to_path_buf(),
-            writer: BufWriter::new(file),
+            file,
             payload,
             index: Vec::new(),
             append_order_valid: true,
+            append_closed: false,
             bytes: 0,
             codec_memo: Some(sidecar),
             sidecar_dirty: false,
@@ -1322,6 +1394,8 @@ impl GopSpool {
             source_id: Some(source_id),
             #[cfg(test)]
             sidecar_operations: SidecarOperationCounts::default(),
+            #[cfg(test)]
+            room: None,
         })
     }
 
@@ -1374,26 +1448,26 @@ impl GopSpool {
         let mut offset = 0u64;
         let mut previous_seq = None;
         let mut append_order_valid = true;
+        let mut append_closed = false;
         {
-            let mut reader = BufReader::new(File::open(path)?);
-            loop {
-                let seq = match r_u64(&mut reader) {
-                    Ok(value) => value,
-                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+            let file = File::open(path)?;
+            let file_len = file.metadata()?.len();
+            let mut reader = BufReader::new(file);
+            while offset < file_len {
+                // A full disk or a power cut can leave the start of a group at the end. Everything
+                // before it is whole and stays usable.
+                let (seq, record_len) = match skip_record(&mut reader) {
+                    Ok(record) if record.1 <= file_len - offset => record,
+                    Ok(_) => {
+                        append_closed = true;
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                        append_closed = true;
+                        break;
+                    }
                     Err(error) => return Err(error),
                 };
-                let _pts = r_u64(&mut reader)?;
-                let _dts = r_u64(&mut reader)?;
-                let _duration = r_u64(&mut reader)?;
-                let frame_count = r_u32(&mut reader)? as u64;
-                let mut record_len = 8 * 4 + 4u64;
-                for _ in 0..frame_count {
-                    let _is_video = r_u8(&mut reader)?;
-                    let _timestamp = r_u32(&mut reader)?;
-                    let len = r_u32(&mut reader)? as i64;
-                    reader.seek_relative(len)?;
-                    record_len += 1 + 4 + 4 + len as u64;
-                }
                 if let Some(previous) = previous_seq {
                     if seq <= previous {
                         append_order_valid = false;
@@ -1447,10 +1521,11 @@ impl GopSpool {
         let payload = Arc::new(file.try_clone()?);
         let mut spool = Self {
             path: path.to_path_buf(),
-            writer: BufWriter::new(file),
+            file,
             payload,
             index,
             append_order_valid,
+            append_closed,
             bytes: offset,
             codec_memo,
             sidecar_dirty: false,
@@ -1463,6 +1538,8 @@ impl GopSpool {
             source_id,
             #[cfg(test)]
             sidecar_operations: SidecarOperationCounts::default(),
+            #[cfg(test)]
+            room: None,
         };
         spool.warn_if_large_registry();
         Ok(spool)
@@ -1589,7 +1666,22 @@ impl GopSpool {
         retained
     }
 
+    /// Is a part of the codec evidence only in memory so far?
+    pub fn sidecar_pending(&self) -> bool {
+        self.sidecar_dirty
+    }
+
+    /// May recording go on in this file?
+    pub fn can_append(&self) -> bool {
+        self.append_order_valid && !self.append_closed
+    }
+
     fn validate_append(&self, seq: u64) -> io::Result<()> {
+        if self.append_closed {
+            return Err(io::Error::other(
+                "this spool is closed because a write into it failed",
+            ));
+        }
         if !self.append_order_valid {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1612,22 +1704,23 @@ impl GopSpool {
 
     fn append_payload(&mut self, seq: u64, epoch_id: Option<u32>, gop: &Gop) -> io::Result<()> {
         let offset = self.bytes;
-        let writer = &mut self.writer;
-        w_u64(writer, seq)?;
-        w_u64(writer, gop.pts.as_micros() as u64)?;
-        w_u64(writer, gop.dts.as_micros() as u64)?;
-        w_u64(writer, gop.duration.as_micros() as u64)?;
-        w_u32(writer, gop.frames.len() as u32)?;
-        let mut written = 8 * 4 + 4u64;
-        for frame in &gop.frames {
-            writer.write_all(&[frame.is_video as u8])?;
-            w_u32(writer, frame.timestamp_ms)?;
-            w_u32(writer, frame.data.len() as u32)?;
-            writer.write_all(&frame.data)?;
-            written += 1 + 4 + 4 + frame.data.len() as u64;
-        }
-        writer.flush()?;
-        writer.get_ref().sync_data()?;
+        let written = match self.write_record(seq, gop) {
+            Ok(written) => written,
+            Err(error) => {
+                // The cursor stands behind a torn record, so another append would land at an offset
+                // the index does not know. Cut the rest off, which needs no space, and close.
+                self.append_closed = true;
+                if let Err(error) = self
+                    .file
+                    .set_len(self.bytes)
+                    .and_then(|()| self.file.sync_data())
+                {
+                    // `open` ignores the torn record as well.
+                    tracing::warn!("Torn spool record was not cut off: {:?}", error.kind());
+                }
+                return Err(error);
+            }
+        };
         self.index.push(SpoolIndexEntry {
             seq,
             offset,
@@ -1635,6 +1728,23 @@ impl GopSpool {
         });
         self.bytes += written;
         Ok(())
+    }
+
+    fn write_record(&mut self, seq: u64, gop: &Gop) -> io::Result<u64> {
+        #[cfg(not(test))]
+        let sink = &self.file;
+        #[cfg(test)]
+        let sink = SmallDisk {
+            file: &self.file,
+            room: &mut self.room,
+        };
+        let mut writer = BufWriter::new(sink);
+        let written = encode_record(&mut writer, seq, gop);
+        // After an error the buffer still holds bytes, and dropping it would write them.
+        let _ = writer.into_parts();
+        let written = written?;
+        self.file.sync_data()?;
+        Ok(written)
     }
 
     /// Legacy payload append. The record remains readable but its epoch is explicitly unknown.
@@ -1807,8 +1917,7 @@ impl GopSpool {
 
     /// Flush payload bytes and all pending in-memory epoch ranges, including a sub-checkpoint tail.
     pub fn flush_codec_sidecar(&mut self) -> io::Result<()> {
-        self.writer.flush()?;
-        self.writer.get_ref().sync_data()?;
+        self.file.sync_data()?;
         self.persist_codec_checkpoint()
     }
 
@@ -1897,7 +2006,6 @@ impl GopSpool {
     }
 
     pub fn read_range(&mut self, first: u64, last: u64) -> io::Result<Vec<(u64, Gop)>> {
-        self.writer.flush()?;
         let hits: Vec<(u64, u64)> = self
             .index
             .iter()

@@ -15,6 +15,7 @@ import type { TakeTileData } from "../shared/TakeTile";
 import { useProject } from "../../state/projectStore";
 import { dispatchCommandById, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
 import { useStreamStats } from "../../lib/useStreamStats";
+import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
 import { resolveCaptureTargetTake } from "../../lib/captureTarget";
@@ -594,7 +595,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // Recording means assignment has been armed via Start Recording; streaming alone only
   // buffers ingest without growing takes. status === "recording" is set by project_start_recording
   // (or the sim) and cleared on stream stop.
-  const isRecording = () => proj.project.status === "recording";
+  // A failed save ends it even if the page missed the update of the project.
+  const isRecording = () => proj.project.status === "recording" && !saveFailed(stream().recording_stop);
   const isPaused = () => effectivePaused(stream().is_paused);
   // View context vs raw stream state: "live" only while receiving and not explicitly
   // previewing a take. Previewing flips the viewport, transport, and inspector to playback
@@ -640,8 +642,10 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // backend stream stats so both pause and resume feel immediate across all triggers (UI
   // button, Space, and global hotkey) until the next backend poll agrees (3s safety expiry).
   createEffect(() => reconcilePauseOverride(stream().is_paused));
+  const monitor = () =>
+    monitorState({ preview: previewActive(), video: isLive(), paused: isPaused(), recording: isRecording() });
   // Active recording context: recording (not paused) while viewing the live feed.
-  const recView = () => isRecording() && !isPaused() && !previewActive();
+  const recView = () => monitor() === "recording";
   // Stream-stop tail latch: StreamStopped disarms recording immediately while is_streaming
   // stays true for ~3s after the last packet, which would otherwise flash Start Recording
   // briefly right after stopping. Latch the recording-to-stopped edge until the stream drops.
@@ -662,7 +666,9 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     return rec;
   }, isRecording());
   createEffect(() => {
-    if (!isLive()) setStopTail(false); // stream truly gone → a future stream offers Start again
+    // The stream is gone, so a future one offers Start again. After a failed save the stream goes
+    // on, and Start is what the message asks for.
+    if (!isLive() || saveFailed(stream().recording_stop)) setStopTail(false);
   });
   // Opening a different project must never inherit a latch or preview target. Numeric take ids
   // can be reused by another project, so retaining the selection could target unrelated media.
@@ -730,6 +736,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     const mbps = (s.bitrate_kbps / 1000).toFixed(1);
     // No recording take yet while the stream is live: "take 00:00" reads like a broken
     // timer; say what is actually happening instead (the take appears on Start/Retry).
+    if (!isLive()) return "no video";
     const takePart = recordingTake()
       ? `take ${mmss(currentTakeMs())}`
       : "live · buffering";
@@ -1080,7 +1087,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           onAnchorAfterTake={anchorAfterTake}
           startOverlay={canStartRecording() && variant("start-rec") === "explorer"}
           onStartRecording={startCapture}
-          capturePaused={isPaused()}
+          capturePaused={isPaused() || !isLive()}
           autoFollow={recView()}
           focused={browserFocus.focused()}
           onActivate={browserFocus.activate}
@@ -1198,7 +1205,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                   box must NOT clip, or it traps the ⋯ ViewportControls popover. */}
               <Show when={hasEverStreamed()}>
                 <div class="absolute inset-0 overflow-hidden">
-                  <VideoPlayer gopCount={stream().gop_count} gopTotal={stream().gops_completed} />
+                  <VideoPlayer gopCount={stream().gop_count} gopTotal={stream().gops_completed} session={stream().stream_session} />
                 </div>
               </Show>
               {/* Opt-in OBS Virtual Camera live monitor over the GOP player (default off).
@@ -1263,12 +1270,22 @@ export function CaptureEdit(props: { active?: () => boolean }) {
               {/* Capture-paused overlay makes the paused state visible even while the live
                   virtual-camera monitor continues showing motion. Uses pointer-events-none so
                   the Resume button and status controls remain interactive. */}
-              <Show when={!previewActive() && isPaused()}>
+              <Show when={monitor() === "paused"}>
                 <div data-rf-name="Capture paused" class="pointer-events-none absolute inset-0 z-[5] flex flex-col items-center justify-center gap-1.5 bg-black/45">
                   <span class="flex items-center gap-2 rounded-md border border-warn/60 bg-black/70 px-3 py-1.5 text-sm font-semibold text-warn">
                     <Icon name="pause" size={16} /> Capture paused
                   </span>
                   <span class="text-[11px] text-gray-300">Click Resume or press Space to continue</span>
+                </div>
+              </Show>
+              {/* The picture underneath is the last one that arrived. */}
+              <Show when={monitor() === "no-video" && hasEverStreamed()}>
+                <div data-rf-name="No video" class="pointer-events-none absolute inset-0 z-[5] flex flex-col items-center justify-center bg-black/70 px-4 text-center">
+                  <span class="rounded-md border border-border bg-black/70 px-3 py-1.5 text-sm text-gray-200">
+                    {isRecording()
+                      ? "No video arrives from OBS. Nothing is being recorded."
+                      : "The stream stopped. Start streaming in OBS."}
+                  </span>
                 </div>
               </Show>
               {/* Live audio meter fed by the backend OBS metering session. Rendered only while
@@ -1307,8 +1324,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
               </Show>
               {/* Honest recording indicator — a pulsing ● REC shows whenever GOPs are arriving,
                   so you can tell it's recording even while the video is still black/buffering. */}
-              {/* Four states: previewing a take → PREVIEW · recording → ● REC · recording but PAUSED
-                  → ⏸ PAUSED (no blink) · receiving but not yet recording → ● LIVE (buffering). */}
+              {/* Previewing a take: PREVIEW. Recording: REC. Recording but paused: PAUSED, no blink.
+                  Receiving but not recording: LIVE. Nothing arrives: NO VIDEO. */}
               <div data-rf-name="Viewport status" class="absolute left-1.5 top-1.5 z-10 flex items-center gap-1.5 rounded bg-black/55 px-2 py-0.5 text-xs text-white backdrop-blur-sm">
                 <Show
                   when={!previewActive()}
@@ -1328,14 +1345,14 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       status wasn't "recording" (the live-data disconnect) pausing showed "LIVE"
                       and looked like a no-op. */}
                   <Show
-                    when={!isPaused()}
+                    when={monitor() !== "paused"}
                     fallback={<span class="flex items-center gap-1.5 font-semibold text-warn">⏸ PAUSED</span>}
                   >
                     <Show
-                      when={isRecording()}
+                      when={monitor() === "recording"}
                       fallback={
                         <span class="flex items-center gap-1.5 font-medium text-text-secondary">
-                          <span class="inline-block h-2 w-2 rounded-full bg-text-secondary" /> LIVE
+                          <span class="inline-block h-2 w-2 rounded-full bg-text-secondary" /> {isLive() ? "LIVE" : "NO VIDEO"}
                         </span>
                       }
                     >
@@ -1394,6 +1411,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
               onStep={stepFrames}
               canStart={canStartRecording() && variant("start-rec") === "transport"}
               onStart={startCapture}
+              idleNote={
+                canStartRecording() && stream().recording_stop?.cause === "stream_ended"
+                  ? "Video is back. Press Start Recording to go on."
+                  : undefined
+              }
               playing={previewState() === "playing"}
               ended={previewState() === "ended"}
               onPlayPause={() => playerApi()?.toggle()}
