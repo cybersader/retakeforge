@@ -374,13 +374,14 @@ export function ExportPrep() {
     createProjectExport(proj.totalOutputMs);
   const copyChapters = async () => {
     log.info("action", "copy chapters");
-    const text = proj.exportLanes().map((l) => l.chapter).filter(Boolean).join("\n");
-    try { await navigator.clipboard.writeText(text); setExportStatus(`Copied ${chapters()}`); }
+    const names = proj.exportLanes().map((l) => l.chapter).filter(Boolean);
+    const copied = names.length === 1 ? "Copied the name of 1 Segment" : `Copied the names of ${names.length} Segments`;
+    try { await navigator.clipboard.writeText(names.join("\n")); setExportStatus(copied); }
     catch { setExportStatus("Couldn't copy to clipboard"); }
   };
   const exportActions = (): OverflowItem[] => [
     { id: "export", label: "Export MP4", icon: <Icon name="export" size={13} />, variant: "primary", title: "Export the recording to an MP4 (E)", onClick: doExport },
-    { id: "copy", label: "Copy chapters", icon: <Icon name="copy" size={13} />, title: "Copy the chapter list to the clipboard", onClick: copyChapters },
+    { id: "copy", label: "Copy chapters", icon: <Icon name="copy" size={13} />, title: "Copy the names of the Segments to the clipboard", onClick: copyChapters },
     { id: "settings", label: "Output settings", icon: <Icon name="settings" size={13} />, title: "Output settings (coming soon)", onClick: () => { setExportStatus("Output settings coming soon"); log.info("action", "output-settings: not implemented"); } },
   ];
 
