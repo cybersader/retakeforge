@@ -1412,6 +1412,17 @@ mod tests {
     }
 
     #[test]
+    fn good_on_a_take_that_is_good_is_no_step_for_undo() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        project_commands::set_take_state(&r.app, 1, 1, TakeState::Active).unwrap();
+        assert_eq!(r.app.undo_stack.lock().unwrap().len(), 0);
+        project_commands::set_take_state(&r.app, 1, 1, TakeState::Discarded).unwrap();
+        assert_eq!(r.app.undo_stack.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_discard_goes_on_in_its_own_segment_wherever_that_is() {
         use TakeState::{Active, Discarded};
         let mut r = Recorder::new();

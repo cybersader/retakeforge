@@ -2068,6 +2068,11 @@ pub fn set_take_state(
     state: TakeState,
 ) -> Result<Project, String> {
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
+    let mut takes = before.segments.iter().flat_map(|s| &s.takes);
+    if takes.any(|t| t.id == take_id && t.state == state) {
+        // Good on a Take that is Good. Undo would seem to do nothing.
+        return Ok(before);
+    }
     // Stamped: discarding or demoting the currently-recording take ends it and starts a successor,
     // so this verb is a press boundary too (plain `mutated` would leave both sides unstamped).
     mutated_stamped(
