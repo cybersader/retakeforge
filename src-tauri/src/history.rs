@@ -115,6 +115,15 @@ impl Step {
                 }
             }
         }
+        // The rest was deleted before its open group arrived. The group comes back together with it.
+        if let Some(last) = &self.project.rewound {
+            let late = last.open.and_then(|open| groups.get(open));
+            unplaced.extend(late.map(|group| group.seq).filter(|seq| {
+                late.is_some_and(|group| last.claims(group.seq, group.pts_ms))
+                    && takes(&target).any(|t| t.id == last.rest)
+                    && !takes(live).chain(takes(&target)).any(|t| holds(t, *seq))
+            }));
+        }
         for seq in unplaced {
             recorded_since = true;
             let placed = groups.get(seq).is_some_and(|group| {
@@ -226,6 +235,11 @@ impl Step {
             })
         })
     }
+}
+
+fn holds(take: &Take, seq: u64) -> bool {
+    let range = &take.buffer_range;
+    take.duration_ms > 0 && (range.first_gop_index..=range.last_gop_index).contains(&seq)
 }
 
 /// The Take has other groups than before, so whatever was made from the old ones is out of date.

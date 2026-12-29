@@ -707,9 +707,16 @@ fn a_deleted_rest_does_not_come_back_with_the_open_group() {
     let mut d = Desk::new(5.0, 1000);
     d.say(19_400);
     let rest = d.rewind().segments[0].takes[1].id;
+    let before = d.project();
     delete_take_impl(&d.app.project, 1, rest).unwrap();
+    push_undo(&d.app, before);
     d.say(3_600);
     assert_eq!(video(&d.project()), span(&[0..=13, 20..=22]));
+    // Undo brings back the row with its last group, and then the whole Take.
+    assert_eq!(rows(&d.undo())[1], (Abandoned, 14, 19));
+    assert_eq!(video(&d.undo()), span(&[0..=22]));
+    d.redo();
+    assert_eq!(video(&d.redo()), span(&[0..=13, 20..=22]));
 }
 
 /// The page can show another Segment than the one that records. Rewind does not ask the page.
