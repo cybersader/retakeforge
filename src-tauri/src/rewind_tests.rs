@@ -742,6 +742,7 @@ fn a_newer_take_does_not_come_back_in_front_of_an_older_one() {
     d.say(500);
     d.rewind();
     d.pause();
+    d.say(200);
     d.resume();
     d.say(7_300);
     d.rewind();
