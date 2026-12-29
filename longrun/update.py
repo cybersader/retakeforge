@@ -1,6 +1,6 @@
-"""The public alpha.16 AppImage saves a clip and updates itself to the public alpha.17 in its own window, pressed as a person would."""
+"""The public alpha.17 AppImage saves a clip and updates itself to the public alpha.18 in its own window, pressed as a person would."""
 import csv, hashlib, io, os, subprocess, sys, time
-N = 0; OLD, NEW = "0.1.0-alpha.16", "0.1.0-alpha.17"; FILE = "/rf/apps/RetakeForge.AppImage"
+N = 0; OLD, NEW = "0.1.0-alpha.17", "0.1.0-alpha.18"; FILE = "/rf/apps/RetakeForge.AppImage"
 def tools(*c, **k): return subprocess.run(["docker", "exec", "--user", "1000:1000", "-e", "DISPLAY=:99", "rep-tools", *map(str, c)], **k)
 def app(cmd, user="0:0"): return subprocess.run(["docker", "exec", "--user", user, "rep-app", "bash", "-c", cmd], stdout=subprocess.PIPE, text=True).stdout.strip()
 def picture(name=None):
@@ -65,13 +65,13 @@ tools("xdotool", "mousemove", 900, 700, "sleep", 1, "mousemove", 1104, 853, "sle
 for _ in range(4):
     if before: break
     tools("xdotool", "mousemove", 900, 700, "sleep", 1, "mousemove", 1104, 853, "sleep", .4, "click", 1); time.sleep(8); before = clips()
-picture("old-saved-end"); assert before; print("clips saved with alpha.16:", before)
+picture("old-saved-end"); assert before; print("clips saved with alpha.17:", before)
 stop_app(); sender(False); start_app(); wait(["screen shows the camera"], 40, "old-again")
 dots(); click("Updates", name="menu"); time.sleep(2)
 click("The newest test versions", name="channel"); time.sleep(2); print("     ", text(words(picture("channel-chosen")))[:700])
 press("Look for a new version", 20, "check"); press("is available", 60, "found"); press("ready to install", 240, "downloaded"); wait(["Close and reopen"], 60, "installed")
 print("after: ", app(f"sha256sum {FILE}; ls -la /rf/apps")); 
-stop_app(); start_app(); wait(["screen shows the camera"], 60, "new-start"); print("clips after the update:", clips(), "ok" if clips() == before else "WRONG")
-dots(); click("Updates", name="new-menu"); time.sleep(3); t = text(words(picture("new-updates"))); print("ok    the window names alpha.17" if NEW in t or "alpha.17" in t else "WRONG no alpha.17", t[:600])
-tools("xdotool", "key", "Escape"); time.sleep(1); sender(True); wait(["Start the delay"], 20, "new-ready"); tools("xdotool", "key", "Return"); time.sleep(12); tools("xdotool", "key", "Return"); time.sleep(12); wait(["Live Delay"], 30, "new-playing")
+stop_app(); start_app(); wait(["Same as before"], 60, "new-start"); print("clips after the update:", clips(), "ok" if clips() == before else "WRONG")
+dots(); click("Updates", name="new-menu"); time.sleep(3); t = text(words(picture("new-updates"))); print("ok    the window names alpha.18" if NEW in t or "alpha.18" in t else "WRONG no alpha.18", t[:600])
+tools("xdotool", "key", "Escape"); time.sleep(1); sender(True); wait(["Same as before"], 20, "new-ready"); tools("xdotool", "mousemove", 131, 843, "click", 1); time.sleep(12); picture("new-held"); tools("xdotool", "mousemove", 131, 843, "click", 1, "mousemove", 1439, 899); time.sleep(12); wait(["Live Delay"], 30, "new-playing")
 print("published:", hashlib.sha256(open(f"files/RetakeForge_{NEW}_amd64.AppImage", "rb").read()).hexdigest()); print("RESULT done")

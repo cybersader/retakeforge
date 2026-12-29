@@ -1,0 +1,29 @@
+name: Update in the app (temporary)
+on:
+  push:
+    branches: [test/update18]
+permissions:
+  contents: read
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix: { system: [ubuntu, fedora] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr imagemagick > /dev/null
+          chmod 755 longrun/*; mkdir -p files out
+          for v in 17 18; do gh release download v0.1.0-alpha.$v -R "$GITHUB_REPOSITORY" -p "*_amd64.AppImage" -D files; done
+          RFID=rep KEEP=1 PLAYBACK_CONTAINER_ARGS="--cap-add SYS_ADMIN --security-opt apparmor=unconfined" longrun/pair.sh files/RetakeForge_0.1.0-alpha.17_amd64.AppImage ${{ matrix.system }} out | tail -3 || true  # It knows only the new start screen; the update test starts the old version itself.
+          docker exec rep-app ls /tmp /rf | head -20; docker exec rep-tools ls /source.sh
+          timeout 1500 python3 longrun/update.py | tee out/result.txt
+          ! grep -q WRONG out/result.txt
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: { name: "upd-${{ matrix.system }}", path: out/, retention-days: 3 }
