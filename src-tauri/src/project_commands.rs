@@ -1397,6 +1397,17 @@ pub fn new_take_impl(project: &RwLock<Project>, segment_id: u64) -> Result<Proje
     start_new_take_impl(project, segment_id, None)
 }
 
+pub fn next_marker_id(p: &Project) -> u64 {
+    p.segments
+        .iter()
+        .flat_map(|s| &s.takes)
+        .flat_map(|t| &t.markers)
+        .map(|m| m.id)
+        .max()
+        .unwrap_or(100)
+        + 1
+}
+
 /// Drop a marker on a take (default `Flag`). Optional behavior is written in the same
 /// locked mutation, so Chapter creation never guesses a just-created marker id.
 pub fn add_marker_impl(
@@ -1409,15 +1420,7 @@ pub fn add_marker_impl(
 ) -> Result<Project, String> {
     let mut p = project.write().map_err(|e| e.to_string())?;
     let now = now();
-    let marker_id = p
-        .segments
-        .iter()
-        .flat_map(|s| &s.takes)
-        .flat_map(|t| &t.markers)
-        .map(|m| m.id)
-        .max()
-        .unwrap_or(100)
-        + 1;
+    let marker_id = next_marker_id(&p);
     let seg = find_seg(&mut p, segment_id).ok_or("segment not found")?;
     let take = seg
         .takes
@@ -2244,6 +2247,18 @@ pub async fn project_add_marker(
             behavior,
         ),
     )
+}
+
+/// Set a mark in the running Take, at the picture that arrived last.
+#[tauri::command]
+pub async fn project_mark_recording(
+    behavior: Option<MarkerBehavior>,
+    app: State<'_, crate::AppState>,
+) -> Result<Project, String> {
+    if let Some(before) = crate::marks::set(app.inner(), behavior)? {
+        push_undo(app.inner(), before);
+    }
+    autosaved(app.inner(), get_impl(&app.project))
 }
 
 /// Toggle a marker's promote-to-chapter behavior (mirrors `togglePromote`).

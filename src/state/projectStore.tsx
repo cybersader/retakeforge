@@ -50,6 +50,8 @@ export interface ProjectActions {
   /** +Take — a new PART: keep the prior take as Good, start a fresh recording take. */
   newTake: (segmentId: number) => void;
   addMarker: (segmentId: number, takeId: number, positionMs: number, label: string, behavior?: MarkerBehavior) => void;
+  /** Set a mark in the running Take. The backend knows which picture is there at this moment. */
+  markRecording: (behavior?: MarkerBehavior) => void;
   /** Pre-arm anchor: "new takes land here" — Start Recording honors it (no take created yet). */
   setAnchor: (segmentId: number) => void;
   /** While recording: move the anchor AND start a fresh take there immediately (record here). */
@@ -116,6 +118,7 @@ export interface ProjectSource {
   retry: (segmentId: number) => Promise<Project>;
   newTake: (segmentId: number) => Promise<Project>;
   addMarker: (segmentId: number, takeId: number, positionMs: number, label: string, behavior?: MarkerBehavior) => Promise<Project>;
+  markRecording?: (behavior?: MarkerBehavior) => Promise<Project>;
   /** Optional push channel: backend-driven Project updates (live capture). The store
    *  reconciles each pushed Project. Returns an unsubscribe fn. Live source only. */
   subscribe?: (onUpdate: (p: Project) => void) => () => void;
@@ -458,6 +461,11 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     void sync(source?.addMarker(segmentId, takeId, positionMs, label, behavior));
   };
 
+  const markRecording: ProjectActions["markRecording"] = (behavior) => {
+    log.info("action", `${behavior?.kind === "promote-to-chapter" ? "chapter" : "marker"} in the running take`);
+    void sync(source?.markRecording?.(behavior));
+  };
+
   const moveSegmentTo: ProjectActions["moveSegmentTo"] = (segmentId, toIndex) => {
     log.info("action", `move-segment-to segment=${segmentId} index=${toIndex}`);
     setProject(
@@ -494,7 +502,7 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     project,
     sourceStatus,
     sourceError,
-    actions: { setTakeState, abandonActive, togglePromote, moveSegment, setMarkerLabel, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
+    actions: { setTakeState, abandonActive, togglePromote, moveSegment, setMarkerLabel, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, markRecording, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
     segmentRows: () => segmentRows(project),
     takeTiles: (segmentId) => takeTiles(project, segmentId),
     cullGroups: () => cullGroups(project),

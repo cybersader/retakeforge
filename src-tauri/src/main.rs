@@ -13,6 +13,7 @@ mod history;
 mod launcher;
 mod local_log;
 mod log_paths;
+mod marks;
 mod mirror;
 mod obs_automation;
 mod obs_control;
@@ -81,6 +82,10 @@ pub struct AppState {
     pub disk: Arc<recording::DiskWatch>,
     /// Takes of the open project whose footage is not on the disk as a whole.
     pub takes_missing_footage: std::sync::atomic::AtomicU32,
+    /// Marks set while recording whose group is not saved yet, and where the last group ended on the
+    /// clock of the stream. Runtime only.
+    pub open_marks: std::sync::Mutex<Vec<marks::OpenMark>>,
+    pub last_group_end_ms: AtomicU64,
     /// Counts the streams since launch. Group numbers go on across a reconnect, so this is what
     /// tells the page that a new stream began.
     pub stream_session: AtomicU64,
@@ -457,6 +462,8 @@ impl AppState {
             free_space: recording::free_space,
             disk: Default::default(),
             takes_missing_footage: std::sync::atomic::AtomicU32::new(0),
+            open_marks: std::sync::Mutex::new(Vec::new()),
+            last_group_end_ms: AtomicU64::new(0),
             stream_session: AtomicU64::new(0),
             resume_pending: Arc::new(AtomicBool::new(false)),
             markers: std::sync::RwLock::new(Vec::new()),
@@ -1653,6 +1660,7 @@ fn main() {
             project_commands::project_restore,
             project_commands::archived_project_delete,
             project_commands::project_add_marker,
+            project_commands::project_mark_recording,
             project_commands::project_execute_marker,
             global_shortcuts::set_global_shortcuts,
             global_shortcuts::configure_global_shortcuts,

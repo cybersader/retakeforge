@@ -37,6 +37,21 @@ export async function commandTargetTest(page, base) {
       { segment: 3, state: "discarded" }, { segment: 3, state: "recording" }]), named, after };
   });
 
+  await run("aMarkGoesIntoTheRunningTake", async () => {
+    const button = () => page.evaluate(() => [...document.querySelectorAll('[data-module="action-bar"] button')]
+      .find(b => b.innerText.startsWith("Marker"))?.disabled);
+    const enabled = (await button()) === false;
+    await page.keyboard.press("m");
+    const listed = () => page.evaluate(() => document.querySelectorAll('[data-rf-name="Run marker behavior"], input[aria-label="Marker label"]').length +
+      (document.body.innerText.includes("No markers yet") ? 0 : 1));
+    await waitFor(page, () => !document.body.innerText.includes("No markers yet"), 5_000);
+    const marks = await listed();
+    // A key without anything to act on says so where the buttons are.
+    await page.keyboard.press("l");
+    await waitFor(page, () => document.querySelector('[data-module="action-bar"] [role="status"]')?.innerText.includes("not available yet"), 3_000);
+    return { PASS: enabled && marks > 0, enabled, marks };
+  });
+
   await run("anOpenedTakeIsTheTarget", async () => {
     // Segment 2 is only looked at in the list. That opens nothing.
     await page.click('[data-seg-id="2"] [title="Drag to reorder"]');

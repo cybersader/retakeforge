@@ -37,9 +37,10 @@ function harness() {
     abandonActive: action("abandonActive"),
     setTakeState: action("setTakeState") as ProjectActions["setTakeState"],
     addMarker: action("addMarker") as ProjectActions["addMarker"],
+    markRecording: action("markRecording") as ProjectActions["markRecording"],
   } satisfies Pick<
     ProjectActions,
-    "newSegment" | "startRecording" | "retry" | "newTake" | "abandonActive" | "setTakeState" | "addMarker"
+    "newSegment" | "startRecording" | "retry" | "newTake" | "abandonActive" | "setTakeState" | "addMarker" | "markRecording"
   >;
   const controller = new CaptureCommandController({
     state: {
@@ -139,6 +140,17 @@ describe("CaptureCommandController", () => {
         expect(h.controller.status(command, { source })).toEqual({ available: false, reason: "Open a Take first." });
       }
     }
+  });
+
+  test("a mark while recording leaves the place to the backend", async () => {
+    const h = harness();
+    h.setPreview({ projectId: h.project.id, annotationTarget: "recording" });
+    await h.controller.run("capture.marker", { source: "ui" });
+    await h.controller.run("capture.chapter", { source: "global" });
+    expect(h.calls).toEqual([
+      { action: "markRecording", args: [undefined] },
+      { action: "markRecording", args: [{ kind: "promote-to-chapter" } satisfies MarkerBehavior] },
+    ]);
   });
 
   test("marker and chapter share the exact annotation target, with atomic chapter behavior", async () => {

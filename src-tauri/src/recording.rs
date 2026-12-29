@@ -255,7 +255,10 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
         paused,
         saved,
         || {
+            let length_ms = incoming.gop.duration.as_millis() as u64;
             if !armed || paused {
+                app.last_group_end_ms
+                    .store(incoming.pts_ms + length_ms, SeqCst);
                 return Ok(None);
             }
             // The first group after Resume continues the Take. The latch is used up only now,
@@ -271,12 +274,17 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
                 false,
                 incoming.seq,
                 incoming.pts_ms,
-                incoming.gop.duration.as_millis() as u64,
+                length_ms,
                 resume_continue,
                 incoming.source_id,
                 &now(),
             )
-            .map(|changed| changed.then(|| project.clone()))
+            .map(|changed| {
+                changed.then(|| {
+                    crate::marks::settle(app, &mut project, incoming.pts_ms, length_ms);
+                    project.clone()
+                })
+            })
             .map_err(|_| Failure::new(StopCause::SourceChanged, "take_source"))
         },
     );
@@ -438,6 +446,7 @@ fn end(
     let Ok(mut project) = project else {
         return (None, None);
     };
+    crate::marks::end(app, &mut project);
     let ended = project_commands::live_end_recording(&mut project, ended_ms, keep_place, &now());
     (Some(project.clone()), ended)
 }
@@ -1285,6 +1294,103 @@ mod tests {
         let saved = crate::storage::load_project(&r.dir.path().join("autosave")).unwrap();
         assert_eq!(saved.segments[0].takes[0].press_ended_ms, Some(1_500));
         assert_eq!(saved.segments[0].takes[1].press_started_ms, Some(1_500));
+    }
+
+    /// Where the marks are: the first group of the Take, and the time in it.
+    fn marks(project: &Project) -> Vec<(u64, u64)> {
+        let takes = project.segments.iter().flat_map(|s| &s.takes);
+        takes
+            .flat_map(|t| {
+                let first = t.buffer_range.first_gop_index;
+                t.markers.iter().map(move |m| (first, m.position_ms))
+            })
+            .collect()
+    }
+
+    /// Press M when the picture of this moment arrives.
+    fn press_mark(r: &Recorder, at_ms: u64) {
+        r.app.stats.last_timestamp_ms.store(at_ms, SeqCst);
+        if let Some(before) = crate::marks::set(&r.app, None).unwrap() {
+            project_commands::push_undo(&r.app, before);
+        }
+    }
+
+    #[test]
+    fn a_mark_sits_on_the_picture_that_arrived_with_the_press() {
+        let mut r = Recorder::new();
+        // The Take begins five seconds into the stream.
+        for _ in 0..5 {
+            r.second();
+        }
+        r.press_start().unwrap();
+        for _ in 0..3 {
+            r.second();
+        }
+        press_mark(&r, 8_400);
+        assert_eq!(marks(&r.project()), [(5, 3_400)], "shown at once");
+        r.second();
+        assert_eq!(marks(&r.project()), [(5, 3_400)]);
+        // The first picture of a group that is not finished.
+        press_mark(&r, 9_000);
+        r.second();
+        assert_eq!(marks(&r.project()), [(5, 3_400), (5, 4_000)]);
+    }
+
+    /// The group that is open when N or R is pressed goes into the next Take, and its marks with it.
+    #[test]
+    fn a_mark_goes_where_its_picture_goes() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        r.second();
+        press_mark(&r, 2_300);
+        project_commands::retry_impl(&r.app.project, 1).unwrap();
+        press_mark(&r, 2_700);
+        assert_eq!(marks(&r.project()), [(0, 2_300)]);
+        r.second();
+        assert_eq!(marks(&r.project()), [(2, 300), (2, 700)]);
+        r.second();
+        project_commands::create_segment_impl(&r.app.project).unwrap();
+        press_mark(&r, 4_600);
+        r.second();
+        assert_eq!(marks(&r.project()), [(2, 300), (2, 700), (4, 600)]);
+    }
+
+    #[test]
+    fn a_mark_during_a_pause_is_where_the_take_goes_on() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        r.second();
+        pause(&r.app, true).unwrap();
+        press_mark(&r, 9_000);
+        r.pts_ms = 10_000;
+        resume(&r.app, false).unwrap();
+        press_mark(&r, 10_250);
+        r.second();
+        assert_eq!(marks(&r.project()), [(0, 2_000), (0, 2_250)]);
+    }
+
+    #[test]
+    fn a_mark_can_be_removed_or_undone_and_never_lies_behind_the_footage() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        press_mark(&r, 1_500);
+        r.app.project.write().unwrap().segments[0].takes[0]
+            .markers
+            .clear();
+        r.second();
+        assert_eq!(marks(&r.project()), []);
+        press_mark(&r, 2_800);
+        r.disk_takes(Some(10));
+        assert!(r.second().stopped);
+        assert_eq!(marks(&r.project()), [(0, 2_000)]);
+        let undone = project_commands::undo_impl(&r.app).unwrap();
+        assert_eq!(marks(&undone), []);
+        // Nothing is recorded any more.
+        press_mark(&r, 3_000);
+        assert_eq!(marks(&r.project()), []);
     }
 
     /// While something else holds the project, neither side may have changed only the flag.

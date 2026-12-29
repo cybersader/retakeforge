@@ -231,6 +231,18 @@ export function makeSimSource(tickMs = 1000): SimProjectSource {
       emit();
       return ret();
     },
+    markRecording: (behavior) => {
+      const take = findTake(project.recordingTakeId);
+      if (take) {
+        const ids = project.segments.flatMap((s) => s.takes).flatMap((t) => t.markers).map((m) => m.id);
+        take.markers.push({
+          id: Math.max(100, ...ids) + 1, takeId: take.id, positionMs: take.durationMs, type: "flag", label: "",
+          behavior, createdAt: now(), modifiedAt: now(),
+        });
+      }
+      emit();
+      return ret();
+    },
     setTakeState: (segId, takeId, state: TakeState) => {
       // Corrected model: setting one take's keep-status does NOT demote the others (many Good
       // takes coexist — a segment is a sequence of good parts).

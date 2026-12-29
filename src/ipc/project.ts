@@ -53,6 +53,7 @@ export const projectIpc = {
   newTake: (segmentId: number) => invoke<Project>("project_new_take", { segmentId }),
   addMarker: (segmentId: number, takeId: number, positionMs: number, label: string, behavior?: MarkerBehavior) =>
     invoke<Project>("project_add_marker", { segmentId, takeId, positionMs, label, behavior }),
+  markRecording: (behavior?: MarkerBehavior) => invoke<Project>("project_mark_recording", { behavior }),
   // Execute a marker's bound behavior on the backend Project model; press-stamping,
   // undo snapshots, and autosave run through mutated_stamped.
   executeMarker: (segmentId: number, takeId: number, markerId: number, behavior: MarkerBehavior) =>

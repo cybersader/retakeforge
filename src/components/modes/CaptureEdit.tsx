@@ -13,7 +13,7 @@ import { variant } from "../../lib/appearance";
 import { useObsMeter } from "../../lib/useObsMeter";
 import type { TakeTileData } from "../shared/TakeTile";
 import { useProject } from "../../state/projectStore";
-import { dispatchCommandById, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
+import { dispatchCommandById, refusedCommand, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
 import { useStreamStats } from "../../lib/useStreamStats";
 import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
@@ -788,9 +788,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   createEffect(() => { if (modeActive()) browserFocus.activate(); });
 
   // Playhead (ms) for the previewed take. Starts at 0 with a real player and tracks onTime;
-  // resets to a visual placeholder offset in demo/sim mode.
+  // the demo, which has no player, shows a made-up place.
   const [playheadMs, setPlayheadMs] = createSignal(0);
-  createEffect(() => setPlayheadMs(session() ? 0 : Math.round((previewTake()?.durMs ?? 0) * 0.35)));
+  createEffect(() =>
+    setPlayheadMs(session() || proj.sourceStatus() !== "demo" ? 0 : Math.round((previewTake()?.durMs ?? 0) * 0.35)),
+  );
   const stepFrames = (frames: number) => {
     const d = previewTake()?.durMs ?? 0;
     const next = Math.max(0, Math.min(d, playheadMs() + Math.round((frames * 1000) / FPS)));
@@ -808,13 +810,28 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const noTarget = () =>
     takeOnPage().kind === "deleted"
       ? "This Take was deleted. Open another one."
-      : isRecording() ? "The new Take has no pictures yet." : "Open a Take first.";
+      : takeOnPage().kind === "opened" ? "Play the Take first."
+        : isRecording() ? "The new Take has no pictures yet." : "Open a Take first.";
+  // While a Take records, a mark belongs to the picture that arrives now, and the backend knows that
+  // place. In an opened Take it is the place of its player, once there is one.
+  const playerReady = () => !hasTauri() || ["playing", "paused", "ended", "buffering"].includes(previewState() ?? "");
   const annotationTarget = () => {
-    const preview = previewTake();
-    return preview?.segmentId != null && preview?.takeId != null
-      ? { segmentId: preview.segmentId, takeId: preview.takeId, positionMs: playheadMs() }
-      : undefined;
+    const on = takeOnPage();
+    if (on.kind === "opened") {
+      return playerReady() ? { segmentId: on.segmentId, takeId: on.takeId, positionMs: playheadMs() } : undefined;
+    }
+    return on.kind !== "deleted" && isRecording() ? ("recording" as const) : undefined;
   };
+  // A key that can do nothing says why, in the place where the buttons are.
+  const [refusal, setRefusal] = createSignal("");
+  let refusalTimer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(on(refusedCommand, (refused) => {
+    if (!modeActive() || !refused?.command.startsWith("capture.")) return;
+    clearTimeout(refusalTimer);
+    setRefusal(refused.reason);
+    refusalTimer = setTimeout(() => setRefusal(""), 4500);
+  }, { defer: true }));
+  onCleanup(() => clearTimeout(refusalTimer));
   useCapturePreviewContext(() => ({
     projectId: proj.project.id,
     stateTarget: stateTarget(),
@@ -1448,7 +1465,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           />
         </div>
 
-        <ActionBar items={actionItems()} onExport={goExport} onQuickExport={quickExportNow} exportMsg={exportMsg()} />
+        <ActionBar items={actionItems()} onExport={goExport} onQuickExport={quickExportNow} exportMsg={refusal() || exportMsg()} />
       </div>
     </div>
   );
