@@ -139,6 +139,31 @@ pub struct EndedTake {
     pub last_group: u64,
 }
 
+/// The running Take is about to end. A Discard goes on in a new Take, and the first group in that one is
+/// the group that was open at the press, so it holds the end of the mistake. If nothing else came, it is
+/// no Take of its own and is discarded as well.
+fn leave_out_the_rest(project: &mut Project, take_id: Option<u64>, now: &str) {
+    let mut takes = project.segments.iter().flat_map(|s| &s.takes);
+    let Some(take) = takes.clone().find(|t| Some(t.id) == take_id) else {
+        return;
+    };
+    let range = &take.buffer_range;
+    let one_group = take.duration_ms > 0 && range.first_gop_index == range.last_gop_index;
+    let press = take
+        .press_started_ms
+        .filter(|press| range.start_timestamp_ms <= *press);
+    let after_a_discard = press.is_some()
+        && takes.any(|t| t.state == TakeState::Discarded && t.press_ended_ms == press);
+    if !one_group || !after_a_discard || take.state != TakeState::Active {
+        return;
+    }
+    let mut takes = project.segments.iter_mut().flat_map(|s| &mut s.takes);
+    if let Some(take) = takes.find(|t| Some(t.id) == take_id) {
+        take.state = TakeState::Discarded;
+        take.modified_at = now.to_string();
+    }
+}
+
 /// Recording is over: the Take keeps what it has, nothing grows any more, and the project is a
 /// draft again. `keep_place` is for a stop nobody asked for. The next Take then lands where this one
 /// was, not at the end of the project.
@@ -157,6 +182,7 @@ pub fn live_end_recording(
         .or(project.recording_segment_id);
     // A placeholder without footage must not stay as a 00:00 row.
     remove_empty_recording_take(project);
+    leave_out_the_rest(project, project.recording_take_id, now);
     let mut ended = None;
     if let Some(take) = project
         .segments
@@ -345,6 +371,7 @@ pub fn live_resume(project: &mut Project, creates_segment: bool, now: &str) {
     // a 0:00 kept take with an empty frame. Same cleanup StreamStopped uses; a no-op when the take
     // has footage.
     remove_empty_recording_take(project);
+    leave_out_the_rest(project, project.recording_take_id, now);
     // The frozen take stays as-is (a kept part); just stop pointing capture at it.
     project.recording_take_id = None;
     project.recording_insert_after = None;
@@ -1671,6 +1698,7 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
 
     if let Some(prior_id) = before.recording_take_id {
         if after.recording_take_id != Some(prior_id) {
+            leave_out_the_rest(after, Some(prior_id), &now());
             if let Some(t) = after
                 .segments
                 .iter_mut()
@@ -2028,11 +2056,20 @@ pub async fn project_set_take_state(
     state: TakeState,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    set_take_state(app.inner(), segment_id, take_id, state)
+}
+
+pub fn set_take_state(
+    app: &crate::AppState,
+    segment_id: u64,
+    take_id: u64,
+    state: TakeState,
+) -> Result<Project, String> {
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
     // Stamped: discarding or demoting the currently-recording take ends it and starts a successor,
     // so this verb is a press boundary too (plain `mutated` would leave both sides unstamped).
     mutated_stamped(
-        app.inner(),
+        app,
         before,
         set_take_state_impl(&app.project, segment_id, take_id, state),
     )

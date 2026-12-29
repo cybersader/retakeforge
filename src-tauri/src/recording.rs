@@ -1394,6 +1394,57 @@ mod tests {
         assert_eq!(marks(&r.project()), []);
     }
 
+    /// The page's X, at this moment of the stream.
+    fn press_discard(r: &Recorder, segment: u64, take: u64, at_ms: u64) {
+        r.app.stats.last_timestamp_ms.store(at_ms, SeqCst);
+        project_commands::set_take_state(&r.app, segment, take, TakeState::Discarded).unwrap();
+    }
+
+    fn states(project: &Project) -> Vec<(u64, u64, TakeState)> {
+        let takes = |s: &crate::types::Segment| s.takes.clone();
+        let all = project.segments.iter().flat_map(|s| {
+            let id = s.id;
+            takes(s)
+                .into_iter()
+                .map(move |t| (id, t.duration_ms, t.state))
+        });
+        all.collect()
+    }
+
+    /// The group that is open at the press can only go into the next Take, and it ends the mistake.
+    #[test]
+    fn the_rest_of_the_group_after_a_discard_is_no_good_take() {
+        use TakeState::{Active, Discarded};
+        for (groups, last) in [(1, Discarded), (2, Active)] {
+            for new_segment in [false, true] {
+                let mut r = Recorder::new();
+                r.press_start().unwrap();
+                r.second();
+                r.second();
+                press_discard(&r, 1, 1, 2_400);
+                for _ in 0..groups {
+                    r.second();
+                }
+                if new_segment {
+                    let before = r.project();
+                    let done = project_commands::create_segment_impl(&r.app.project);
+                    project_commands::mutated_stamped(&r.app, before, done).unwrap();
+                }
+                stream_stopped(&r.app, r.pts_ms);
+                let expected = [(1, 2_000, Discarded), (1, groups * 1_000, last)];
+                assert_eq!(states(&r.project()), expected, "new part: {new_segment}");
+            }
+        }
+        // A short Take that begins after the press is a Take.
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        press_discard(&r, 1, 1, 900);
+        r.second();
+        stream_stopped(&r.app, r.pts_ms);
+        assert_eq!(states(&r.project())[1], (1, 1_000, Active));
+    }
+
     /// While something else holds the project, neither side may have changed only the flag.
     #[test]
     fn the_flag_changes_together_with_the_project() {
