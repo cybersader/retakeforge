@@ -23,12 +23,13 @@ def main():
     n_starts = int(sys.argv[1]) if len(sys.argv) > 1 else 6
     lib.say("OBS connected (640x360, 1s keyframes)", lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800))
 
-    # A. N fresh starts
+    # A. N fresh starts (each fresh app start gets a fresh OBS RTMP connection)
     ok_starts = 0
     for i in range(1, n_starts + 1):
         lib.stop_app()
         lib.app_sh("rm -rf /rf/.local/share/com.retakeforge.app 2>/dev/null || true")
         lib.start_app()
+        lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
         if not lib.create_project(f"prev-{i}"):
             lib.say(f"start {i}/{n_starts}: opened project", False)
             continue

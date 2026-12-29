@@ -12,7 +12,9 @@ def reset_home():
 
 
 def play_recovered_take(label):
-    """Click the Take Play button in Segment 1 and confirm preview moves with no error banner."""
+    """Open the recovered project from the picker, click Play on its Take, and confirm preview moves."""
+    if not lib.open_existing_project(label):
+        return False, 0.0, 0.0, False
     return lib.play_take(row=0, label=label)
 
 
@@ -77,13 +79,13 @@ def main():
         a = lib.analyze_mp4(local)
         lib.say(f"B: export decoded cleanly (frames={a['frame_count']})", a["frame_count"] >= 210 and a["seeks_ok"] == a["seeks_total"])
 
-    # C. Close window during an export overwriting an existing file
+    # C. Close window during an export overwriting an existing file (using the 9s Take already open from B)
     sentinel = "/rf/exports/existing.mp4"
     lib.app_sh(f"head -c 524288 /dev/urandom > {sentinel}")
     sha_before = lib.app_sh(f"sha256sum {sentinel} | cut -d' ' -f1").strip()
     # Install a disposable slow-ffmpeg wrapper in /usr/local/bin ONLY for this sub-test so export stays open
     lib.app_sh(
-        'cat > /usr/local/bin/ffmpeg <<\'EOF\'\n#!/bin/sh\nexec /usr/bin/ffmpeg -readrate 0.2 "$@"\nEOF\nchmod 0755 /usr/local/bin/ffmpeg',
+        'cat > /usr/local/bin/ffmpeg <<\'EOF\'\n#!/bin/sh\ncase " $* " in\n  *" -i "*) exec /usr/bin/ffmpeg -readrate 0.15 "$@" ;;\n  *) exec /usr/bin/ffmpeg "$@" ;;\nesac\nEOF\nchmod 0755 /usr/local/bin/ffmpeg',
         user="0:0",
     )
     try:

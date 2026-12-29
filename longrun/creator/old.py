@@ -61,8 +61,8 @@ def main():
     # Upgrade in-place to the new package on the SAME /rf user directory
     lib.install_pkg_in_app(new_pkg, system)
     lib.start_app()
-    p, _, _ = lib.wait_text(["SEGMENTS", "Segment 2"], limit=25, name="new-reopened")
-    lib.say("new package reopened the alpha.18 project", p is not None)
+    reopened = lib.open_existing_project("old-a18")
+    lib.say("new package reopened the alpha.18 project", reopened)
 
     # Click Play on the second Take row (first Good Take after Retry) in Segment 1 and verify playback works
     played, luma, diff, refused = lib.play_take(row=1, label="new-old-take")

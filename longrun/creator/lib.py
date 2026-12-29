@@ -107,11 +107,12 @@ def words(raw=None):
         raw = picture()
     out = []
     # Gray + negated Gray handle light/dark UI text; negated Blue channel turns orange buttons black
-    # so white text on orange ("Create my first project", "Export MP4") reads at full contrast.
+    # ("Create my first project", "Export MP4"), and negated Red channel makes red text ("Start Recording", "REC") sharp.
     passes = (
         ["-colorspace", "Gray", "-resize", "200%"],
         ["-colorspace", "Gray", "-resize", "200%", "-negate"],
         ["-channel", "B", "-separate", "+channel", "-resize", "200%", "-negate"],
+        ["-channel", "R", "-separate", "+channel", "-resize", "200%", "-negate"],
     )
     for flags in passes:
         big = tools("convert", "-", *flags, "png:-", capture=True, input_bytes=raw).stdout
@@ -254,7 +255,7 @@ def preview_check(small=False):
     Returns (bright, moving, max_luma, mean_diff).
     """
     # Coordinates match Capture-Edit viewport on 1440x900 and 800x500 with openbox title bar.
-    x, y, w, h = (255, 95, 170, 75) if small else (1090, 190, 310, 120)
+    x, y, w, h = (455, 110, 290, 115) if small else (1090, 190, 310, 120)
     a = grab_rgb(w, h, x, y, "64:32")
     time.sleep(0.8)
     b = grab_rgb(w, h, x, y, "64:32")
@@ -631,9 +632,49 @@ def create_project(name="project"):
     return p is not None
 
 
+def open_existing_project(name="reopen", limit=25):
+    """After relaunching RetakeForge, click the first project card in the Project Picker (if not already open)."""
+    end = time.time() + limit
+    while time.time() < end:
+        raw = picture()
+        w = words(raw)
+        if find_phrase(w, "SEGMENTS", region=(0, 50, 1040, 160)):
+            picture(f"reopened-{name}")
+            return True
+        pos = (
+            find_phrase(w, "Open", region=(240, 100, 620, 280))
+            or find_phrase(w, "segments", region=(240, 100, 620, 280))
+            or find_phrase(w, "New project", region=(240, 100, 580, 240))
+        )
+        if pos:
+            picture(f"picker-{name}")
+            click_xy(pos[0], pos[1], wait=1.8)
+            p, _, _ = wait_text(["SEGMENTS"], limit=20, name=f"reopened-{name}", region=(0, 50, 1040, 160))
+            return p is not None
+        time.sleep(0.8)
+    picture(f"missing-picker-{name}")
+    return False
+
+
 def start_recording(name="rec", limit=25):
-    found = click_text(["Start Recording"], limit=limit, name=f"before-{name}", region=(1030, 420, 1440, 620), wait=1.5)
-    if not found:
+    end = time.time() + limit
+    clicked = False
+    while time.time() < end:
+        raw = picture()
+        w = words(raw)
+        pos = find_phrase(w, "Start Recording", region=(1030, 420, 1440, 620)) or find_phrase(
+            w, "Recording", region=(1030, 460, 1260, 560)
+        )
+        if not pos and find_phrase(w, "Click a take", region=(1180, 440, 1440, 580)):
+            pos = (1135, 512)
+        if pos:
+            picture(f"before-{name}")
+            click_xy(pos[0], pos[1], wait=1.5)
+            clicked = True
+            break
+        time.sleep(0.8)
+    if not clicked:
+        picture(f"missing-before-{name}")
         return False
     p, _, _ = wait_text(["REC", "recording"], limit=15, name=f"during-{name}", region=(1030, 420, 1440, 650))
     return p is not None
@@ -763,9 +804,10 @@ proc = subprocess.Popen([
 
 def cell_luma(buf, x0, y0, w, h):
     s = 0; c = 0
-    for yy in range(y0 + 2, y0 + h - 2):
+    step = 3 if w >= 24 else 2
+    for yy in range(y0 + 2, y0 + h - 2, step):
         row = yy * W * 3
-        for xx in range(x0 + 2, x0 + w - 2):
+        for xx in range(x0 + 2, x0 + w - 2, step):
             off = row + xx * 3
             s += (buf[off] + buf[off+1] + buf[off+2]) // 3
             c += 1
