@@ -913,3 +913,20 @@ fn a_setting_that_means_nothing_counts_as_ten_seconds() {
         assert_eq!(rows(&d.rewind())[0], (Active, 0, last), "{setting}");
     }
 }
+
+#[test]
+fn a_new_segment_right_after_rewind_leaves_no_empty_take() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(19_400);
+    d.rewind();
+    let done = create_segment_impl(&d.app.project).unwrap();
+    assert_eq!(done.segments[0].takes.len(), 2);
+    d.say(2_600);
+    let project = d.project();
+    // The end of the stumble still goes to the part that is left out, and not into the new Segment.
+    assert_eq!(
+        rows(&project),
+        [(Active, 0, 13), (Abandoned, 14, 19), (Active, 20, 21)]
+    );
+    assert_eq!(project.segments[1].takes.len(), 1);
+}

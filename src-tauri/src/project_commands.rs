@@ -1289,6 +1289,8 @@ pub fn rename_segment_impl(
 pub fn create_segment_impl(project: &RwLock<Project>) -> Result<Project, String> {
     let mut p = project.write().map_err(|e| e.to_string())?;
     let now = now();
+    // A Take that got no group, for example right after Rewind, must not stay behind.
+    remove_empty_recording_take(&mut p);
     let id = p.segments.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     let order = p.segments.iter().map(|s| s.order).max().unwrap_or(0) + 1;
     p.segments.push(Segment {
