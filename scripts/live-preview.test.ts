@@ -87,7 +87,7 @@ function bench() {
       if (tenth % 10 === 0) preview.check();
     }
   }
-  return { preview, states, notes, pauses, asked, headers, jumps, opts, run, video: () => video!, players: () => players, open: () => open,
+  return { preview, timers, states, notes, pauses, asked, headers, jumps, opts, run, video: () => video!, players: () => players, open: () => open,
     update: (next: typeof arrived) => preview.update(arrived = next), arrived: () => arrived };
 }
 
@@ -155,6 +155,26 @@ describe("the live preview", () => {
     const b = bench(); b.opts.empty = [0];
     await b.run(4);
     expect(b.states).toEqual(["showing"]); expect(b.players()).toBe(1);
+  });
+
+  test("a newest group that cannot be had is asked for a few times, and noted once", async () => {
+    const b = bench(); await b.run(5);
+    b.opts.empty = [5]; b.asked.length = 0; b.update({ ...b.arrived(), total: 6 });
+    await b.run(3600, { groups: false });
+    expect(b.asked).toEqual(Array(8).fill(5));
+    expect(b.notes).toEqual(["start", "picture", "stall:group_missing"]);
+    b.update({ ...b.arrived(), total: 7 });
+    await b.run(1, { groups: false });
+    expect(b.asked.at(-1)).toBe(6); expect(b.states).toEqual(["showing"]);
+  }, 20_000);
+
+  test("no timer stays behind", async () => {
+    const b = bench(); await b.run(3);
+    expect(b.timers.size).toBe(0); // While it waits for the next group.
+    b.opts.empty = [3]; b.update({ ...b.arrived(), total: 4 }); await b.run(0.1, { groups: false });
+    expect(b.timers.size).toBe(1); // It asks again soon.
+    b.preview.stop(); await b.run(0.1, { groups: false });
+    expect(b.timers.size).toBe(0);
   });
 
   test("a stuck player is replaced, then a line says so, and the pauses grow to a limit", async () => {

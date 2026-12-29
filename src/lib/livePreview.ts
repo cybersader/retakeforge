@@ -30,7 +30,9 @@ export const STALL_MS = 4000, STALL_GROUPS = 3;
 export const FIRST_PAUSE_MS = 5000, MOST_PAUSE_MS = 300_000;
 /** A preview that ran this long starts again without a pause. */
 const GOOD_MS = 30_000;
-const STEP_MS = 10_000, ASK_AGAIN_MS = 300, KEEP_S = 1, TICKS_PER_S = 90_000;
+/** The newest group may only need a moment. After this many questions, the next one has to come first. */
+const ASK_AGAIN_MS = 300, ASK_AGAIN = 8;
+const STEP_MS = 10_000, KEEP_S = 1, TICKS_PER_S = 90_000;
 
 class Ended extends Error {
   constructor(readonly cause: string) { super(cause); }
@@ -64,13 +66,13 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     round.ended = new Ended(cause);
     round.end?.(round.ended);
   }
-  /** Every wait ends with its player, and after a while in any case. */
+  /** Every wait ends with its player, and after `ms`, unless that is 0. Its timer goes with it. */
   function step<T>(cause: string, work: Promise<T>, ms = STEP_MS): Promise<T> {
     const mine = round;
     return new Promise<T>((done, failed) => {
       if (mine.ended) return failed(mine.ended);
-      const clear = io.timer(ms, () => failed(new Ended(cause)));
-      mine.end = failed;
+      const clear = ms ? io.timer(ms, () => failed(new Ended(cause))) : undefined;
+      mine.end = why => { clear?.(); failed(why); };
       work.then(done, () => failed(new Ended(cause))).finally(clear);
     });
   }
@@ -83,10 +85,13 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     })).finally(() => heard.abort());
   }
   /** Until another group is there. Without `ms` this can take as long as it likes. */
-  const more = (ms?: number) => step("groups", new Promise<void>(done => {
-    const clear = ms === undefined ? undefined : io.timer(ms, () => done());
-    wake = () => { clear?.(); done(); };
-  }), 2 ** 31 - 1);
+  function more(ms?: number) {
+    let clear: (() => void) | undefined;
+    return step("groups", new Promise<void>(done => {
+      if (ms !== undefined) clear = io.timer(ms, done);
+      wake = done;
+    }), 0).finally(() => clear?.());
+  }
 
   function drop() {
     const old = media;
@@ -115,7 +120,7 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     const buffer = source.addSourceBuffer(type);
     const append = (data: ArrayBuffer) => event(buffer, "updateend", () => buffer.appendBuffer(data));
     await append(head.init);
-    let last = 0, longest = 0, offset: number | undefined, refused = false;
+    let last = 0, longest = 0, offset: number | undefined, refused = false, asks = 0;
     /** With reordered pictures, the first one of a group comes this much later than the group begins. */
     let lead = 0;
     /** Where the groups in the buffer begin. */
@@ -126,11 +131,13 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
       if (arrived.total - next > 4) next = arrived.total - 1;
       const data = await step("read", head.group(next));
       if (!data?.byteLength) {
-        // A group without pictures is left out. The newest one may only need a moment.
-        if (next < arrived.total - 1) next++; else await more(ASK_AGAIN_MS);
+        // A group without pictures is left out.
+        if (next < arrived.total - 1) { next++; asks = 0; continue; }
+        if (!asks) note("stall", { cause: "group_missing" });
+        await more(++asks < ASK_AGAIN ? ASK_AGAIN_MS * 2 ** (asks - 1) : undefined);
         continue;
       }
-      next++;
+      next++; asks = 0;
       const start = groupStart(data);
       // After a pause or in a new stream the time jumps. The picture goes on without a hole.
       if (start !== undefined && (offset === undefined || Math.abs(start + offset + lead - last) > 0.1)) {
