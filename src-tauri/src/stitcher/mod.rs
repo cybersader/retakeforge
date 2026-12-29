@@ -9,7 +9,7 @@ pub mod clock;
 pub mod fmp4;
 pub mod remux;
 
-pub use clock::{GopOrigin, RecordedIn, OutputClock};
+pub use clock::{GopOrigin, OutputClock, RecordedIn};
 pub use remux::{
     export_gops_with_chapters, export_session, export_to_file, OutputChapter, StitcherError,
 };
