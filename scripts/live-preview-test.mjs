@@ -287,6 +287,58 @@ export async function livePreviewTest(page, base) {
     return { PASS: true };
   });
 
+  /** What leads back to live, and where it stands. */
+  const waysBack = () => page.evaluate(() => [...document.querySelectorAll('[data-rf-name="Back to live"], [data-rf-name="Preview loading"] button')].map(b => {
+    const { x, y, width, height } = b.getBoundingClientRect();
+    return { name: b.dataset.rfName ?? b.textContent.trim(), x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+  }));
+
+  await run("theWayBackStaysAtItsPlace", async () => {
+    await playTake(1);
+    await page.waitForSelector(loading);
+    const loadingWays = await waysBack();
+    await page.keyboard.press("Escape");
+    await gone();
+    await page.click('[data-rf-name="Play take"]');
+    await waitFor(page, s => document.querySelector('[data-rf-name="Take player"]') && !document.querySelector(s), 5_000, loading);
+    const playingWays = await waysBack();
+    await page.keyboard.press("Escape");
+    await gone();
+    // A click leads back at every moment around the change.
+    const closed = {};
+    for (const ms of [0, 40, 60, 80, 100, 300, 600, 1000]) {
+      await page.click('[data-rf-name="Play take"]');
+      await pause(ms);
+      await page.mouse.click(playingWays[0].x, playingWays[0].y);
+      await pause(400);
+      closed[ms] = await page.evaluate(() => !document.querySelector('[data-rf-name="Take player"]'));
+    }
+    return { PASS: loadingWays.length === 1 && JSON.stringify(loadingWays) === JSON.stringify(playingWays) && Object.values(closed).every(Boolean), loadingWays, playingWays, closed };
+  });
+
+  await run("aLatePressDoesNotCloseTheNextTake", async () => {
+    await playTake(0);
+    await page.keyboard.press("Escape");
+    await gone();
+    await page.keyboard.press("r");
+    await waitFor(page, () => document.querySelectorAll('[data-rf-name="Play take"]').length === 2, 3_000);
+    await pause(2_500);
+    const play = index => page.evaluate(i => document.querySelectorAll('[data-rf-name="Play take"]')[i].click(), index);
+    await play(0);
+    await page.waitForSelector('[data-rf-name="Back to live"]');
+    const [back] = (await waysBack()).filter(w => w.name === "Back to live");
+    await page.mouse.move(back.x, back.y);
+    await page.mouse.down();
+    await play(1);
+    await pause(200);
+    await page.mouse.up();
+    await pause(300);
+    const open = await page.evaluate(() => !!document.querySelector('[data-rf-name="Take player"]'));
+    await page.mouse.click(back.x, back.y);
+    await gone();
+    return { PASS: open, open };
+  });
+
   await run("leavingThePageEndsATake", async () => {
     await playTake(0);
     await waitFor(page, s => !document.querySelector(s), 5_000, loading);

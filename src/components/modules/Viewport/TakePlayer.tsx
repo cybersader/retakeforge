@@ -53,6 +53,9 @@ export function TakePlayer(props: {
   onCancel?: () => void;
   /** Where `onCancel` leads. */
   cancelLabel?: string;
+  /** The page has its own way back, which stays at its place while the Take loads and plays. A second button that goes
+   *  away as playing begins would lose clicks. */
+  hasWayBack?: boolean;
   /** Live-read play intent during initial loading (select-to-view). */
   startPaused?: boolean;
   playbackRate?: number;
@@ -487,7 +490,7 @@ export function TakePlayer(props: {
         <div data-rf-name="Preview loading" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/70">
           <span class="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
           <span class="text-xs text-gray-300">Loading {props.takeName}…</span>
-          <Show when={props.onCancel}>
+          <Show when={props.onCancel && !props.hasWayBack}>
             <button onClick={() => props.onCancel?.()} class="rounded border border-border px-2 py-0.5 text-[11px] text-gray-300 hover:border-accent-border hover:text-white" title={`${props.cancelLabel ?? "Back to live"} (Esc)`}>Cancel</button>
           </Show>
         </div>
