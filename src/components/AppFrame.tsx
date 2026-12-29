@@ -12,6 +12,7 @@ import { shellUtilityCommands } from "../lib/shellCommands";
 import { noObsPort, obsServer } from "../lib/obsAddress";
 import { obsLocalTargetCopy } from "../lib/obsPresentation";
 import { useStreamStats } from "../lib/useStreamStats";
+import { runCreateProject } from "../lib/creatorUi";
 import { saveFailed } from "../lib/recordingState";
 import { createKeyframeResolveTracker, keyframeIntervalAdvice } from "../lib/keyframeAdvice";
 import { Icon } from "./shared/Icon";
@@ -209,16 +210,20 @@ function Shell(props: { onHome?: () => void; onOpenProject?: (id: number) => voi
   const attemptUndo = attempt(() => proj.actions.undo());
   const attemptRedo = attempt(() => proj.actions.redo());
 
+  const [newProjectError, setNewProjectError] = createSignal<string>();
   const createNewProject = async () => {
-    if (!hasTauri() || recording()) return;
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const created = await invoke<{ id: number }>("project_create", { name: "New project" });
-      props.onOpenProject?.(created.id);
-      proj.actions.refresh();
-    } catch (error) {
-      log.warn("action", `project_create failed: ${error}`);
-    }
+    await runCreateProject({
+      hasTauri: hasTauri(),
+      recording: recording(),
+      invokeCreate: async (name) => {
+        const { invoke } = await import("@tauri-apps/api/core");
+        return invoke<{ id: number }>("project_create", { name });
+      },
+      onOpenProject: props.onOpenProject,
+      onRefresh: () => proj.actions.refresh(),
+      onError: setNewProjectError,
+      onLogWarn: (msg) => log.warn("action", msg),
+    });
   };
   const openOrRunExport = () => {
     const cmds = registry?.commands() ?? [];
@@ -438,6 +443,28 @@ function Shell(props: { onHome?: () => void; onOpenProject?: (id: number) => voi
             Report issue
           </button>
         </div>
+      </Show>
+      <Show when={newProjectError()}>
+        {(reason) => (
+          <div
+            data-fr="studio-banner"
+            data-rf-name="New project error"
+            role="alert"
+            class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs"
+          >
+            <Icon name="alert" size={13} class="shrink-0 text-danger" />
+            <span class="min-w-0 flex-1 text-text-primary">{reason()}</span>
+            <button
+              type="button"
+              onClick={() => setNewProjectError(undefined)}
+              title="Dismiss"
+              aria-label="Dismiss"
+              class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+            >
+              <Icon name="x" size={13} />
+            </button>
+          </div>
+        )}
       </Show>
       <Show when={showPortNag()}>
         <div class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">

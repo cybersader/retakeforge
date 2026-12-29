@@ -227,3 +227,42 @@ export function takeStateBadgeTitle(
 export function inspectorEmptyLabel(take: { state: TakeState } | undefined, live: boolean): boolean {
   return !take && !live;
 }
+
+export function formatProjectError(error: unknown): string {
+  const raw =
+    typeof error === "string"
+      ? error
+      : error &&
+          typeof error === "object" &&
+          "message" in error &&
+          typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : String(error);
+  const trimmed = raw.trim();
+  return trimmed || "Unknown error";
+}
+
+/** Run File > New Project and surface backend errors instead of failing only in the log. */
+export async function runCreateProject(deps: {
+  hasTauri: boolean;
+  recording: boolean;
+  invokeCreate: (name: string) => Promise<{ id: number }>;
+  onOpenProject?: (id: number) => void;
+  onRefresh: () => void;
+  onError: (message: string | undefined) => void;
+  onLogWarn?: (message: string) => void;
+}): Promise<boolean> {
+  if (!deps.hasTauri || deps.recording) return false;
+  deps.onError(undefined);
+  try {
+    const created = await deps.invokeCreate("New project");
+    deps.onOpenProject?.(created.id);
+    deps.onRefresh();
+    return true;
+  } catch (error) {
+    const reason = formatProjectError(error);
+    deps.onLogWarn?.(`project_create failed: ${reason}`);
+    deps.onError(`Could not create project: ${reason}`);
+    return false;
+  }
+}

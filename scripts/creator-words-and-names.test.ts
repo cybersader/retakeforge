@@ -8,6 +8,7 @@ import {
   buildForgeMenus,
   helpShortcutGroups,
   inspectorEmptyLabel,
+  runCreateProject,
   takeStateBadgeTitle,
 } from "../src/lib/creatorUi";
 
@@ -210,6 +211,68 @@ describe("ForgeMenuBar dispatches through the command registry with matching con
     if (recUndo?.kind === "item") recUndo.run?.();
     if (recRedo?.kind === "item") recRedo.run?.();
     expect(dispatched).toEqual(["export.run", "app.undo", "app.redo"]);
+  });
+
+  test("File > New Project surfaces backend errors to the user and clears them on success", async () => {
+    const errors: Array<string | undefined> = [];
+    const logs: string[] = [];
+    const opened: number[] = [];
+    let refreshed = 0;
+
+    const failed = await runCreateProject({
+      hasTauri: true,
+      recording: false,
+      invokeCreate: async () => {
+        throw "Stop recording before creating a project";
+      },
+      onOpenProject: (id) => opened.push(id),
+      onRefresh: () => {
+        refreshed += 1;
+      },
+      onError: (msg) => errors.push(msg),
+      onLogWarn: (msg) => logs.push(msg),
+    });
+
+    expect(failed).toBe(false);
+    expect(opened).toEqual([]);
+    expect(refreshed).toBe(0);
+    expect(logs).toEqual(["project_create failed: Stop recording before creating a project"]);
+    expect(errors.at(-1)).toBe(
+      "Could not create project: Stop recording before creating a project",
+    );
+
+    const ok = await runCreateProject({
+      hasTauri: true,
+      recording: false,
+      invokeCreate: async () => ({ id: 7 }),
+      onOpenProject: (id) => opened.push(id),
+      onRefresh: () => {
+        refreshed += 1;
+      },
+      onError: (msg) => errors.push(msg),
+      onLogWarn: (msg) => logs.push(msg),
+    });
+
+    expect(ok).toBe(true);
+    expect(errors.at(-1)).toBeUndefined();
+    expect(opened).toEqual([7]);
+    expect(refreshed).toBe(1);
+
+    let invokedWhileRecording = false;
+    const skipped = await runCreateProject({
+      hasTauri: true,
+      recording: true,
+      invokeCreate: async () => {
+        invokedWhileRecording = true;
+        return { id: 8 };
+      },
+      onRefresh: () => {
+        refreshed += 1;
+      },
+      onError: (msg) => errors.push(msg),
+    });
+    expect(skipped).toBe(false);
+    expect(invokedWhileRecording).toBe(false);
   });
 });
 
