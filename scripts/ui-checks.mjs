@@ -35,6 +35,25 @@ export async function uiChecks(p, base) {
   await clickText(p, /^Retry/i);
   await growing(2);
 
+  await section("pausedUndo", async () => {
+    const reason = () => [...document.querySelectorAll('[role="status"]')]
+      .some(el => el.textContent.includes("Stop streaming in OBS before undoing edits"));
+    await p.keyboard.press("Space");
+    await p.waitForSelector('[data-rf-name="Capture paused"]', { timeout: 2000 });
+    await p.keyboard.down("Control");
+    await p.keyboard.press("z");
+    await p.keyboard.up("Control");
+    const keys = await waitFor(p, reason, 1500);
+    await waitFor(p, () => !document.body.textContent.includes("Stop streaming in OBS before undoing edits"));
+    // The simulated pause expires after three seconds. Pause again for the button.
+    await p.keyboard.press("Space");
+    await p.waitForSelector('[data-rf-name="Capture paused"]', { timeout: 2000 });
+    await p.click('[data-rf-name="Undo"]');
+    const button = await waitFor(p, reason, 1500);
+    await p.keyboard.press("Space");
+    return { keys, button, PASS: keys && button };
+  });
+
   // Studio-wide geometry, accessibility, and media-plane invariance on Capture-Edit + Export-Prep
   await section("studioOracles", async () => {
     await waitForSettledLayout(p, { selectors: ['[data-module="action-bar"]'] });
@@ -283,6 +302,7 @@ export async function uiChecks(p, base) {
 
   const expected = [
     "emptyExport",
+    "pausedUndo",
     "studioOracles",
     "exportMenu",
     "theater",
