@@ -14,6 +14,8 @@ export interface CaptureAnnotationTarget extends CaptureTarget {
 /** Capture-Edit-owned state. The shell never guesses a preview or reuses ids across projects. */
 export interface CapturePreviewContext {
   projectId: number;
+  /** Another page covers Capture, and that page names other Takes. */
+  hidden?: boolean;
   stateTarget?: CaptureTarget;
   /** A Take and the position of its player, or the picture that is being recorded. */
   annotationTarget?: CaptureAnnotationTarget | "recording";
@@ -59,6 +61,9 @@ export interface CaptureCommandStatus {
   available: boolean;
   reason?: string;
 }
+
+/** Keys that also work while another page is showing: they name nothing that is on a page. */
+const WORKS_ON_EVERY_PAGE = new Set(["capture.start", "capture.pause", "capture.pause.on", "capture.pause.off"]);
 
 const ok = (): CaptureCommandStatus => ({ available: true });
 const unavailable = (reason: string): CaptureCommandStatus => ({ available: false, reason });
@@ -134,6 +139,10 @@ export class CaptureCommandController {
     const { state } = this.deps;
     const project = state.project();
     const preview = previewForProject(state);
+    // A global hotkey is pressed without looking at the page, so it goes on acting on the recording.
+    if (invocation.source === "local" && state.preview()?.hidden && !WORKS_ON_EVERY_PAGE.has(commandId)) {
+      return unavailable("This key works in Capture.");
+    }
 
     switch (commandId) {
       case "capture.segment":

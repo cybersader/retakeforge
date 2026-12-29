@@ -834,6 +834,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   onCleanup(() => clearTimeout(refusalTimer));
   useCapturePreviewContext(() => ({
     projectId: proj.project.id,
+    hidden: !modeActive(),
     stateTarget: stateTarget(),
     noTarget: noTarget(),
     annotationTarget: annotationTarget(),

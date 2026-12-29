@@ -142,6 +142,25 @@ describe("CaptureCommandController", () => {
     }
   });
 
+  test("on another page the keys of Capture do nothing, and global hotkeys act on the recording", async () => {
+    const h = harness();
+    const running = { segmentId: h.segment.id, takeId: h.take.id };
+    h.setPreview({ projectId: h.project.id, hidden: true, stateTarget: running, annotationTarget: "recording" });
+    const keys = ACTION_CATALOG.map((entry) => entry.commandId).filter((id) => !/start|pause|label/.test(id));
+    expect(keys).toHaveLength(8);
+    for (const command of keys) {
+      expect(h.controller.status(command, { source: "local" }).available).toBe(false);
+      expect(h.controller.status(command, { source: "global" }).available).toBe(true);
+    }
+    await expect(h.controller.run("capture.discard", { source: "local" })).rejects.toThrow();
+    expect(h.calls).toEqual([]);
+    await h.controller.run("capture.discard", { source: "global" });
+    expect(h.calls).toEqual([{ action: "setTakeState", args: [h.segment.id, h.take.id, "discarded"] }]);
+    for (const command of ["capture.start", "capture.pause"]) {
+      expect(h.controller.status(command, { source: "local" }).available).toBe(true);
+    }
+  });
+
   test("a mark while recording leaves the place to the backend", async () => {
     const h = harness();
     h.setPreview({ projectId: h.project.id, annotationTarget: "recording" });

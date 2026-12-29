@@ -37,6 +37,19 @@ export async function commandTargetTest(page, base) {
       { segment: 3, state: "discarded" }, { segment: 3, state: "recording" }]), named, after };
   });
 
+  await run("theKeysOfCaptureStayInCapture", async () => {
+    const before = JSON.stringify(await rows());
+    const tab = label => page.evaluate(text => [...document.querySelectorAll('[data-fr="studio-topbar"] nav button')].find(b => b.innerText.startsWith(text)).click(), label);
+    for (const label of ["Cull", "Review", "Export"]) {
+      await tab(label);
+      for (const key of ["x", "g", "m", "c", "t", "r", "n"]) await page.keyboard.press(key);
+    }
+    await tab("Capture");
+    await waitFor(page, () => document.querySelector('[data-rf-name="Viewport status"]')?.offsetParent, 5_000);
+    const after = JSON.stringify(await rows());
+    return { PASS: after === before && await page.evaluate(() => document.body.innerText.includes("No markers yet")), before, after };
+  });
+
   await run("aMarkGoesIntoTheRunningTake", async () => {
     const button = () => page.evaluate(() => [...document.querySelectorAll('[data-module="action-bar"] button')]
       .find(b => b.innerText.startsWith("Marker"))?.disabled);
