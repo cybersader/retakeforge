@@ -77,6 +77,7 @@ pub struct AppState {
     pub recording_space_left_s: AtomicU64,
     /// Asks the system for the free bytes on the disk of a path. A field so that tests can fill it.
     pub free_space: fn(&std::path::Path) -> Option<u64>,
+    pub disk: Arc<recording::DiskWatch>,
     /// Takes of the open project whose footage is not on the disk as a whole.
     pub takes_missing_footage: std::sync::atomic::AtomicU32,
     /// Counts the streams since launch. Group numbers go on across a reconnect, so this is what
@@ -446,6 +447,7 @@ impl AppState {
             recording_stop: std::sync::Mutex::new(None),
             recording_space_left_s: AtomicU64::new(recording::SPACE_UNKNOWN),
             free_space: recording::free_space,
+            disk: Default::default(),
             takes_missing_footage: std::sync::atomic::AtomicU32::new(0),
             stream_session: AtomicU64::new(0),
             resume_pending: Arc::new(AtomicBool::new(false)),

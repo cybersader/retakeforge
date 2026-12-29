@@ -14,11 +14,18 @@ use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::time::{Duration, Instant};
 
 /// Recording stops while this much is still free. The project file and the index of the footage have
 /// to fit after the last group, and a write that meets a full disk leaves a torn group behind.
 const KEEP_FREE: u64 = 8 * 1024 * 1024;
+
+/// A new recording needs a little more than that, or it would end with its first groups.
+const TO_START: u64 = KEEP_FREE + 2 * 1024 * 1024;
+
+/// How long a press on Start Recording waits for the disk to say how much is free.
+const ASK_FOR: Duration = Duration::from_secs(1);
 
 /// `recording_space_left_s` while nobody knows.
 pub const SPACE_UNKNOWN: u64 = u64::MAX;
@@ -105,7 +112,11 @@ pub fn free_space(path: &Path) -> Option<u64> {
         }
         stat.assume_init()
     };
-    (stat.f_blocks != 0).then(|| (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    let unit = match stat.f_frsize as u64 {
+        0 => stat.f_bsize as u64,
+        unit => unit,
+    };
+    (stat.f_blocks != 0 && unit != 0).then(|| (stat.f_bavail as u64).saturating_mul(unit))
 }
 
 #[cfg(windows)]
@@ -125,8 +136,58 @@ pub fn free_space(path: &Path) -> Option<u64> {
     (ok != 0).then_some(free)
 }
 
-fn no_room_for(app: &AppState, dir: &Path, bytes: u64) -> bool {
-    (app.free_space)(dir).is_some_and(|free| free < KEEP_FREE.saturating_add(bytes))
+/// The last answer of the disk that holds the footage. A network drive can take minutes to answer, so
+/// the question is asked on a thread of its own, one at a time, and nobody who receives groups waits.
+pub struct DiskWatch {
+    free: AtomicU64,
+    asking: AtomicBool,
+}
+
+impl Default for DiskWatch {
+    fn default() -> Self {
+        Self {
+            free: AtomicU64::new(SPACE_UNKNOWN),
+            asking: AtomicBool::new(false),
+        }
+    }
+}
+
+impl DiskWatch {
+    fn last(&self) -> Option<u64> {
+        Some(self.free.load(SeqCst)).filter(|free| *free != SPACE_UNKNOWN)
+    }
+}
+
+fn ask_the_disk(app: &AppState) {
+    if app.disk.asking.swap(true, SeqCst) {
+        return;
+    }
+    let (watch, ask, data_dir) = (app.disk.clone(), app.free_space, app.data_dir.clone());
+    let asked = std::thread::Builder::new()
+        .name("rf-disk-space".into())
+        .spawn(move || {
+            // The footage can lie on another disk than the projects, for example through a link.
+            let footage = data_dir.join("spool");
+            let free = ask(&footage).or_else(|| ask(&data_dir));
+            watch.free.store(free.unwrap_or(SPACE_UNKNOWN), SeqCst);
+            watch.asking.store(false, SeqCst);
+        });
+    if asked.is_err() {
+        app.disk.asking.store(false, SeqCst);
+    }
+}
+
+/// An answer from now, if the disk gives one in time.
+fn free_now(app: &AppState) -> Option<u64> {
+    let until = Instant::now() + ASK_FOR;
+    ask_the_disk(app);
+    while app.disk.asking.load(SeqCst) {
+        if Instant::now() > until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    app.disk.last()
 }
 
 /// One finished group, as the receiver published it.
@@ -214,8 +275,9 @@ fn save(app: &AppState, incoming: &IncomingGop<'_>) -> Result<(), Failure> {
     let spool = slot
         .as_mut()
         .ok_or(Failure::new(StopCause::Unknown, "footage_missing"))?;
-    let dir = spool.path().parent().unwrap_or(&app.data_dir);
-    if no_room_for(app, dir, incoming.gop.total_size() as u64) {
+    // The answer is from the last group. If the disk filled up since, the write itself fails.
+    let needed = KEEP_FREE + incoming.gop.total_size() as u64;
+    if app.disk.last().is_some_and(|free| free < needed) {
         return Err(Failure::new(StopCause::DiskFull, "space"));
     }
     let epoch = app
@@ -340,8 +402,7 @@ fn log_stop(cause: StopCause, step: &'static str, os_error: Option<i32>, ended: 
 /// the read-only ones, and a new file takes over. Both belong to the same source, and group numbers
 /// only go up, so a Take finds its footage in either.
 pub fn prepare(app: &AppState) -> Result<(), Failure> {
-    // A little more than the limit, or the recording would end again with its first group.
-    if no_room_for(app, &app.data_dir, KEEP_FREE) {
+    if free_now(app).is_some_and(|free| free < TO_START) {
         return Err(Failure::new(StopCause::DiskFull, "space"));
     }
     let source = app.buffer.source_id();
@@ -497,12 +558,13 @@ pub fn settle(app: &AppState) {
 fn note_space_left(app: &AppState) {
     let bytes = app.stats.bytes_received.load(SeqCst);
     let ms = app.stats.streaming_duration_ms();
-    let left = (app.free_space)(&app.data_dir).filter(|_| bytes > 0 && ms > 0);
+    let left = app.disk.last().filter(|_| bytes > 0 && ms > 0);
     let seconds = left.map_or(SPACE_UNKNOWN, |free| {
         let usable = u128::from(free.saturating_sub(KEEP_FREE));
         (usable * u128::from(ms) / (u128::from(bytes) * 1000)) as u64
     });
     app.recording_space_left_s.store(seconds, SeqCst);
+    ask_the_disk(app);
 }
 
 fn now() -> String {
@@ -561,7 +623,6 @@ mod tests {
     use super::*;
     use crate::buffer::GopBuffer as _;
     use crate::video::MediaFrame;
-    use std::time::Duration;
 
     const PLENTY: u64 = 1 << 40;
 
@@ -576,6 +637,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut app = AppState::new(dir.path().to_path_buf());
             app.free_space = |_| Some(PLENTY);
+            free_now(&app);
             app.buffer.set_avc_sequence_header(vec![1, 2, 3]);
             app.buffer.set_aac_sequence_header(vec![4, 5]);
             Self {
@@ -630,6 +692,12 @@ mod tests {
             }
             self.pts_ms += 1000;
             committed
+        }
+
+        fn free(&mut self, ask: fn(&Path) -> Option<u64>) {
+            free_now(&self.app);
+            self.app.free_space = ask;
+            free_now(&self.app);
         }
 
         fn disk_takes(&self, bytes: Option<usize>) {
@@ -817,7 +885,7 @@ mod tests {
             r.second();
         }
         let first = r.footage_file();
-        r.app.free_space = |_| Some(KEEP_FREE);
+        r.free(|_| Some(KEEP_FREE));
         assert!(r.second().stopped);
         assert_eq!(r.stop(), disk_full(Some(3_000)));
 
@@ -827,7 +895,7 @@ mod tests {
         assert_eq!(r.project().status, ProjectStatus::Draft);
 
         // The file was never torn, so it goes on.
-        r.app.free_space = |_| Some(PLENTY);
+        r.free(|_| Some(TO_START));
         r.press_start().unwrap();
         assert!(!r.second().stopped);
         assert_eq!(r.footage_file(), first);
@@ -982,7 +1050,7 @@ mod tests {
         r.app.stats.bytes_received.store(10_000_000, SeqCst);
         r.app.stats.first_timestamp_ms.store(0, SeqCst);
         r.app.stats.last_timestamp_ms.store(10_000, SeqCst);
-        r.app.free_space = |_| Some(KEEP_FREE + 300_000_000);
+        r.free(|_| Some(KEEP_FREE + 300_000_000));
         r.second();
         assert_eq!(r.app.recording_space_left_s.load(SeqCst), 300);
         stream_stopped(&r.app, r.pts_ms);
@@ -1001,10 +1069,41 @@ mod tests {
         stats.bytes_received.fetch_add(2_000_000, SeqCst);
         stats.first_timestamp_ms.store(0, SeqCst);
         stats.last_timestamp_ms.store(2_000, SeqCst);
-        r.app.free_space = |_| Some(KEEP_FREE + 50_000_000_000);
+        r.free(|_| Some(KEEP_FREE + 50_000_000_000));
         r.press_start().unwrap();
         r.second();
         assert_eq!(r.app.recording_space_left_s.load(SeqCst), 50_000);
+    }
+
+    #[test]
+    fn the_disk_of_the_footage_is_asked_and_not_the_one_of_the_projects() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.free(|dir| Some(if dir.ends_with("spool") { 0 } else { PLENTY }));
+        assert!(r.second().stopped);
+        r.free(|dir| Some(if dir.ends_with("spool") { PLENTY } else { 0 }));
+        r.press_start().unwrap();
+        assert!(!r.second().stopped);
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_holds_nothing_up() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        free_now(&r.app);
+        r.app.free_space = |_| {
+            std::thread::sleep(Duration::from_secs(4));
+            None
+        };
+        let began = Instant::now();
+        for _ in 0..5 {
+            assert!(!r.second().stopped);
+        }
+        assert!(began.elapsed() < Duration::from_secs(2));
+        stream_stopped(&r.app, r.pts_ms);
+        r.press_start().unwrap();
+        assert!(began.elapsed() < Duration::from_secs(4));
     }
 
     #[test]
