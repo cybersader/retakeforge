@@ -17,7 +17,9 @@ function roomAction(event) {
       const seconds = Math.abs(action.deltaMs) / 1000;
       return `Scrub ${action.deltaMs < 0 ? 'back' : 'forward'} ${seconds} second${seconds === 1 ? '' : 's'}`;
     }
-    case 'set_frames': return action.open ? 'Open filmstrip' : 'Close filmstrip';
+    case 'set_frames': return action.open
+      ? 'Choose part of clip to save (or open Frames when Save always keeps the last 6 seconds)'
+      : 'Go to Save (or close Frames when Save always keeps the last 6 seconds)';
     case 'cycle_speed': return 'Cycle speed: 1x → 0.5x → 0.25x → 1x';
     case 'return_live': return 'Return to Live Delay';
     case 'back': return 'Back: leave Look-Back, hide the controls, or open the menu';
