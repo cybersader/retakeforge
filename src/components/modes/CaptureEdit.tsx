@@ -1214,6 +1214,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                     gopTotal={stream().gops_completed}
                     session={stream().stream_session}
                     arriving={monitor() === "live" || monitor() === "recording"}
+                    seen={modeActive() && !previewActive() && !(variant("live-monitor-source") === "virtual-camera" && vcState() === "live")}
                   />
                 </div>
               </Show>

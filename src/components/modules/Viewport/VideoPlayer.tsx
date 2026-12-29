@@ -3,7 +3,7 @@
  * and this component draws it on a canvas, because WebView2 does not show such a <video> itself.
  */
 
-import { onMount, onCleanup, createEffect, createSignal, on, Show } from "solid-js";
+import { onMount, onCleanup, createEffect, createMemo, createSignal, on, Show } from "solid-js";
 import type { JSX } from "solid-js";
 import { resolveMediaTransport, fetchFragment, fetchInit } from "../../../lib/mediaTransport";
 import { createLivePreview, type LivePreviewState } from "../../../lib/livePreview";
@@ -18,6 +18,8 @@ export interface VideoPlayerProps {
   session?: number;
   /** Video arrives and nothing else covers the picture. Only then may a line say that the preview is missing. */
   arriving?: boolean;
+  /** False while another page, a Take or the camera covers the picture. It then plays on without being drawn. */
+  seen?: boolean;
 }
 
 /** Drawing costs the most here, above all without a graphics card. This is about 15 pictures a second. */
@@ -31,6 +33,8 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
   let drawnFrom: HTMLVideoElement | undefined, drawnTime = -1, drawnAt = -Infinity;
   let fpsFrames = 0, fpsLastCheck = 0;
   const [state, setState] = createSignal<LivePreviewState>("starting");
+  const [pageVisible, setPageVisible] = createSignal(document.visibilityState !== "hidden");
+  const seen = createMemo(() => props.seen !== false && pageVisible());
   const [drawFps, setDrawFps] = createSignal(0);
   const [bufferHealth, setBufferHealth] = createSignal("");
 
@@ -67,8 +71,7 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
       setDrawFps(fpsFrames);
       fpsFrames = 0;
       fpsLastCheck = now;
-      // In a hidden part of the page the canvas has no size.
-      if (canvasEl?.clientWidth) preview?.check();
+      preview?.check();
       const video = preview?.video();
       if (video?.buffered.length) {
         const behind = video.buffered.end(video.buffered.length - 1) - video.currentTime;
@@ -102,14 +105,21 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
       },
     }, setState, (event, data) => log[event === "stall" || event === "restart" ? "warn" : "info"]("live-preview", event, data));
     preview.update({ total: props.gopTotal, session: props.session });
-    fpsLastCheck = performance.now();
-    rafId = requestAnimationFrame(renderLoop);
+    const visibility = () => setPageVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", visibility);
+    onCleanup(() => document.removeEventListener("visibilitychange", visibility));
+    createEffect(() => {
+      if (!seen()) return;
+      const now = performance.now();
+      fpsLastCheck = now;
+      preview!.check(true);
+      draw(now); // At once, not with the next frame.
+      rafId = requestAnimationFrame(renderLoop);
+      onCleanup(() => cancelAnimationFrame(rafId!));
+    });
   });
 
-  onCleanup(() => {
-    if (rafId) cancelAnimationFrame(rafId);
-    preview?.stop();
-  });
+  onCleanup(() => preview?.stop());
 
   createEffect(on(() => [props.gopTotal, props.session] as const, ([total, session], before) => {
     // The old picture must not look like the new stream.

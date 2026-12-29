@@ -5,7 +5,7 @@ import { createSectionRunner, navigate, openProject, standalone, waitFor, withBa
 
 /** Runs in the page. `broken` players take the video and show nothing. */
 function standIn() {
-  const setup = window.__media = { broken: 0, players: 0, jumps: 0 };
+  const setup = window.__media = { broken: 0, players: 0, jumps: 0, drawn: 0 };
   const of = new WeakMap(), sources = new Map();
   const ranges = list => ({ length: list.length, start: i => list[i][0], end: i => list[i][1] });
   class FakeBuffer extends EventTarget {
@@ -87,6 +87,7 @@ function standIn() {
   const drawImage = CanvasRenderingContext2D.prototype.drawImage;
   CanvasRenderingContext2D.prototype.drawImage = function (from, ...rest) {
     if (!(from instanceof HTMLVideoElement)) return drawImage.call(this, from, ...rest);
+    setup.drawn++;
     if (!of.get(from)?.shown) return; // A video without a picture draws nothing.
     this.fillStyle = "rgb(40, 92, 132)"; this.fillRect(...rest);
   };
@@ -163,6 +164,23 @@ export async function livePreviewTest(page, base) {
     await page.evaluate(() => { window.__media.broken = 0; });
     await waitFor(page, text => !document.body.innerText.includes(text), 30_000, line);
     return { PASS: named && (await colour())[2] > 100, named };
+  });
+
+  const drawn = () => page.evaluate(() => window.__media.drawn);
+  const tab = name => page.evaluate(text => [...document.querySelectorAll("button")].find(b => b.textContent.trim() === text).click(), name);
+
+  await run("nobodyDrawsWhatNobodySees", async () => {
+    await begin(0);
+    await pause(4_000);
+    await tab("Export");
+    await pause(300);
+    const before = await drawn();
+    await pause(6_000);
+    const hidden = await drawn() - before;
+    await tab("Capture");
+    await pause(150);
+    const back = await drawn() - before, media = await page.evaluate(() => ({ ...window.__media }));
+    return { PASS: before > 10 && hidden === 0 && back > 0 && media.players === 1 && (await colour())[2] > 100 && !(await said()), before, hidden, back, media };
   });
 
   const loading = '[data-rf-name="Preview loading"]';
