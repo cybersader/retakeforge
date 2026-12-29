@@ -70,4 +70,4 @@ You can record without a WebSocket password. These steps let you control OBS fro
 
 1. In OBS, open **Tools > WebSocket Server Settings**. Enable the server and leave authentication on. The default port is `4455`.
 2. Choose **Show Connect Info** and copy the server password. Close the connection info window and click **OK** in **WebSocket Server Settings** to apply the change.
-3. In a RetakeForge project, click **OBS** at the top right. Expand the **OBS** row that says **password needed** and enter the **WebSocket password**. Wait for **OBS connected**.
+3. In a RetakeForge project, click the **OBS** button that says **password needed** at the top right. Expand the **OBS** row with the same **password needed** message and enter the **WebSocket password**. Wait for **OBS connected**.

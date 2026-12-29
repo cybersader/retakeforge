@@ -17,6 +17,6 @@ test("the first recording starts after streaming and has new footage after Retry
 
 test("OBS control explains authentication without making it a recording requirement", () => {
   const setup = page("obs-setup");
-  expect(setup).toMatch(/Show Connect Info[\s\S]*\*\*OK\*\*[\s\S]*click \*\*OBS\*\*[\s\S]*\*\*OBS\*\* row[^\n]*password needed[^\n]*WebSocket password/);
+  expect(setup).toMatch(/Show Connect Info[\s\S]*\*\*OK\*\*[\s\S]*\*\*OBS\*\* button[^\n]*password needed[^\n]*\*\*OBS\*\* row[^\n]*password needed[^\n]*WebSocket password/);
   expect(setup).toContain("record without");
 });
