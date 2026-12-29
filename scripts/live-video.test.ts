@@ -7,7 +7,7 @@ import type { StageIO } from "../src/lib/delayStage";
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>(done => setImmediate(done)); };
 
 function bench() {
-  const states: LiveState[] = [], asked: string[] = [], players: { video: FakeVideo; released: boolean }[] = [];
+  const states: LiveState[] = [], asked: string[] = [], signals: AbortSignal[] = [], players: { video: FakeVideo; released: boolean }[] = [];
   const timers = new Map<() => void, number>();
   const opts = { status: 200, run: "1/2/0", pictures: 5, supported: true, silent: false };
   let now = 0, last = 0;
@@ -31,7 +31,8 @@ function bench() {
   const io = {
     windows: false, now: () => now, supports: () => opts.supported,
     timer(ms: number, fire: () => void) { timers.set(fire, now + ms); return () => timers.delete(fire); },
-    async fetch(url: string) {
+    async fetch(url: string, options: RequestInit) {
+      signals.push(options.signal!);
       asked.push(url.split("/live/v1/")[1]);
       if (opts.silent) return new Promise<Response>(() => {});
       const headers: Record<string, string> = { "x-rf-proto": "1", "cache-control": "no-store", "x-rf-run": opts.run };
@@ -57,7 +58,7 @@ function bench() {
       await settle();
     }
   }
-  return { live, states, asked, players, buffers, opts, advance };
+  return { live, states, asked, signals, players, buffers, opts, advance };
 }
 
 /** Paused, without a source, emptied and off the page. */
@@ -79,6 +80,17 @@ describe("the live picture of a private screen", () => {
     await b.advance(1500);
     expect(b.buffers[0].end - video.currentTime).toBeLessThan(1.01);
     b.live.stop();
+  });
+  test("a finished request is not cancelled any more, and one that hangs is", async () => {
+    const b = bench(); await settle();
+    b.players[0].video.present(); await b.advance(500);
+    expect(b.signals.length).toBeGreaterThan(5);
+    expect(b.signals.filter(s => s.aborted).length).toBe(0);
+    b.opts.silent = true; await b.advance(100);
+    const hangs = b.signals.at(-1)!;
+    expect(hangs.aborted).toBe(false);
+    await b.advance(LIVE_ANSWER_MS + 100); expect(hangs.aborted).toBe(true);
+    b.live.stop(); await settle();
   });
   test("goes away when no new picture comes, and comes back", async () => {
     const b = bench(); await settle();

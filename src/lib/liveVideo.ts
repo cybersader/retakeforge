@@ -1,7 +1,7 @@
 import { pageEvent } from "../logger";
 import { StageHttpError, stageLive } from "../ipc/delayLoop";
 import { onScreensChanged } from "../ipc/screens";
-import { bounded, type StageIO } from "./delayStage";
+import { bounded, boundedRequest, type StageIO } from "./delayStage";
 
 /** How often new pictures are fetched. Three pictures at a time keep a slow computer calm. */
 const FETCH_MS = 100;
@@ -56,7 +56,7 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
       target.addEventListener("error", () => failed(new Error("The live player failed")), { once: true, signal });
       run();
     }));
-  const ask = (from?: { run: string; after: string }) => bounded(io, round.signal, LIVE_ANSWER_MS, signal => stageLive(io, signal, from));
+  const ask = (from?: { run: string; after: string }) => boundedRequest(io, round.signal, LIVE_ANSWER_MS, signal => stageLive(io, signal, from));
   const pause = (asked: number) => wait(Math.max(0, FETCH_MS - (io.now() - asked)));
   /** The player goes with everything that it holds, in one step. */
   function drop() {
