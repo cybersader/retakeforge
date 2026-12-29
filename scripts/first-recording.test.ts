@@ -8,7 +8,7 @@ const page = (name: string) => readFileSync(
 test("the first recording starts after streaming and has new footage after Retry", () => {
   const steps = page("first-recording");
   let previous = -1;
-  for (const action of ["Create my first project", "**Start Streaming**", "Click **Start Recording** in RetakeForge", "30 seconds", "**R**", "10 seconds", "**C**", "Stop Streaming", "**Export**", "Export MP4", "**Save**"]) {
+  for (const action of ["Create my first project", "**Start Streaming**", "Click **Start Recording** in RetakeForge", "30 seconds", "**R**", "10 seconds", "Press **N** to start a new Segment", "Stop Streaming", "**Export**", "Export MP4", "**Save**"]) {
     const next = steps.indexOf(action, previous + 1);
     expect(next).toBeGreaterThan(previous);
     previous = next;

@@ -23,15 +23,15 @@ Press **R** (or global **Ctrl+Shift+T**) to retry the current take, or **Shift+R
 
 After pressing **R**, record the replacement for about 10 seconds. The first Take stays in the project as an Alternative.
 
-## 5. Add a Marker or Chapter
+## 5. Start a second chapter
 
-Press **C** to add a chapter marker. Keep talking for another five seconds. In OBS, click **Stop Streaming**, then return to RetakeForge.
+Press **N** to start a new Segment while recording. Each Segment with a Good Take becomes a chapter. Keep talking for another five seconds. In OBS, click **Stop Streaming**, then return to RetakeForge.
 
 ## 6. Export to MP4
 
 Open the **Export** tab (Ctrl+4 on Windows or Linux, Command+4 on Mac). Choose **Export MP4** or press **E**. Choose a folder and file name, then click **Save**.
 
-Open the MP4 in a video player. You should hear your replacement, without the first attempt. RetakeForge copies every Good Take in order without re-encoding the video.
+Open the MP4 in a video player. You should hear your replacement and the second Segment, without the first attempt. RetakeForge copies every Good Take in order without re-encoding the video.
 
 ## What Just Happened
 
