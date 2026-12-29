@@ -2,7 +2,7 @@
 //!
 //! Exports GOPs to a seamless output file through the selected media engine.
 
-use super::clock::{GopOrigin, GopSource, OutputClock};
+use super::clock::{GopOrigin, OutputClock, RecordedIn};
 use crate::buffer::GopBuffer;
 pub use crate::media_backend::OutputChapter;
 use crate::media_backend::{self, MediaBackend};
@@ -251,7 +251,7 @@ pub fn export_session<B: GopBuffer>(
 
         origins.extend(matching_indices.iter().take(gop_count).map(|&i| GopOrigin {
             take: parts.len(),
-            source: GopSource::Unnamed(0),
+            source: RecordedIn::Unnamed(0),
             seq: all_summaries[i].seq,
         }));
         parts.push((export_gops.len(), label));

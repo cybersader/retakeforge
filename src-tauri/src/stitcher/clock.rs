@@ -12,7 +12,7 @@ const OLD_LONE_PICTURE_MS: i64 = 2000;
 /// The recording a group comes from. Old recordings have no name, only a place in the list of
 /// files that were open during this export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GopSource {
+pub enum RecordedIn {
     Session(SourceId),
     Unnamed(usize),
 }
@@ -22,7 +22,7 @@ pub enum GopSource {
 pub struct GopOrigin {
     /// Position of its Take in the cut.
     pub take: usize,
-    pub source: GopSource,
+    pub source: RecordedIn,
     pub seq: u64,
 }
 
@@ -303,7 +303,7 @@ mod tests {
         (0..count as u64)
             .map(|n| GopOrigin {
                 take,
-                source: GopSource::Session(SourceId::from_u128(source).unwrap()),
+                source: RecordedIn::Session(SourceId::from_u128(source).unwrap()),
                 seq: first_seq + n,
             })
             .collect()

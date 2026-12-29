@@ -6,7 +6,7 @@ use bytes::Bytes;
 use retakeforge::buffer::SourceId;
 use retakeforge::media_backend::MediaBackend;
 use retakeforge::stitcher::{
-    export_gops_with_chapters, GopOrigin, GopSource, OutputChapter, OutputClock,
+    export_gops_with_chapters, GopOrigin, OutputChapter, OutputClock, RecordedIn,
 };
 use retakeforge::video::{Gop, GopBuilder};
 use std::path::Path;
@@ -139,7 +139,7 @@ fn origins(take: usize, source: u128, first_seq: usize, count: usize) -> Vec<Gop
     (first_seq..first_seq + count)
         .map(|seq| GopOrigin {
             take,
-            source: GopSource::Session(SourceId::from_u128(source).unwrap()),
+            source: RecordedIn::Session(SourceId::from_u128(source).unwrap()),
             seq: seq as u64,
         })
         .collect()

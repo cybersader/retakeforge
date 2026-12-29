@@ -4,7 +4,7 @@
 
 use crate::buffer::GopBuffer;
 use crate::media_backend::{self, MediaBackend};
-use crate::stitcher::{GopOrigin, GopSource};
+use crate::stitcher::{GopOrigin, RecordedIn};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -233,7 +233,7 @@ pub async fn export_recording(
         .map(|item| {
             let origin = crate::stitcher::GopOrigin {
                 take: 0,
-                source: crate::stitcher::GopSource::Session(item.source_id),
+                source: crate::stitcher::RecordedIn::Session(item.source_id),
                 seq: item.seq,
             };
             (origin, item.gop)
@@ -462,11 +462,11 @@ fn export_project_core_with(
         let expected = (range.last_gop_index.saturating_sub(range.first_gop_index) + 1) as usize;
         // Identity-keyed snapshots keep rewind-created holes absent. The spool may fill a hole
         // only when that exact seq was assigned and persisted.
-        let mut got: std::collections::BTreeMap<u64, (GopSource, crate::video::Gop)> = state
+        let mut got: std::collections::BTreeMap<u64, (RecordedIn, crate::video::Gop)> = state
             .buffer
             .collect_seq_range(range.first_gop_index, range.last_gop_index)
             .into_iter()
-            .map(|item| (item.seq, (GopSource::Session(item.source_id), item.gop)))
+            .map(|item| (item.seq, (RecordedIn::Session(item.source_id), item.gop)))
             .collect();
         let ring_resolved = got.len();
 
@@ -477,7 +477,7 @@ fn export_project_core_with(
             if let Some(sp) = spool_guard.as_deref_mut().and_then(|o| o.as_mut()) {
                 let source = sp
                     .source_id()
-                    .map_or(GopSource::Unnamed(0), GopSource::Session);
+                    .map_or(RecordedIn::Unnamed(0), RecordedIn::Session);
                 match sp.read_range(range.first_gop_index, range.last_gop_index) {
                     Ok(read) => {
                         for (seq, gop) in read {
@@ -501,7 +501,7 @@ fn export_project_core_with(
                     }
                     let source = sp
                         .source_id()
-                        .map_or(GopSource::Unnamed(place + 1), GopSource::Session);
+                        .map_or(RecordedIn::Unnamed(place + 1), RecordedIn::Session);
                     match sp.read_range(range.first_gop_index, range.last_gop_index) {
                         Ok(read) => {
                             for (seq, gop) in read {
@@ -621,7 +621,7 @@ impl TakeFootage {
         segment: crate::types::SegmentId,
         take: &crate::types::Take,
         first_index: usize,
-        resolved: &std::collections::BTreeMap<u64, (GopSource, crate::video::Gop)>,
+        resolved: &std::collections::BTreeMap<u64, (RecordedIn, crate::video::Gop)>,
     ) -> Self {
         let range = &take.buffer_range;
         let count = range.last_gop_index.saturating_sub(range.first_gop_index) + 1;
