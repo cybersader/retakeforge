@@ -770,8 +770,8 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         </Show>
       </div>
       <Show when={props.couch}>
-        <footer class="rf-couch-foot">
-          <p style={{ visibility: !hasClips() || hint() ? "visible" : "hidden" }}>{hasClips() ? "The arrows choose a clip, and OK plays it. Back goes to the camera."
+        <footer class="rf-couch-foot" style={{ visibility: !hasClips() || hint() ? "visible" : "hidden" }}>
+          <p>{hasClips() ? "The arrows choose a clip, and OK plays it. Back goes to the camera."
             : narrowed() ? "OK shows all clips. Back goes to the camera." : "OK or Back goes to the camera."}</p>
           <Show when={props.takes.length}>
             <p>To name, trim, tag or search clips, use the mouse and keyboard.</p>
