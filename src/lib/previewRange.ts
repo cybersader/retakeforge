@@ -8,6 +8,11 @@ export interface PreviewRange {
   growing: boolean;
 }
 
+/** Which footage a Take has, for whoever keeps something that was made from it. */
+export function footageOf(take: { bufferRange: { firstGopIndex: number; lastGopIndex: number } } | undefined): string | undefined {
+  return take && `${take.bufferRange.firstGopIndex}-${take.bufferRange.lastGopIndex}`;
+}
+
 /**
  * Tells when an opened Take needs a new player. A Take that records grows every second and keeps its
  * player. Undo, Redo and Rewind move the ends of a Take that does not record, or make one shorter, and

@@ -1,0 +1,646 @@
+//! A second opinion on what is in the video. It keeps the presses and the groups in the order they
+//! came. Undo takes the last press out of that list, and the answer is worked out again from the start,
+//! as if the press had never been made. The app itself never does that.
+
+use super::*;
+use crate::types::MarkerBehavior;
+
+#[derive(Clone, Debug)]
+enum Press {
+    Rewind(super::Press),
+    /// Retry or New Take.
+    Next {
+        at: u64,
+        good: bool,
+    },
+    Segment {
+        at: u64,
+    },
+    /// These groups, and the running Take ends if they are in it.
+    Discard {
+        at: u64,
+        groups: Vec<u64>,
+    },
+    Delete(Vec<u64>),
+    /// A name, a mark, or another place: nothing changes in the video.
+    Nothing,
+}
+
+enum Event {
+    Group(SavedGroup),
+    Press {
+        press: Press,
+        undone: bool,
+    },
+    /// A Rewind that showed nothing. It counts as long as the press before it does.
+    More {
+        press: super::Press,
+        of: usize,
+    },
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fate {
+    Good,
+    Kept,
+    Out,
+    Discarded,
+}
+
+struct Part {
+    groups: Vec<SavedGroup>,
+    fate: Fate,
+    deleted: bool,
+    began: Option<u64>,
+    ended: Option<u64>,
+}
+
+#[derive(Clone)]
+struct Last {
+    rest: usize,
+    going_on: usize,
+    before: Option<usize>,
+    border: bool,
+    press: super::Press,
+}
+
+#[derive(Default)]
+struct Story {
+    parts: Vec<Part>,
+    running: Option<usize>,
+    waiting: Option<u64>,
+    last: Option<Last>,
+}
+
+impl Story {
+    fn begin(&mut self, fate: Fate, began: Option<u64>) -> usize {
+        self.parts.push(Part {
+            groups: Vec::new(),
+            fate,
+            deleted: false,
+            began,
+            ended: None,
+        });
+        self.parts.len() - 1
+    }
+
+    /// Only the group in which a Discard was pressed is no Take.
+    fn leave(&mut self, part: usize) {
+        let this = &self.parts[part];
+        let began = this.began;
+        if this.fate == Fate::Good
+            && this.groups.len() == 1
+            && began.is_some_and(|began| this.groups[0].pts_ms <= began)
+            && self
+                .parts
+                .iter()
+                .any(|p| p.fate == Fate::Discarded && !p.deleted && p.ended == began)
+        {
+            self.parts[part].fate = Fate::Discarded;
+        }
+    }
+
+    fn group(&mut self, group: SavedGroup) {
+        if let Some(last) = &self.last {
+            let open = last.press.open;
+            if open.is_some_and(|open| group.seq <= open) && group.pts_ms <= last.press.at_ms {
+                self.parts[last.rest].groups.push(group);
+                return;
+            }
+        }
+        let running = match self.running {
+            Some(running) => running,
+            None => {
+                let began = self.waiting.take();
+                self.begin(Fate::Good, began)
+            }
+        };
+        self.running = Some(running);
+        self.parts[running].groups.push(group);
+    }
+
+    /// Where a cut lies: how many groups stay, and whether a pause was in the way.
+    fn cut(
+        &self,
+        part: usize,
+        gone_ms: u64,
+        press: &super::Press,
+        waited_ms: u64,
+    ) -> (usize, bool) {
+        let groups = &self.parts[part].groups;
+        let wish = press.back_ms + waited_ms;
+        for stay in (0..=groups.len()).rev() {
+            let out: u64 = groups[stay..].iter().map(|g| g.length_ms).sum();
+            if gone_ms + out >= wish {
+                return (stay, false);
+            }
+            if groups.get(stay).is_some_and(|g| g.after_pause) {
+                return (stay, true);
+            }
+        }
+        (0, false)
+    }
+
+    fn split(&mut self, part: usize, stay: usize) -> usize {
+        let out = self.parts[part].groups.split_off(stay);
+        let rest = self.begin(Fate::Out, None);
+        self.parts[rest].groups = out;
+        rest
+    }
+
+    fn rewind(&mut self, press: &super::Press) {
+        let running = match self.running {
+            Some(running) => running,
+            None if press.open.is_none() => return,
+            None => {
+                let began = self.waiting.take();
+                self.begin(Fate::Good, began)
+            }
+        };
+        let last = self.last.clone().filter(|last| last.going_on == running);
+        let empty = self.parts[running].groups.is_empty();
+        if empty && last.is_none() && press.open.is_none() {
+            return;
+        }
+        let again = last.as_ref().is_some_and(|last| {
+            press.wall_ms.saturating_sub(last.press.wall_ms) <= 2_000
+                || (empty && last.press.open.is_none() && press.open.is_none())
+        });
+        let mut before = last.as_ref().and_then(|last| last.before);
+        let mut border = last.as_ref().is_some_and(|last| last.border);
+        let mut all = true;
+        let mut something = true;
+        let rest = if empty {
+            something = press.open.is_some();
+            match &last {
+                Some(last) => last.rest,
+                None => {
+                    self.parts[running].fate = Fate::Out;
+                    running
+                }
+            }
+        } else {
+            let end = self.parts[running].groups.last().unwrap();
+            let open_ms = match press.open {
+                Some(_) => press.at_ms.saturating_sub(end.pts_ms + end.length_ms),
+                None => 0,
+            };
+            let count = self.parts[running].groups.len();
+            let (stay, pause) = if press.just_resumed {
+                (count, true)
+            } else {
+                self.cut(running, open_ms, press, press.waited_ms)
+            };
+            if stay == 0 {
+                self.parts[running].fate = Fate::Out;
+                running
+            } else {
+                all = false;
+                before = Some(running);
+                border = pause;
+                self.split(running, stay)
+            }
+        };
+        if let Some(earlier) = before.filter(|_| all && again && !border) {
+            let part = &self.parts[earlier];
+            if part.fate == Fate::Good && !part.deleted && !part.groups.is_empty() {
+                something = true;
+                let (stay, pause) = self.cut(earlier, 0, press, 0);
+                border = pause;
+                if stay == 0 {
+                    self.parts[earlier].fate = Fate::Out;
+                    before = None;
+                } else {
+                    self.split(earlier, stay);
+                }
+            }
+        }
+        if !something {
+            return;
+        }
+        let going_on = if empty && last.is_some() {
+            running
+        } else {
+            self.begin(Fate::Good, Some(press.at_ms))
+        };
+        self.parts[rest].ended = Some(press.at_ms);
+        self.running = Some(going_on);
+        self.last = Some(Last {
+            rest,
+            going_on,
+            before,
+            border,
+            press: *press,
+        });
+    }
+
+    fn end_running(&mut self, at: u64) {
+        if let Some(running) = self.running {
+            self.leave(running);
+            self.parts[running].ended.get_or_insert(at);
+        }
+    }
+
+    fn press(&mut self, press: &Press) {
+        match press {
+            Press::Rewind(press) => self.rewind(press),
+            Press::Next { at, good } => {
+                if self
+                    .running
+                    .is_some_and(|r| self.parts[r].groups.is_empty())
+                {
+                    return;
+                }
+                if let (Some(running), false) = (self.running, *good) {
+                    self.parts[running].fate = Fate::Kept;
+                }
+                self.end_running(*at);
+                self.running = Some(self.begin(Fate::Good, Some(*at)));
+            }
+            Press::Segment { at } => {
+                if self.running.is_some() {
+                    self.end_running(*at);
+                    self.waiting = Some(*at);
+                }
+                self.running = None;
+            }
+            Press::Discard { at, groups } => {
+                for part in &mut self.parts {
+                    if part.groups.iter().any(|g| groups.contains(&g.seq)) {
+                        part.fate = Fate::Discarded;
+                    }
+                }
+                if let Some(running) = self.running {
+                    let of_it = &self.parts[running].groups;
+                    if of_it.iter().any(|g| groups.contains(&g.seq)) {
+                        self.parts[running].ended.get_or_insert(*at);
+                        self.running = None;
+                        self.waiting = Some(*at);
+                    }
+                }
+            }
+            Press::Delete(groups) => {
+                for part in &mut self.parts {
+                    part.deleted |= part.groups.iter().any(|g| groups.contains(&g.seq));
+                }
+            }
+            Press::Nothing => {}
+        }
+    }
+
+    /// Good, not in the video, or not in the project any more.
+    fn answer(&self) -> std::collections::BTreeMap<u64, Option<bool>> {
+        let of = |part: &Part| (!part.deleted).then_some(part.fate == Fate::Good);
+        let parts = self.parts.iter();
+        parts
+            .flat_map(|part| part.groups.iter().map(move |g| (g.seq, of(part))))
+            .collect()
+    }
+}
+
+struct Record {
+    events: Vec<Event>,
+    done: Vec<usize>,
+    undone: Vec<usize>,
+    groups: usize,
+}
+
+impl Record {
+    fn tell(&self) -> Story {
+        let mut story = Story::default();
+        let undone = |at: usize| matches!(self.events[at], Event::Press { undone: true, .. });
+        for (at, event) in self.events.iter().enumerate() {
+            match event {
+                Event::Group(group) => story.group(*group),
+                Event::Press { press, .. } if !undone(at) => story.press(press),
+                Event::Press { .. } => {}
+                Event::More { press, of } if !undone(*of) => story.rewind(press),
+                Event::More { .. } => {}
+                Event::End => {
+                    if let Some(running) = story.running {
+                        story.leave(running);
+                    }
+                }
+            }
+        }
+        story
+    }
+
+    fn arrived(&mut self, d: &Desk) {
+        let saved = d.app.saved_groups.lock().unwrap();
+        let new = saved.0[self.groups..].iter().map(|g| Event::Group(*g));
+        self.events.extend(new);
+        self.groups = saved.0.len();
+    }
+
+    /// The app made a step of Undo out of the press, or it did not.
+    fn pressed(&mut self, press: Press, steps: (usize, usize)) {
+        if steps.1 > steps.0 {
+            self.events.push(Event::Press {
+                press,
+                undone: false,
+            });
+            self.done.push(self.events.len() - 1);
+            self.undone.clear();
+        } else if let Press::Rewind(press) = press {
+            let is_rewind = |at: &&usize| {
+                let event = &self.events[**at];
+                matches!(
+                    event,
+                    Event::Press {
+                        press: Press::Rewind(_),
+                        ..
+                    }
+                )
+            };
+            let of = self.done.iter().rev().find(is_rewind).copied();
+            if let Some(of) = of {
+                self.events.push(Event::More { press, of });
+            }
+        }
+    }
+
+    fn step(&mut self, back: bool) {
+        let (from, to) = if back {
+            (&mut self.done, &mut self.undone)
+        } else {
+            (&mut self.undone, &mut self.done)
+        };
+        if let Some(at) = from.pop() {
+            to.push(at);
+            if let Event::Press { undone, .. } = &mut self.events[at] {
+                *undone = back;
+            }
+        }
+    }
+}
+
+fn check(d: &Desk, record: &Record, what: &dyn std::fmt::Debug) {
+    let project = d.project();
+    rows(&project);
+    let mut found: std::collections::BTreeMap<u64, Option<bool>> = Default::default();
+    let saved = d.app.saved_groups.lock().unwrap();
+    for group in &saved.0 {
+        let mut takes = project.segments.iter().flat_map(|s| &s.takes);
+        let holder = takes.find(|t| {
+            let range = &t.buffer_range;
+            t.duration_ms > 0 && (range.first_gop_index..=range.last_gop_index).contains(&group.seq)
+        });
+        found.insert(group.seq, holder.map(|t| t.state.ships()));
+    }
+    for take in project.segments.iter().flat_map(|s| &s.takes) {
+        if take.duration_ms > 0 {
+            let range = &take.buffer_range;
+            let length: u64 = (range.first_gop_index..=range.last_gop_index)
+                .map(|seq| saved.get(seq).unwrap().length_ms)
+                .sum();
+            assert_eq!(take.duration_ms, length, "{what:?}");
+            for mark in &take.markers {
+                assert_eq!(mark.take_id, take.id, "{what:?}");
+            }
+        }
+    }
+    let expected = record.tell().answer();
+    assert_eq!(found, expected, "{what:?}\n{:#?}", rows(&project));
+}
+
+#[test]
+fn every_group_is_where_the_presses_say_after_every_step() {
+    for seed in 1..=1_500_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut dice = |sides: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % sides
+        };
+        let mut d = Desk::new([3.0, 5.0][dice(2) as usize], 1000);
+        // Another length for every group, from a third of a second to four seconds.
+        d.lengths = (0..7).map(|_| 300 + dice(8) * 530).collect();
+        let mut record = Record {
+            events: Vec::new(),
+            done: Vec::new(),
+            undone: Vec::new(),
+            groups: 0,
+        };
+        let mut log = vec![format!("seed {seed}")];
+        let mut stopped = false;
+        for turn in 0..26 {
+            let action = dice(20);
+            let project = d.project();
+            let takes: Vec<_> = project
+                .segments
+                .iter()
+                .flat_map(|s| s.takes.clone())
+                .collect();
+            let full: Vec<_> = takes.iter().filter(|t| t.duration_ms > 0).collect();
+            let running = project.recording_take_id;
+            let place = takes
+                .iter()
+                .find(|t| Some(t.id) == running)
+                .map(|t| t.segment_id)
+                .or(project.recording_segment_id)
+                .or(project.segments.last().map(|s| s.id))
+                .unwrap();
+            let steps = |d: &Desk| d.app.undo_stack.lock().unwrap().len();
+            let had = steps(&d);
+            let at = d.now_ms;
+            let stamped = |d: &Desk, done: Result<Project, String>| {
+                mutated_stamped(&d.app, project.clone(), done).unwrap();
+            };
+            let groups = |t: &Take| -> Vec<u64> {
+                (t.buffer_range.first_gop_index..=t.buffer_range.last_gop_index).collect()
+            };
+            let paused = d.app.is_paused.load(SeqCst);
+            let press = match action {
+                0..=5 if !stopped => {
+                    d.say(dice(4_500));
+                    None
+                }
+                6 | 7 if !stopped => {
+                    let press = super::super::Press {
+                        back_ms: (seconds_of(d.app.settings.read().unwrap().default_rewind_seconds)
+                            * 1000.0) as u64,
+                        waited_ms: 0,
+                        at_ms: at,
+                        wall_ms: at + 30_000,
+                        open: (!paused).then(|| d.app.buffer.next_seq()),
+                        just_resumed: d.app.resume_pending.load(SeqCst),
+                    };
+                    d.rewind();
+                    Some(Press::Rewind(press))
+                }
+                8..=10 => {
+                    if undo_impl(&d.app).is_ok() {
+                        record.step(true);
+                    }
+                    None
+                }
+                11 | 12 => {
+                    if redo_impl(&d.app).is_ok() {
+                        record.step(false);
+                    }
+                    None
+                }
+                13 if !stopped && paused => {
+                    d.resume();
+                    None
+                }
+                13 if !stopped => {
+                    d.pause();
+                    None
+                }
+                14 | 15 if !stopped => {
+                    let good = action == 15;
+                    let done = if good {
+                        new_take_impl(&d.app.project, place)
+                    } else {
+                        retry_impl(&d.app.project, place)
+                    };
+                    stamped(&d, done);
+                    Some(Press::Next { at, good })
+                }
+                16 if !stopped => {
+                    let done = create_segment_impl(&d.app.project);
+                    stamped(&d, done);
+                    Some(Press::Segment { at })
+                }
+                17 if !full.is_empty() => {
+                    let take = full[dice(full.len() as u64) as usize];
+                    set_take_state(&d.app, take.segment_id, take.id, Discarded).unwrap();
+                    let groups = groups(take);
+                    Some(Press::Discard { at, groups })
+                }
+                18 if !full.is_empty() => {
+                    let take = full[dice(full.len() as u64) as usize];
+                    let done = delete_take_impl(&d.app.project, take.segment_id, take.id);
+                    done.is_ok().then(|| {
+                        stamped(&d, done);
+                        Press::Delete(groups(take))
+                    })
+                }
+                19 if !full.is_empty() => {
+                    let take = full[dice(full.len() as u64) as usize];
+                    let to = &project.segments[dice(project.segments.len() as u64) as usize];
+                    let row = dice(4) as usize;
+                    let done =
+                        move_take_to_impl(&d.app.project, take.segment_id, take.id, to.id, row);
+                    done.is_ok().then(|| {
+                        stamped(&d, done);
+                        Press::Nothing
+                    })
+                }
+                _ => None,
+            };
+            log.push(format!("{turn}: {action} at {at} {press:?}"));
+            record.arrived(&d);
+            if let Some(press) = press {
+                record.pressed(press, (had, steps(&d)));
+            }
+            check(&d, &record, &log);
+            if turn == 20 {
+                d.stop();
+                record.arrived(&d);
+                record.events.push(Event::End);
+                stopped = true;
+                log.push("stop".into());
+                check(&d, &record, &log);
+            }
+        }
+        while !d.app.undo_stack.lock().unwrap().is_empty() {
+            undo_impl(&d.app).unwrap();
+            record.step(true);
+            log.push("undo".into());
+            check(&d, &record, &log);
+        }
+    }
+}
+
+/// M, and then Rewind before the next keyframe: the picture is in the part that is left out.
+#[test]
+fn a_mark_in_the_open_group_goes_with_its_group() {
+    let marks = |project: &Project| -> Vec<(TakeState, u64)> {
+        let takes = project.segments[0].takes.iter();
+        takes
+            .flat_map(|t| t.markers.iter().map(move |m| (t.state, m.position_ms)))
+            .collect()
+    };
+    let press_mark = |d: &Desk| {
+        let chapter = Some(MarkerBehavior::PromoteToChapter);
+        if let Some(before) = crate::marks::set(&d.app, chapter).unwrap() {
+            push_undo(&d.app, before);
+        }
+    };
+    // With groups of eight seconds, nothing that is saved is left out, only the open group.
+    for (group_ms, said_ms, expected) in [(1_000, 19_400, 5_400), (8_000, 22_000, 6_000)] {
+        let mut d = Desk::new(5.0, group_ms);
+        d.say(said_ms);
+        press_mark(&d);
+        assert_eq!(marks(&d.project()), [(Active, said_ms)]);
+        assert_eq!(marks(&d.rewind()), [(Abandoned, expected)]);
+        d.say(2 * group_ms);
+        assert_eq!(marks(&d.project()), [(Abandoned, expected)]);
+        let chapters = crate::edl::derive_edl(&d.project()).chapters;
+        assert_eq!(chapters.len(), 1, "only the Segment");
+        assert_eq!(marks(&d.undo()), [(Active, said_ms)]);
+    }
+    // M after Rewind, but the picture of this moment is still in the part that is left out.
+    let mut d = Desk::new(5.0, 1000);
+    d.say(19_400);
+    d.rewind();
+    d.say(300);
+    press_mark(&d);
+    d.say(400);
+    assert_eq!(marks(&d.project()), [(Abandoned, 5_700)]);
+    // And one in the new part, before its first group is saved.
+    press_mark(&d);
+    d.say(2_000);
+    assert_eq!(marks(&d.project()), [(Abandoned, 5_700), (Active, 100)]);
+}
+
+/// The Take after a Discard is cut down to its first group. The person kept it, so it stays.
+#[test]
+fn a_kept_part_of_one_group_after_a_discard_stays() {
+    let mut d = Desk::new(3.0, 1000);
+    d.say(4_400);
+    set_take_state(&d.app, 1, 1, Discarded).unwrap();
+    d.say(4_000);
+    d.rewind();
+    assert_eq!(
+        rows(&d.project()),
+        [(Discarded, 0, 3), (Active, 4, 4), (Abandoned, 5, 7)]
+    );
+    d.say(3_000);
+    let project = d.stop();
+    assert_eq!(rows(&project)[1], (Active, 4, 4));
+}
+
+/// Take 2 is deleted, the next one gets its number, and then the old one comes back.
+#[test]
+fn a_note_follows_the_new_number_of_its_take() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(4_000);
+    let before = d.project();
+    let done = new_take_impl(&d.app.project, 1);
+    mutated_stamped(&d.app, before, done).unwrap();
+    d.say(3_000);
+    d.stop();
+    let before = d.project();
+    let done = delete_take_impl(&d.app.project, 1, 2);
+    mutated_stamped(&d.app, before, done).unwrap();
+    d.start();
+    d.say(3_000);
+    set_take_note_impl(&d.app.project, 1, 2, "good one").unwrap();
+    let undone = d.undo();
+    let take = undone.segments[0]
+        .takes
+        .iter()
+        .find(|t| !t.notes.is_empty())
+        .unwrap();
+    assert_eq!(take.id, 3);
+    let crate::types::NoteTarget::Take { reference } = &take.notes[0].target else {
+        panic!("a note of a Take");
+    };
+    assert_eq!(reference.take, 3);
+}

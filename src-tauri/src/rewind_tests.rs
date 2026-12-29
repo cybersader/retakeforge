@@ -6,6 +6,9 @@ use crate::types::{ProjectStatus, TakeState::*};
 use crate::video::{Gop, MediaFrame};
 use std::time::Duration;
 
+#[path = "rewind_model.rs"]
+mod model;
+
 /// A recording with real files. A picture carries the number of its group.
 struct Desk {
     app: AppState,
@@ -16,6 +19,8 @@ struct Desk {
     group_ms: u64,
     /// How long the clock of the stream has stood still.
     stood_ms: u64,
+    /// The lengths of the groups in turn, if they are not all the same.
+    lengths: Vec<u64>,
 }
 
 impl Desk {
@@ -33,6 +38,7 @@ impl Desk {
             open_ms: 0,
             group_ms,
             stood_ms: 0,
+            lengths: Vec::new(),
         };
         desk.start();
         desk
@@ -44,6 +50,14 @@ impl Desk {
     }
 
     fn close_group(&mut self, end_ms: u64) {
+        self.end_group(end_ms);
+        if !self.lengths.is_empty() {
+            let turn = self.app.buffer.next_seq() as usize % self.lengths.len();
+            self.group_ms = self.lengths[turn];
+        }
+    }
+
+    fn end_group(&mut self, end_ms: u64) {
         if end_ms == self.open_ms || self.app.is_paused.load(SeqCst) {
             self.open_ms = end_ms;
             return;
@@ -785,81 +799,6 @@ fn a_newer_take_does_not_come_back_in_front_of_an_older_one() {
     assert_eq!(video(&d.undo()), span(&[0..=9]));
     d.redo();
     assert_eq!(rows(&d.redo()), after);
-}
-
-/// Whatever is pressed in whatever order: every saved group has one place, and they stay in order.
-#[test]
-fn no_order_of_presses_loses_doubles_or_mixes_groups() {
-    for seed in 1..=400_u64 {
-        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut dice = |sides: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state % sides
-        };
-        let mut d = Desk::new(
-            [3.0, 5.0][dice(2) as usize],
-            [700, 1000, 2500][dice(3) as usize],
-        );
-        let mut done = Vec::new();
-        for _ in 0..14 {
-            let paused = d.app.is_paused.load(SeqCst);
-            let action = dice(10);
-            done.push(action);
-            match action {
-                0..=3 => d.say(dice(4_000)),
-                4 | 5 => {
-                    d.rewind();
-                }
-                6 => {
-                    d.undo();
-                }
-                7 => {
-                    d.redo();
-                }
-                8 if paused => d.resume(),
-                8 => d.pause(),
-                _ => {
-                    let before = d.project();
-                    rename_segment_impl(&d.app.project, 1, "Named").unwrap();
-                    push_undo(&d.app, before);
-                }
-            }
-            check_places(&d, seed, &done);
-        }
-        d.stop();
-        check_places(&d, seed, &done);
-        while !d.app.undo_stack.lock().unwrap().is_empty() {
-            d.undo();
-            check_places(&d, seed, &done);
-        }
-        let states = rows(&d.project());
-        assert!(
-            states.iter().all(|r| r.0 == Active),
-            "{seed} {done:?}: {states:?}"
-        );
-    }
-}
-
-fn check_places(d: &Desk, seed: u64, done: &[u64]) {
-    let project = d.project();
-    let placed: Vec<u64> = rows(&project)
-        .iter()
-        .flat_map(|(_, first, last)| *first..=*last)
-        .collect();
-    let groups = d.app.saved_groups.lock().unwrap();
-    let saved: Vec<u64> = groups.0.iter().map(|group| group.seq).collect();
-    assert_eq!(placed, saved, "{seed} {done:?}");
-    for take in project.segments.iter().flat_map(|s| &s.takes) {
-        if take.duration_ms > 0 {
-            let range = &take.buffer_range;
-            let length: u64 = (range.first_gop_index..=range.last_gop_index)
-                .map(|seq| groups.get(seq).unwrap().length_ms)
-                .sum();
-            assert_eq!(take.duration_ms, length, "{seed} {done:?}");
-        }
-    }
 }
 
 #[test]

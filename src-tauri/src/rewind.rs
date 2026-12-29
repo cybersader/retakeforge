@@ -16,7 +16,7 @@ use crate::buffer::SourceId;
 use crate::project_commands::{
     self as commands, insert_take_at_anchor, new_recording_take, next_take_id,
 };
-use crate::types::{Project, Rewound, Take, TakeState};
+use crate::types::{Marker, Project, Rewound, Take, TakeState};
 use crate::AppState;
 use std::sync::atomic::Ordering::SeqCst;
 
@@ -134,6 +134,23 @@ fn bump(take: &mut Take, now: &str) {
     take.modified_at = now.to_string();
 }
 
+/// The marks from `from_ms` on, as they stand in the Take that gets this part. A mark on the join
+/// belongs to the picture after it.
+fn take_marks(project: &mut Project, id: u64, from_ms: u64, to: Option<u64>) -> Vec<Marker> {
+    let Some((take, to)) = find_mut(project, id).zip(to) else {
+        return Vec::new();
+    };
+    let (mut marks, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut take.markers)
+        .into_iter()
+        .partition(|mark| mark.position_ms >= from_ms);
+    take.markers = stay;
+    for mark in &mut marks {
+        mark.take_id = to;
+        mark.position_ms -= from_ms;
+    }
+    marks
+}
+
 /// Move the groups from `first_out` on, and the marks on them, into an Abandoned Take behind this one.
 /// If the row behind it is the rest of an earlier press, that row grows to the front instead.
 fn split(
@@ -167,23 +184,15 @@ fn split(
         None => add_behind(project, id, TakeState::Abandoned, now)?,
     };
 
+    let kept_ms = find(project, id)?.duration_ms.saturating_sub(out_ms);
+    let mut marks = take_marks(project, id, kept_ms, Some(out));
     let take = find_mut(project, id)?;
-    let kept_ms = take.duration_ms.saturating_sub(out_ms);
     let mut range = take.buffer_range.clone();
     take.buffer_range.last_gop_index = last_kept.seq;
     take.buffer_range.end_timestamp_ms = last_kept.pts_ms;
     take.duration_ms = kept_ms;
     bump(take, now);
     let source = take.media_source_id.clone();
-    // A mark on the join belongs to the picture after it.
-    let (mut marks, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut take.markers)
-        .into_iter()
-        .partition(|mark| mark.position_ms >= kept_ms);
-    take.markers = stay;
-    for mark in &mut marks {
-        mark.take_id = out;
-        mark.position_ms -= kept_ms;
-    }
 
     let rest = find_mut(project, out)?;
     range.first_gop_index = first;
@@ -287,7 +296,14 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
             before = Some(running);
             at_pause = cut.at_pause;
             let rest = if cut.first_out > take.buffer_range.last_gop_index {
-                add_behind(project, running, TakeState::Abandoned, now)
+                let kept_ms = take.duration_ms;
+                let rest = add_behind(project, running, TakeState::Abandoned, now);
+                // A mark whose picture is in the open group stands behind the end so far.
+                let marks = take_marks(project, running, kept_ms, rest);
+                if let Some(rest) = rest.and_then(|rest| find_mut(project, rest)) {
+                    rest.markers = marks;
+                }
+                rest
             } else {
                 split(project, groups, running, cut.first_out, now)
             };

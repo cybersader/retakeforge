@@ -37,6 +37,8 @@ export interface ProjectActions {
   moveSegmentTo: (segmentId: number, toIndex: number) => void;
   /** Rename a marker. Optimistic-only for now (no backend command yet). */
   setMarkerLabel: (segmentId: number, takeId: number, markerId: number, label: string) => void;
+  /** Write the note of a Take. An empty text removes it. */
+  setTakeNote: (segmentId: number, takeId: number, text: string) => void;
   /** Rename the project / a segment. Optimistic-only for now (CRUD backend is the next chunk). */
   renameProject: (name: string) => void;
   renameSegment: (segmentId: number, name: string) => void;
@@ -53,6 +55,8 @@ export interface ProjectActions {
   /** +Take — a new PART: keep the prior take as Good, start a fresh recording take. */
   newTake: (segmentId: number) => void;
   addMarker: (segmentId: number, takeId: number, positionMs: number, label: string, behavior?: MarkerBehavior) => void;
+  /** Set a mark in the running Take. The backend knows which picture is there at this moment. */
+  markRecording: (behavior?: MarkerBehavior) => void;
   /** Pre-arm anchor: "new takes land here" — Start Recording honors it (no take created yet). */
   setAnchor: (segmentId: number) => void;
   /** While recording: move the anchor AND start a fresh take there immediately (record here). */
@@ -82,6 +86,7 @@ export interface ProjectSource {
   rewind: (ageMs?: number) => Promise<Project>;
   togglePromote: (segmentId: number, takeId: number, markerId: number) => Promise<Project>;
   /** Persist a marker's label (Export-Prep chapter editing). Optimistic-only without it. */
+  setTakeNote?: (segmentId: number, takeId: number, text: string) => Promise<Project>;
   setMarkerLabel?: (segmentId: number, takeId: number, markerId: number, label: string) => Promise<Project>;
   moveSegment: (segmentId: number, delta: number) => Promise<Project>;
   /** Drag-to-move a segment to an explicit index. */
@@ -119,6 +124,7 @@ export interface ProjectSource {
   retry: (segmentId: number) => Promise<Project>;
   newTake: (segmentId: number) => Promise<Project>;
   addMarker: (segmentId: number, takeId: number, positionMs: number, label: string, behavior?: MarkerBehavior) => Promise<Project>;
+  markRecording?: (behavior?: MarkerBehavior) => Promise<Project>;
   /** Optional push channel: backend-driven Project updates (live capture). The store
    *  reconciles each pushed Project. Returns an unsubscribe fn. Live source only. */
   subscribe?: (onUpdate: (p: Project) => void) => () => void;
@@ -186,7 +192,9 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
       const t = takes.find((x) => x.id === takeId);
       if (t) t.state = state;
     });
-    if (project.recordingTakeId === takeId && state !== "active") setProject("recordingTakeId", undefined);
+    if (project.recordingTakeId === takeId && state !== "active") {
+      setProject({ recordingTakeId: undefined, recordingSegmentId: segmentId });
+    }
     sync(source?.setTakeState(segmentId, takeId, state));
   };
 
@@ -220,6 +228,11 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     // Persist (Export-Prep chapter editing) — optimistic-only edits were reverted by the
     // next backend push.
     sync(source?.setMarkerLabel?.(segmentId, takeId, markerId, label));
+  };
+
+  const setTakeNote: ProjectActions["setTakeNote"] = (segmentId, takeId, text) => {
+    log.info("action", `note segment=${segmentId} take=${takeId}`);
+    sync(source?.setTakeNote?.(segmentId, takeId, text));
   };
 
   // Take drag-to-move: optimistic re-sequence followed by backend reconciliation.
@@ -457,6 +470,11 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     void sync(source?.addMarker(segmentId, takeId, positionMs, label, behavior));
   };
 
+  const markRecording: ProjectActions["markRecording"] = (behavior) => {
+    log.info("action", `${behavior?.kind === "promote-to-chapter" ? "chapter" : "marker"} in the running take`);
+    void sync(source?.markRecording?.(behavior));
+  };
+
   const moveSegmentTo: ProjectActions["moveSegmentTo"] = (segmentId, toIndex) => {
     log.info("action", `move-segment-to segment=${segmentId} index=${toIndex}`);
     setProject(
@@ -493,7 +511,7 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     project,
     sourceStatus,
     sourceError,
-    actions: { setTakeState, rewind, togglePromote, moveSegment, setMarkerLabel, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
+    actions: { setTakeState, rewind, togglePromote, moveSegment, setMarkerLabel, setTakeNote, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, markRecording, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
     segmentRows: () => segmentRows(project),
     takeTiles: (segmentId) => takeTiles(project, segmentId),
     cullGroups: () => cullGroups(project),

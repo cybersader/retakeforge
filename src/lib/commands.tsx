@@ -72,6 +72,10 @@ export function commandUnavailableReason(
   return undefined;
 }
 
+/** The last command that was not possible, for the page to say. A new object for every press. */
+const [refusedCommand, setRefusedCommand] = createSignal<{ command: string; reason: string }>();
+export { refusedCommand };
+
 /** Invoke a resolved command with one availability/failure-reporting path. */
 export async function dispatchCommand(
   command: Command,
@@ -83,6 +87,7 @@ export async function dispatchCommand(
       command: command.id,
       source: invocation.source,
     });
+    setRefusedCommand({ command: command.id, reason: unavailable });
     return { status: "unavailable", reason: unavailable };
   }
   try {

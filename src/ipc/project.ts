@@ -18,6 +18,8 @@ export const projectIpc = {
     invoke<Project>("project_toggle_promote", { segmentId, takeId, markerId }),
   setMarkerLabel: (segmentId: number, takeId: number, markerId: number, label: string) =>
     invoke<Project>("project_set_marker_label", { segmentId, takeId, markerId, label }),
+  setTakeNote: (segmentId: number, takeId: number, text: string) =>
+    invoke<Project>("project_set_take_note", { segmentId, takeId, text }),
   moveSegment: (segmentId: number, delta: number) =>
     invoke<Project>("project_move_segment", { segmentId, delta }),
   moveSegmentTo: (segmentId: number, toIndex: number) =>
@@ -52,6 +54,7 @@ export const projectIpc = {
   newTake: (segmentId: number) => invoke<Project>("project_new_take", { segmentId }),
   addMarker: (segmentId: number, takeId: number, positionMs: number, label: string, behavior?: MarkerBehavior) =>
     invoke<Project>("project_add_marker", { segmentId, takeId, positionMs, label, behavior }),
+  markRecording: (behavior?: MarkerBehavior) => invoke<Project>("project_mark_recording", { behavior }),
   // Execute a marker's bound behavior on the backend Project model; press-stamping,
   // undo snapshots, and autosave run through mutated_stamped.
   executeMarker: (segmentId: number, takeId: number, markerId: number, behavior: MarkerBehavior) =>

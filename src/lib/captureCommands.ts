@@ -14,8 +14,13 @@ export interface CaptureAnnotationTarget extends CaptureTarget {
 /** Capture-Edit-owned state. The shell never guesses a preview or reuses ids across projects. */
 export interface CapturePreviewContext {
   projectId: number;
+  /** Another page covers Capture, and that page names other Takes. */
+  hidden?: boolean;
   stateTarget?: CaptureTarget;
-  annotationTarget?: CaptureAnnotationTarget;
+  /** A Take and the position of its player, or the picture that is being recorded. */
+  annotationTarget?: CaptureAnnotationTarget | "recording";
+  /** Why there is no Take to act on, in one sentence. */
+  noTarget?: string;
   previewPlayback?: PreviewPlayback;
 }
 
@@ -47,7 +52,7 @@ export interface CaptureCommandDependencies {
   state: CaptureCommandState;
   actions: Pick<
     ProjectActions,
-    "newSegment" | "startRecording" | "retry" | "newTake" | "rewind" | "setTakeState" | "addMarker"
+    "newSegment" | "startRecording" | "retry" | "newTake" | "rewind" | "setTakeState" | "addMarker" | "markRecording"
   >;
   pause: CapturePauseOperations;
 }
@@ -56,6 +61,9 @@ export interface CaptureCommandStatus {
   available: boolean;
   reason?: string;
 }
+
+/** Keys that also work while another page is showing: they name nothing that is on a page. */
+const WORKS_ON_EVERY_PAGE = new Set(["capture.start", "capture.pause", "capture.pause.on", "capture.pause.off"]);
 
 const ok = (): CaptureCommandStatus => ({ available: true });
 const unavailable = (reason: string): CaptureCommandStatus => ({ available: false, reason });
@@ -67,7 +75,8 @@ function findTake(project: Project, target: CaptureTarget | undefined) {
   return segment && take ? { segment, take } : undefined;
 }
 
-function recordingSegmentId(project: Project): number | undefined {
+/** The Segment that the next pictures go into. */
+export function recordingSegmentId(project: Project): number | undefined {
   if (project.recordingTakeId != null) {
     const segment = project.segments.find((candidate) =>
       candidate.takes.some((take) => take.id === project.recordingTakeId),
@@ -130,6 +139,10 @@ export class CaptureCommandController {
     const { state } = this.deps;
     const project = state.project();
     const preview = previewForProject(state);
+    // A global hotkey is pressed without looking at the page, so it goes on acting on the recording.
+    if (invocation.source === "local" && state.preview()?.hidden && !WORKS_ON_EVERY_PAGE.has(commandId)) {
+      return unavailable("This key works in Capture.");
+    }
 
     switch (commandId) {
       case "capture.segment":
@@ -150,14 +163,15 @@ export class CaptureCommandController {
       case "capture.discard":
         return findTake(project, preview?.stateTarget)
           ? ok()
-          : unavailable("Open a take in Capture-Edit");
+          : unavailable(preview?.noTarget ?? "Open a take in Capture-Edit");
       case "capture.marker":
       case "capture.chapter":
+        if (preview?.annotationTarget === "recording") return ok();
         return findTake(project, preview?.annotationTarget)
           ? ok()
-          : unavailable("Open a take in Capture-Edit");
+          : unavailable(preview?.noTarget ?? "Open a take in Capture-Edit");
       case "capture.label":
-        return unavailable("Label moment is not implemented yet");
+        return unavailable("Labels are not available yet.");
       case "capture.pause":
         if (pausePlaybackOwner(state, preview, invocation)) return ok();
         return captureStateAvailable(state);
@@ -210,9 +224,13 @@ export class CaptureCommandController {
       case "capture.marker":
       case "capture.chapter": {
         const target = preview!.annotationTarget!;
-        if (!findTake(state.project(), target)) throw new Error("Open a take in Capture-Edit");
         const behavior: MarkerBehavior | undefined =
           commandId === "capture.chapter" ? { kind: "promote-to-chapter" } : undefined;
+        if (target === "recording") {
+          actions.markRecording(behavior);
+          return;
+        }
+        if (!findTake(state.project(), target)) throw new Error("Open a take in Capture-Edit");
         actions.addMarker(target.segmentId, target.takeId, target.positionMs, "", behavior);
         return;
       }

@@ -9,9 +9,9 @@
 //! step for that reason. A group belongs to one Take, and the step says to which. Groups that the step
 //! does not know go where recording went at that moment.
 
-use crate::project_commands::live_apply_gop;
+use crate::project_commands::{is_end_of_a_discard, live_apply_gop};
 use crate::rewind::SavedGroups;
-use crate::types::{Project, ProjectStatus, Take, TakeState};
+use crate::types::{NoteTarget, Project, ProjectStatus, Take, TakeState};
 use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone)]
@@ -57,6 +57,11 @@ impl Step {
         groups: &SavedGroups,
     ) -> Result<Project, String> {
         let mut target = self.project.clone();
+        // A later press can have moved the end of the part that is left out, without a step of its own.
+        let parts = |project: &Project| project.rewound.as_ref().map(|r| (r.rest, r.going_on));
+        if parts(live) == parts(&target) {
+            target.rewound = live.rewound.clone();
+        }
         // A number can belong to another Take by now, so the running Take is found by its key.
         let running = live
             .recording_take_id
@@ -80,7 +85,8 @@ impl Step {
         let step_ran = self.project.recording_take_id;
         let changes_hands = takes(live).any(|take| {
             let known = takes(&self.project).find(|t| key(t) == key(take));
-            take.duration_ms > 0 && (self.left_out(take) || self.moved_by_rewind(take, known))
+            take.duration_ms > 0
+                && (self.left_out(take) || self.belongs_elsewhere(take, known, groups))
         });
         let mut unplaced = BTreeSet::new();
         let mut newer = Vec::new();
@@ -99,7 +105,7 @@ impl Step {
                 let ran = known.as_ref().is_some_and(|old| Some(old.id) == step_ran);
                 // With no Take to go back into, what was left out comes back as a Take of its own.
                 if (self.left_out(take) && step_ran.is_some())
-                    || self.moved_by_rewind(take, known.as_deref())
+                    || self.belongs_elsewhere(take, known.as_deref(), groups)
                     || (changes_hands && ran && take.media_source_id.is_some())
                 {
                     unplaced.extend(self.unknown_groups(take));
@@ -116,7 +122,7 @@ impl Step {
             }
         }
         // The rest was deleted before its open group arrived. The group comes back together with it.
-        if let Some(last) = &self.project.rewound {
+        if let Some(last) = &target.rewound {
             let late = last.open.and_then(|open| groups.get(open));
             unplaced.extend(late.map(|group| group.seq).filter(|seq| {
                 late.is_some_and(|group| last.claims(group.seq, group.pts_ms))
@@ -160,7 +166,22 @@ impl Step {
                 .find(|t| t.id == id && (running.duration_ms == 0 || end(t) == end(running)))
                 .map(|t| t.id)
         });
-        let as_in_step = running.is_some() && goes_on.is_none();
+        // New Segment is undone before its first group: the Take before it goes on, if it is the newest.
+        let place_is_gone = recording
+            && running.is_none()
+            && live
+                .recording_segment_id
+                .is_some_and(|id| target.segments.iter().all(|s| s.id != id));
+        let newest = takes(&target)
+            .filter(|t| t.duration_ms > 0)
+            .map(|t| t.buffer_range.last_gop_index)
+            .max();
+        let step_can_go_on = takes(&target).any(|t| {
+            Some(t.id) == target.recording_take_id
+                && (t.duration_ms == 0 || Some(t.buffer_range.last_gop_index) == newest)
+        });
+        let as_in_step =
+            (running.is_some() && goes_on.is_none()) || (place_is_gone && step_can_go_on);
         let after = live.recording_insert_after.and_then(moved);
         if !as_in_step {
             target.recording_take_id = goes_on;
@@ -183,21 +204,19 @@ impl Step {
         if recording {
             target.status = live.status.clone();
         } else {
-            target.rewound = None;
+            target.recording_take_id = None;
             if matches!(target.status, ProjectStatus::Recording) {
                 target.status = ProjectStatus::Draft;
             }
         }
         // A Take that was still waiting for its first group never got one.
-        let waiting = [
-            target.recording_take_id,
-            target.rewound.as_ref().map(|last| last.rest),
-        ];
+        let waiting = [target.recording_take_id, let_rest_wait(&target, recording)];
         for segment in &mut target.segments {
             segment
                 .takes
                 .retain(|t| t.duration_ms > 0 || waiting.contains(&Some(t.id)));
         }
+        end_of_discards(&mut target, live);
         Ok(target)
     }
 
@@ -207,7 +226,7 @@ impl Step {
     }
 
     /// Do groups of this Take belong to another one in this step?
-    fn moved_by_rewind(&self, take: &Take, known: Option<&Take>) -> bool {
+    fn belongs_elsewhere(&self, take: &Take, known: Option<&Take>, groups: &SavedGroups) -> bool {
         let Some(source) = &take.media_source_id else {
             return false;
         };
@@ -220,14 +239,14 @@ impl Step {
                 && range.first_gop_index <= t.buffer_range.last_gop_index
                 && key(t) != own
         });
-        // In the step, recording had already gone on in the Take behind this one.
-        let grew_past_the_cut = known.is_some_and(|old| {
-            self.project.rewound.as_ref().is_some_and(|last| {
-                (last.before == Some(old.id) || last.rest == old.id)
-                    && old.buffer_range.last_gop_index < range.last_gop_index
-            })
+        // It grew after the step, but in the step recording had already left it.
+        let grew_elsewhere = known.is_some_and(|old| {
+            matches!(self.project.status, ProjectStatus::Recording)
+                && self.project.recording_take_id != Some(old.id)
+                && old.buffer_range.last_gop_index < range.last_gop_index
+                && groups.get(range.last_gop_index).is_some()
         });
-        held_by_another || grew_past_the_cut
+        held_by_another || grew_elsewhere
     }
 
     fn unknown_groups<'a>(&'a self, take: &'a Take) -> impl Iterator<Item = u64> + 'a {
@@ -240,6 +259,36 @@ impl Step {
                         .contains(seq)
             })
         })
+    }
+}
+
+/// The part that is left out can still wait for its open group.
+fn let_rest_wait(project: &Project, recording: bool) -> Option<u64> {
+    let last = project.rewound.as_ref().filter(|_| recording);
+    last.map(|last| last.rest)
+}
+
+/// The end of a mistake follows its Discard: it is out as long as the Discard is.
+fn end_of_discards(target: &mut Project, live: &Project) {
+    let mut changes = Vec::new();
+    for take in takes(target).filter(|t| Some(t.id) != target.recording_take_id) {
+        let Some(now) = takes(live).find(|t| key(t) == key(take)) else {
+            continue;
+        };
+        if now.state != TakeState::Discarded || !is_end_of_a_discard(live, now) {
+            continue;
+        }
+        match (take.state, is_end_of_a_discard(target, take)) {
+            (TakeState::Active, true) => changes.push((take.id, TakeState::Discarded)),
+            (TakeState::Discarded, false) => changes.push((take.id, TakeState::Active)),
+            _ => {}
+        }
+    }
+    let all = target.segments.iter_mut().flat_map(|s| &mut s.takes);
+    for take in all {
+        if let Some((_, state)) = changes.iter().find(|(id, _)| *id == take.id) {
+            take.state = *state;
+        }
     }
 }
 
@@ -289,6 +338,11 @@ fn carry_over(target: &mut Project, live: &Project, place: usize, row: usize) {
         take.id = takes(target).map(|t| t.id).max().unwrap_or(0) + 1;
         for marker in &mut take.markers {
             marker.take_id = take.id;
+        }
+        for note in &mut take.notes {
+            if let NoteTarget::Take { reference } = &mut note.target {
+                reference.take = take.id;
+            }
         }
     }
     if let Some(segment) = target.segments.iter_mut().find(|s| s.id == from.id) {
