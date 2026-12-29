@@ -47,7 +47,7 @@ Recording software usually hands you one long file, mistakes included, and the r
 
 Replay is an instant replay system you build from your own camera, computer and TV. The TV runs between 4 and 45 seconds behind real life, so an athlete can finish an attempt, walk over and watch it, with nobody at the controls. From the same buffer you can rewind, play in slow motion and keep the clips worth having.
 
-![RetakeForge Replay in Look-Back mode ten seconds back on synthetic test video, showing the filmstrip with a highlighted save range, slow motion controls (1x, 0.5x, 0.25x), Live, Saved clips, and an orange Save 7s button.](docs/assets/replay-look-back.jpg)
+![RetakeForge Replay in Look-Back. A diver is in the air ten seconds back. The bar below shows the last 45 seconds, the part that Save will keep, the buttons for 10 seconds back, pause, slow motion and Live, and an orange button Save 7s.](docs/assets/replay-look-back.jpg)
 
 It is made of parts you choose, so the same system can fit a pool deck, a gym or a dance studio:
 
@@ -61,7 +61,7 @@ It is made of parts you choose, so the same system can fit a pool deck, a gym or
 
 Replay needs no internet connection, account or subscription. The code is open, so you can change any part of it. A local control API, so other software can work with Replay too, is on the [roadmap](ROADMAP.md).
 
-<sub>The pictures show the real app screens with a sample project, drawn sample video and synthetic test video.</sub>
+<sub>The pictures show the real app screens with a sample project and drawn sample video.</sub>
 
 ## Download
 
