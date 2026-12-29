@@ -83,22 +83,26 @@ export async function uiChecks(p, base) {
   await p.evaluate(() => document.activeElement.blur());
 
   await section("pausedUndo", async () => {
-    const reason = () => [...document.querySelectorAll('[role="status"]')]
-      .some(el => el.textContent.includes("Stop streaming in OBS before undoing edits"));
+    const region = await p.$('[role="status"][data-rf-name="Undo status"]');
+    const reason = el => el.isConnected && el.textContent.includes("Stop streaming in OBS before undoing edits");
+    const empty = el => el.isConnected && !el.textContent.trim();
+    const mounted = region && await region.evaluate(empty);
     await p.keyboard.press("Space");
     await p.waitForSelector('[data-rf-name="Capture paused"]', { timeout: 2000 });
     await p.keyboard.down("Control");
     await p.keyboard.press("z");
     await p.keyboard.up("Control");
-    const keys = await waitFor(p, reason, 1500);
+    const keys = mounted && await waitFor(p, reason, 1500, region);
     await waitFor(p, () => !document.body.textContent.includes("Stop streaming in OBS before undoing edits"));
+    const cleared = mounted && await region.evaluate(empty);
     // The simulated pause expires after three seconds. Pause again for the button.
     await p.keyboard.press("Space");
     await p.waitForSelector('[data-rf-name="Capture paused"]', { timeout: 2000 });
     await p.click('[data-rf-name="Undo"]');
-    const button = await waitFor(p, reason, 1500);
+    const button = mounted && await waitFor(p, reason, 1500, region);
     await p.keyboard.press("Space");
-    return { keys, button, PASS: keys && button };
+    await region?.dispose();
+    return { mounted, keys, cleared, button, PASS: !!(keys && cleared && button) };
   });
 
   // Studio-wide geometry, accessibility, and media-plane invariance on Capture-Edit + Export-Prep

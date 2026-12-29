@@ -352,11 +352,11 @@ function Shell(props: { onHome?: () => void }) {
         <ObsControl />
       </div>
 
-      <Show when={showUndoReason() && undoBlocked()}>
-        <div role="status" class="pointer-events-none fixed right-3 top-12 z-50 rounded border border-border bg-surface-raised px-3 py-2 text-xs shadow">
-          {undoReason}
-        </div>
-      </Show>
+      <div role="status" aria-atomic="true" data-rf-name="Undo status" class="pointer-events-none fixed right-3 top-12 z-50">
+        <Show when={showUndoReason() && undoBlocked()}>
+          <div class="rounded border border-border bg-surface-raised px-3 py-2 text-xs shadow">{undoReason}</div>
+        </Show>
+      </div>
 
       {/* RTMP port conflict banners. Two states the backend can report:
           (1) rtmp_bind_failed: could not bind any port in the fallback range 1935-1940
