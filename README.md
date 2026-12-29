@@ -95,10 +95,9 @@ Known problems and limits:
 - On a busy Linux computer, the delayed picture in Replay can still go blank for a moment. In versions before alpha.9 this happened more often, and sometimes the picture did not come back.
 - Live Delay works best with hardware graphics on Linux. In a virtual machine it starts more slowly, and the picture can drop out briefly when the computer is busy.
 - Cuts are made at keyframes, which are about one second apart with the OBS settings below, so you cannot cut on an exact frame.
-- Nobody has measured the delay on a TV connected by HDMI yet.
-- Physical remotes and the phone remote have not been tried at a real venue yet.
+- Nobody has tried Replay with a real TV, a real remote, or a real phone yet, and nobody has measured the delay on a TV connected by HDMI.
 - Clip sharing has only been tested on a single computer so far, never between two. It is turned off by default. The installers do not include the option to send a clip directly from one computer to another.
-- Replay can use a camera that is plugged into the computer, without OBS. The installed app has been tried with a virtual camera on Linux only, not yet with a real camera, and not on Windows or a Mac.
+- Replay can use a camera that is plugged into the computer, without OBS. We have only tried a real USB camera for a few minutes on an earlier version. This installed version has been tried with a virtual camera on Linux only, and has not been tried on a physical Windows PC or Mac.
 - When Replay uses a camera without OBS, the recording has no sound.
 
 The [alpha status page](docs-site/src/content/docs/early-access.md) has the full list, and the [roadmap](ROADMAP.md) shows what comes next.

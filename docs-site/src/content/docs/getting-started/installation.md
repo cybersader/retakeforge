@@ -133,7 +133,7 @@ In AppImages up to `v0.1.0-alpha.7`, video did not play on Fedora and similar sy
 
 ## Updates
 
-In-app updates are off by default. After you turn on **Alpha** in the Updates window, RetakeForge looks for a new version only when you select **Check now**. If there is one, select **Download version**. RetakeForge checks the file's Minisign signature, and nothing is installed until you choose the next step:
+In-app updates are off by default. In Replay, open **Updates** from the three dots menu at the top right of the start screen. After you select **Turn on Alpha updates** (or choose **Alpha** under **Which versions do you want?**), RetakeForge looks for a new version only when you select **Check now**. If there is one, select **Download version** (on a Linux `.rpm` or `.deb` install, the button says **Download the AppImage**). RetakeForge checks the file's Minisign signature, and nothing is installed until you choose the next step:
 
 - **Linux AppImage:** Select **Install version**, and then close and reopen RetakeForge. The previous version stays next to the new one as a backup.
 - **Linux `.rpm` or `.deb`:** Download the newer package from GitHub Releases and install it with the same command as before. The in-app download is the AppImage and does not replace an installed package.
@@ -150,8 +150,8 @@ See [Signed alpha updates](../early-access.md#signed-alpha-updates) for updates 
 
 Prebuilt installers do not bundle FFmpeg or OBS Studio. Install both before recording or exporting:
 
-- **FFmpeg:** Required on your system `PATH` for default MP4 export, thumbnails, and a camera in Replay without OBS. A camera needs FFmpeg 5.1 or later. Ubuntu 22.04 only has version 4.4, so use OBS there or install a newer FFmpeg. If FFmpeg is missing or too old, the start screen of Replay says so, and the video from OBS still works.
-  - **Windows:** `winget install ffmpeg` (open RetakeForge again afterward, or download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add it to `PATH`).
+- **FFmpeg:** Required on your system `PATH` for default MP4 export, thumbnails, and a camera in Replay without OBS. A camera needs FFmpeg 5.1 or later. Ubuntu 22.04 only has version 4.4, so use OBS there or install a newer FFmpeg. If FFmpeg is missing or too old, Replay says so on the start screen (or in the **Camera** window while video arrives from OBS), and the video from OBS still works.
+  - **Windows:** `winget install Gyan.FFmpeg` (open RetakeForge again afterward, or download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add it to `PATH`).
   - **macOS:** `brew install ffmpeg`
   - **Debian/Ubuntu:** `sudo apt install ffmpeg`
   - **Fedora:** `sudo dnf install ffmpeg-free`, or `ffmpeg` if you use RPM Fusion
@@ -207,5 +207,6 @@ bun run test           # Run Rust unit tests
 
 ## Next Steps
 
+- [Use RetakeForge Replay](../replay/index.mdx)
 - [Configure OBS for RetakeForge](./obs-setup.md)
 - [Make your first recording](./first-recording.md)
