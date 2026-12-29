@@ -801,11 +801,20 @@ fn export_project_core_with(
     let (avc_header, aac_header) = match (headers.avc, headers.aac) {
         (Some(avc), Some(aac)) => (Some(avc), Some(aac)),
         (avc, aac) => {
+            let own = headers
+                .unsure
+                .as_ref()
+                .and_then(|epoch| epoch.header_bytes());
+            let (own_avc, own_aac) = own.unwrap_or_default();
             let other = export_sequence_headers(state);
-            (avc.or(other.0), aac.or(other.1))
+            (avc.or(own_avc).or(other.0), aac.or(own_aac).or(other.1))
         }
     };
-    let mixed = headers.mixed.then_some(MIXED_SETTINGS);
+    let doubt = if headers.mixed {
+        Some(MIXED_SETTINGS)
+    } else {
+        headers.unsure.as_ref().map(|_| UNSURE_SETTINGS)
+    };
     let gop_count = groups.len();
     let bytes = groups.iter().map(|g| g.place.bytes(g.seq)).sum();
     if let Some(error) = check_export_space(state, std::path::Path::new(&output_path), bytes) {
@@ -836,7 +845,7 @@ fn export_project_core_with(
             output_path: Some(final_path.path.to_string_lossy().to_string()),
             error: None,
             gops_exported: gop_count,
-            warning: mixed.or(final_path.warning).map(str::to_owned),
+            warning: doubt.or(final_path.warning).map(str::to_owned),
         }),
         Err(e) => {
             tracing::error!("Project export failed: {}", e);
@@ -853,6 +862,9 @@ fn export_project_core_with(
 
 const MIXED_SETTINGS: &str = "These Takes were recorded with different OBS settings. Parts of the video may not play. Check it before you share it.";
 
+/// After a crash of an earlier version, nothing says which settings the last groups had.
+const UNSURE_SETTINGS: &str = "The OBS settings of a part of this video are not known, probably after a crash. That part may not play. Check it before you share it.";
+
 /// The codec headers of the exported footage. A file has room for one of each kind, and the first
 /// exported group that knows its headers decides.
 #[derive(Default)]
@@ -861,6 +873,8 @@ struct ExportHeaders {
     aac: Option<Vec<u8>>,
     /// Two groups have provably different headers.
     mixed: bool,
+    /// A group does not know its headers after a crash. These are the newest ones its file names.
+    unsure: Option<crate::buffer::CodecEpoch>,
     last: Option<String>,
 }
 
@@ -908,6 +922,7 @@ impl ExportHeaders {
                 }
             }
         }
+        let mut unsure = None;
         let mut look = |place: usize, spool: &crate::spool::GopSpool| {
             let recorded_in = spool
                 .source_id()
@@ -918,6 +933,8 @@ impl ExportHeaders {
                     let epoch = snapshot.epoch_id_for_seq(seq).flatten();
                     if let Some(epoch) = epoch.and_then(|id| snapshot.codec_epoch(id)) {
                         epochs.insert(seq, epoch.clone());
+                    } else {
+                        unsure = unsure.take().or_else(|| spool.newest_codec_epoch());
                     }
                 }
             }
@@ -930,6 +947,7 @@ impl ExportHeaders {
                 look(place + 1, spool);
             }
         }
+        self.unsure = self.unsure.take().or(unsure);
         epochs.values().for_each(|epoch| self.note(epoch));
     }
 }
@@ -4919,6 +4937,15 @@ mod tests {
                 None => spool.append(n, gop).unwrap(),
             }
         }
+        // The end of a recording that was killed: its file names settings, but not for this group.
+        let mut killed =
+            crate::spool::GopSpool::create(&spool_dir.join("session-5.gopspool")).unwrap();
+        let epoch =
+            crate::buffer::CodecEpoch::from_headers(0, Some(&[0x17, 0, 55]), Some(&[0xAF, 0, 5]));
+        killed.append(5, &footage(50, 1, None)[0]).unwrap();
+        killed.merge_codec_sidecar(&[epoch]).unwrap();
+        killed.flush_codec_sidecar().unwrap();
+        drop(killed);
         let app = crate::AppState::new(dir.path().to_path_buf());
         app.buffer.set_avc_sequence_header(vec![0x17, 0, 99]);
         app.buffer.set_aac_sequence_header(vec![0xAF, 0, 99]);
@@ -4928,6 +4955,7 @@ mod tests {
             (vec![1, 4], 11, false),
             (vec![2, 3], 22, false),
             (vec![3], 99, false),
+            (vec![5], 55, true),
         ] {
             let mut project = one_take_project(take_with_press(1, 1000, 1, 1, None, None));
             project.segments[0].takes = takes

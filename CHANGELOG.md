@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Fixed
 - **Good and Discard act on the Take you see:** If you pressed X while the third part was recording, the second part left the video. Good, Discard, Marker and Chapter now act on the Take that you opened, or else on the one that is recording. If there is none, a short sentence says so. Discard while recording takes out the current Take so far, and recording goes on in a new one.
 - **Markers and chapters sit on the right picture:** While you record, a marker now belongs to the picture that arrives when you press the key. In an opened Take it is the place of its player. Before, it could land in another Take, at 35 percent of its length.
-- **A Take from before a crash plays again:** After a crash or a power cut, a short Take could be exported, but not played. That works now, also for many recordings you already have. If RetakeForge cannot be sure about the video settings, it still says so.
+- **A Take from before a crash plays again:** After a crash or a power cut, a short Take could be exported, but not played. That works now for new recordings. For older ones RetakeForge cannot be sure about the video settings and says so. The export uses the settings that fit best and warns you.
 - **Old recordings of a project are kept:** After a crash, the clean-up at the start could delete a recording that a project still needs.
 - **"Delete?" waits for your answer:** The question and the keyboard focus used to disappear while the list was refreshed. They now stay in their row.
 - Redo says why it does not work while you record. After an export you see the name of the file and its length.

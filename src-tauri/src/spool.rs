@@ -530,26 +530,6 @@ impl CodecSidecarV2 {
         self.ranges != before
     }
 
-    /// The epoch of the groups behind the last range, and from where on.
-    ///
-    /// `follows` says it. Without that, a file that knows exactly one configuration can only have been
-    /// recorded with that one, unless the groups themselves carry another (`true`: look at them).
-    fn epoch_of_the_end(&self) -> Option<(FollowingEpoch, bool)> {
-        let behind = self.ranges.last().map_or(0, |range| range.last_seq + 1);
-        if let Some(follows) = self.follows {
-            let from_seq = follows.from_seq.max(behind);
-            let epoch_id = follows.epoch_id;
-            return Some((FollowingEpoch { from_seq, epoch_id }, false));
-        }
-        match self.epochs.as_slice() {
-            [only] if only.avc_b64.is_some() => {
-                let (from_seq, epoch_id) = (behind, only.epoch_id);
-                Some((FollowingEpoch { from_seq, epoch_id }, true))
-            }
-            _ => None,
-        }
-    }
-
     fn epoch_for_seq(&self, seq: u64) -> Option<u32> {
         let index = self.ranges.partition_point(|range| range.last_seq < seq);
         self.ranges
@@ -964,46 +944,6 @@ fn r_u32(reader: &mut impl Read) -> io::Result<u32> {
     reader.read_exact(&mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
 }
-/// Whether no group of these brings its own sequence header that differs from `known`. OBS sends one
-/// when its settings change, and earlier versions stored it with the pictures.
-fn carries_no_other_header(
-    path: &Path,
-    entries: &[SpoolIndexEntry],
-    known: &(Option<Vec<u8>>, Option<Vec<u8>>),
-) -> bool {
-    let look = || -> io::Result<bool> {
-        let mut reader = BufReader::new(File::open(path)?);
-        for entry in entries {
-            reader.seek(SeekFrom::Start(entry.offset + 8 * 4))?;
-            for _ in 0..r_u32(&mut reader)? {
-                let is_video = r_u8(&mut reader)? == 1;
-                let _timestamp = r_u32(&mut reader)?;
-                let len = r_u32(&mut reader)?;
-                let mut head = [0u8; 2];
-                let read = head.len().min(len as usize);
-                reader.read_exact(&mut head[..read])?;
-                let (kind, known) = if is_video {
-                    (head[0] == 0x17, &known.0)
-                } else {
-                    (head[0] & 0xf0 == 0xa0, &known.1)
-                };
-                if read == 2 && kind && head[1] == 0 {
-                    let mut header = head.to_vec();
-                    header.resize(len as usize, 0);
-                    reader.read_exact(&mut header[2..])?;
-                    if known.as_ref() != Some(&header) {
-                        return Ok(false);
-                    }
-                } else {
-                    reader.seek_relative(i64::from(len) - read as i64)?;
-                }
-            }
-        }
-        Ok(true)
-    };
-    look().unwrap_or(false)
-}
-
 /// Step over one v1 record without reading its frames. Returns its seq and its length.
 fn skip_record(reader: &mut BufReader<File>) -> io::Result<(u64, u64)> {
     let seq = r_u64(reader)?;
@@ -1759,22 +1699,13 @@ impl GopSpool {
             for entry in &mut index {
                 entry.epoch_id = sidecar.epoch_for_seq(entry.seq);
             }
-            let end = sidecar
-                .epoch_of_the_end()
-                .filter(|_| append_order_valid && !legacy_epoch_zero_authorized);
-            if let Some((end, look)) = end {
-                let first = index.partition_point(|entry| entry.seq < end.from_seq);
-                let headers = sidecar
-                    .epochs
-                    .get(end.epoch_id as usize)
-                    .and_then(CodecEpoch::header_bytes);
-                let agrees = headers.is_some_and(|headers| {
-                    !look || carries_no_other_header(path, &index[first..], &headers)
-                });
-                if agrees {
-                    for entry in &mut index[first..] {
-                        entry.epoch_id = entry.epoch_id.or(Some(end.epoch_id));
-                    }
+            // Behind the last range only the note tells. One known configuration is no evidence: OBS can
+            // have come back with other settings just before the crash, and a wrong one is worse than none.
+            if let Some(follows) = sidecar.follows.filter(|_| append_order_valid) {
+                let behind = sidecar.ranges.last().map_or(0, |range| range.last_seq + 1);
+                let from_seq = follows.from_seq.max(behind);
+                for entry in index.iter_mut().filter(|entry| entry.seq >= from_seq) {
+                    entry.epoch_id = entry.epoch_id.or(Some(follows.epoch_id));
                 }
             }
         }
@@ -2396,6 +2327,14 @@ impl GopSpool {
         self.load_codec_sidecar_evidence().ok().flatten()
     }
 
+    /// The settings that this file names last. `None` for a file from before there were several.
+    pub fn newest_codec_epoch(&self) -> Option<CodecEpoch> {
+        let sidecar = self.codec_memo.as_ref()?;
+        (!self.legacy_epoch_zero_authorized)
+            .then(|| sidecar.epochs.last().cloned())
+            .flatten()
+    }
+
     /// Legacy playback accessor: epoch zero preserves the prior first-header behavior.
     pub fn read_codec_sidecar(&mut self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         self.read_codec_epoch(0).unwrap_or((None, None))
@@ -2992,9 +2931,7 @@ mod tests {
         let epoch = CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
         {
             let mut spool = GopSpool::create(&path).unwrap();
-            // With one configuration in the file there would be nothing to doubt.
-            let other = CodecEpoch::from_headers(1, Some(&[9]), Some(&[2]));
-            spool.merge_codec_sidecar(&[epoch.clone(), other]).unwrap();
+            spool.merge_codec_sidecar(&[epoch.clone()]).unwrap();
             // `append` (no evidence) leaves the record unassigned on purpose.
             spool.append(30, &gop(30_000, &[30])).unwrap();
             spool.flush_codec_sidecar().unwrap();
@@ -3129,35 +3066,27 @@ mod tests {
         cleanup(&path);
     }
 
-    /// Footage from before this was written at once: the sidecar names configurations and no ranges.
     #[test]
-    fn one_known_configuration_is_evidence_and_two_are_not() {
-        let known = CodecEpoch::from_headers(0, Some(&[0x17, 0, 1]), Some(&[0xaf, 0, 2]));
-        let other = CodecEpoch::from_headers(1, Some(&[0x17, 0, 9]), Some(&[0xaf, 0, 2]));
-        let picture: &[u8] = &[0x17, 1, 0, 0];
-        for (epochs, heads, expected) in [
-            (vec![known.clone()], [picture, picture], vec![Some(0)]),
-            // The same header again changes nothing.
-            (vec![known.clone()], [picture, &[0x17, 0, 1]], vec![Some(0)]),
-            // The footage itself brings another configuration.
-            (vec![known.clone()], [picture, &[0x17, 0, 9]], vec![None]),
-            (vec![known.clone(), other], [picture, picture], vec![None]),
-        ] {
-            let path = tmp("one-configuration");
-            cleanup(&path);
+    fn payload_ahead_of_sidecar_reopens_with_unknown_epoch_tail() {
+        let path = tmp("payload-ahead");
+        cleanup(&path);
+        let epoch = CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+        {
             let mut spool = GopSpool::create(&path).unwrap();
-            for (seq, head) in heads.into_iter().enumerate() {
-                let seq = seq as u64 + 5;
-                spool.append(seq, &from_obs(seq, head)).unwrap();
-            }
-            killed(spool);
-            let mut sidecar = CodecSidecarV2::empty();
-            sidecar.merge_epochs(&epochs).unwrap();
-            write_sidecar(&path, &sidecar).unwrap();
-            let opened = GopSpool::open(&path).unwrap();
-            assert_eq!(opened.epoch_ids_for_seq_range(5, 6), expected);
-            cleanup(&path);
+            spool.append(20, &gop(20_000, &[20])).unwrap();
+            spool.append(21, &gop(21_000, &[21])).unwrap();
         }
+        let mut behind = CodecSidecarV2::empty();
+        behind.merge_epoch(&epoch).unwrap();
+        behind.assign(20, 0).unwrap();
+        write_sidecar(&path, &behind).unwrap();
+
+        let reopened = GopSpool::open(&path).unwrap();
+        assert_eq!(
+            reopened.epoch_ids_for_seq_range(20, 21),
+            vec![Some(0), None]
+        );
+        cleanup(&path);
     }
 
     #[test]
