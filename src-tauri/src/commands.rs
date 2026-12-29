@@ -4518,9 +4518,9 @@ mod tests {
 
         let mut spool =
             crate::spool::GopSpool::create(&dir.path().join("session-100.gopspool")).unwrap();
-        for (seq, epoch, level) in [(500, 0, 31), (501, 1, 40)] {
-            let epoch = crate::buffer::CodecEpoch::from_headers(epoch, Some(&header(level)), None);
-            spool.append_evidenced(seq, 0, &gop(3), &epoch).unwrap();
+        for (seq, id, level) in [(500, 0, 31), (501, 1, 40)] {
+            let epoch = crate::buffer::CodecEpoch::from_headers(id, Some(&header(level)), None);
+            spool.append_evidenced(seq, id, &gop(3), &epoch).unwrap();
         }
         spool.flush_codec_sidecar().unwrap();
         *app.spool.lock().unwrap() = Some(spool);
