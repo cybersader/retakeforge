@@ -5,7 +5,7 @@ description: Current alpha release status, what works today versus what still ne
 
 RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agreement and no commercial license offer) and is entering **public alpha**. Prebuilt alpha installers are published on [GitHub Releases](https://github.com/cybersader/retakeforge/releases) starting with `v0.1.0-alpha.6`, and you can plan a Replay rig with the interactive [Replay Setup Planner](./replay/setup.mdx).
 
-## Important limits for v0.1.0-alpha.17
+## Important limits for v0.1.0-alpha.18
 
 - **Unsigned installers and Apple Silicon only:** Windows and macOS installers are not code-signed yet, so SmartScreen and Gatekeeper show warnings on first launch. The macOS build is Apple Silicon (`arm64`) only.
 - **Saving clips on Windows and macOS is new:** Saving clips and Private Review pass automated tests there, but nobody has tried it on a physical Windows PC or Mac yet. Exporting a copy of a clip and Domain Packs still work on Linux only, and Replay says so on screen.
@@ -13,13 +13,13 @@ RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agre
 - **The remote is new:** RetakeForge Replay now works with only a TV remote, and Back opens a menu with **Stop Live Delay**. Nobody has tried it with a real remote and TV yet. `v0.1.0-alpha.13` and older have no Stop button while delayed video plays.
 - **A TV as the only screen:** Saved clips stay closed on such a computer until you turn on "Show saved clips when a TV is the only screen" in the settings on the start screen.
 - **Live Delay works best with hardware graphics:** On a Linux computer without them, such as a virtual machine, Live Delay can take a few seconds longer to start, and the picture can drop out briefly when the computer is busy.
-- **Untested hardware and multi-machine paths:** Wired HDMI delay timing (12 and 45 seconds), physical Windows and macOS Replay capture, and Remote Clip Sharing between two real computers have not been tested yet.
+- **Untested hardware and multi-machine paths:** The timing of the delay on a wired TV, physical Windows and macOS Replay capture, and Remote Clip Sharing between two real computers have not been tested yet.
 - **Included decoders and separate runtime tools:** Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle the FFmpeg program or OBS Studio; install FFmpeg on your `PATH` for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode.
 - **No direct peer transfer in installers:** Optional direct computer-to-computer clip transfer (`remote-share-iroh`) is left out of standard published installers.
 
 ## What is ready to test today
 
-The `0.1.0-alpha.17` release line ships two separate desktop launchers that share one local engine, RetakeForge Core:
+The `0.1.0-alpha.18` release line ships two separate desktop launchers that share one local engine, RetakeForge Core:
 
 - **RetakeForge (creator recorder with OBS):** Rewind while recording over local RTMP, keep every take without overwriting earlier attempts, and export MP4 files without re-encoding on Windows, macOS, and Linux.
 - **RetakeForge Replay (delayed TV playback):** Run Live Delay, look back temporarily without saving, and, on Linux, save chosen clips to local storage. Linux (`x86_64`) is the primary pilot target.
@@ -40,7 +40,7 @@ Everyone can choose a camera on the start screen of the installed app. That has 
 
 Replay tests each encoder candidate with your camera before using it. If Replay cannot confirm that a display is private and not mirrored, it keeps the Private Library closed.
 
-Wired HDMI timing at 12 and 45 seconds of delay still needs to be measured with a witness camera filming a clock and the room TV on every system.
+The timing of the delay on a wired TV still needs to be measured with a witness camera filming a clock and the room TV on every system.
 
 ## Signed alpha updates
 
