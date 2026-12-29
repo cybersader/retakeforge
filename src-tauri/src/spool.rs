@@ -75,6 +75,19 @@ fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
     }
 }
 
+fn write_at(file: &File, offset: u64, bytes: &[u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::write_at(file, bytes, offset);
+    #[cfg(windows)]
+    return std::os::windows::fs::FileExt::seek_write(file, bytes, offset);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let mut file = file;
+        file.seek(SeekFrom::Start(offset))?;
+        file.write(bytes)
+    }
+}
+
 const CODEC_SIDECAR_VERSION: u32 = 2;
 const SWEEP_TOMBSTONE_FILE: &str = "swept-spools.json";
 const MAX_SWEEP_TOMBSTONES: usize = 200;
@@ -245,28 +258,36 @@ pub struct GopSpool {
     pub(crate) room: Option<usize>,
 }
 
-/// The payload file as a full disk treats it: it takes a part of a write and refuses the rest.
-#[cfg(test)]
-struct SmallDisk<'a> {
+/// Writes one record at the place where the index expects it. Readers share the handle, and on
+/// Windows a read at an offset moves its position, so the position of the handle means nothing.
+struct RecordSink<'a> {
     file: &'a File,
+    offset: u64,
+    /// Tests: a full disk takes a part of a write and refuses the rest.
+    #[cfg(test)]
     room: &'a mut Option<usize>,
 }
 
-#[cfg(test)]
-impl Write for SmallDisk<'_> {
+impl Write for RecordSink<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let Some(room) = self.room.as_mut() else {
-            return self.file.write(bytes);
+        #[cfg(test)]
+        let bytes = match self.room.as_ref() {
+            Some(0) if !bytes.is_empty() => {
+                return Err(io::Error::from_raw_os_error(crate::recording::DISK_FULL));
+            }
+            Some(room) => &bytes[..bytes.len().min(*room)],
+            None => bytes,
         };
-        if *room == 0 && !bytes.is_empty() {
-            return Err(io::Error::from_raw_os_error(crate::recording::DISK_FULL));
+        let written = write_at(self.file, self.offset, bytes)?;
+        self.offset += written as u64;
+        #[cfg(test)]
+        if let Some(room) = self.room.as_mut() {
+            *room -= written;
         }
-        let written = self.file.write(&bytes[..bytes.len().min(*room)])?;
-        *room -= written;
         Ok(written)
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        Ok(())
     }
 }
 
@@ -1351,7 +1372,7 @@ impl GopSpool {
             fs::create_dir_all(parent)?;
         }
         // `read` is needed because snapshot readers position their reads on a duplicate of this
-        // same descriptor (see `SpoolReadSnapshot`); the writer never seeks it.
+        // same descriptor (see `SpoolReadSnapshot`); the writer names its offset with every write.
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1704,11 +1725,19 @@ impl GopSpool {
 
     fn append_payload(&mut self, seq: u64, epoch_id: Option<u32>, gop: &Gop) -> io::Result<()> {
         let offset = self.bytes;
+        // Something else changed this file. It is left as it is, and recording goes on in another.
+        let found = self.file.metadata()?.len();
+        if found != offset {
+            self.append_closed = true;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("spool has {found} bytes where {offset} were expected"),
+            ));
+        }
         let written = match self.write_record(seq, gop) {
             Ok(written) => written,
             Err(error) => {
-                // The cursor stands behind a torn record, so another append would land at an offset
-                // the index does not know. Cut the rest off, which needs no space, and close.
+                // Cut the torn record off, which needs no space, and close.
                 self.append_closed = true;
                 if let Err(error) = self
                     .file
@@ -1731,11 +1760,10 @@ impl GopSpool {
     }
 
     fn write_record(&mut self, seq: u64, gop: &Gop) -> io::Result<u64> {
-        #[cfg(not(test))]
-        let sink = &self.file;
-        #[cfg(test)]
-        let sink = SmallDisk {
+        let sink = RecordSink {
             file: &self.file,
+            offset: self.bytes,
+            #[cfg(test)]
             room: &mut self.room,
         };
         let mut writer = BufWriter::new(sink);
@@ -2311,6 +2339,54 @@ mod tests {
             vec![3, 4, 5, 6]
         );
         cleanup(&path);
+    }
+
+    /// A transcript reads an older Take while recording goes on. On Windows this used to move the place
+    /// where the next group is written.
+    #[test]
+    fn a_read_between_two_recordings_does_not_move_the_writer() {
+        let path = tmp("read-between");
+        cleanup(&path);
+        let mut spool = GopSpool::create(&path).unwrap();
+        let payload = |seq: u64| vec![seq as u8; 9_000 + seq as usize];
+        for seq in 1..6u64 {
+            spool.append(seq, &gop(seq * 1000, &payload(seq))).unwrap();
+            let snapshot = spool.snapshot_read_range(1, 1);
+            let mut reader = snapshot.open_reader().unwrap();
+            assert_eq!(
+                reader.read_gop(1).unwrap().unwrap().frames[0].data,
+                payload(1)
+            );
+        }
+        drop(spool);
+        let mut reopened = GopSpool::open(&path).unwrap();
+        assert!(reopened.can_append());
+        let read = reopened.read_range(1, 5).unwrap();
+        assert_eq!(read.len(), 5);
+        for (seq, gop) in read {
+            assert_eq!(gop.frames[0].data, payload(seq), "group {seq}");
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_file_that_something_else_changed_is_left_alone() {
+        for change in [7i64, -7] {
+            let path = tmp("changed-outside");
+            cleanup(&path);
+            let mut spool = GopSpool::create(&path).unwrap();
+            spool.append(1, &gop(1000, &[1; 50])).unwrap();
+            let other = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let len = other.metadata().unwrap().len();
+            other
+                .set_len(len.checked_add_signed(change).unwrap())
+                .unwrap();
+            let before = fs::read(&path).unwrap();
+            assert!(spool.append(2, &gop(2000, &[2; 50])).is_err());
+            assert!(!spool.can_append());
+            assert_eq!(fs::read(&path).unwrap(), before);
+            cleanup(&path);
+        }
     }
 
     #[test]
