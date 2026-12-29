@@ -284,9 +284,19 @@ export async function lookBackStateTest(page, base, title = "look-back-state", w
     await open(); await page.mouse.move(700, 200); await until("a hidden bar", "s => s.hidden"); await sleep(1500);
     // Nobody has asked about the buffer yet, so Save only knows the picture.
     const seen = await frames(async () => {
-      await page.keyboard.press("j");
-      await waitFor(page, () => window.__look().holding, 3000);
-      await page.keyboard.press("s");
+      // Both presses come from the page. Otherwise a slow computer presses Save after the next part is marked.
+      await page.evaluate(async () => {
+        const press = key => {
+          for (const type of ["keydown", "keyup"]) document.activeElement.dispatchEvent(new KeyboardEvent(type, { key, code: `Key${key.toUpperCase()}`, bubbles: true, cancelable: true }));
+        };
+        press("j");
+        const until = performance.now() + 3000;
+        while (!window.__look().holding) {
+          if (performance.now() > until) throw new Error("The last picture was not held");
+          await new Promise(requestAnimationFrame);
+        }
+        press("s");
+      });
     }, 2500);
     const pressed = seen.find(s => s.holding), last = seen.at(-1), from = Number(/from=(\d+)/.exec(last.commits[0])?.[1]);
     return { PASS: last.commits.length === 1 && Math.abs(from + 6000 - pressed.pictureMs) < 1600 && last.badge === "Look-Back" &&

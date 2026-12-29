@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Quick presses count:** Several quick presses of "-10s" on a keyboard or remote could be lost while the picture changed. Now each one counts, and different buttons in quick order do the same as they do slowly. A press on the way back to Live waits for the picture, and Back takes it back.
 - **Save keeps the part you see:** If you press Save while the next picture still loads, Replay saves the part that is marked at that moment. This also works on the way back to Live, while the label says "Going to Live".
 - **Messages about a Save fit in the bar:** At some window widths, a long message ran into the time marks above it.
+- **Less memory over a long practice on Linux:** With the live picture kept in the corner, Replay used more and more memory over the hours. It now gives most of it back to the system. In our test it still grew by about 50 MB an hour, where it was about 160 MB before. If that causes trouble on your computer, start Replay with `MALLOC_MMAP_THRESHOLD_=` in front of the command to turn the setting off.
 
 ## [0.1.0-alpha.17] - 2026-12-28
 

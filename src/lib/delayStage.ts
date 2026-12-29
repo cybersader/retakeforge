@@ -101,7 +101,15 @@ function requireStage(condition: unknown): asserts condition {
 }
 
 // A timeout must reject even if an underlying WebView promise never settles.
-export async function bounded<T>(io: StageIO, parent: AbortSignal, ms: number, work: (signal: AbortSignal) => Promise<T>) {
+export function bounded<T>(io: StageIO, parent: AbortSignal, ms: number, work: (signal: AbortSignal) => Promise<T>) {
+  return within(io, parent, ms, work, true);
+}
+/** The same for one request. When the answer is complete, nothing is cancelled any more: WebKitGTK keeps a
+ * little memory for good each time a finished request is cancelled, and Live Delay asks many times every second. */
+export function boundedRequest<T>(io: StageIO, parent: AbortSignal, ms: number, work: (signal: AbortSignal) => Promise<T>) {
+  return within(io, parent, ms, work, false);
+}
+async function within<T>(io: StageIO, parent: AbortSignal, ms: number, work: (signal: AbortSignal) => Promise<T>, cancelAfter: boolean) {
   requireStage(!parent.aborted);
   const controller = new AbortController();
   let cancel!: Cancel;
@@ -114,11 +122,14 @@ export async function bounded<T>(io: StageIO, parent: AbortSignal, ms: number, w
   try {
     const result = await Promise.race([work(controller.signal), done]);
     requireStage(!parent.aborted && io.now() - start <= ms);
+    if (cancelAfter) controller.abort();
     return result;
+  } catch (error) {
+    controller.abort();
+    throw error;
   } finally {
     clear();
     parent.removeEventListener("abort", cancel);
-    controller.abort();
   }
 }
 
@@ -307,7 +318,7 @@ class Decoder {
   private async get(grant: Grant, track: Track, seq: string | null, limit: number) {
     this.check(grant);
     requireStage(limit > 0);
-    const data = await bounded(this.io, this.life.signal, 1000,
+    const data = await boundedRequest(this.io, this.life.signal, 1000,
       s => stageBytes(this.io, s, this.target, grant.plan, track, seq, this.pending.subarray(pendingLimit - limit)));
     this.check(grant);
     return data;

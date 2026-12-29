@@ -651,6 +651,27 @@ fn other_card_has_screen(drm: &std::path::Path) -> bool {
         })
 }
 
+/// The live picture in the corner takes and frees many blocks of video memory for hours. glibc keeps more and
+/// more of them for later, unless its limits are fixed. Fixed limits give large blocks back to the system at once.
+///
+/// Only WebKit gets these, because glibc reads them when a program starts. Whoever sets one of the two variables,
+/// even to nothing, turns this off.
+#[cfg(target_os = "linux")]
+fn webview_memory_settings(
+    replay: bool,
+    is_set: impl Fn(&str) -> bool,
+) -> &'static [(&'static str, &'static str)] {
+    const FIXED: &[(&str, &str)] = &[
+        ("MALLOC_MMAP_THRESHOLD_", "131072"),
+        ("MALLOC_TRIM_THRESHOLD_", "131072"),
+    ];
+    if replay && !FIXED.iter().any(|(name, _)| is_set(name)) {
+        FIXED
+    } else {
+        &[]
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn configure_linux_webview_environment() -> bool {
     use retakeforge::host_command;
@@ -1026,6 +1047,13 @@ fn main() {
     // Before GTK starts, which sends this name with every window.
     #[cfg(target_os = "linux")]
     webkit2gtk::glib::set_prgname(Some(profile.desktop_entry()));
+    #[cfg(target_os = "linux")]
+    for (name, value) in
+        webview_memory_settings(profile.is_replay(), |name| std::env::var_os(name).is_some())
+    {
+        // SAFETY: no other thread has started yet.
+        unsafe { retakeforge::host_command::set_for_app_only(name, value) };
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -1842,10 +1870,27 @@ mod exit_latch_tests {
 mod startup_environment_tests {
     use super::{
         other_card_has_screen, should_disable_nvidia_explicit_sync, webkit_nvidia_settings,
+        webview_memory_settings,
     };
 
     const UBUNTU: &str = "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n";
     const FEDORA: &str = "ID=fedora\nVARIANT_ID=ubuntu\n";
+
+    #[test]
+    fn only_replay_fixes_the_memory_limits_and_a_person_can_turn_it_off() {
+        let names = |replay, set: &str| {
+            webview_memory_settings(replay, |name| name == set)
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+        };
+        let both = ["MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_"];
+        assert_eq!(names(true, ""), both);
+        assert!(names(false, "").is_empty());
+        for name in both {
+            assert!(names(true, name).is_empty());
+        }
+    }
 
     #[test]
     fn ubuntu_webkit_gets_its_drawing_back_with_nvidia() {
