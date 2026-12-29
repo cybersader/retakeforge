@@ -422,11 +422,14 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const selectToView = () => variant("take-click") === "select";
   const previewActive = () => previewTakeId() != null && (playWanted() || selectToView());
   const session = createMemo(
-    () => (previewActive() ? previewRange() : undefined),
+    // On another page nothing loads or plays.
+    () => (previewActive() && modeActive() ? previewRange() : undefined),
     undefined,
     { equals: (a, b) => a?.key === b?.key },
   );
   createEffect(on(previewTakeId, (id) => { if (id == null) setPlayWanted(false); }));
+  // Whoever comes back does not hear a Take start by itself.
+  createEffect(on(modeActive, (here) => { if (!here) setPlayWanted(false); }));
   // Resident ranges and phase belong to the active player, never to fetch progress.
   const [buffered, setBuffered] = createSignal<BufferedSnapshot | undefined>();
   const [playbackStatus, setPlaybackStatus] = createSignal<PlaybackStatus | undefined>();

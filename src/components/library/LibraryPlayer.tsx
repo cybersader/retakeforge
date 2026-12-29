@@ -38,6 +38,8 @@ export interface LibraryPlayerProps {
   full: boolean;
   bindPlayer: (handle: PlayerHandle | undefined) => void;
   onProblem: (text: string) => void;
+  /** Leaves the clip, for example while it still loads. */
+  onLeave: () => void;
   /** The first picture of this clip is there. */
   onPicture: () => void;
   packs: ReviewPacks;
@@ -462,6 +464,8 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
                   takeName={media().name}
                   playbackRate={c.speed()}
                   startPaused={false}
+                  onCancel={props.onLeave}
+                  cancelLabel="Back"
                   ready={api => {
                     takePlayerApi = api;
                     queueMicrotask(() => {

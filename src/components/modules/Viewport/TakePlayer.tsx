@@ -49,7 +49,10 @@ export function TakePlayer(props: {
    *  as recorded, so Retry must not be offered. */
   onStatus?: (status: PlaybackStatus, canRetry: boolean) => void;
   onLevel?: (level: number) => void;
+  /** Closes the player. Without it there are no buttons for that. */
   onCancel?: () => void;
+  /** Where `onCancel` leads. */
+  cancelLabel?: string;
   /** Live-read play intent during initial loading (select-to-view). */
   startPaused?: boolean;
   playbackRate?: number;
@@ -484,7 +487,9 @@ export function TakePlayer(props: {
         <div data-rf-name="Preview loading" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/70">
           <span class="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
           <span class="text-xs text-gray-300">Loading {props.takeName}…</span>
-          <button onClick={() => props.onCancel?.()} class="rounded border border-border px-2 py-0.5 text-[11px] text-gray-300 hover:border-accent-border hover:text-white" title="Cancel · back to live (Esc)">Cancel</button>
+          <Show when={props.onCancel}>
+            <button onClick={() => props.onCancel?.()} class="rounded border border-border px-2 py-0.5 text-[11px] text-gray-300 hover:border-accent-border hover:text-white" title={`${props.cancelLabel ?? "Back to live"} (Esc)`}>Cancel</button>
+          </Show>
         </div>
       </Show>
       <Show when={status() === "seeking" || status() === "waiting"}>
@@ -502,7 +507,9 @@ export function TakePlayer(props: {
             <Show when={retryable()}>
               <button onClick={() => api.retry?.()} class="rounded border border-border px-2 py-0.5 text-[11px] text-gray-300 hover:border-accent-border hover:text-white">Retry</button>
             </Show>
-            <button onClick={() => props.onCancel?.()} class="rounded border border-border px-2 py-0.5 text-[11px] text-gray-300 hover:border-accent-border hover:text-white">Back to live</button>
+            <Show when={props.onCancel}>
+              <button onClick={() => props.onCancel?.()} class="rounded border border-border px-2 py-0.5 text-[11px] text-gray-300 hover:border-accent-border hover:text-white">{props.cancelLabel ?? "Back to live"}</button>
+            </Show>
           </div>
         </div>
       </Show>

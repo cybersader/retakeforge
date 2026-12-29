@@ -939,6 +939,7 @@ export function LibraryShell(props: LibraryShellProps) {
                       full={!!full()}
                       bindPlayer={bindPlayer}
                       onProblem={setPlayProblem}
+                      onLeave={goBack}
                       onPicture={() => setPictureReady(true)}
                       packs={packs}
                       meta={meta}

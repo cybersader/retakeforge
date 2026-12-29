@@ -55,7 +55,7 @@ const LEGACY_VIOLATION_BUDGETS: Record<string, LegacyBudget> = {
   "src/components/modules/SegmentBrowser/BrowserHeader.tsx": { midDot: 2 },
   "src/components/modules/SegmentBrowser/TakeRow.tsx": { midDot: 1 },
   "src/components/modules/StatusStrip.tsx": { rawTw: 3 },
-  "src/components/modules/Viewport/TakePlayer.tsx": { rawTw: 13, midDot: 1, emDash: 2 },
+  "src/components/modules/Viewport/TakePlayer.tsx": { rawTw: 13, emDash: 2 },
   "src/components/modules/Viewport/VideoPlayer.tsx": { hex: 2 },
   "src/components/modules/Viewport/Viewport.tsx": { hex: 6, rawTw: 9, midDot: 1 },
   "src/components/modules/Viewport/VirtualCamMonitor.tsx": { rawTw: 2, emDash: 2 },

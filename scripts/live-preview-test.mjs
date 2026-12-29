@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // The live preview in Capture, with a stand-in for the media part of WebKitGTK. As measured in the packaged app, a jump
 // that is made before the first picture never ends: `currentTime` moves on, and nothing is decoded.
-import { createSectionRunner, navigate, openProject, standalone, waitFor, withBase } from "./lib/browser.mjs";
+import { clickText, createSectionRunner, navigate, openProject, standalone, waitFor, withBase } from "./lib/browser.mjs";
 
 /** Runs in the page. `broken` players take the video and show nothing. */
 function standIn() {
@@ -101,6 +101,7 @@ function standIn() {
         items: args.seqs.map(seq => ({ seq, durationMs: 1000, hasAudio: false })), missing: [], audio: "absent", audioHeader: "missing", videoHeader: "usable",
         videoInit: { data: base64([0]), codec: "avc1.64001E" }, audioInit: null, sampleWithAudio: [], sampleWithoutAudio: args.seqs.slice(0, 1),
       };
+      if (command === "get_gop_durations") return Array.from({ length: args.lastSeq - args.firstSeq + 1 }, (_, i) => [args.firstSeq + i, 1000]);
       if (command === "log_frontend" || command === "plugin:event|listen") return 1;
       if (command !== "get_fmp4_media_segment") return new Promise(() => {}); // Nothing else answers.
       const view = new DataView(new ArrayBuffer(64));
@@ -113,6 +114,8 @@ function standIn() {
 export async function livePreviewTest(page, base) {
   const { results, run } = createSectionRunner(page, "live-preview");
   page.setDefaultTimeout(8_000);
+  // The players behave like those of WebKitGTK, so the page has to believe that it runs there, on every system.
+  await page.setUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15");
   await page.setViewport({ width: 1440, height: 900 });
   await openProject(page, base);
   // From now on every page starts without video. It arrives once the stand-in is there.
@@ -183,6 +186,7 @@ export async function livePreviewTest(page, base) {
     return { PASS: before > 10 && hidden === 0 && back > 0 && media.players === 1 && (await colour())[2] > 100 && !(await said()), before, hidden, back, media };
   });
 
+  const gone = () => waitFor(page, () => !document.querySelector('[data-rf-name="Take player"]'), 2_000);
   const loading = '[data-rf-name="Preview loading"]';
   /** Records a Take and plays it while the recording goes on. */
   async function playTake(broken) {
@@ -206,12 +210,61 @@ export async function livePreviewTest(page, base) {
     // Escape works while it loads.
     await page.waitForSelector(loading);
     await page.keyboard.press("Escape");
-    await waitFor(page, () => !document.querySelector('[data-rf-name="Take player"]'), 2_000);
+    await gone();
     await page.click('[data-rf-name="Play take"]');
     await page.waitForSelector(loading);
     await waitFor(page, () => document.querySelector('[data-rf-name="Preview error"]')?.innerText.includes("The preview did not start."), 13_000);
+    // The next player works.
+    await clickText(page, /^retry$/i);
+    await waitFor(page, s => !document.querySelector(s) && !document.querySelector('[data-rf-name="Preview error"]'), 5_000, loading);
     await page.keyboard.press("Escape");
-    await waitFor(page, () => !document.querySelector('[data-rf-name="Take player"]'), 2_000);
+    await gone();
+    return { PASS: true };
+  });
+
+  await run("leavingThePageEndsATake", async () => {
+    await playTake(0);
+    await waitFor(page, s => !document.querySelector(s), 5_000, loading);
+    await tab("Export");
+    await gone();
+    await tab("Capture");
+    await pause(500);
+    const back = await page.evaluate(() => !!document.querySelector('[data-rf-name="Take player"]'));
+    return { PASS: !back, back };
+  });
+
+  await run("theAssembledPreviewClosesWhileItLoads", async () => {
+    await begin(0);
+    await page.click('[data-rf-name="Start recording"]');
+    await pause(3_000);
+    await tab("Export");
+    await page.waitForSelector('[data-rf-name="Play assembled preview"]');
+    await page.evaluate(() => { window.__media.broken = 1_000; });
+    await page.click('[data-rf-name="Play assembled preview"]');
+    await page.waitForSelector(loading);
+    await page.keyboard.press("Escape");
+    await gone();
+    await page.click('[data-rf-name="Play assembled preview"]');
+    await page.waitForSelector(loading);
+    await clickText(page, /^cancel$/i);
+    await gone();
+    return { PASS: true };
+  });
+
+  await run("aClipInTheLibraryCanBeCancelled", async () => {
+    await begin(0);
+    await page.click('[data-rf-name="Start recording"]');
+    await pause(3_000);
+    await page.evaluate(() => { window.__media.broken = 1_000; });
+    // Recorded footage plays there only in the desktop app.
+    await page.evaluate(() => history.replaceState(history.state, "", "?ui=forge&data=live"));
+    await page.click('[title="Library"]');
+    await page.waitForSelector("button[data-take-id]");
+    await page.click("button[data-take-id]");
+    await page.waitForSelector(loading);
+    await clickText(page, /^cancel$/i);
+    await gone();
+    await page.waitForSelector("button[data-take-id]");
     return { PASS: true };
   });
 
