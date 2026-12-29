@@ -2092,10 +2092,18 @@ impl GopSpool {
         {
             self.sidecar_operations.epoch_slot_lookups += 1;
         }
-        let evidence_changed = self.ensure_codec_memo()?.merge_epoch(epoch)?;
+        let memo = self.ensure_codec_memo()?;
+        let known = memo.epochs.len();
+        let evidence_changed = memo.merge_epoch(epoch)?;
+        let completed = evidence_changed && memo.epochs.len() == known;
         self.sidecar_dirty |= evidence_changed;
         self.warn_if_large_registry();
         self.announce(seq, epoch_id)?;
+        // The sound header can come after the first group. Without it the footage cannot be played.
+        if completed && self.changes_since_checkpoint < CHANGES_AT_ONCE {
+            self.changes_since_checkpoint += 1;
+            self.persist_codec_checkpoint()?;
+        }
 
         // Payload first makes a crash recoverable: a sidecar can lag and fail closed, but it can
         // never claim an assignment for bytes that were not durably appended.
@@ -3098,6 +3106,27 @@ mod tests {
         assert_eq!(opened.epoch_ids_for_seq_range(5, 13), [Some(0)]);
         assert_eq!(opened.epoch_ids_for_seq_range(20, 22), [Some(1)]);
         assert_eq!(writes, 4, "not one for each group");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_sound_header_that_comes_late_is_on_the_disk_with_the_next_group() {
+        let path = tmp("late-sound-header");
+        cleanup(&path);
+        let silent = CodecEpoch::from_headers(0, Some(&[0x17, 0, 1]), None);
+        let whole = CodecEpoch::from_headers(0, Some(&[0x17, 0, 1]), Some(&[0xaf, 0, 2]));
+        let mut spool = GopSpool::create(&path).unwrap();
+        for (seq, epoch) in [(5, &silent), (6, &whole), (7, &whole)] {
+            spool
+                .append_evidenced(seq, 0, &from_obs(seq, &[0x17, 1]), epoch)
+                .unwrap();
+        }
+        assert_eq!(spool.sidecar_operation_counts().checkpoint_writes, 3);
+        killed(spool);
+        let mut opened = GopSpool::open(&path).unwrap();
+        assert_eq!(opened.epoch_ids_for_seq_range(5, 7), [Some(0)]);
+        let headers = opened.read_codec_epoch(0).unwrap();
+        assert_eq!(headers.1, Some(vec![0xaf, 0, 2]));
         cleanup(&path);
     }
 
