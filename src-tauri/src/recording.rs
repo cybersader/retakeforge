@@ -104,8 +104,31 @@ fn means_full(code: i32) -> bool {
 
 /// Bytes this account can still write on the disk that holds `path`. `None` if the system does not
 /// say, as some network drives do.
-#[cfg(unix)]
 pub fn free_space(path: &Path) -> Option<u64> {
+    disk_space(path).map(|(_, free)| free)
+}
+
+/// Do both folders take their space from the same disk? Parts of one disk can look like several
+/// (btrfs subvolumes), so equal numbers count as well.
+pub fn same_disk(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let device = |path: &Path| std::fs::metadata(path).ok().map(|info| info.dev());
+        if device(a).is_some_and(|dev| device(b) == Some(dev)) {
+            return true;
+        }
+    }
+    const WRITTEN_MEANWHILE: u64 = 64 * 1024 * 1024;
+    match (disk_space(a), disk_space(b)) {
+        (Some(a), Some(b)) => a.0 == b.0 && a.1.abs_diff(b.1) < WRITTEN_MEANWHILE,
+        _ => false,
+    }
+}
+
+/// The size of the disk that holds `path`, and what this account can still write there.
+#[cfg(unix)]
+fn disk_space(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -120,24 +143,28 @@ pub fn free_space(path: &Path) -> Option<u64> {
         0 => stat.f_bsize as u64,
         unit => unit,
     };
-    (stat.f_blocks != 0 && unit != 0).then(|| (stat.f_bavail as u64).saturating_mul(unit))
+    (stat.f_blocks != 0 && unit != 0).then(|| {
+        let bytes = |blocks: u64| blocks.saturating_mul(unit);
+        (bytes(stat.f_blocks as u64), bytes(stat.f_bavail as u64))
+    })
 }
 
 #[cfg(windows)]
-pub fn free_space(path: &Path) -> Option<u64> {
+fn disk_space(path: &Path) -> Option<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0u64;
-    // SAFETY: path ends with a zero, free outlives the call, and the other two results may be null.
+    let mut total = 0u64;
+    // SAFETY: path ends with a zero, both numbers outlive the call, and the last result may be null.
     let ok = unsafe {
         windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
             path.as_ptr(),
             &mut free,
-            std::ptr::null_mut(),
+            &mut total,
             std::ptr::null_mut(),
         )
     };
-    (ok != 0).then_some(free)
+    (ok != 0).then_some((total, free))
 }
 
 /// The last answer of the disk that holds the footage. A network drive can take minutes to answer, so

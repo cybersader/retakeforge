@@ -68,7 +68,7 @@ impl StitcherError {
             Self::Io(error) => {
                 return match error.kind() {
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
-                        "The system drive is full. Free space for temporary files and try again."
+                        "The drive with your recordings is full. Make room there and try again."
                     }
                     _ => "Could not prepare the video for export. Check the log for details.",
                 }
@@ -138,6 +138,13 @@ pub struct ExportedFile {
     pub warning: Option<&'static str>,
 }
 
+/// The intermediate file is as large as the video. The system's folder for temporary files is often
+/// kept in memory, so the caller names a folder on a disk.
+fn working_folder(work_dir: &Path) -> std::io::Result<tempfile::TempDir> {
+    std::fs::create_dir_all(work_dir)?;
+    media_backend::export_scratch_dir("retakeforge-export-", Some(work_dir))
+}
+
 /// Export GOPs to an output file with optional chapter markers
 pub fn export_to_file(
     mut gops: Vec<Gop>,
@@ -146,6 +153,7 @@ pub fn export_to_file(
     aac_sequence_header: Option<Vec<u8>>,
     output_path: &Path,
     backend: MediaBackend,
+    work_dir: &Path,
 ) -> Result<ExportedFile, StitcherError> {
     if gops.is_empty() {
         return Err(StitcherError::NoData);
@@ -157,7 +165,7 @@ pub fn export_to_file(
     let output_path = output_path.to_path_buf();
 
     // Create temp directory for intermediate file
-    let temp_dir = media_backend::export_scratch_dir("retakeforge-export-", None)?;
+    let temp_dir = working_folder(work_dir)?;
 
     // Count total frames
     let total_frames: usize = gops.iter().map(|g| g.frames.len()).sum();
@@ -217,6 +225,7 @@ pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
     chapters: &[OutputChapter],
     output_path: &Path,
     backend: MediaBackend,
+    work_dir: &Path,
 ) -> Result<ExportedFile, StitcherError> {
     if groups.count() == 0 {
         return Err(StitcherError::NoData);
@@ -226,7 +235,7 @@ pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
     }
 
     let output_path = output_path.to_path_buf();
-    let temp_dir = media_backend::export_scratch_dir("retakeforge-export-", None)?;
+    let temp_dir = working_folder(work_dir)?;
 
     tracing::info!(
         "Exporting project cut: {} GOPs, {} chapters → {:?}",
@@ -587,7 +596,7 @@ mod tests {
             std::io::ErrorKind::QuotaExceeded,
         ] {
             let message = StitcherError::Io(kind.into()).user_message();
-            assert!(message.contains("system drive is full"));
+            assert!(message.contains("drive with your recordings is full"));
             assert!(!message.contains("another drive"));
         }
     }
@@ -647,6 +656,7 @@ mod tests {
             None,
             Path::new("test.mp4"),
             MediaBackend::default(),
+            Path::new("unused"),
         );
         assert!(matches!(result, Err(StitcherError::NoData)));
     }

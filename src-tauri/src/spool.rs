@@ -1117,6 +1117,11 @@ impl SpoolReadSnapshot {
         self.entry(seq).is_some()
     }
 
+    /// Bytes of one captured record in the file.
+    pub fn record_len(&self, seq: u64) -> Option<u64> {
+        self.entry(seq).map(|entry| entry.end_offset - entry.offset)
+    }
+
     /// Index-side epoch assignment for one captured record. `Some(None)` is a record whose epoch
     /// is explicitly unknown (legacy payload); `None` means the record is not in this snapshot.
     pub fn epoch_id_for_seq(&self, seq: u64) -> Option<Option<u32>> {

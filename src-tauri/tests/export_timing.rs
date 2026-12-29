@@ -343,6 +343,7 @@ fn measure(
         &chapters,
         &output,
         backend,
+        dir.path(),
     )
     .unwrap();
 
@@ -562,6 +563,7 @@ fn awkward_chapters_reach_the_file_through_every_exporter() {
             &chapters,
             &output,
             backend,
+            dir.path(),
         )
         .unwrap();
         let info: serde_json::Value = serde_json::from_slice(&run(

@@ -272,6 +272,17 @@ pub async fn export_recording(
             .unwrap_or("none".to_string())
     );
 
+    let bytes = gops.iter().map(|gop| gop.total_size() as u64).sum();
+    if let Some(error) = check_export_space(&state, std::path::Path::new(&output_path), bytes) {
+        return Ok(ExportResult {
+            success: false,
+            output_path: None,
+            error: Some(error),
+            gops_exported: 0,
+            warning: None,
+        });
+    }
+    let work_dir = export_work_dir(&state);
     let backend = state.media_backend();
     let result = tokio::task::spawn_blocking(move || {
         let clock = crate::stitcher::OutputClock::new(&gops, &origins);
@@ -282,6 +293,7 @@ pub async fn export_recording(
             aac_header,
             std::path::Path::new(&output_path),
             backend,
+            &work_dir,
         )
     })
     .await
@@ -347,6 +359,13 @@ enum Place {
 impl Place {
     fn missing() -> std::io::Error {
         std::io::Error::new(std::io::ErrorKind::NotFound, "group is gone")
+    }
+
+    fn bytes(&self, seq: u64) -> u64 {
+        match self {
+            Self::Memory(item) => item.gop.total_size() as u64,
+            Self::File(snapshot) => snapshot.record_len(seq).unwrap_or(0),
+        }
     }
 
     fn times(&self, seq: u64) -> std::io::Result<GopTimes> {
@@ -465,6 +484,78 @@ fn groups_of_take(
     got
 }
 
+/// Where an export writes its intermediate file: beside the footage. That is always a real disk with
+/// room for recordings, while the system's folder for temporary files is often kept in memory. And
+/// what a crash leaves there is ours to remove, which it would not be beside the video.
+fn export_work_dir(state: &AppState) -> std::path::PathBuf {
+    state.data_dir.join("spool").join("export")
+}
+
+/// Says before an export begins that it cannot fit. `bytes` is the size of the footage, `disks` what
+/// is free beside the footage and beside the video.
+fn export_does_not_fit(
+    bytes: u64,
+    disks: (Option<u64>, Option<u64>),
+    same_disk: bool,
+    recording: bool,
+) -> Option<String> {
+    // Container and packet headers.
+    let file = bytes + bytes / 50;
+    // A recording that goes on meanwhile must not run into a full disk.
+    let keep = if recording { 1 << 30 } else { 16 << 20 };
+    let size = |bytes: u64| match bytes {
+        0..1_000_000_000 => format!("{} MB", bytes.div_ceil(1_000_000)),
+        1_000_000_000..10_000_000_000 => format!("{:.1} GB", bytes as f64 / 1e9),
+        _ => format!("{} GB", bytes / 1_000_000_000),
+    };
+    let (needed, reason) = if same_disk {
+        (2 * file + keep, "for the video and a temporary file")
+    } else {
+        (file + keep, "for a temporary file")
+    };
+    if let Some(free) = disks.0.filter(|free| *free < needed) {
+        return Some(format!(
+            "This export needs about {} on the drive with your recordings {reason}. Only {} are free. Make room there and try again.",
+            size(needed),
+            size(free)
+        ));
+    }
+    let needed = file + (16 << 20);
+    let free = disks.1.filter(|free| !same_disk && *free < needed)?;
+    Some(format!(
+        "The video needs about {}. Only {} are free on the chosen drive. Choose another drive.",
+        size(needed),
+        size(free)
+    ))
+}
+
+/// `export_does_not_fit` for the disks of this computer. A disk that does not answer is no reason to
+/// refuse.
+fn check_export_space(state: &AppState, output: &std::path::Path, bytes: u64) -> Option<String> {
+    let footage = state.data_dir.join("spool");
+    let footage = if footage.is_dir() {
+        &footage
+    } else {
+        &state.data_dir
+    };
+    // A link to an existing video is followed when it is saved.
+    let output = output.canonicalize().unwrap_or_else(|_| output.into());
+    let video = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let message = export_does_not_fit(
+        bytes,
+        ((state.free_space)(footage), (state.free_space)(video)),
+        crate::recording::same_disk(footage, video),
+        state.assignment_started.load(Ordering::SeqCst),
+    );
+    if message.is_some() {
+        tracing::warn!(name: "rf.export_space", bytes, "There is not enough room for this export");
+    }
+    message
+}
+
 struct ProjectExport {
     project: crate::types::Project,
     output_path: String,
@@ -500,10 +591,15 @@ impl ProjectExport {
 
 /// Plain core, called on a blocking worker for GOP collection and remux/validation.
 fn export_project_core(job: ProjectExport, state: &AppState) -> Result<ExportResult, String> {
+    let work_dir = export_work_dir(state);
     export_project_core_with(
         job,
         state,
-        crate::stitcher::export_gops_with_chapters::<ExportFootage>,
+        |groups, clock, avc, aac, chapters, path, backend| {
+            crate::stitcher::export_gops_with_chapters(
+                groups, clock, avc, aac, chapters, path, backend, &work_dir,
+            )
+        },
     )
 }
 
@@ -695,6 +791,16 @@ fn export_project_core_with(
     };
     let mixed = headers.mixed.then_some(MIXED_SETTINGS);
     let gop_count = groups.len();
+    let bytes = groups.iter().map(|g| g.place.bytes(g.seq)).sum();
+    if let Some(error) = check_export_space(state, std::path::Path::new(&output_path), bytes) {
+        return Ok(ExportResult {
+            success: false,
+            output_path: None,
+            error: Some(error),
+            gops_exported: 0,
+            warning: None,
+        });
+    }
     let mut groups = ExportFootage {
         groups,
         buffer: state.buffer.clone(),
@@ -4690,7 +4796,14 @@ mod tests {
                 |gops, clock, avc, aac, chapters, path, backend| {
                     damage();
                     crate::stitcher::export_gops_with_chapters(
-                        gops, clock, avc, aac, chapters, path, backend,
+                        gops,
+                        clock,
+                        avc,
+                        aac,
+                        chapters,
+                        path,
+                        backend,
+                        &export_work_dir(&app),
                     )
                 },
             )
@@ -4839,5 +4952,54 @@ mod tests {
             .unwrap();
             assert!(result.success, "{:?}", result.error);
         }
+    }
+
+    #[test]
+    fn an_export_without_room_says_which_drive_and_how_much() {
+        const GB: u64 = 1_000_000_000;
+        let says = |free: (u64, u64), same, recording| {
+            export_does_not_fit(10 * GB, (Some(free.0), Some(free.1)), same, recording)
+        };
+        // One disk holds the footage, the temporary file and the video.
+        assert_eq!(
+            says((12 * GB, 12 * GB), true, false).unwrap(),
+            "This export needs about 20 GB on the drive with your recordings for the video and a temporary file. Only 12 GB are free. Make room there and try again."
+        );
+        assert_eq!(says((21 * GB, 21 * GB), true, false), None);
+        // A recording that goes on keeps a gigabyte.
+        assert!(says((21 * GB, 21 * GB), true, true).is_some());
+        // Two disks.
+        assert_eq!(says((12 * GB, 12 * GB), false, false), None);
+        assert!(says((GB / 2, 12 * GB), false, false)
+            .unwrap()
+            .contains("Only 500 MB are free. Make room there"));
+        assert_eq!(
+            says((12 * GB, 2 * GB), false, false).unwrap(),
+            "The video needs about 10 GB. Only 2.0 GB are free on the chosen drive. Choose another drive."
+        );
+        assert_eq!(
+            export_does_not_fit(10 * GB, (None, None), false, true),
+            None
+        );
+    }
+
+    /// Refused before anything is written, and never through the folder for temporary files.
+    #[test]
+    fn an_export_that_does_not_fit_never_begins() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = saved_take(dir.path());
+        let mut app = crate::AppState::new(dir.path().to_path_buf());
+        *app.project.write().unwrap() = one_take_project(take);
+        assert!(export_work_dir(&app).starts_with(dir.path()));
+        app.free_space = |_| Some(1000);
+        let output = dir.path().join("video.mp4").to_string_lossy().to_string();
+        let job = ProjectExport::capture(&app, output, None).unwrap();
+        let result = export_project_core_with(job, &app, |_, _, _, _, _, _, _| {
+            panic!("the export began");
+        })
+        .unwrap();
+        assert!(result.error.unwrap().contains("drive with your recordings"));
+        assert!(!export_work_dir(&app).exists());
+        assert!(crate::recording::same_disk(dir.path(), dir.path()));
     }
 }
