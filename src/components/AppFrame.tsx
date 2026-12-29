@@ -180,6 +180,20 @@ function Shell(props: { onHome?: () => void }) {
   });
   const showIngestNag = () => ingestMismatch() && !ingestNagDismissed();
 
+  // Pause leaves the recording open. Keep the store guard and explain the refusal
+  // through the same path for a click, the command palette and the keyboard.
+  const undoBlocked = () => proj.project.status === "recording";
+  const undoReason = "Stop streaming in OBS before undoing edits.";
+  const [showUndoReason, setShowUndoReason] = createSignal(false);
+  let undoTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(undoTimer));
+  const attemptUndo = () => {
+    if (!undoBlocked()) return proj.actions.undo();
+    clearTimeout(undoTimer);
+    setShowUndoReason(true);
+    undoTimer = setTimeout(() => setShowUndoReason(false), 4500);
+  };
+
   // Global commands — registered in the registry (→ shown in `?` help) + bound.
   // mod+digit (not bare digit) so per-mode bare-digit keys don't collide.
   useCommands([
@@ -202,7 +216,7 @@ function Shell(props: { onHome?: () => void }) {
     }),
     // Undo/redo: backend snapshot stacks over every user verb. Benign no-ops while
     // recording or when the stack is empty.
-    { id: "app.undo", title: "Undo", group: "Global", keys: ["mod+z"], run: () => proj.actions.undo() },
+    { id: "app.undo", title: "Undo", group: "Global", keys: ["mod+z"], run: attemptUndo },
     { id: "app.redo", title: "Redo", group: "Global", keys: ["mod+shift+z"], run: () => proj.actions.redo() },
     // Monitor follow starts off on every app launch. Both commands are assignable as
     // global hotkeys in Settings > Hotkeys without taking ActionBar space; resume clears
@@ -301,10 +315,11 @@ function Shell(props: { onHome?: () => void }) {
         {/* Top-bar undo/redo buttons matching Ctrl+Z / Ctrl+Shift+Z. No-ops while recording. */}
         <button
           data-rf-name="Undo"
-          title={proj.project.status === "recording" ? "Undo is unavailable while recording" : "Undo (Ctrl+Z)"}
-          disabled={proj.project.status === "recording"}
-          onClick={() => proj.actions.undo()}
-          class="hidden h-6 w-6 items-center justify-center rounded border border-border text-text-secondary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-text-secondary compact:flex"
+          aria-label="Undo"
+          title={undoBlocked() ? undoReason : "Undo (Ctrl+Z)"}
+          aria-disabled={undoBlocked()}
+          onClick={attemptUndo}
+          class="hidden h-6 w-6 items-center justify-center rounded border border-border text-text-secondary hover:text-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:text-text-secondary compact:flex"
         >
           <Icon name="undo" size={13} />
         </button>
@@ -335,6 +350,12 @@ function Shell(props: { onHome?: () => void }) {
           <span class="hidden standard:inline">{SRC_BADGE[proj.sourceStatus()].label}</span>
         </span>
         <ObsControl />
+      </div>
+
+      <div role="status" aria-atomic="true" data-rf-name="Undo status" class="pointer-events-none fixed right-3 top-12 z-50">
+        <Show when={showUndoReason() && undoBlocked()}>
+          <div class="rounded border border-border bg-surface-raised px-3 py-2 text-xs shadow">{undoReason}</div>
+        </Show>
       </div>
 
       {/* RTMP port conflict banners. Two states the backend can report:

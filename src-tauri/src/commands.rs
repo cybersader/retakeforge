@@ -287,7 +287,7 @@ pub async fn export_recording(
             Ok(ExportResult {
                 success: false,
                 output_path: None,
-                error: Some(e.to_string()),
+                error: Some(e.user_message()),
                 gops_exported: 0,
                 warning: None,
             })
@@ -581,7 +581,7 @@ fn export_project_core_with(
             Ok(ExportResult {
                 success: false,
                 output_path: None,
-                error: Some(e.to_string()),
+                error: Some(e.user_message()),
                 gops_exported: 0,
                 warning: None,
             })

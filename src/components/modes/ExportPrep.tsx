@@ -8,6 +8,7 @@ import { fmtChapter, type LaneView } from "../../demo/sampleProject";
 import { useProject } from "../../state/projectStore";
 import { useCommands } from "../../lib/commands";
 import { useModePlayback } from "../../context/CaptureCommandProvider";
+import { createProjectExport } from "../../lib/projectExport";
 import { shipsToOutput } from "../../lib/takeStates";
 import { TakePlayer, type TakePlayerApi, type PreviewState } from "../modules/Viewport/TakePlayer";
 import { hasTauri } from "../../lib/globalKeymap";
@@ -364,33 +365,8 @@ export function ExportPrep() {
     }
   };
 
-  // Export status line (no toast system) — surfaces save-dialog/export progress + result.
-  const [exportStatus, setExportStatus] = createSignal("");
-  const [exportWarning, setExportWarning] = createSignal("");
-  // Export MP4 via native save dialog and backend `export_project`: walks the derived EDL
-  // in segment order, concatenates every shipping take, and embeds chapter metadata from
-  // segment starts and promoted markers.
-  const doExport = async () => {
-    log.info("action", "export project → save dialog");
-    if (!hasTauri()) { setExportStatus("Export needs the desktop app (not available in demo/sim)."); return; }
-    try {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      const { invoke } = await import("@tauri-apps/api/core");
-      const path = await save({ title: "Export MP4", defaultPath: "retake-export.mp4", filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
-      if (!path) { setExportStatus(""); return; } // cancelled
-      setExportWarning("");
-      setExportStatus("Exporting the curated cut…");
-      const res = await invoke<{ success: boolean; output_path?: string; error?: string; warning?: string; gops_exported: number }>(
-        "export_project", { outputPath: path },
-      );
-      log.info("action", `export_project result: ${JSON.stringify(res)}`);
-      setExportStatus(res?.success ? `Exported ${res.gops_exported} GOPs → ${res.output_path}` : `Export failed: ${res?.error ?? "unknown"}`);
-      if (res?.success) setExportWarning(res.warning ?? "");
-    } catch (e) {
-      log.error("action", `export failed: ${e}`);
-      setExportStatus(`Export failed: ${e}`);
-    }
-  };
+  const { run: doExport, status: exportStatus, warning: exportWarning, showAction: setExportStatus } =
+    createProjectExport(proj.totalOutputMs);
   const copyChapters = async () => {
     log.info("action", "copy chapters");
     const text = proj.exportLanes().map((l) => l.chapter).filter(Boolean).join("\n");
@@ -764,9 +740,9 @@ export function ExportPrep() {
 
         <OutputRail />
 
-        <div class="flex items-center gap-3 bg-surface-raised px-3" style={{ "grid-area": "actionbar" }}>
+        <div class="flex min-w-0 items-center gap-3 bg-surface-raised px-3" style={{ "grid-area": "actionbar" }}>
           <OverflowBar items={exportActions()} class="flex-1" />
-          <span class="shrink-0 truncate text-xs text-text-secondary" title={exportStatus()}>
+          <span role="status" class="min-w-0 max-w-[60%] truncate text-xs text-text-secondary" title={exportStatus()}>
             {exportStatus() || `${proj.chapterCount()} chapters`}
           </span>
         </div>

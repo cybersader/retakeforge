@@ -19,6 +19,7 @@ import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause"
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
 import { resolveCaptureTargetTake } from "../../lib/captureTarget";
 import { setAllSegsCollapsed } from "../../lib/segmentCollapse";
+import { createProjectExport } from "../../lib/projectExport";
 import { hasTauri } from "../../lib/globalKeymap";
 import { tauriThumb } from "../../lib/thumbScheduler";
 import { log } from "../../logger";
@@ -220,14 +221,38 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
   // menu adds direct quick export to MP4. Uses accent tokens so ink contrast stays legible
   // across all design styles.
   const [exportMenu, setExportMenu] = createSignal(false);
-  let exportRoot: HTMLDivElement | undefined;
+  let exportToggle!: HTMLButtonElement;
+  let menu!: HTMLDivElement;
+  const closeMenu = () => {
+    setExportMenu(false);
+    exportToggle.focus({ preventScroll: true });
+  };
+  const menuKey = (event: KeyboardEvent) => {
+    const items = Array.from(menu.querySelectorAll("button"));
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape" || (event.key === "Tab" && (event.shiftKey ? index === 0 : index === items.length - 1))) {
+      event.preventDefault();
+      closeMenu();
+    } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const step = event.key === "ArrowUp" ? -1 : 1;
+      items[(index + step + items.length) % items.length].focus();
+    }
+    // The focused menu owns these keys, including Space and Enter.
+    event.stopPropagation();
+  };
   createEffect(() => {
     if (!exportMenu()) return;
-    const onDoc = (e: MouseEvent) => { if (exportRoot && !exportRoot.contains(e.target as Node)) setExportMenu(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setExportMenu(false); };
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    onCleanup(() => { document.removeEventListener("mousedown", onDoc); document.removeEventListener("keydown", onKey); });
+    menu.querySelector("button")?.focus({ preventScroll: true });
+    const outside = (e: Event) => {
+      if (e.target instanceof Node && !menu.contains(e.target) && !exportToggle.contains(e.target)) setExportMenu(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+    });
   });
   // Keycap visibility on action buttons (always, hover, or help-only) from appearance settings.
   const keysMode = () => variant("actionbar-keys");
@@ -277,28 +302,29 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
   return (
     <div
       data-module="action-bar"
-      // min-w-0 + overflow-hidden keep the grid item from overflowing its track
-      // (WebKitGTK otherwise lets the scroll region's scrollbar extend under the
-      // pinned Export split).
-      class="relative flex min-w-0 items-center gap-1.5 overflow-hidden bg-surface-raised px-3"
+      class="relative flex min-w-0 items-center gap-1.5 bg-surface-raised px-3"
       style={{ "grid-area": "actionbar" }}
     >
       <ModuleName name="Action Bar" pos="right-2 top-1/2 -translate-y-1/2" />
-      <div class="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
-        <For each={props.items}>
-          {(it, i) => (
-            <>
-              <Show when={i() > 0 && it.group !== props.items[i() - 1].group}>
-                <div class="h-5 w-px shrink-0 bg-border" />
-              </Show>
-              {btn(it)}
-            </>
-          )}
-        </For>
+      {/* Clip only the scrolling group. On WebKitGTK its scrollbar must stop
+          before the pinned split, but the menu needs to extend above the bar. */}
+      <div class="min-w-0 flex-1 overflow-hidden">
+        <div class="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+          <For each={props.items}>
+            {(it, i) => (
+              <>
+                <Show when={i() > 0 && it.group !== props.items[i() - 1].group}>
+                  <div class="h-5 w-px shrink-0 bg-border" />
+                </Show>
+                {btn(it)}
+              </>
+            )}
+          </For>
+        </div>
       </div>
-      <div ref={exportRoot} class="relative flex shrink-0 items-center gap-2">
+      <div class="relative flex shrink-0 items-center gap-2 self-stretch">
         <Show when={props.exportMsg}>
-          <span class="max-w-[140px] truncate text-[10px] text-text-secondary" title={props.exportMsg}>{props.exportMsg}</span>
+          <span role="status" class="text-[10px] text-text-secondary">{props.exportMsg}</span>
         </Show>
         <div class="flex">
           <button
@@ -309,7 +335,11 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
             <Icon name="export" size={12} /> Export
           </button>
           <button
+            ref={exportToggle}
             onClick={() => setExportMenu((v) => !v)}
+            on:keydown={(event) => {
+              if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+            }}
             title="Export options"
             aria-haspopup="menu"
             aria-expanded={exportMenu()}
@@ -319,19 +349,20 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
           </button>
         </div>
         <Show when={exportMenu()}>
-          <div role="menu" class="absolute bottom-full right-0 z-50 mb-1 w-56 overflow-hidden rounded-lg border border-border bg-surface-overlay py-1 shadow-xl">
+          <div ref={menu} role="menu" aria-label="Export options" on:keydown={menuKey}
+            class="absolute bottom-full right-0 z-[100] mb-1 w-56 overflow-hidden rounded-lg border border-border bg-surface-overlay py-1 shadow-xl">
             <button
               role="menuitem"
-              onClick={() => { setExportMenu(false); props.onExport?.(); }}
-              class="flex w-full items-start gap-2 px-3 py-1.5 text-left text-[11px] hover:bg-surface-inset"
+              onClick={() => { closeMenu(); props.onExport?.(); }}
+              class="flex w-full items-start gap-2 px-3 py-1.5 text-left text-[11px] hover:bg-surface-inset focus:bg-surface-inset focus:outline-2 focus:-outline-offset-2 focus:outline-accent"
             >
               <Icon name="export" size={13} class="mt-px shrink-0 text-text-secondary" />
               <span><span class="font-medium text-text-primary">Review in Export-Prep</span><br /><span class="text-[10px] text-text-secondary">Arrange chapters and the cut, then export</span></span>
             </button>
             <button
               role="menuitem"
-              onClick={() => { setExportMenu(false); props.onQuickExport?.(); }}
-              class="flex w-full items-start gap-2 px-3 py-1.5 text-left text-[11px] hover:bg-surface-inset"
+              onClick={() => { closeMenu(); props.onQuickExport?.(); }}
+              class="flex w-full items-start gap-2 px-3 py-1.5 text-left text-[11px] hover:bg-surface-inset focus:bg-surface-inset focus:outline-2 focus:-outline-offset-2 focus:outline-accent"
             >
               <Icon name="download" size={13} class="mt-px shrink-0 text-text-secondary" />
               <span><span class="font-medium text-text-primary">Quick export to MP4…</span><br /><span class="text-[10px] text-text-secondary">Export every Good take now · pick a file</span></span>
@@ -838,36 +869,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     log.info("action", "export → Export-Prep");
     void dispatchCommandById(registry?.commands() ?? [], "mode.export-prep", { source: "ui" });
   };
-  // Direct MP4 export from the split-button dropdown using the same export_project backend
-  // path as Export-Prep (all shipping takes concatenated) without leaving Capture-Edit.
-  const [exportMsg, setExportMsg] = createSignal("");
-  const [exportWarning, setExportWarning] = createSignal("");
-  const quickExportNow = async () => {
-    if (!hasTauri()) { setExportMsg("Export needs the desktop app."); return; }
-    try {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      const { invoke } = await import("@tauri-apps/api/core");
-      const path = await save({ title: "Quick export MP4", defaultPath: "retake-export.mp4", filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
-      if (!path) return;
-      setExportWarning("");
-      setExportMsg("Exporting…");
-      log.info("action", "quick export now → export_project");
-      const res = await invoke<{ success: boolean; error?: string; warning?: string }>("export_project", { outputPath: path });
-      log.info("action", `quick export result: ${JSON.stringify(res)}`);
-      if (!res.success) {
-        setExportMsg(`Export failed: ${res.error ?? "Unknown error"}`);
-      } else if (res.warning) {
-        setExportMsg("");
-        setExportWarning(res.warning);
-      } else {
-        setExportMsg("Exported");
-        setTimeout(() => setExportMsg((current) => current === "Exported" ? "" : current), 4000);
-      }
-    } catch (e) {
-      log.error("action", `quick export failed: ${e}`);
-      setExportMsg(`Export failed: ${e}`);
-    }
-  };
+  const { run: quickExportNow, status: exportMsg, warning: exportWarning } =
+    createProjectExport(proj.totalOutputMs, true);
   const actionCommand = (actionBarId: string) =>
     ACTION_CATALOG.find((entry) => entry.actionBarId === actionBarId)?.commandId;
   const actionStatus = (actionBarId: string) => {

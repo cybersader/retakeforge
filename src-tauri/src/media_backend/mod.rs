@@ -162,8 +162,7 @@ pub struct OutputChapter {
     pub title: String,
 }
 
-// The direct CLI path writes in place. Another export must not open the same file
-// before remux and publication are complete, even if it uses a different backend.
+// Serialize publishers even when two exports use different backends.
 static EXPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// FFmpeg's chapter text and the explicit app chapter boundaries describe the same cut.
@@ -190,14 +189,19 @@ pub fn export<E: From<anyhow::Error>>(
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"));
     #[cfg(any(feature = "media-craft", feature = "media-libav"))]
     let playback_check_failed = std::cell::Cell::new(false);
-    dispatch(
+    // Resolve a selected link once. Keep the requested format even if the real
+    // file has another extension, but stage on the real file's filesystem.
+    let destination = resolve_destination(output).map_err(anyhow::Error::from)?;
+    let stage_name = destination.with_file_name(output.file_name().unwrap_or_default());
+    let original = writable_target(&destination)?;
+    let (stage, warning) = dispatch(
         selected,
         MediaJob::Export,
         |backend| {
             #[cfg(any(feature = "media-craft", feature = "media-libav"))]
             {
                 anyhow::ensure!(is_mp4, "The built-in exporter only supports MP4");
-                let stage = StagedMp4::new(output)?;
+                let stage = StagedExport::new(&stage_name)?;
                 match backend {
                     #[cfg(feature = "media-libav")]
                     MediaBackend::FfmpegBuiltin => libav::remux(input, metadata, &stage.path)?,
@@ -205,7 +209,7 @@ pub fn export<E: From<anyhow::Error>>(
                     MediaBackend::Artcraft => craft::remux(input, chapters, &stage.path)?,
                     _ => anyhow::bail!(NOT_BUILT),
                 }
-                publish_checked(stage, output, |path| {
+                checked(stage, |path| {
                     playback_check_failed.set(true);
                     validate_playback(path, "ffmpeg".as_ref())
                         .inspect(|_| playback_check_failed.set(false))
@@ -217,27 +221,29 @@ pub fn export<E: From<anyhow::Error>>(
                 anyhow::bail!(NOT_BUILT)
             }
         },
-        || {
+        || -> Result<_, E> {
+            let stage = StagedExport::new(&stage_name)?;
+            cli(&stage.path)?;
             #[cfg(any(feature = "media-craft", feature = "media-libav"))]
             if playback_check_failed.get() {
                 // Stream copy can reproduce damage already rejected by the native playback check.
                 // Everything else uses the same CLI path as an explicit program selection.
-                let stage = StagedMp4::new(output)?;
-                cli(&stage.path)?;
-                return publish_checked(stage, output, |path| {
+                return checked(stage, |path| {
                     let error = match validate_playback(path, "ffmpeg".as_ref()) {
                         Ok(true) => return Ok(true),
                         Ok(false) => anyhow::anyhow!("No playback verifier was available."),
                         Err(error) => error,
                     };
-                    anyhow::bail!(
-                        "Fallback MP4 was not saved. Switch Media backend to FFmpeg program to export without this check. {error}"
-                    );
-                }).map_err(E::from);
+                    anyhow::bail!(PlaybackFailure(error));
+                })
+                .map_err(E::from);
             }
-            cli(output).map(|()| None)
+            Ok((stage, None))
         },
-    )
+    )?;
+    // A failed rename is a destination problem. Never retry it with another encoder.
+    stage.publish(&destination, original)?;
+    Ok(warning)
 }
 
 /// Per-export scratch is owner-only on Unix; TempDir's default follows the process umask.
@@ -263,54 +269,212 @@ pub fn export_scratch_dir(
 #[cfg(any(feature = "media-craft", feature = "media-libav"))]
 const UNVERIFIED_EXPORT: &str = "Playback unverified. Open the MP4 to check it.";
 
-#[cfg(any(feature = "media-craft", feature = "media-libav"))]
-struct StagedMp4 {
-    _dir: tempfile::TempDir,
+pub(crate) const PLAYBACK_FAILURE: &str = "Fallback MP4 was not saved. Switch Media backend to FFmpeg program to export without this check.";
+
+#[derive(Debug, thiserror::Error)]
+#[error("{PLAYBACK_FAILURE} {0}")]
+pub(crate) struct PlaybackFailure(anyhow::Error);
+
+#[derive(Debug, thiserror::Error)]
+#[error("The destination appeared during export. Choose another name or folder.")]
+pub(crate) struct DestinationAppeared;
+
+fn resolve_destination(output: &Path) -> std::io::Result<std::path::PathBuf> {
+    match std::fs::symlink_metadata(output) {
+        Ok(info) if info.is_symlink() => output.canonicalize(),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(output.to_owned()),
+    }
+}
+
+// Keep the original inode alive on Unix. Windows can defer deletion until the
+// last handle closes, so remember the file ID without retaining that handle.
+#[cfg(unix)]
+struct Target(std::fs::File);
+#[cfg(windows)]
+#[derive(PartialEq)]
+struct Target(u32, u32, u32);
+
+#[cfg(windows)]
+fn identify(file: std::fs::File) -> std::io::Result<Target> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file owns a live handle and info is writable for this call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(Target(
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+// Directory write access alone can allow replacing a read-only file on Unix.
+fn writable_target(output: &Path) -> anyhow::Result<Option<Target>> {
+    use std::io::ErrorKind;
+    match std::fs::symlink_metadata(output) {
+        Ok(info) => {
+            if !info.is_file() || info.permissions().readonly() {
+                return Err(std::io::Error::from(ErrorKind::PermissionDenied).into());
+            }
+            let file = std::fs::OpenOptions::new().write(true).open(output)?;
+            #[cfg(unix)]
+            let target = Target(file);
+            #[cfg(windows)]
+            let target = identify(file)?;
+            Ok(Some(target))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+struct StagedExport {
+    published: bool,
     path: std::path::PathBuf,
 }
 
-#[cfg(any(feature = "media-craft", feature = "media-libav"))]
-impl StagedMp4 {
+impl StagedExport {
     fn new(output: &Path) -> anyhow::Result<Self> {
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let dir = export_scratch_dir(".retakeforge-export-", Some(parent))?;
-        let path = dir.path().join("output.mp4");
+        let mut path = dir.path().join("output");
+        if let Some(extension) = output.extension() {
+            path.set_extension(extension);
+        }
         // The private directory protects the stage. Create the file with normal output
         // permissions (0666 filtered by umask on Unix), not NamedTempFile's owner-only mode.
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)?;
-        Ok(Self { _dir: dir, path })
+        // Drop removes this file and only an empty directory, never other contents.
+        let _ = dir.keep();
+        Ok(Self {
+            path,
+            published: false,
+        })
     }
 
-    fn publish(self, output: &Path) -> anyhow::Result<()> {
-        #[cfg(unix)]
-        match std::fs::metadata(output) {
-            Ok(existing) => std::fs::set_permissions(&self.path, existing.permissions())?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+    fn publish(mut self, output: &Path, original: Option<Target>) -> anyhow::Result<()> {
+        let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
+        anyhow::ensure!(
+            file.metadata()?.len() > 0,
+            "The exporter wrote an empty file"
+        );
+        file.sync_all()?;
+        drop(file);
+        let current = if original.is_some() {
+            writable_target(output)?
+        } else {
+            None
+        };
+        if let Some((original, current)) = original.zip(current) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let old = original.0.metadata()?;
+                let now = current.0.metadata()?;
+                anyhow::ensure!(
+                    old.dev() == now.dev() && old.ino() == now.ino(),
+                    DestinationAppeared
+                );
+                if let Err(error) = std::fs::set_permissions(&self.path, now.permissions()) {
+                    tracing::warn!(target: TARGET, %error, "Could not copy export permissions");
+                }
+            }
+            #[cfg(windows)]
+            anyhow::ensure!(original == current, DestinationAppeared);
+            // Never unlink the existing video first, even on Windows.
+            std::fs::rename(&self.path, output)?;
+        } else {
+            // Keep cleanup with StagedExport, including when the first move fails.
+            let mut stage = tempfile::TempPath::from_path(&self.path);
+            stage.disable_cleanup(true);
+            if let Err(failure) = stage.persist_noclobber(output) {
+                retry_new_name(&self.path, output, failure.error)?;
+            }
         }
-        std::fs::rename(&self.path, output)?;
+        self.published = true;
         Ok(())
     }
 }
 
-#[cfg(any(feature = "media-craft", feature = "media-libav"))]
-fn publish_checked(
-    stage: StagedMp4,
-    output: &Path,
-    validate: impl FnOnce(&Path) -> anyhow::Result<bool>,
-) -> anyhow::Result<Option<&'static str>> {
-    let verified = validate(&stage.path)?;
-    stage.publish(output)?;
-    if !verified {
-        tracing::warn!(target: TARGET, "MP4 saved without an independent playback check");
+// Some volumes support ordinary rename but neither an exclusive rename nor
+// tempfile's hard-link fallback. Never retry a collision or a normal I/O failure.
+fn retry_new_name(stage: &Path, output: &Path, error: std::io::Error) -> anyhow::Result<()> {
+    use std::io::ErrorKind;
+    if error.kind() == ErrorKind::AlreadyExists {
+        anyhow::bail!(DestinationAppeared);
     }
-    Ok((!verified).then_some(UNVERIFIED_EXPORT))
+    #[cfg(unix)]
+    let unsupported = error.raw_os_error().is_some_and(|code| {
+        // macOS distinguishes ENOTSUP from EOPNOTSUPP; Linux aliases them.
+        [
+            libc::EINVAL,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+            libc::EPERM,
+            libc::ENOSYS,
+        ]
+        .contains(&code)
+    });
+    #[cfg(windows)]
+    let unsupported = {
+        use windows_sys::Win32::Foundation::{
+            ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
+        };
+        matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(
+                ERROR_CALL_NOT_IMPLEMENTED
+                    | ERROR_INVALID_FUNCTION
+                    | ERROR_INVALID_PARAMETER
+                    | ERROR_NOT_SUPPORTED
+            )
+        )
+    };
+    if !unsupported && error.kind() != ErrorKind::Unsupported {
+        return Err(error.into());
+    }
+    // This fallback cannot be atomic against a new arrival. Check immediately
+    // before renaming and count even a dangling link as an occupied name.
+    match std::fs::symlink_metadata(output) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(std::fs::rename(stage, output)?),
+        Err(e) => Err(e.into()),
+        Ok(_) => anyhow::bail!(DestinationAppeared),
+    }
+}
+
+impl Drop for StagedExport {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+#[cfg(any(feature = "media-craft", feature = "media-libav"))]
+fn checked(
+    stage: StagedExport,
+    validate: impl FnOnce(&Path) -> anyhow::Result<bool>,
+) -> anyhow::Result<(StagedExport, Option<&'static str>)> {
+    let verified = validate(&stage.path)?;
+    if !verified {
+        tracing::warn!(target: TARGET, "No independent playback check was available");
+    }
+    Ok((stage, (!verified).then_some(UNVERIFIED_EXPORT)))
 }
 
 #[cfg(any(feature = "media-craft", feature = "media-libav"))]

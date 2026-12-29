@@ -14,7 +14,7 @@ RetakeForge receives video from OBS via a local RTMP stream. This page covers th
 5. Set Stream Key to anything (e.g., `retake`)
 6. Click OK
 
-Now "Start Streaming" in OBS sends video to RetakeForge.
+In OBS, **Start Streaming** sends video to RetakeForge. To save a Take, click **Start Recording** in RetakeForge too. See [First Recording](./first-recording.md).
 
 ## Encoder Settings
 
@@ -66,8 +66,8 @@ If Replay shows "Live Delay cannot use this video format", stop the stream, corr
 
 ## WebSocket (Optional)
 
-For OBS control features (start/stop streaming from RetakeForge):
+You can record without a WebSocket password. These steps let you control OBS from RetakeForge:
 
-1. Go to **Tools > WebSocket Server Settings**
-2. Enable the WebSocket server
-3. Note the port (default: 4455)
+1. In OBS, open **Tools > WebSocket Server Settings**. Enable the server and leave authentication on. The default port is `4455`.
+2. Choose **Show Connect Info** and copy the server password. Close the connection info window and click **OK** in **WebSocket Server Settings** to apply the change.
+3. In a RetakeForge project, click the **OBS** button that says **password needed** at the top right. Expand the **OBS** row with the same **password needed** message and enter the **WebSocket password**. Wait for **OBS connected**.

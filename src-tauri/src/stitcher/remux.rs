@@ -32,6 +32,82 @@ pub enum StitcherError {
     Publication(#[from] anyhow::Error),
 }
 
+impl StitcherError {
+    /// Diagnostics (including FFmpeg's stderr) stay in the log, never in the action bar.
+    pub fn user_message(&self) -> String {
+        use std::io::ErrorKind;
+        let kind = match self {
+            Self::FfmpegNotFound => return self.to_string(),
+            // Direct I/O writes the intermediate FLV and chapter files. The
+            // destination stage and rename go through Publication instead.
+            Self::Io(error) => {
+                return match error.kind() {
+                    ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                        "The system drive is full. Free space for temporary files and try again."
+                    }
+                    _ => "Could not prepare the video for export. Check the log for details.",
+                }
+                .to_owned()
+            }
+            Self::Publication(error) => {
+                if error.is::<media_backend::PlaybackFailure>() {
+                    return media_backend::PLAYBACK_FAILURE.to_owned();
+                }
+                if let Some(reason) = error.downcast_ref::<media_backend::DestinationAppeared>() {
+                    return reason.to_string();
+                }
+                let io = error.downcast_ref::<std::io::Error>();
+                #[cfg(windows)]
+                if matches!(io.and_then(std::io::Error::raw_os_error), Some(32 | 33)) {
+                    return "The video is open in another program.".to_owned();
+                }
+                io.map(std::io::Error::kind)
+            }
+            Self::FfmpegError(stderr) => ffmpeg_write_error(stderr),
+            _ => None,
+        };
+        match kind {
+            Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => {
+                "The drive is full. Choose another drive."
+            }
+            Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => {
+                "Can't write here. Choose another name or folder."
+            }
+            Some(ErrorKind::NotFound) if matches!(self, Self::Publication(_)) => {
+                "The destination is gone. Choose another location."
+            }
+            Some(ErrorKind::NotFound) => {
+                "FFmpeg could not find a file it needed. Try exporting again."
+            }
+            _ => "Could not save the video. Check the log for details.",
+        }
+        .to_owned()
+    }
+}
+
+fn ffmpeg_write_error(stderr: &str) -> Option<std::io::ErrorKind> {
+    use std::io::ErrorKind;
+    let text = stderr.to_ascii_lowercase();
+    if text.contains("no space left")
+        || text.contains("disk full")
+        || text.contains("disk quota exceeded")
+    {
+        Some(ErrorKind::StorageFull)
+    } else if text.contains("permission denied") || text.contains("read-only file system") {
+        Some(ErrorKind::PermissionDenied)
+    } else if text.contains("no such file or directory") {
+        Some(ErrorKind::NotFound)
+    } else if text.contains("error writing")
+        || text.contains("error closing file")
+        || text.contains("error muxing a packet")
+        || text.contains("input/output error")
+    {
+        Some(ErrorKind::Other)
+    } else {
+        None
+    }
+}
+
 pub struct ExportedFile {
     pub path: PathBuf,
     pub warning: Option<&'static str>,
@@ -53,11 +129,6 @@ pub fn export_to_file(
     }
 
     let output_path = output_path.to_path_buf();
-
-    // Ensure output directory exists
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
 
     // Create temp directory for intermediate file
     let temp_dir = media_backend::export_scratch_dir("retakeforge-export-", None)?;
@@ -119,9 +190,6 @@ pub fn export_gops_with_chapters(
     }
 
     let output_path = output_path.to_path_buf();
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let temp_dir = media_backend::export_scratch_dir("retakeforge-export-", None)?;
 
     let total_frames: usize = gops.iter().map(|g| g.frames.len()).sum();
@@ -190,9 +258,6 @@ pub fn export_session<B: GopBuffer>(
     }
 
     let output_path = output_path.to_path_buf();
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
 
     // Resolve each active take to its GOPs from the buffer
     let all_summaries = buffer.get_gop_summaries();
@@ -596,7 +661,10 @@ pub(crate) fn run_ffmpeg_remux(
 
     let result = crate::host_command::host_command("ffmpeg")
         .args([
-            "-y", // Overwrite output
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y", // Overwrite only our private stage
             "-i",
             input.to_str().unwrap_or(""),
             "-i",
@@ -618,16 +686,15 @@ pub(crate) fn run_ffmpeg_remux(
             }
         })?;
 
-    if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
+    // Some FFmpeg builds report a failed trailer or close only on stderr.
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    // A stream-copy input diagnostic alone must not bypass the fallback playback check.
+    if !result.status.success() || ffmpeg_write_error(&stderr).is_some() {
         tracing::error!("FFmpeg stderr: {}", stderr);
         return Err(StitcherError::FfmpegError(stderr.to_string()));
     }
-
-    // Log FFmpeg output for debugging
-    let stderr = String::from_utf8_lossy(&result.stderr);
     if !stderr.is_empty() {
-        tracing::debug!("FFmpeg output: {}", stderr);
+        tracing::debug!("FFmpeg diagnostics: {}", stderr);
     }
 
     Ok(())
@@ -638,6 +705,68 @@ mod tests {
     use super::*;
     use crate::video::MediaFrame;
     use std::time::Duration;
+
+    #[test]
+    fn write_failures_are_distinct_from_input_diagnostics() {
+        assert!(ffmpeg_write_error("Error writing trailer: Broken pipe").is_some());
+        assert!(ffmpeg_write_error("Error closing file: Input/output error").is_some());
+        assert!(
+            ffmpeg_write_error("[aac] Input buffer exhausted before END element found").is_none()
+        );
+    }
+
+    #[test]
+    fn export_diagnostics_stay_out_of_the_message() {
+        let stderr = "ffmpeg version ...\nError writing trailer: No space left on device";
+        let full = StitcherError::FfmpegError(stderr.into());
+        assert_eq!(
+            full.user_message(),
+            "The drive is full. Choose another drive."
+        );
+        let io = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert_eq!(
+            StitcherError::Publication(io.into()).user_message(),
+            full.user_message()
+        );
+        assert!(StitcherError::FfmpegError("Permission denied".into())
+            .user_message()
+            .contains("another name or folder"));
+        assert!(!StitcherError::FfmpegError("private file path".into())
+            .user_message()
+            .contains("private"));
+    }
+
+    #[test]
+    fn export_temporary_space_is_not_destination_space() {
+        for kind in [
+            std::io::ErrorKind::StorageFull,
+            std::io::ErrorKind::QuotaExceeded,
+        ] {
+            let message = StitcherError::Io(kind.into()).user_message();
+            assert!(message.contains("system drive is full"));
+            assert!(!message.contains("another drive"));
+        }
+    }
+
+    #[test]
+    fn export_missing_input_is_not_a_missing_destination() {
+        let error =
+            StitcherError::FfmpegError("/private/input.flv: No such file or directory".into());
+        assert!(!error.user_message().contains("destination"));
+        assert!(!error.user_message().contains("private"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn export_sharing_violations_explain_the_open_video() {
+        for code in [32, 33] {
+            let error = StitcherError::Publication(std::io::Error::from_raw_os_error(code).into());
+            assert_eq!(
+                error.user_message(),
+                "The video is open in another program."
+            );
+        }
+    }
 
     fn make_test_gop() -> Gop {
         let mut gop = Gop::new(

@@ -7,33 +7,31 @@ This tutorial walks through a complete Creator Mode recording session in under t
 
 ## 1. Start RetakeForge
 
-Launch the installed **RetakeForge** app (or run `bun start` if you built from source), then create or open a project from the Workspace Picker.
-
-Wait until RetakeForge shows the local RTMP server is listening on `127.0.0.1:1935`.
+Open **RetakeForge**. In the welcome window, choose **Create my first project**. If you see **Choose a project** instead, select **New project**.
 
 ## 2. Start Streaming from OBS
 
-In OBS, click **Start Streaming**. RetakeForge's status indicator turns green as incoming video arrives.
-
-:::tip
-If the status stays red, double-check your [OBS stream target](./obs-setup.md).
-:::
+In OBS, click **Start Streaming**. Switch back to RetakeForge and wait for **Start Recording** to appear. If it doesn't appear, check your [OBS stream target](./obs-setup.md).
 
 ## 3. Record Some Content
 
-Talk for about 30 seconds. RetakeForge buffers the incoming stream as GOPs (groups of pictures) in memory.
+Click **Start Recording** in RetakeForge. Streaming alone sends video to the app without saving a Take. Wait for the red **REC** timer to start, then talk for about 30 seconds.
 
 ## 4. Retry or Rewind a Bad Take
 
 Press **R** (or global **Ctrl+Shift+T**) to retry the current take, or **Shift+R** (global **Ctrl+Shift+R**) to scrap the active recording take at the nearest keyframe boundary without overwriting earlier takes.
 
-## 5. Add a Marker or Chapter
+After pressing **R**, record the replacement for about 10 seconds. The first Take stays in the project as an Alternative.
 
-Press **M** (or global **Ctrl+Shift+M**) to drop a marker, or press **C** to drop a chapter marker directly. You can also promote any marker to a chapter in **Export-Prep** before exporting.
+## 5. Start a second chapter
+
+Press **N** to start a new Segment while recording. Each Segment with a Good Take becomes a chapter. Keep talking for another five seconds. In OBS, click **Stop Streaming**, then return to RetakeForge.
 
 ## 6. Export to MP4
 
-Open **Export-Prep** (or click Quick Export in Capture-Edit) and click **Export MP4**. RetakeForge copies the kept GOPs into an MP4 without re-encoding them.
+Open the **Export** tab (Ctrl+4 on Windows or Linux, Command+4 on Mac). Choose **Export MP4** or press **E**. Choose a folder and file name, then click **Save**.
+
+Open the MP4 in a video player. You should hear your replacement and the second Segment, without the first attempt. RetakeForge copies every Good Take in order without re-encoding the video.
 
 ## What Just Happened
 

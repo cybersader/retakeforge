@@ -28,6 +28,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 - The Back menu in Replay keeps the same button selected when Live Delay stalls briefly.
+- The Quick Export menu opens above the action bar, even in the smallest window. You can use the arrow keys to choose an item and Escape to return to the button.
+- You can save a new video on drives that support ordinary renames but do not support hard links or renaming without replacement.
+- The welcome window starts with keyboard focus on “Create my first project” so you can press Enter to begin.
+- When you Tab to a rename button, the pencil and its focus ring are now visible.
+- If you try to undo an edit while recording or paused, the button and shortcut now explain that you need to stop streaming in OBS first.
+- Each Segment now shows the combined time of all its Good Takes, just as Export-Prep does.
+- A failed export leaves an existing video intact. Export-Prep and Quick Export keep the reason visible and tell you which drive needs space. Saving through a symbolic link now updates the video without replacing the link.
+- Export-Prep and Quick Export now explain how to include a Take before asking for a file name if there is nothing to export.
+- The first recording guide now shows when to click Start Recording in RetakeForge and how to connect the optional OBS controls.
 - **Look-Back no longer goes dark between pictures:** After "-10s", a new speed, a press on the strip or "Live", the last picture stays until the next one is ready. If that takes longer than about a second, the bar says "Loading...". The buttons keep their place, also on the way back to Live, where the bar used to disappear behind a waiting screen.
 - **Quick presses count:** Several quick presses of "-10s" on a keyboard or remote could be lost while the picture changed. Now each one counts, and different buttons in quick order do the same as they do slowly. A press on the way back to Live waits for the picture, and Back takes it back.
 - **Save keeps the part you see:** If you press Save while the next picture still loads, Replay saves the part that is marked at that moment. This also works on the way back to Live, while the label says "Going to Live".
