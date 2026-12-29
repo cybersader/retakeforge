@@ -1,4 +1,4 @@
-import { createSignal, createEffect, onCleanup, onMount, For, Show, type Component } from "solid-js";
+import { createSignal, createMemo, createEffect, onCleanup, onMount, For, Show, type Component } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { hasTauriDiagHost } from "../ipc/diag";
 import { flightRecorder } from "../lib/flightRecorder";
@@ -131,8 +131,9 @@ function Shell(props: { onHome?: () => void; onOpenProject?: (id: number) => voi
   // RTMP port-conflict warning: poll stream stats to surface when port 1935 cannot be bound
   // (another process holds it, so OBS streams elsewhere and this window sees no stream).
   const liveStats = useStreamStats(1500);
-  // The project can be older than what the backend does.
-  const recording = () => liveStats().recording_armed ?? proj.project.status === "recording";
+  // The project can be older than what the backend does. Memoized so 1.5s stats polls
+  // do not notify consumers like ForgeMenuBar when recording state has not changed.
+  const recording = createMemo(() => liveStats().recording_armed ?? proj.project.status === "recording");
   // "LIVE" only while video arrives.
   const noVideo = () => proj.sourceStatus() === "live" && !liveStats().is_streaming;
   const sourceBadge = () => SRC_BADGE[noVideo() ? "no-video" : proj.sourceStatus()];
