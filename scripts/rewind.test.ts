@@ -7,6 +7,7 @@ import { ACTION_CATALOG } from "../src/lib/actionCatalog";
 import { ACTION_DEFS, keepUnchanged } from "../src/lib/actions";
 import { CaptureCommandController } from "../src/lib/captureCommands";
 import { noteRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../src/lib/rewindSeconds";
+import { isHeldKey, pressAge } from "../src/lib/commands";
 import { stateLabel, stateMeta, shipsToOutput } from "../src/lib/takeStates";
 import { makeProjectStore } from "../src/state/projectStore";
 
@@ -117,6 +118,28 @@ describe("Rewind", () => {
     expect(changed[0]).not.toBe(first[0]);
     expect(changed[0].label).toBe("Rewind 10 s");
     expect(changed[1]).toBe(first[1]);
+  });
+
+  test("a held key is one press, and the press keeps its own time", async () => {
+    const provider = readFileSync("src/context/CaptureCommandProvider.tsx", "utf8");
+    expect(provider).toContain("oncePerPress: true");
+    expect(isHeldKey({ oncePerPress: true }, { repeat: true })).toBe(true);
+    expect(isHeldKey({ oncePerPress: true }, { repeat: false })).toBe(false);
+    // Moving through the list goes on while the key is held.
+    expect(isHeldKey({}, { repeat: true })).toBe(false);
+    expect(pressAge({ timeStamp: 1_000 }, 1_450)).toBe(450);
+    expect(pressAge({ timeStamp: 1_500 }, 1_450)).toBe(0);
+    expect(pressAge({ timeStamp: Number.NaN }, 1_450)).toBe(0);
+    const ages: unknown[] = [];
+    const project = structuredClone(demoProject);
+    project.status = "recording";
+    const controller = new CaptureCommandController({
+      state: { project: () => project, sourceStatus: () => "live", streaming: () => true, paused: () => false, preview: () => undefined },
+      actions: { rewind: (age?: number) => { ages.push(age); } } as never,
+      pause: { set: async () => {}, toggle: async () => {} },
+    });
+    await controller.run("capture.rewind", { source: "local", ageMs: 3_000 });
+    expect(ages).toEqual([3_000]);
   });
 
   test("a row that Rewind made says so and does not ship", () => {

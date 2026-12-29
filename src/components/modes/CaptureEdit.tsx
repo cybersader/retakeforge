@@ -14,7 +14,7 @@ import { variant } from "../../lib/appearance";
 import { useObsMeter } from "../../lib/useObsMeter";
 import type { TakeTileData } from "../shared/TakeTile";
 import { useProject } from "../../state/projectStore";
-import { dispatchCommandById, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
+import { dispatchCommandById, pressAge, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
 import { useStreamStats } from "../../lib/useStreamStats";
 import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
@@ -203,7 +203,7 @@ interface ActionItem {
   lucide?: string;
   label?: string;
   title: string;
-  onClick?: () => void;
+  onClick?: (event: Event) => void;
   variant?: "good" | "danger";
   active?: boolean; // toggled-ON state (e.g. Pause showing "Resume" while capture is held) — amber
   group?: number; // divider grouping (registry-driven)
@@ -262,7 +262,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
     <button
       // Blur after click so a focused toolbar button does not capture subsequent Space or
       // Enter presses instead of letting the hotkey dispatcher handle them.
-      onClick={(e) => { it.onClick?.(); e.currentTarget.blur(); }}
+      onClick={(e) => { it.onClick?.(e); e.currentTarget.blur(); }}
       // Prevent double-firing when a focused button handles Space/Enter on keyup while the
       // document-level keydown hotkey dispatcher already ran the action (which would toggle
       // pause and immediately resume). Mouse clicks still trigger onClick normally.
@@ -895,10 +895,10 @@ export function CaptureEdit(props: { active?: () => boolean }) {
       ? capture.status(commandId, { source: "ui" })
       : { available: false, reason: "This action is not registered" };
   };
-  const fireAction = (actionBarId: string) => {
+  const fireAction = (actionBarId: string, press: Event) => {
     const commandId = actionCommand(actionBarId);
     if (!commandId) return;
-    void capture.run(commandId, { source: "ui" }).catch((error) =>
+    void capture.run(commandId, { source: "ui", ageMs: pressAge(press) }).catch((error) =>
       log.warn("action", `${commandId} failed: ${error}`),
     );
   };
@@ -920,7 +920,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         // Pause lights up amber while capture is held — the button itself shows the state
         // (was just an icon/label swap that read as "nothing happened").
         active: d.id === "pause" && isPaused(),
-        onClick: () => fireAction(d.id),
+        onClick: (press) => fireAction(d.id, press),
         disabled: !status.available,
         disabledReason: status.reason,
         keys,

@@ -30,7 +30,7 @@ import type { TakeTileData } from "../components/shared/TakeTile";
 export interface ProjectActions {
   setTakeState: (segmentId: number, takeId: number, state: TakeState) => void;
   /** Leave out the last seconds of the running take and go on in a new one. */
-  rewind: () => void;
+  rewind: (ageMs?: number) => void;
   togglePromote: (segmentId: number, takeId: number, markerId: number) => void;
   moveSegment: (segmentId: number, delta: number) => void;
   /** Drag-to-move: drop a segment at an explicit index. */
@@ -79,7 +79,7 @@ export interface ProjectActions {
 export interface ProjectSource {
   load: () => Promise<Project>;
   setTakeState: (segmentId: number, takeId: number, state: TakeState) => Promise<Project>;
-  rewind: () => Promise<Project>;
+  rewind: (ageMs?: number) => Promise<Project>;
   togglePromote: (segmentId: number, takeId: number, markerId: number) => Promise<Project>;
   /** Persist a marker's label (Export-Prep chapter editing). Optimistic-only without it. */
   setMarkerLabel?: (segmentId: number, takeId: number, markerId: number, label: string) => Promise<Project>;
@@ -191,9 +191,9 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
   };
 
   // Only the backend knows the groups, and with them the cut. The demo has a rule of its own.
-  const rewind: ProjectActions["rewind"] = () => {
+  const rewind: ProjectActions["rewind"] = (ageMs = 0) => {
     log.info("action", "rewind");
-    if (source) sync(source.rewind());
+    if (source) sync(source.rewind(ageMs));
     else setProject(produce((p) => rewindTake(p, rewindSeconds() * 1000, 1000)));
   };
 

@@ -14,6 +14,8 @@ struct Desk {
     now_ms: u64,
     open_ms: u64,
     group_ms: u64,
+    /// How long the clock of the stream has stood still.
+    stood_ms: u64,
 }
 
 impl Desk {
@@ -30,6 +32,7 @@ impl Desk {
             now_ms: 0,
             open_ms: 0,
             group_ms,
+            stood_ms: 0,
         };
         desk.start();
         desk
@@ -82,7 +85,7 @@ impl Desk {
     }
 
     fn rewind(&self) -> Project {
-        press(&self.app).unwrap()
+        press(&self.app, self.now_ms + self.stood_ms, 0).unwrap()
     }
 
     fn pause(&self) {
@@ -447,6 +450,29 @@ fn during_a_stall_the_cut_counts_what_has_arrived() {
         rows(&d.project()),
         [(Active, 0, 6), (Abandoned, 7, 12), (Active, 13, 15)]
     );
+}
+
+/// The clock of the stream stands, but the person waits before they press again.
+#[test]
+fn a_late_press_during_a_stall_is_not_in_a_row() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(19_400);
+    d.rewind();
+    d.stood_ms = 3_000;
+    assert_eq!(rows(&d.rewind())[0], (Active, 0, 13));
+    d.stood_ms = 4_000;
+    assert_eq!(rows(&d.rewind())[0], (Active, 0, 8));
+}
+
+/// The page was busy and hands over three presses at once. Their own times count.
+#[test]
+fn presses_that_arrive_together_count_from_their_own_time() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(29_400);
+    for (age_ms, last) in [(8_000, 15), (4_000, 15), (3_000, 10)] {
+        let done = press(&d.app, d.now_ms, age_ms).unwrap();
+        assert_eq!(rows(&done)[0], (Active, 0, last), "{age_ms}");
+    }
 }
 
 #[test]

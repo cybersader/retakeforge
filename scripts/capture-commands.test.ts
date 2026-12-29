@@ -97,7 +97,7 @@ describe("CaptureCommandController", () => {
     expect(h.calls).toEqual([
       { action: "retry", args: [h.segment.id] },
       { action: "newTake", args: [h.segment.id] },
-      { action: "rewind", args: [] },
+      { action: "rewind", args: [undefined] },
     ]);
   });
 

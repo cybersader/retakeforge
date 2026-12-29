@@ -193,7 +193,7 @@ export class CaptureCommandController {
         actions.newTake(segmentId!);
         return;
       case "capture.rewind":
-        actions.rewind();
+        actions.rewind(invocation.ageMs);
         return;
       case "capture.good": {
         const target = preview!.stateTarget!;

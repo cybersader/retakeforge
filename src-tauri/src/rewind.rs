@@ -61,8 +61,12 @@ impl SavedGroups {
 pub struct Press {
     /// How far back, at least.
     pub back_ms: u64,
+    /// How long the press waited before it got here.
+    pub waited_ms: u64,
     /// On the clock of the stream.
     pub at_ms: u64,
+    /// On a clock that never stands still, unlike the one of a stream that stalls.
+    pub wall_ms: u64,
     /// The group that is being filled. `None` while paused: Pause drops it.
     pub open: Option<u64>,
     /// Resume was pressed, and no group has arrived since.
@@ -238,7 +242,7 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
         .filter(|last| last.going_on == running);
     let empty = take.duration_ms == 0;
     let in_a_row = last.as_ref().is_some_and(|last| {
-        let waited = press.at_ms.saturating_sub(last.pressed_ms);
+        let waited = press.wall_ms.saturating_sub(last.wall_ms);
         // While paused nothing is recorded, however long it takes.
         waited <= IN_A_ROW_MS || (empty && last.paused && press.open.is_none())
     });
@@ -273,7 +277,7 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
                 all: false,
             }
         } else {
-            cut(take, groups, open_ms, press.back_ms)
+            cut(take, groups, open_ms, press.back_ms + press.waited_ms)
         };
         if cut.all {
             leave_out(project, running, now);
@@ -329,6 +333,7 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
         rest,
         open: press.open,
         pressed_ms: press.at_ms,
+        wall_ms: press.wall_ms,
         paused: press.open.is_none(),
         before,
         at_pause,
@@ -350,8 +355,19 @@ pub fn drop_empty_rest(project: &mut Project) {
     }
 }
 
-/// Rewind the recording by the seconds of the setting.
-pub fn press(app: &AppState) -> Result<Project, String> {
+/// Milliseconds since the app began. Only differences count.
+fn wall_ms() -> u64 {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let began = BEGAN.get_or_init(std::time::Instant::now);
+    began.elapsed().as_millis() as u64 + LONGEST_WAIT_MS
+}
+
+/// A press that waited longer in a page that hangs counts as this old.
+const LONGEST_WAIT_MS: u64 = 30_000;
+
+/// Rewind the recording by the seconds of the setting. The press was `age_ms` before `wall_ms`.
+pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, String> {
+    let age_ms = age_ms.min(LONGEST_WAIT_MS);
     let seconds = app
         .settings
         .read()
@@ -367,7 +383,10 @@ pub fn press(app: &AppState) -> Result<Project, String> {
         }
         let press = Press {
             back_ms: ((f64::from(seconds) * 1000.0) as u64).max(1),
+            // The seconds count from the press. What came while it waited is left out as well.
+            waited_ms: age_ms,
             at_ms,
+            wall_ms: wall_ms.saturating_sub(age_ms),
             open: (!app.is_paused.load(SeqCst)).then_some(open),
             just_resumed: app.resume_pending.load(SeqCst),
         };
@@ -389,8 +408,11 @@ pub fn press(app: &AppState) -> Result<Project, String> {
 
 /// Capture verb: leave out the last seconds and go on recording.
 #[tauri::command]
-pub async fn project_rewind(app: tauri::State<'_, AppState>) -> Result<Project, String> {
-    press(app.inner())
+pub async fn project_rewind(
+    age_ms: Option<u64>,
+    app: tauri::State<'_, AppState>,
+) -> Result<Project, String> {
+    press(app.inner(), wall_ms(), age_ms.unwrap_or(0))
 }
 
 #[cfg(test)]

@@ -200,6 +200,8 @@ pub struct Rewound {
     pub open: Option<u64>,
     /// On the clock of the stream.
     pub pressed_ms: u64,
+    /// The same moment on a clock that never stands still.
+    pub wall_ms: u64,
     pub paused: bool,
     /// The good part before the cut, if one is left.
     pub before: Option<TakeId>,

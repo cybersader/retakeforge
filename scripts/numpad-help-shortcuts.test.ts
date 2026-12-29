@@ -477,8 +477,8 @@ describe("global-route suppression in the keydown dispatcher", () => {
     expect(dispatcher).not.toContain("normalize(global) === match.combo");
 
     const globalRoute = readFileSync(join(import.meta.dir, "../src/lib/useGlobalShortcuts.ts"), "utf8");
-    expect(globalRoute).toContain("listen<string>(\"forge-command\"");
-    expect(globalRoute).toContain("dispatchCommand(command, { source: \"global\" })");
+    expect(globalRoute).toContain("listen<{ id: string; atMs: number }>(\"forge-command\"");
+    expect(globalRoute).toContain("dispatchCommand(command, invocation)");
     expect(globalRoute).toContain("focusedGlobalGuardReason(command)");
   });
 });

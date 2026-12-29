@@ -18,6 +18,14 @@ export type CommandInvocationSource = "local" | "global" | "ui" | "settings";
 
 export interface CommandInvocation {
   source: CommandInvocationSource;
+  /** How long ago the press was. A busy page hears of it late. */
+  ageMs?: number;
+}
+
+/** The age of a press, on the clock of the page, which neither a new time nor a sleep can move. */
+export function pressAge(event: Pick<Event, "timeStamp">, now = performance.now()): number {
+  const age = now - event.timeStamp;
+  return Number.isFinite(age) ? Math.max(0, age) : 0;
 }
 
 export interface Command {
@@ -30,11 +38,18 @@ export interface Command {
   // focused). Settings → Hotkeys shows a "global" toggle on these. The actual global
   // bind lives in lib/globalKeymap; Rust registers it via set_global_shortcuts.
   globalEligible?: boolean;
+  /** One press runs it once. A held key does not press it again. */
+  oncePerPress?: boolean;
   /** Current state gate, evaluated at invocation time rather than only when UI renders. */
   availability?: (invocation: CommandInvocation) => boolean;
   /** Human-readable explanation paired with a false availability result. */
   disabledReason?: (invocation: CommandInvocation) => string | undefined;
   run: (invocation: CommandInvocation) => void | Promise<void>;
+}
+
+/** The keyboard repeats a held key. For most recording actions that would be one cut after the other. */
+export function isHeldKey(command: Pick<Command, "oncePerPress">, e: Pick<KeyboardEvent, "repeat">): boolean {
+  return e.repeat && command.oncePerPress === true;
 }
 
 export type CommandDispatchResult =
@@ -210,6 +225,10 @@ export function CommandRegistryProvider(props: ParentProps) {
     const match = commandForKeyCandidates(commands(), candidates, focusedRegion(), scope);
     if (!match) return;
 
+    if (isHeldKey(match.command, e)) {
+      e.preventDefault();
+      return;
+    }
     // The OS-global route owns this exact press: swallow the focused-app copy (see
     // `suppressLocalForGlobal`, which holds the whole decision so it can be tested).
     if (suppressLocalForGlobal(match, e)) {
@@ -217,7 +236,7 @@ export function CommandRegistryProvider(props: ParentProps) {
       return;
     }
     e.preventDefault();
-    void dispatchCommand(match.command, { source: "local" });
+    void dispatchCommand(match.command, { source: "local", ageMs: pressAge(e) });
   };
   createEffect(() => {
     document.addEventListener("keydown", onKey);
