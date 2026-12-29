@@ -1,5 +1,5 @@
 import { pageEvent } from "../logger";
-import { LIVE_PART_MAX_BYTES, StageHttpError, type LivePart } from "../ipc/delayLoop";
+import { LIVE_NEXT_AFTER, StageHttpError, stageLive } from "../ipc/delayLoop";
 import { onScreensChanged } from "../ipc/screens";
 import { bounded, boundedRequest, type StageIO } from "./delayStage";
 
@@ -23,35 +23,6 @@ const ASK_AGAIN_MS = 700, ASK_AGAIN = 4;
 const UNSUPPORTED_MS = 2000;
 /** Behind the picture that shows, only this much stays in the player. */
 const KEEP_S = 2;
-
-const U64 = /^(0|[1-9][0-9]{0,19})$/;
-const isU64 = (v: string | null): v is string => !!v && U64.test(v) && (v.length < 20 || v <= "18446744073709551615");
-const NEXT_AFTER = "18446744073709551615";
-
-/** Reads live responses with `arrayBuffer()` instead of `body.getReader()` so WebKitGTK does not retain
- * per-request stream state in WKFastMalloc across hours of 10 Hz polling. */
-async function fetchLive(io: StageIO, signal: AbortSignal, from?: { run: string; after: string }): Promise<LivePart> {
-  if (from && (!/^\d+\/\d+\/\d+$/.test(from.run) || !isU64(from.after))) throw new Error("Invalid live route");
-  const base = io.windows ? "http://rfcache.localhost" : "rfcache://localhost";
-  const path = from ? `/live/v1/frames/${from.run}/${from.after}` : "/live/v1/init";
-  const response = await io.fetch(base + path, {
-    method: "GET", cache: "no-store", credentials: "omit",
-    redirect: "error", referrerPolicy: "no-referrer", signal,
-  });
-  if (response.status !== 200 && !(from && response.status === 204)) throw new StageHttpError(response.status);
-  const h = response.headers;
-  if (response.redirected || h.get("x-rf-proto") !== "1") throw new Error("Stage protocol mismatch");
-  const run = h.get("x-rf-run"), last = h.get("x-rf-last"), codec = h.get("x-rf-codec");
-  if (h.get("cache-control") !== "no-store" || !run || !/^\d+\/\d+\/\d+$/.test(run) || !isU64(last) ||
-    (from ? run !== from.run : !codec || !/^avc1\.[\da-f]{6}$/i.test(codec) || response.status !== 200) ||
-    Number(h.get("content-length")) > LIVE_PART_MAX_BYTES) throw new Error("Invalid live response");
-  if (response.status === 204) return { run, last, codec, bytes: null };
-  const length = Number(h.get("content-length"));
-  if (!Number.isSafeInteger(length) || length <= 0) throw new Error("Invalid live response");
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length !== length || signal.aborted) throw new Error("Invalid live response");
-  return { run, last, codec, bytes };
-}
 
 /** `none` while no video arrives, `denied` when the screen is not private, `unsupported` when this computer cannot play it. */
 export type LiveState = "none" | "showing" | "denied" | "unsupported";
@@ -85,7 +56,7 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
       target.addEventListener("error", () => failed(new Error("The live player failed")), { once: true, signal });
       run();
     }));
-  const ask = (from?: { run: string; after: string }) => boundedRequest(io, round.signal, LIVE_ANSWER_MS, signal => fetchLive(io, signal, from));
+  const ask = (from?: { run: string; after: string }) => boundedRequest(io, round.signal, LIVE_ANSWER_MS, signal => stageLive(io, signal, from));
   const pause = (asked: number) => wait(Math.max(0, FETCH_MS - (io.now() - asked)));
   /** The player goes with everything that it holds, in one step. */
   function drop() {
@@ -130,13 +101,15 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
     const append = (bytes: Uint8Array) => event(buffer, "updateend", () => buffer.appendBuffer(bytes as BufferSource));
     await append(head.bytes!);
     watch(video);
-    const sameUrl = head.last === NEXT_AFTER;
-    let after = sameUrl ? NEXT_AFTER : "0", playing = false;
+    const sameUrl = head.last === LIVE_NEXT_AFTER;
+    let seen = "0", after = sameUrl ? LIVE_NEXT_AFTER : "0", playing = false;
     while (!round.signal.aborted) {
       const asked = io.now();
       const part = await ask({ run: head.run, after });
+      if (part.after !== seen) throw new StageHttpError(410);
       if (part.bytes) {
         await append(part.bytes);
+        seen = part.last;
         if (!sameUrl) after = part.last;
         const ranges = buffer.buffered;
         if (ranges.length) {

@@ -20,7 +20,7 @@ pub(super) const PASS_MS: u64 = if cfg!(target_os = "linux") { 250 } else { 0 };
 const EDGE_MAX_AGE_MS: u64 = 1000;
 /// Asking for frames after this sentinel continues from the last picture served in the same run,
 /// so the page can reuse one URL instead of accumulating one WebKitGTK entry per poll.
-const NEXT_AFTER: u64 = u64::MAX;
+pub(crate) const NEXT_AFTER: u64 = u64::MAX;
 
 /// Retries brief lock contention from ingest or delay queries without blocking the delayed player.
 fn try_briefly<T, E>(
@@ -82,6 +82,8 @@ pub(crate) struct Run {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LivePart {
     pub run: Run,
+    /// The picture number this answer begins after (0 for the header or the first frames after a keyframe).
+    pub after: u64,
     /// Ask for the pictures after this one next.
     pub last: u64,
     /// Only with the header.
@@ -145,6 +147,19 @@ impl Pilot {
         if screens != self.live_pass.screens.load(SeqCst) {
             return Err(503);
         }
+        match get {
+            LiveGet::Init => {
+                if let Ok(mut cursor) = self.live_pass.cursor.lock() {
+                    *cursor = Some((part.run, 0));
+                }
+            }
+            LiveGet::Frames { .. } if !part.bytes.is_empty() => {
+                if let Ok(mut cursor) = self.live_pass.cursor.lock() {
+                    *cursor = Some((part.run, part.last));
+                }
+            }
+            LiveGet::Frames { .. } => {}
+        }
         Ok(part)
     }
     fn live_part(&self, get: LiveGet) -> Result<LivePart, u16> {
@@ -198,11 +213,9 @@ impl Pilot {
                 let codec = format!("avc1.{:02X}{:02X}{:02X}", avc[6], avc[7], avc[8]);
                 // From now on the pictures are kept, so the first question for them finds some.
                 let _ = self.feed.live_frames(run.generation, now, 0);
-                if let Ok(mut cursor) = self.live_pass.cursor.lock() {
-                    *cursor = Some((run, 0));
-                }
                 Ok(LivePart {
                     run,
+                    after: 0,
                     last: NEXT_AFTER,
                     codec: Some(codec),
                     bytes,
@@ -232,52 +245,14 @@ impl Pilot {
                     0 | 1 => (effective_after, Vec::new()),
                     n => (frames[n - 2].n, stage::live(&frames).map_err(status)?),
                 };
-                if !bytes.is_empty() {
-                    if let Ok(mut cursor) = self.live_pass.cursor.lock() {
-                        *cursor = Some((run, last));
-                    }
-                }
                 Ok(LivePart {
                     run,
+                    after: effective_after,
                     last,
                     codec: None,
                     bytes,
                 })
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::try_briefly;
-
-    #[test]
-    fn try_briefly_retries_transient_errors_and_stops_on_fatal() {
-        let mut tries = 0u8;
-        let ok = try_briefly(
-            || {
-                tries += 1;
-                if tries < 3 {
-                    Err(503u16)
-                } else {
-                    Ok(42)
-                }
-            },
-            |&e| e == 503,
-        );
-        assert_eq!(ok, Ok(42));
-        assert_eq!(tries, 3);
-
-        let mut fatal_tries = 0u8;
-        let fatal: Result<(), u16> = try_briefly(
-            || {
-                fatal_tries += 1;
-                Err(404u16)
-            },
-            |&e| e == 503,
-        );
-        assert_eq!(fatal, Err(404));
-        assert_eq!(fatal_tries, 1);
     }
 }

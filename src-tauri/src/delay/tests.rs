@@ -3832,6 +3832,209 @@ fn live_video_has_the_pictures_of_the_unfinished_second() {
     );
 }
 #[test]
+fn live_shared_address_delivers_pictures_in_order_and_checks_boundaries() {
+    use super::live::{
+        LiveGet::{Frames, Init},
+        NEXT_AFTER,
+    };
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    let desk = || Some(VerifiedBinding::desk_private());
+    let get = |what| r.pilot.serve_live(what, r.pilot.reserve_live()?, desk);
+    src.until(500);
+    let probe = r.pilot.feed.try_save_view().unwrap();
+    let pre_run = super::live::Run {
+        generation: probe.generation(),
+        publisher: probe.publisher_epoch(),
+        codec: probe.codec_epoch(),
+    };
+    drop(probe);
+    // Asking the shared address before any header is refused with 410.
+    assert_eq!(
+        get(Frames {
+            run: pre_run,
+            after: NEXT_AFTER,
+        }),
+        Err(410)
+    );
+    let init = get(Init).unwrap();
+    assert_eq!((init.after, init.last), (0, NEXT_AFTER));
+    let run = init.run;
+    let shared = Frames {
+        run,
+        after: NEXT_AFTER,
+    };
+    src.until(900);
+    let before_key = get(shared).unwrap();
+    assert!(before_key.bytes.is_empty());
+    assert_eq!((before_key.after, before_key.last), (0, 0));
+    src.until(1200);
+    let first = get(shared).unwrap();
+    assert_eq!((first.after, first.last), (0, 6));
+    assert_eq!(live_samples(&first.bytes).len(), 6);
+    // Calling again before any new frame keeps the same boundary and returns empty.
+    let idle = get(shared).unwrap();
+    assert!(idle.bytes.is_empty());
+    assert_eq!((idle.after, idle.last), (6, 6));
+    src.until(1300);
+    let second = get(shared).unwrap();
+    assert_eq!((second.after, second.last), (6, 9));
+    assert_eq!(live_samples(&second.bytes).len(), 3);
+    src.until(2100);
+    let third = get(shared).unwrap();
+    assert_eq!((third.after, third.last), (9, 33));
+    assert_eq!(live_samples(&third.bytes).len(), 24);
+    // A new header resets the cursor to the newest keyframe.
+    src.until(3200);
+    let init2 = get(Init).unwrap();
+    assert_eq!((init2.after, init2.last), (0, NEXT_AFTER));
+    let restarted = get(shared).unwrap();
+    assert_eq!(restarted.after, 0);
+    assert_eq!(live_samples(&restarted.bytes).len(), 6);
+    assert_eq!(restarted.last, 66);
+    // Another run returns 409.
+    let other = super::live::Run {
+        generation: run.generation + 1,
+        ..run
+    };
+    assert_eq!(
+        get(Frames {
+            run: other,
+            after: NEXT_AFTER,
+        }),
+        Err(409)
+    );
+    // The old address with an explicit frame number still works and reports the boundary.
+    src.until(3300);
+    let explicit = get(Frames { run, after: 66 }).unwrap();
+    assert_eq!((explicit.after, explicit.last), (66, 69));
+    assert_eq!(live_samples(&explicit.bytes).len(), 3);
+}
+#[test]
+fn live_retries_brief_lock_contention_and_respects_screen_changes() {
+    use super::live::{
+        LiveGet::{Frames, Init},
+        NEXT_AFTER,
+    };
+    use std::time::{Duration, Instant};
+    let r = Rig::new();
+    let mut src = Program::new(&r, 0, 30);
+    let desk = || Some(VerifiedBinding::desk_private());
+    let get = |what| r.pilot.serve_live(what, r.pilot.reserve_live()?, desk);
+    src.until(500);
+    let run = get(Init).unwrap().run;
+    src.until(1200);
+    let pilot = &r.pilot;
+    // Brief lock (~5 ms) on registry succeeds with 200 instead of 503.
+    let first = std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(move || {
+            let _guard = pilot.registry.lock().unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        });
+        rx.recv().unwrap();
+        pilot.serve_live(
+            Frames {
+                run,
+                after: NEXT_AFTER,
+            },
+            pilot.reserve_live().unwrap(),
+            desk,
+        )
+    });
+    let first = first.expect("brief registry contention must not return 503");
+    assert_eq!((first.after, first.last), (0, 6));
+    assert_eq!(live_samples(&first.bytes).len(), 6);
+
+    // Brief lock (~5 ms) on feed succeeds with 200 instead of 503.
+    src.until(1300);
+    let second = std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(move || {
+            let _view = pilot.feed.view().unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        });
+        rx.recv().unwrap();
+        pilot.serve_live(
+            Frames {
+                run,
+                after: NEXT_AFTER,
+            },
+            pilot.reserve_live().unwrap(),
+            desk,
+        )
+    });
+    let second = second.expect("brief feed contention must not return 503");
+    assert_eq!((second.after, second.last), (6, 9));
+    assert_eq!(live_samples(&second.bytes).len(), 3);
+
+    // Long lock on registry or feed fails with 503 well under 250 ms.
+    src.until(1400);
+    for lock_feed in [false, true] {
+        let (res, elapsed) = std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.spawn(move || {
+                if lock_feed {
+                    let _view = pilot.feed.view().unwrap();
+                    tx.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(120));
+                } else {
+                    let _guard = pilot.registry.lock().unwrap();
+                    tx.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            });
+            rx.recv().unwrap();
+            let started = Instant::now();
+            let res = pilot.serve_live(
+                Frames {
+                    run,
+                    after: NEXT_AFTER,
+                },
+                pilot.reserve_live().unwrap(),
+                desk,
+            );
+            (res, started.elapsed())
+        });
+        assert_eq!(res, Err(503));
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "503 took {elapsed:?} (must stay well under 250 ms)"
+        );
+    }
+
+    // Screens changing while waiting on a lock returns 503, no picture, and does not advance the cursor.
+    let changed = std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.spawn(move || {
+            let _guard = pilot.registry.lock().unwrap();
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            pilot.screens_changed();
+        });
+        rx.recv().unwrap();
+        pilot.serve_live(
+            Frames {
+                run,
+                after: NEXT_AFTER,
+            },
+            pilot.reserve_live().unwrap(),
+            desk,
+        )
+    });
+    assert_eq!(changed, Err(503));
+    // Cursor remained at 9 so the next allowed request continues cleanly from 9.
+    let after_change = get(Frames {
+        run,
+        after: NEXT_AFTER,
+    })
+    .unwrap();
+    assert_eq!(after_change.after, 9);
+    assert_eq!(after_change.last, 12);
+}
+#[test]
 fn live_video_keeps_nothing_while_nobody_asks_and_never_blocks_the_delayed_video() {
     use super::live::LiveGet::{Frames, Init};
     let r = Rig::new();
@@ -4145,14 +4348,19 @@ fn live_routes_are_exact() {
     let origin = HeaderValue::from_static(ours);
     let part = super::live::LivePart {
         run,
+        after: 5,
         last: 7,
         codec: None,
         bytes: vec![],
     };
     let empty = live_response(Some(&origin), Ok(part.clone()));
     assert_eq!(
-        (empty.status().as_u16(), &empty.headers()["x-rf-last"]),
-        (204, &HeaderValue::from(7))
+        (
+            empty.status().as_u16(),
+            &empty.headers()["x-rf-after"],
+            &empty.headers()["x-rf-last"]
+        ),
+        (204, &HeaderValue::from(5), &HeaderValue::from(7))
     );
     let full = live_response(
         Some(&origin),
@@ -4163,6 +4371,7 @@ fn live_routes_are_exact() {
     );
     assert_eq!(full.status(), 200);
     assert_eq!(full.headers()["x-rf-run"], "1/2/0");
+    assert_eq!(full.headers()["x-rf-after"], "5");
     // The page refuses an answer without a length, and it can only read the headers that are named here.
     assert_eq!(full.headers()["content-length"], "1");
     let named = full.headers()["access-control-expose-headers"]
@@ -4172,6 +4381,7 @@ fn live_routes_are_exact() {
         "content-length",
         "x-rf-proto",
         "x-rf-run",
+        "x-rf-after",
         "x-rf-last",
         "x-rf-codec",
     ] {
