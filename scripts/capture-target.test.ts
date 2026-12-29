@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { resolveTakeOnPage } from "../src/lib/captureTarget";
+import { numberOf, resolveTakeOnPage } from "../src/lib/captureTarget";
+import { demoProject, takeKey, takeTiles } from "../src/demo/sampleProject";
 
 /** Three parts, and the third is being recorded. */
 const project = {
@@ -35,6 +36,23 @@ describe("the Take on the page", () => {
   test("is not replaced after the opened one was deleted", () => {
     const deleted = resolveTakeOnPage({ project, openedTakeId: 99, openedProjectId: 7, recording: true });
     expect(deleted).toEqual({ kind: "deleted" });
+  });
+
+  test("stays the same Take when Undo gives its number to another", () => {
+    const take = (id: number, owner: string) => ({ ...demoProject.segments[0].takes[0], id, takeOwnershipId: owner });
+    const version = (...takes: ReturnType<typeof take>[]) => ({ ...demoProject, segments: [{ ...demoProject.segments[0], takes }] });
+    const before = version(take(1, "aa"), take(2, "bb"));
+    const after = version(take(1, "aa"), take(3, "bb"), take(2, "cc"));
+    const opened = takeKey(before.segments[0].takes[1]);
+    expect(numberOf(before, opened)).toBe(2);
+    expect(numberOf(after, opened)).toBe(3);
+    // The rows of the list, and with them "Delete?", follow in the same way.
+    const rows = (p: typeof before) => takeTiles(p, p.segments[0].id).map((t) => t.key);
+    expect(rows(before)).toEqual(["aa", "bb"]);
+    expect(rows(after)).toEqual(["aa", "bb", "cc"]);
+    const gone = numberOf(version(take(2, "cc")), opened);
+    const input = { project: version(take(2, "cc")), openedTakeId: gone, openedProjectId: demoProject.id };
+    expect(resolveTakeOnPage({ ...input, recording: true })).toEqual({ kind: "deleted" });
   });
 
   test("never comes from another project with the same number", () => {

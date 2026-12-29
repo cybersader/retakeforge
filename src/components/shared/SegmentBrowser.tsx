@@ -660,7 +660,7 @@ export function SegmentBrowser(props: {
         <For each={rows}>
           {(s, segIdx) => {
             const [takeRows, setTakeRows] = createStore<TakeTileData[]>([]);
-            createComputed(() => setTakeRows(reconcile(props.takesFor?.(s.id) ?? [], { key: "takeId" })));
+            createComputed(() => setTakeRows(reconcile(props.takesFor?.(s.id) ?? [], { key: "key" })));
             const takes = () => takeRows;
             const maxMs = () => takes().reduce((m, t) => Math.max(m, t.durMs ?? 0), 0);
             // Per-segment two-click delete confirm (same idiom as the take trash): the signal

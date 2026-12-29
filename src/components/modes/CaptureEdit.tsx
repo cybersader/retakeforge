@@ -19,7 +19,8 @@ import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
 import { recordingSegmentId } from "../../lib/captureCommands";
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
-import { resolveTakeOnPage } from "../../lib/captureTarget";
+import { numberOf, resolveTakeOnPage } from "../../lib/captureTarget";
+import { takeKey } from "../../demo/sampleProject";
 import { setAllSegsCollapsed } from "../../lib/segmentCollapse";
 import { createProjectExport } from "../../lib/projectExport";
 import { hasTauri } from "../../lib/globalKeymap";
@@ -385,7 +386,15 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const modeActive = () => props.active?.() ?? true;
   const segments = createMemo(() => proj.segmentRows());
   const [selectedId, setSelectedId] = createSignal<number | undefined>();
-  const [previewTakeId, setPreviewTakeId] = createSignal<number | undefined>();
+  const [openedKey, setOpenedKey] = createSignal<string | undefined>();
+  const previewTakeId = createMemo(() => {
+    const key = openedKey();
+    return key == null ? undefined : numberOf(proj.project, key);
+  });
+  const setPreviewTakeId = (id: number | undefined) => {
+    const take = proj.project.segments.flatMap((s) => s.takes).find((t) => t.id === id);
+    setOpenedKey(take && takeKey(take));
+  };
   // Preview-derived command targets are valid for the project in which this mode established
   // them. A project swap invalidates the context even if the next project reuses numeric ids;
   // deliberate navigation/selection re-arms it for the new project.
@@ -432,7 +441,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         const t = s.takes.find((tk) => tk.id === id);
         if (t && t.durationMs > 0) {
           return {
-            key: `${proj.project.id}:${id}:${t.takeOwnershipId ?? "legacy"}`,
+            key: `${proj.project.id}:${takeKey(t)}`,
             projectId: proj.project.id,
             first: t.bufferRange.firstGopIndex,
             last: t.bufferRange.lastGopIndex,

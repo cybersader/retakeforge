@@ -10,6 +10,8 @@
  * A selected Segment is a place in the list. It never stands for one of its Takes.
  */
 
+import { takeKey } from "../demo/sampleProject";
+
 export interface TakeOnPage {
   segmentId: number;
   takeId: number;
@@ -34,6 +36,17 @@ export interface TakeOnPageInput {
   openedProjectId?: number;
   /** Whether footage goes into Takes right now. */
   recording: boolean;
+}
+
+/** No Take has this number. */
+export const GONE = -1;
+
+/** The number that an opened Take has now. Undo can have given its number to another Take. */
+export function numberOf(
+  project: { segments: ReadonlyArray<{ takes: ReadonlyArray<{ id: number; takeOwnershipId?: string }> }> },
+  key: string,
+): number {
+  return project.segments.flatMap((s) => s.takes).find((t) => takeKey(t) === key)?.id ?? GONE;
 }
 
 export function resolveTakeOnPage(input: TakeOnPageInput): TakeOnPageResolution {
