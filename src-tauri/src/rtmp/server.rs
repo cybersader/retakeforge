@@ -750,16 +750,22 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
     // Perform RTMP handshake
     let mut handshake = Handshake::new(PeerType::Server);
     let mut handshake_complete = false;
+    let mut handshake_started = false;
     let mut read_buf = vec![0u8; 4096];
     let mut leftover_bytes: Vec<u8> = Vec::new();
 
     while !handshake_complete {
         let bytes_read = stream.read(&mut read_buf).await?;
         if bytes_read == 0 {
+            if !handshake_started {
+                debug!("RTMP connection closed before handshake");
+                return Ok(());
+            }
             return Err(RtmpError::Handshake(
                 "Connection closed during handshake".into(),
             ));
         }
+        handshake_started = true;
 
         let result = handshake
             .process_bytes(&read_buf[..bytes_read])
@@ -2040,5 +2046,77 @@ mod tests {
             generation,
             buffer.ingest_generation()
         ));
+    }
+
+    #[tokio::test]
+    async fn probe_closing_before_handshake_is_not_an_error() {
+        use crate::buffer::RingBuffer;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            drop(stream);
+        });
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let buffer = Arc::new(RingBuffer::with_defaults());
+        let stats = Arc::new(StreamStats::new());
+        let is_paused = Arc::new(AtomicBool::new(false));
+        let server = RtmpServer::new(0, buffer.clone(), stats.clone(), is_paused.clone());
+        let result = handle_client(
+            stream,
+            buffer,
+            stats,
+            is_paused,
+            EventQueue::new(),
+            Arc::new(Mutex::new(())),
+            Arc::new(AtomicBool::new(false)),
+            None,
+            server.turn(),
+        )
+        .await;
+        client.await.unwrap();
+        assert!(
+            result.is_ok(),
+            "unexpected error on empty probe: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn half_handshake_closing_is_still_an_error() {
+        use crate::buffer::RingBuffer;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(&[0x03, 0x00, 0x00, 0x00]).await.unwrap();
+            stream.flush().await.unwrap();
+            drop(stream);
+        });
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let buffer = Arc::new(RingBuffer::with_defaults());
+        let stats = Arc::new(StreamStats::new());
+        let is_paused = Arc::new(AtomicBool::new(false));
+        let server = RtmpServer::new(0, buffer.clone(), stats.clone(), is_paused.clone());
+        let result = handle_client(
+            stream,
+            buffer,
+            stats,
+            is_paused,
+            EventQueue::new(),
+            Arc::new(Mutex::new(())),
+            Arc::new(AtomicBool::new(false)),
+            None,
+            server.turn(),
+        )
+        .await;
+        client.await.unwrap();
+        assert!(
+            matches!(result, Err(RtmpError::Handshake(_))),
+            "expected handshake error on partial handshake, got {result:?}"
+        );
     }
 }

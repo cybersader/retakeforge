@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -107,6 +107,165 @@ function extractTriggerNames(onField: unknown): string[] {
     return Object.keys(onField as YamlRecord);
   }
   return [];
+}
+
+function extractWorkflowPaths(parsed: ParsedWorkflow, trigger: "push" | "pull_request"): string[] {
+  const onField = parsed.on as Record<string, { paths?: unknown }> | undefined;
+  const paths = onField?.[trigger]?.paths;
+  if (!Array.isArray(paths)) return [];
+  return paths.map(String);
+}
+
+function workflowGlobToRegExp(pattern: string): RegExp {
+  let out = "^";
+  for (let i = 0; i < pattern.length; ) {
+    const ch = pattern[i];
+    if (ch === "*" && pattern[i + 1] === "*") {
+      if (pattern[i + 2] === "/") {
+        out += "(?:.*/)?";
+        i += 3;
+      } else {
+        out += ".*";
+        i += 2;
+      }
+    } else if (ch === "*") {
+      out += "[^/]*";
+      i += 1;
+    } else if (ch === "?") {
+      out += "[^/]";
+      i += 1;
+    } else {
+      out += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+      i += 1;
+    }
+  }
+  out += "$";
+  return new RegExp(out);
+}
+
+function matchesWorkflowPaths(relPath: string, patterns: string[]): boolean {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  return patterns.some(p => workflowGlobToRegExp(p).test(normalized));
+}
+
+const DIRECTORY_TREE_INPUTS = new Set([
+  ".claude/hooks",
+  ".github/actions",
+  ".github/workflows",
+  "scripts/appimage",
+  "src-tauri/native/transcription",
+  "src-tauri/resources/kwin/retakeforge-monitor-follow",
+  "src-tauri/resources/launchers",
+]);
+
+function expandRepoTarget(absPath: string): string[] {
+  if (!existsSync(absPath)) return [];
+  const rel = relative(repoRoot, absPath).replace(/\\/g, "/");
+  if (!rel || rel.startsWith("..") || rel.startsWith("src/") || rel === "src") return [];
+  const st = statSync(absPath);
+  if (st.isFile()) return [rel];
+  if (!st.isDirectory()) return [];
+  if (!DIRECTORY_TREE_INPUTS.has(rel)) return [];
+  const found: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const child = join(dir, entry.name);
+      if (entry.isFile()) {
+        found.push(relative(repoRoot, child).replace(/\\/g, "/"));
+      } else if (entry.isDirectory()) {
+        walk(child);
+      }
+    }
+  };
+  walk(absPath);
+  return found;
+}
+
+function collectNonSrcPathsReadByScriptTests(): Array<{ testFile: string; path: string }> {
+  const results = new Map<string, Set<string>>();
+  const record = (testFile: string, candidateAbs: string) => {
+    for (const rel of expandRepoTarget(candidateAbs)) {
+      if (/^scripts\/[^/]+\.test\.ts$/.test(rel)) continue;
+      if (!results.has(rel)) results.set(rel, new Set());
+      results.get(rel)!.add(testFile);
+    }
+  };
+
+  const scriptsDir = join(repoRoot, "scripts");
+  const testFiles = readdirSync(scriptsDir).filter(f => f.endsWith(".test.ts")).sort();
+
+  for (const testFile of testFiles) {
+    const full = join(scriptsDir, testFile);
+    const text = readFileSync(full, "utf8");
+
+    // Track local base-directory variables derived from repoRoot, repo, or import.meta.dir.
+    const dirVars = new Map<string, string>([
+      ["repoRoot", repoRoot],
+      ["repo", repoRoot],
+      ["import.meta.dir", scriptsDir],
+    ]);
+    for (const m of text.matchAll(
+      /\bconst\s+([A-Za-z_]\w*)\s*=\s*(?:join|resolve)\(\s*(repoRoot|repo|import\.meta\.dir)\s*,([^)\n]+)\)/g,
+    )) {
+      const base = dirVars.get(m[2]);
+      const args = [...m[3].matchAll(/["']([^"'$]+)["']/g)].map(a => a[1]);
+      if (base && args.length > 0 && args.length === m[3].split(",").length) {
+        dirVars.set(m[1], resolve(base, ...args));
+      }
+    }
+
+    // Static relative imports outside src/ (for example ./generate-third-party-notices.mjs).
+    for (const m of text.matchAll(/\bfrom\s+["'](\.\.?\/[^"']+)["']/g)) {
+      const spec = m[1];
+      for (const ext of ["", ".ts", ".mjs", ".js"]) {
+        const candidate = resolve(scriptsDir, spec + ext);
+        if (existsSync(candidate)) {
+          record(testFile, candidate);
+          break;
+        }
+      }
+    }
+
+    // new URL("../..." or "./...", import.meta.url)
+    for (const m of text.matchAll(/new URL\(\s*["'](\.\.?\/[^"'$]+)["']\s*,\s*import\.meta\.url\s*\)/g)) {
+      record(testFile, resolve(scriptsDir, m[1]));
+    }
+
+    // join/resolve(<trackedDirVar>, "seg1", "seg2", ...)
+    for (const m of text.matchAll(/\b(?:join|resolve)\(\s*([A-Za-z_][\w.]*)\s*,([^)\n]+)\)/g)) {
+      const base = dirVars.get(m[1]);
+      if (!base) continue;
+      const args = [...m[2].matchAll(/["']([^"'$]+)["']/g)].map(a => a[1]);
+      if (args.length > 0 && args.length === m[2].split(",").length) {
+        record(testFile, resolve(base, ...args));
+      }
+    }
+
+    // Local read("...") helpers rooted at repoRoot or src-tauri/
+    for (const m of text.matchAll(/\bread\(\s*["']([^"'$]+)["']\s*\)/g)) {
+      const p = m[1];
+      if (p.startsWith("../") || p.startsWith("./")) {
+        record(testFile, resolve(scriptsDir, p));
+      } else if (existsSync(resolve(repoRoot, p))) {
+        record(testFile, resolve(repoRoot, p));
+      } else if (existsSync(resolve(repoRoot, "src-tauri", p))) {
+        record(testFile, resolve(repoRoot, "src-tauri", p));
+      }
+    }
+  }
+
+  // third-party-notices.test.ts verifies every bundle.resources target declared in src-tauri/tauri.conf.json.
+  const tauriConf = JSON.parse(readFileSync(join(repoRoot, "src-tauri", "tauri.conf.json"), "utf8")) as {
+    bundle?: { resources?: string[] };
+  };
+  for (const res of tauriConf.bundle?.resources ?? []) {
+    const base = res.replace(/\/\*\*.*$/, "").replace(/\/\*$/, "");
+    record("third-party-notices.test.ts", resolve(repoRoot, "src-tauri", base));
+  }
+
+  return [...results.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([path, files]) => ({ testFile: [...files].sort().join(", "), path }));
 }
 
 function collectHostedRunnerValues(job: WorkflowJob): string[] {
@@ -356,7 +515,7 @@ describe("CI/CD workflow contract ratchets (public-repo hardened)", () => {
           .toBe("github.event_name == 'workflow_dispatch'");
       }
     }
-    for (const file of ["sim-test.yml", "dev-startup-contract.yml", "docs-check.yml"]) {
+    for (const file of ["sim-test.yml", "dev-startup-contract.yml", "docs-check.yml", "asr-check.yml", "libav-check.yml"]) {
       expect(readWorkflow(file), `${file} must not run macos-latest on routine pushes`).not.toContain("macos-latest");
     }
   });
@@ -442,7 +601,70 @@ runs:
     expect(fastIdx).toBeGreaterThan(-1);
     expect(pwIdx).toBeGreaterThan(fastIdx);
     expect(uiIdx).toBeGreaterThan(pwIdx);
+    expect(sim).toContain("bun scripts/audio-mse-test.mjs");
     expect(sim).not.toContain("vite preview");
+  });
+
+  test("sim-test.yml and docs-check.yml trigger paths cover every ui-regression scenario and non-src test input", () => {
+    const simParsed = parseYaml(readWorkflow("sim-test.yml")) as ParsedWorkflow;
+    const simPushPaths = extractWorkflowPaths(simParsed, "push");
+    const simPrPaths = extractWorkflowPaths(simParsed, "pull_request");
+    expect(simPushPaths.length).toBeGreaterThan(0);
+    expect(simPrPaths).toEqual(simPushPaths);
+
+    const uiRegSrc = readFileSync(join(repoRoot, "scripts", "ui-regression.mjs"), "utf8");
+    const scenarioFiles = [
+      ...new Set(
+        [...uiRegSrc.matchAll(/\bfrom\s+["'](\.\/[^"']+\.mjs)["']/g)].map(m =>
+          relative(repoRoot, resolve(repoRoot, "scripts", m[1])).replace(/\\/g, "/"),
+        ),
+      ),
+      "scripts/diving-forge-smoke.mjs",
+      "scripts/audio-mse-test.mjs",
+    ].sort();
+    expect(scenarioFiles.length).toBeGreaterThan(20);
+
+    const missingScenarios = scenarioFiles.filter(f => !matchesWorkflowPaths(f, simPushPaths));
+    expect(
+      missingScenarios,
+      `sim-test.yml paths do not cover ui-regression / browser scenarios:\n${missingScenarios.join("\n")}`,
+    ).toEqual([]);
+
+    const nonSrcInputs = collectNonSrcPathsReadByScriptTests();
+    expect(nonSrcInputs.length).toBeGreaterThan(15);
+    const missingInputs = nonSrcInputs
+      .filter(({ path }) => !matchesWorkflowPaths(path, simPushPaths))
+      .map(({ testFile, path }) => `${path} (read by ${testFile})`);
+    expect(
+      missingInputs,
+      `sim-test.yml paths do not cover files outside src/ read by scripts/*.test.ts:\n${missingInputs.join("\n")}`,
+    ).toEqual([]);
+
+    const docsParsed = parseYaml(readWorkflow("docs-check.yml")) as ParsedWorkflow;
+    const docsPushPaths = extractWorkflowPaths(docsParsed, "push");
+    const docsPrPaths = extractWorkflowPaths(docsParsed, "pull_request");
+    expect(docsPushPaths.length).toBeGreaterThan(0);
+    expect(docsPrPaths).toEqual(docsPushPaths);
+
+    const docsTestPath = join(repoRoot, "docs-site", "scripts", "physical-remotes.test.mjs");
+    const docsTestSrc = readFileSync(docsTestPath, "utf8");
+    const docsExternalImports: string[] = [];
+    for (const m of docsTestSrc.matchAll(/\bfrom\s+["'](\.\.?\/[^"']+)["']/g)) {
+      for (const ext of ["", ".ts", ".mjs", ".js"]) {
+        const candidate = resolve(dirname(docsTestPath), m[1] + ext);
+        if (existsSync(candidate)) {
+          const rel = relative(repoRoot, candidate).replace(/\\/g, "/");
+          if (!rel.startsWith("docs-site/")) docsExternalImports.push(rel);
+          break;
+        }
+      }
+    }
+    expect(docsExternalImports.length).toBeGreaterThan(0);
+    const missingDocsPaths = docsExternalImports.filter(f => !matchesWorkflowPaths(f, docsPushPaths));
+    expect(
+      missingDocsPaths,
+      `docs-check.yml paths do not cover files outside docs-site/ imported by docs tests:\n${missingDocsPaths.join("\n")}`,
+    ).toEqual([]);
   });
 
   test("rust-check.yml runs on hardcoded GitHub-hosted runners and keeps external fixture, FFmpeg, air-gap, and Windows checks", () => {
@@ -456,12 +678,26 @@ runs:
 
     expect(rust).toContain("scripts/fixtures/**");
     expect(rust).toContain("scripts/with-media-libav.sh");
+    expect(rust).toContain("node scripts/check-prerequisites.js");
+    expect(rust).toContain("bash scripts/test-cargo-guarded.sh");
+    expect(rust).toContain("target/debug/retakeforge-cli self-test");
+    expect(rust).toContain("target/debug/retakeforge-cli integration-test");
     expect(rust).toContain("TMPDIR: ${{ runner.temp }}");
     expect(rust).toContain("ffmpeg -version");
     expect(rust).toContain("ffprobe -version");
 
     const devContract = parseYaml(readWorkflow("dev-startup-contract.yml")) as ParsedWorkflow;
     expect(devContract.jobs?.contract?.["runs-on"]).toBe("ubuntu-latest");
+
+    const asr = parseYaml(readWorkflow("asr-check.yml")) as ParsedWorkflow;
+    expect(extractWorkflowPaths(asr, "pull_request").length).toBeGreaterThan(0);
+    expect(asr.jobs?.asr?.["runs-on"]).toBe("ubuntu-24.04");
+
+    const libavRaw = readWorkflow("libav-check.yml");
+    const libav = parseYaml(libavRaw) as ParsedWorkflow;
+    expect(extractWorkflowPaths(libav, "pull_request").length).toBeGreaterThan(0);
+    expect(libav.jobs?.libav?.["runs-on"]).toBe("ubuntu-24.04");
+    expect(libavRaw).toMatch(/FEDORA_IMAGE="[^"]+@sha256:[0-9a-f]{64}"/);
   });
 
   test("the build stages the macOS update under its versioned release name", () => {
@@ -522,7 +758,7 @@ runs:
     }
   });
 
-  test("nothing is signed until the finished Linux packages have shown delayed video", () => {
+  test("nothing is signed until the finished Linux packages have shown delayed video and passed the camera check", () => {
     const jobs = (parseYaml(readWorkflow("release.yml")) as ParsedWorkflow).jobs ?? {};
     const playback = jobs.playback;
     expect(playback?.needs).toEqual(["validate", "build", "dry-run"]);
@@ -541,11 +777,27 @@ runs:
     expect(rows.every(row => row.required === true)).toBe(true);
     expect(playback?.["continue-on-error"]).toBe("${{ !matrix.required }}");
 
-    expect(jobs.publish?.needs).toEqual(["validate", "build", "playback"]);
+    const camera = jobs.camera;
+    expect(camera?.needs).toEqual(["validate", "build", "dry-run"]);
+    expect(camera?.environment).toBeUndefined();
+    expect(camera?.permissions).toBeUndefined();
+    expect(JSON.stringify(camera)).not.toContain("TAURI_SIGNING");
+    expect(camera?.if).toContain("needs.build.result == 'success' || needs.dry-run.result == 'success'");
+
+    const cameraRows = camera?.strategy?.matrix?.include ?? [];
+    expect(cameraRows.filter(row => row.required === true).map(row => `${row.package} on ${row.system}`)).toEqual([
+      "rpm on fedora",
+      "deb on ubuntu",
+    ]);
+    expect(cameraRows.every(row => row.required === true)).toBe(true);
+    expect(camera?.["continue-on-error"]).toBe("${{ !matrix.required }}");
+
+    expect(jobs.publish?.needs).toEqual(["validate", "build", "playback", "camera"]);
     for (const condition of [
       "needs.validate.outputs.is_tag == 'true'",
       "needs.build.result == 'success'",
       "needs.playback.result == 'success'",
+      "needs.camera.result == 'success'",
     ]) {
       expect(jobs.publish?.if).toContain(condition);
     }
@@ -556,6 +808,9 @@ runs:
     expect(script.match(/_IMAGE="[^"]+@sha256:[0-9a-f]{64}"/g)?.length).toBe(2);
     // The first start has to work. Quiet restarts would hide a start that fails for real users.
     expect(script).toMatch(/^MAX_STARTS=1$/m);
+
+    const cameraScript = readFileSync(join(repoRoot, "scripts", "linux-camera-check.sh"), "utf8");
+    expect(cameraScript).toContain("linux-playback-check.sh");
   });
 
   test("release.yml isolates signing secrets to the signing step, disables caches on release builds, keeps environment bindings, and states required release disclosures", () => {
