@@ -209,7 +209,19 @@ fn number(value: &serde_json::Value) -> f64 {
     value.as_str().unwrap().parse().unwrap()
 }
 
-fn check(case: &Case, cut: Cut) {
+/// The exporters in this build.
+fn backends() -> Vec<MediaBackend> {
+    let mut all = vec![MediaBackend::FfmpegCli];
+    if cfg!(feature = "media-craft") {
+        all.push(MediaBackend::Artcraft);
+    }
+    if cfg!(feature = "media-libav") {
+        all.push(MediaBackend::FfmpegBuiltin);
+    }
+    all
+}
+
+fn generate(case: &Case) -> Vec<Tag> {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.flv");
     let seconds = (case.parts * (case.part_seconds + 3)).to_string();
@@ -265,7 +277,11 @@ fn check(case: &Case, cut: Cut) {
             source.to_str().unwrap(),
         ],
     );
-    let mut tags = flv_tags(&source);
+    flv_tags(&source)
+}
+
+fn check(case: &Case, cut: Cut) {
+    let mut tags = generate(case);
     if cut == Cut::Relay {
         tags = relay(tags);
     }
@@ -274,21 +290,8 @@ fn check(case: &Case, cut: Cut) {
         recording = two_streams_reordered(recording);
     }
     for old_project in [false, true] {
-        measure(
-            case,
-            cut,
-            &mut recording,
-            old_project,
-            MediaBackend::FfmpegCli,
-        );
-        if cfg!(feature = "media-craft") {
-            measure(
-                case,
-                cut,
-                &mut recording,
-                old_project,
-                MediaBackend::Artcraft,
-            );
+        for backend in backends() {
+            measure(case, cut, &mut recording, old_project, backend);
         }
     }
 }
@@ -352,7 +355,7 @@ fn measure(
     let info = probe(&["-show_format", "-show_chapters"]);
     // A backend that refuses hands over to the FFmpeg program, which signs its files.
     let signed = info["format"]["tags"]["encoder"].is_string();
-    assert_eq!(signed, backend == MediaBackend::FfmpegCli, "{}", case.name);
+    assert_eq!(signed, backend != MediaBackend::Artcraft, "{}", case.name);
     let length_ms = number(&info["format"]["duration"]) * 1000.0;
     // What the exporter got, in order: part of the export, time in the source, size.
     let sent = |video: bool| -> Vec<(usize, f64, usize)> {
@@ -514,4 +517,81 @@ fn two_streams_and_a_relay_stay_in_step() {
     };
     check(&case, Cut::TwoStreamsReordered);
     check(&case, Cut::Relay);
+}
+
+/// Titles that a person can type, two chapters on the same picture, and sound that goes on after
+/// the last picture. Every exporter has to take them without handing over to the FFmpeg program.
+#[test]
+fn awkward_chapters_reach_the_file_through_every_exporter() {
+    let case = Case {
+        name: "chapters",
+        rate: "30",
+        fps: 30.0,
+        group: 30,
+        sample_rate: 48_000,
+        b_frames: 0,
+        parts: 2,
+        part_seconds: 5,
+    };
+    let recording = record(&generate(&case), &case);
+    let mut gops = recording.gops;
+    let last = gops.last_mut().unwrap();
+    let until = last.pts.as_millis() as u32 + 200;
+    last.frames
+        .retain(|f| !f.is_video || f.timestamp_ms < until);
+    let clock = OutputClock::new(&gops, &recording.origins);
+    let second = clock.file_ms(recording.part_starts[1], 0);
+    let chapter = |start_ms, title: &str| OutputChapter {
+        start_ms,
+        end_ms: clock.end_ms(),
+        title: title.into(),
+    };
+    let chapters = [
+        chapter(0, "  a=b; #1 \\ \u{e4}\n"),
+        chapter(second, "The part"),
+        chapter(second, "A marker on its first picture"),
+    ];
+    for backend in backends() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("export.mp4");
+        export_gops_with_chapters(
+            gops.clone(),
+            &clock,
+            Some(recording.avc.clone()),
+            Some(recording.aac.clone()),
+            &chapters,
+            &output,
+            backend,
+        )
+        .unwrap();
+        let info: serde_json::Value = serde_json::from_slice(&run(
+            "ffprobe",
+            &[
+                "-v",
+                "error",
+                "-of",
+                "json",
+                "-show_chapters",
+                "-show_format",
+                output.to_str().unwrap(),
+            ],
+        ))
+        .unwrap();
+        let signed = info["format"]["tags"]["encoder"].is_string();
+        assert_eq!(signed, backend != MediaBackend::Artcraft);
+        let found: Vec<_> = info["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let start = (number(&c["start_time"]) * 1000.0).round() as u64;
+                (start, c["tags"]["title"].as_str().unwrap().to_string())
+            })
+            .collect();
+        let expected = [
+            (0, "a=b; #1 \\ \u{e4}".to_string()),
+            (second, "The part".to_string()),
+        ];
+        assert_eq!(found, expected, "{}", backend.key());
+    }
 }
