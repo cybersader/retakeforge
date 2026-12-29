@@ -13,7 +13,7 @@ function group(start: number, late = 0): ArrayBuffer {
 }
 
 function bench() {
-  const states: LivePreviewState[] = [], notes: string[] = [], pauses: number[] = [], asked: number[] = [], jumps: number[] = [];
+  const states: LivePreviewState[] = [], notes: string[] = [], pauses: number[] = [], asked: number[] = [], headers: number[] = [], jumps: number[] = [];
   const timers = new Map<() => void, number>();
   /** `stuck`: data is taken, but no picture comes out. `slow`: the first picture needs this many seconds, and the player stays behind by that. */
   const opts: { stuck: boolean; header: boolean; supported: boolean; length: number; start(seq: number): number; late: number; slow: number; empty: number[] } = { stuck: false, header: true, supported: true, length: 1, start: (seq: number) => seq * opts.length, late: 0, slow: 0, empty: [] };
@@ -61,7 +61,8 @@ function bench() {
       setImmediate(() => source.dispatchEvent(new Event("sourceopen")));
       return { video: mine, source, url: "blob:x", release() { open--; } };
     },
-    async open() {
+    async open(seq: number) {
+      headers.push(seq);
       if (!opts.header) throw new Error("no header yet");
       return { codec: "avc1.64001E", init: new ArrayBuffer(1), group: async (seq: number) => { asked.push(seq); return opts.empty.includes(seq) ? null : group(opts.start(seq), opts.late); } };
     },
@@ -86,7 +87,7 @@ function bench() {
       if (tenth % 10 === 0) preview.check();
     }
   }
-  return { preview, states, notes, pauses, asked, jumps, opts, run, video: () => video!, players: () => players, open: () => open,
+  return { preview, states, notes, pauses, asked, headers, jumps, opts, run, video: () => video!, players: () => players, open: () => open,
     update: (next: typeof arrived) => preview.update(arrived = next), arrived: () => arrived };
 }
 
@@ -134,6 +135,7 @@ describe("the live preview", () => {
     b.opts.start = seq => seq - 5; b.asked.length = 0;
     b.update({ total: 6, session: 2 });
     await b.run(0.3, { groups: false });
+    expect(b.headers).toEqual([0, 5]); // The new stream can have another size.
     expect(b.asked).toEqual([5]); // Nothing is skipped, and no second group is needed.
     expect(b.states).toEqual(["showing", "starting", "showing"]);
     expect(b.open()).toBe(1); expect(b.jumps).toEqual([]);

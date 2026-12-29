@@ -14,8 +14,8 @@ export interface LivePreviewIO {
   timer(ms: number, fire: () => void): () => void;
   supports(mime: string): boolean;
   create(): { video: HTMLVideoElement; source: MediaSource; url: string; release(): void };
-  /** Header and reader of the stream that arrives now. */
-  open(): Promise<{ codec: string; init: ArrayBuffer; group(seq: number): Promise<ArrayBuffer | null> }>;
+  /** The header that this group was encoded with, and a reader for it and those after it. */
+  open(seq: number): Promise<{ codec: string; init: ArrayBuffer; group(seq: number): Promise<ArrayBuffer | null> }>;
 }
 export interface Arrived {
   /** Number of the newest finished group plus one. It only goes up, also over several streams. */
@@ -104,7 +104,8 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     while (arrived.total <= from) await more();
     pictureAt = startedAt = io.now();
     note("start", { attempt: failures + 1 });
-    const head = await step("header", io.open());
+    let next = Math.max(from, arrived.total - 1);
+    const head = await step("header", io.open(next));
     const type = `video/mp4; codecs="${head.codec}"`;
     if (!io.supports(type)) throw new Ended("unsupported");
     const { video, source, url } = media = io.create();
@@ -114,7 +115,7 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     const buffer = source.addSourceBuffer(type);
     const append = (data: ArrayBuffer) => event(buffer, "updateend", () => buffer.appendBuffer(data));
     await append(head.init);
-    let next = Math.max(from, arrived.total - 1), last = 0, longest = 0, offset: number | undefined, refused = false;
+    let last = 0, longest = 0, offset: number | undefined, refused = false;
     /** Where the groups in the buffer begin. */
     let begins: number[] = [];
     for (;;) {

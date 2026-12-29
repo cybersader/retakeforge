@@ -94,9 +94,9 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
         host!.append(video);
         return { video, source, url, release() { video.remove(); URL.revokeObjectURL(url); } };
       },
-      async open() {
+      async open(first) {
         const transport = await resolveMediaTransport();
-        const { buf, codec } = await fetchInit(transport, "v");
+        const { buf, codec } = await fetchInit(transport, "v", first);
         // Without a base time the backend serves this from memory and writes nothing to the disk.
         return { codec, init: buf, group: seq => fetchFragment(transport, "v", seq) };
       },

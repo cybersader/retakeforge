@@ -1337,11 +1337,7 @@ pub async fn get_seq_thumbnail(
             return Ok(Some(cached.clone()));
         }
     }
-    let avc_header = match state.buffer.get_avc_sequence_header() {
-        Some(h) => Some(h),
-        None => sequence_headers_from_spools(&state).0,
-    };
-    let Some(avc_header) = avc_header else {
+    let Some(avc_header) = headers_for_seq(&state, seq).0 else {
         return Ok(None); // no decoding context anywhere
     };
     let Some(keyframe) = gop
@@ -1518,11 +1514,7 @@ pub(crate) fn seq_thumbnail_jpeg_blocking(
     let Some(gop) = resolve_playback_gop(state, seq) else {
         return Ok(None);
     };
-    let avc_header = state
-        .buffer
-        .get_avc_sequence_header()
-        .or_else(|| sequence_headers_from_spools(state).0);
-    let Some(avc_header) = avc_header else {
+    let Some(avc_header) = headers_for_seq(state, seq).0 else {
         return Ok(None);
     };
     let Some(keyframe) = gop
@@ -1984,8 +1976,11 @@ pub struct Fmp4InitResult {
 /// Get the fMP4 initialization segment (ftyp + moov) plus the correct codec string.
 /// Must be appended to the MSE SourceBuffer before any media segments.
 #[tauri::command]
-pub async fn get_fmp4_init_segment(state: State<'_, AppState>) -> Result<Fmp4InitResult, String> {
-    let (raw, codec) = init_segment_parts(&state)?;
+pub async fn get_fmp4_init_segment(
+    seq: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<Fmp4InitResult, String> {
+    let (raw, codec) = init_segment_parts(&state, seq)?;
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD.encode(&raw);
     tracing::debug!("fMP4 init: {}b raw → {}b base64", raw.len(), data.len());
@@ -1994,12 +1989,21 @@ pub async fn get_fmp4_init_segment(state: State<'_, AppState>) -> Result<Fmp4Ini
 
 /// Build the VIDEO init segment (raw bytes) + codec string — shared by the invoke command
 /// (which base64s it) and the rfcache protocol (which serves the bytes, codec in `x-rf-codec`).
-pub(crate) fn init_segment_parts(state: &AppState) -> Result<(Vec<u8>, String), String> {
-    let avc_header = state
-        .buffer
-        .get_avc_sequence_header()
-        .or_else(|| sequence_headers_from_spools(state).0) // fallback for restored footage
-        .ok_or_else(|| "No AVC sequence header available yet".to_string())?;
+///
+/// With `seq`, this is the header of that very group. A stream can come back with another size or
+/// encoder, so neither the first header of the session nor the newest one is right for every group.
+pub(crate) fn init_segment_parts(
+    state: &AppState,
+    seq: Option<u64>,
+) -> Result<(Vec<u8>, String), String> {
+    let avc_header = match seq {
+        Some(seq) => headers_for_seq(state, seq).0,
+        None => state
+            .buffer
+            .get_avc_sequence_header()
+            .or_else(|| sequence_headers_from_spools(state).0), // fallback for restored footage
+    }
+    .ok_or_else(|| "No AVC sequence header available yet".to_string())?;
 
     // Build codec string from AVC sequence header (RTMP wrapper is 5 bytes, then avcC)
     let codec = if avc_header.len() >= 9 {
@@ -2047,7 +2051,7 @@ enum GopSource {
 /// spool fallback so playback reaches any take recorded beyond the rolling ring window.
 /// Shared with `delay.rs` so Delay Loop uses the same ring-then-spool resolution path.
 pub(crate) fn resolve_playback_gop(state: &AppState, seq: u64) -> Option<crate::video::Gop> {
-    resolve_playback_gop_with_source(state, seq).map(|(g, _)| g)
+    resolve_playback_gop_with_owner(state, seq).map(|(gop, _, _)| gop)
 }
 
 fn retention_resolution_diagnostic(data_dir: &std::path::Path, first: u64, last: u64) -> String {
@@ -2056,14 +2060,7 @@ fn retention_resolution_diagnostic(data_dir: &std::path::Path, first: u64, last:
         .unwrap_or_else(|| "no record".to_string())
 }
 
-fn resolve_playback_gop_with_source(
-    state: &AppState,
-    seq: u64,
-) -> Option<(crate::video::Gop, GopSource)> {
-    resolve_playback_gop_with_owner(state, seq).map(|(gop, source, _)| (gop, source))
-}
-
-/// `resolve_playback_gop_with_source`, additionally reporting WHO answered, captured at the same
+/// `resolve_playback_gop`, additionally reporting WHO answered, captured at the same
 /// instant as the payload. A ring row's epoch, generation and source id come from the same read
 /// guard as its GOP, and a spool's identity is read while its lock is still held, so a later
 /// evidence pass can tell "the same source, still holding this media" apart from "something else
@@ -2162,27 +2159,34 @@ fn seq_spool_covered(state: &AppState, seq: u64) -> bool {
     false
 }
 
-/// The codec sequence headers (avc, aac) in force for a GOP resolved from `source`: the live
-/// buffer latch for ring GOPs, that spool's codec sidecar for spool-resolved ones.
-fn headers_for_source(state: &AppState, source: GopSource) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
-    match source {
-        GopSource::Ring => (
-            state.buffer.get_avc_sequence_header(),
-            state.buffer.get_aac_sequence_header(),
-        ),
-        GopSource::ActiveSpool => state
-            .spool
-            .lock()
-            .ok()
-            .and_then(|mut sp| sp.as_mut().map(|s| s.read_codec_sidecar()))
-            .unwrap_or((None, None)),
-        GopSource::ArchivedSpool(i) => state
-            .archived_spools
-            .lock()
-            .ok()
-            .and_then(|mut a| a.get_mut(i).map(|s| s.read_codec_sidecar()))
-            .unwrap_or((None, None)),
+/// The codec sequence headers (avc, aac) that group `seq` was encoded with, from the epoch noted on
+/// it in memory or in its spool. A spool that never recorded epochs has a single configuration.
+/// Reads no footage. Both are `None` when the group is gone.
+fn headers_for_seq(state: &AppState, seq: u64) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    if let Some(row) = state.buffer.ingest_evidence(seq) {
+        return state
+            .buffer
+            .codec_headers_for_epoch(row.epoch_id)
+            .unwrap_or((None, None));
     }
+    let from_spool = |spool: &mut crate::spool::GopSpool| {
+        let epoch = *spool.epoch_ids_for_seq_range(seq, seq).first()?;
+        Some(match epoch {
+            Some(epoch) => spool.read_codec_epoch(epoch).unwrap_or((None, None)),
+            None => spool.read_codec_sidecar(),
+        })
+    };
+    if let Ok(mut active) = state.spool.lock() {
+        if let Some(headers) = active.as_mut().and_then(from_spool) {
+            return headers;
+        }
+    }
+    if let Ok(mut archived) = state.archived_spools.lock() {
+        if let Some(headers) = archived.iter_mut().find_map(from_spool) {
+            return headers;
+        }
+    }
+    (None, None)
 }
 
 /// The open project's id — the disk cache's namespace (janitor scoping + delete-with-project).
@@ -2562,7 +2566,7 @@ fn source_token(id: crate::buffer::SourceId) -> String {
     format!("{:x}", digest)[..12].to_string()
 }
 
-/// `headers_for_source`, narrowed to the SELECTED records and resolved per track.
+/// `headers_for_seq`, narrowed to the SELECTED records and resolved per track.
 ///
 /// Every failure to REACH the source that answered resolution (a poisoned lock, a slot that has
 /// since been emptied, an archived index that no longer holds the same spool) is reported as
@@ -2911,11 +2915,7 @@ pub(crate) fn serve_audio_fragment(
         // exactly today's behavior instead of introducing a new drift flavor. Empty recorded
         // hash (RAM-only fill) skips the check — same run, same config in practice.
         let cfg_ok = meta.cfg_hash.is_empty() || {
-            let current = state
-                .buffer
-                .get_aac_sequence_header()
-                .or_else(|| sequence_headers_from_spools(state).1);
-            match current {
+            match headers_for_seq(state, seq).1 {
                 Some(c) => cache::cfg_hash(&c) == meta.cfg_hash,
                 // No header resolvable AT ALL (spool swept) → serve the cache: the cached
                 // bytes are self-consistent with their meta, and the miss path would only
@@ -2947,12 +2947,11 @@ pub(crate) fn serve_audio_fragment(
             );
         }
     }
-    let Some((gop, _source)) = resolve_playback_gop_with_source(state, seq) else {
+    let Some(gop) = resolve_playback_gop(state, seq) else {
         return Ok(Vec::new());
     };
-    let hdr = state
-        .buffer
-        .get_aac_sequence_header()
+    let hdr = headers_for_seq(state, seq)
+        .1
         .or_else(|| sequence_headers_from_spools(state).1) // fallback for restored footage
         .ok_or_else(|| "No AAC sequence header".to_string())?;
     let cfg = crate::stitcher::fmp4::parse_aac_config(&hdr)?;
@@ -3104,7 +3103,7 @@ pub(crate) fn serve_video_fragment(
     // Resolves from the ring window first, then falls back to disk spools; unresolvable seqs
     // return empty so the frontend can skip or retry.
     let total = state.stats.gops_completed.load(Ordering::SeqCst);
-    let Some((gop, source)) = resolve_playback_gop_with_source(state, seq) else {
+    let Some(gop) = resolve_playback_gop(state, seq) else {
         // Log resolution failures with ring bounds and spool coverage so missing GOPs are diagnosable.
         let kept_len = state.buffer.len();
         let ring_bounds = state.buffer.seq_bounds();
@@ -3168,7 +3167,7 @@ pub(crate) fn serve_video_fragment(
     // cfg_hash from the GOP's PROVENANCE (spool sidecar for spool footage, live latch for ring):
     // it pairs the fragment with the init segment for ITS config across runs.
     let avc_hdr = if persist {
-        headers_for_source(state, source).0
+        headers_for_seq(state, seq).0
     } else {
         None
     };
@@ -4029,6 +4028,43 @@ mod tests {
         })
         .unwrap();
         assert!(result.success);
+    }
+
+    /// OBS came back with another size: every group keeps the header it was encoded with, in
+    /// memory and from the disk.
+    #[test]
+    fn a_group_is_served_with_the_header_of_its_own_stream() {
+        let header = |level: u8| vec![0x17, 0, 0, 0, 0, 1, 0x64, 0, level, 0xFF, 0xE0, 0, 0];
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        app.buffer.set_avc_sequence_header(header(31));
+        app.buffer
+            .set_aac_sequence_header(vec![0xAF, 0, 0x11, 0x90]);
+        let small = app.buffer.push_next(gop(1)).seq;
+        app.buffer.set_avc_sequence_header(header(40));
+        app.buffer
+            .set_aac_sequence_header(vec![0xAF, 0, 0x12, 0x10]);
+        let large = app.buffer.push_next(gop(2)).seq;
+
+        let codec = |seq| init_segment_parts(&app, Some(seq)).unwrap().1;
+        assert_eq!(codec(small), "avc1.64001F");
+        assert_eq!(codec(large), "avc1.640028");
+        assert_eq!(
+            headers_for_seq(&app, large).1,
+            Some(vec![0xAF, 0, 0x12, 0x10])
+        );
+        assert!(init_segment_parts(&app, Some(large + 1)).is_err());
+
+        let mut spool =
+            crate::spool::GopSpool::create(&dir.path().join("session-100.gopspool")).unwrap();
+        for (seq, epoch, level) in [(500, 0, 31), (501, 1, 40)] {
+            let epoch = crate::buffer::CodecEpoch::from_headers(epoch, Some(&header(level)), None);
+            spool.append_evidenced(seq, 0, &gop(3), &epoch).unwrap();
+        }
+        spool.flush_codec_sidecar().unwrap();
+        *app.spool.lock().unwrap() = Some(spool);
+        assert_eq!(codec(500), "avc1.64001F");
+        assert_eq!(codec(501), "avc1.640028");
     }
 
     /// After a restart, the ring has no stream-scoped sequence headers, so export must load
