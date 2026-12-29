@@ -1,0 +1,71 @@
+# Builds, stages, and runs the Ready-only smoke checks for the opt-in native ASR sidecar
+# when transcription native sources, build script, or staging helpers change.
+name: ASR sidecar check
+
+on:
+  push:
+    branches: [main]
+    paths: &asr-paths
+      - "src-tauri/native/transcription/**"
+      - "src-tauri/resources/transcription/**"
+      - "src-tauri/src/bin/retakeforge_asr.rs"
+      - "src-tauri/src/transcription/**"
+      - "src-tauri/tests/asr_staged_smoke.rs"
+      - "src-tauri/build.rs"
+      - "scripts/asr-ready-smoke.py"
+      - "scripts/inspect-asr-elf.py"
+      - "scripts/stage-asr-sidecar.sh"
+      - ".github/workflows/asr-check.yml"
+  pull_request:
+    paths: *asr-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  asr:
+    name: Linux native ASR build and staged smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Stub frontend dist
+        run: mkdir -p dist && echo '<!doctype html><title>stub</title>' > dist/index.html
+
+      - name: Install Linux deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            pkg-config \
+            cmake
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          key: linux-asr-2404
+
+      - name: Build, stage, and smoke-test retakeforge-asr
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --release --features native-transcription --bin retakeforge-asr
+          bash scripts/stage-asr-sidecar.sh
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --release --features native-transcription --test asr_staged_smoke
