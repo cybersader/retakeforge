@@ -206,7 +206,13 @@ pub fn export<E: From<anyhow::Error>>(
                     #[cfg(feature = "media-libav")]
                     MediaBackend::FfmpegBuiltin => libav::remux(input, metadata, &stage.path)?,
                     #[cfg(feature = "media-craft")]
-                    MediaBackend::Artcraft => craft::remux(input, chapters, &stage.path)?,
+                    MediaBackend::Artcraft => craft::remux(input, chapters, &stage.path)
+                        .inspect_err(|error| {
+                            // FFmpeg copies such footage without a word, so its file is checked too.
+                            if error.is::<craft::MixedSettings>() {
+                                playback_check_failed.set(true);
+                            }
+                        })?,
                     _ => anyhow::bail!(NOT_BUILT),
                 }
                 checked(stage, |path| {

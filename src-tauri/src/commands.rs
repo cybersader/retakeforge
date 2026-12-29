@@ -482,6 +482,7 @@ fn export_project_core_with(
     let mut gops: Vec<crate::video::Gop> = Vec::new();
     let mut origins: Vec<GopOrigin> = Vec::new();
     let mut footage: Vec<TakeFootage> = Vec::new();
+    let mut headers = ExportHeaders::default();
     let mut skipped_takes = 0usize;
     let mut clamped_takes = 0usize;
     let mut swept_retention_takes = 0usize;
@@ -539,6 +540,8 @@ fn export_project_core_with(
         }
         let take_footage =
             TakeFootage::new(entry.segment_ref.segment, matched_take, gops.len(), &got);
+        let recorded_in = got.iter().map(|(seq, (source, _))| (*seq, *source));
+        headers.note_groups(state, &recorded_in.collect());
         let take = footage.len();
         for (seq, (source, gop)) in got {
             origins.push(GopOrigin { take, source, seq });
@@ -579,9 +582,16 @@ fn export_project_core_with(
     let clock = crate::stitcher::OutputClock::new(&gops, &origins);
     let chapters = output_chapters(&edl, &footage, &clock);
 
-    // Same codec-header fallback as playback: after a restart the ring holds no headers,
-    // while spool sidecars still carry them so exported FLV stays decodable.
-    let (avc_header, aac_header) = export_sequence_headers(state);
+    // The headers that belong to the footage. Old recordings do not name them; they get the same
+    // fallback as playback: the live ones, or those beside the newest file.
+    let (avc_header, aac_header) = match (headers.avc, headers.aac) {
+        (Some(avc), Some(aac)) => (Some(avc), Some(aac)),
+        (avc, aac) => {
+            let other = export_sequence_headers(state);
+            (avc.or(other.0), aac.or(other.1))
+        }
+    };
+    let mixed = headers.mixed.then_some(MIXED_SETTINGS);
     let gop_count = gops.len();
     let path = std::path::Path::new(&output_path);
     match render(
@@ -592,7 +602,7 @@ fn export_project_core_with(
             output_path: Some(final_path.path.to_string_lossy().to_string()),
             error: None,
             gops_exported: gop_count,
-            warning: final_path.warning.map(str::to_owned),
+            warning: mixed.or(final_path.warning).map(str::to_owned),
         }),
         Err(e) => {
             tracing::error!("Project export failed: {}", e);
@@ -604,6 +614,89 @@ fn export_project_core_with(
                 warning: None,
             })
         }
+    }
+}
+
+const MIXED_SETTINGS: &str = "These Takes were recorded with different OBS settings. Parts of the video may not play. Check it before you share it.";
+
+/// The codec headers of the exported footage. A file has room for one of each kind, and the first
+/// exported group that knows its headers decides.
+#[derive(Default)]
+struct ExportHeaders {
+    avc: Option<Vec<u8>>,
+    aac: Option<Vec<u8>>,
+    /// Two groups have provably different headers.
+    mixed: bool,
+    last: Option<String>,
+}
+
+impl ExportHeaders {
+    fn note(&mut self, epoch: &crate::buffer::CodecEpoch) {
+        if self.last.as_ref() == Some(&epoch.pair_sha256) {
+            return;
+        }
+        let Some((avc, aac)) = epoch.header_bytes() else {
+            return;
+        };
+        self.last = Some(epoch.pair_sha256.clone());
+        for (known, found) in [(&mut self.avc, avc), (&mut self.aac, aac)] {
+            match known {
+                Some(known) => self.mixed |= found.is_some_and(|found| found != *known),
+                None => *known = found,
+            }
+        }
+    }
+
+    /// Notes the headers of these groups, in this order. Groups of old recordings that do not know
+    /// their headers say nothing.
+    fn note_groups(
+        &mut self,
+        state: &AppState,
+        groups: &std::collections::BTreeMap<u64, RecordedIn>,
+    ) {
+        let (Some((&first, _)), Some((&last, _))) =
+            (groups.first_key_value(), groups.last_key_value())
+        else {
+            return;
+        };
+        let mut epochs: std::collections::BTreeMap<u64, crate::buffer::CodecEpoch> =
+            Default::default();
+        if let Ok(ring) = state.buffer.snapshot_seq_range(first, last) {
+            for row in ring.entries {
+                if groups.get(&row.seq) == Some(&RecordedIn::Session(row.source_id)) {
+                    if let Some(epoch) = ring
+                        .codec_epochs
+                        .iter()
+                        .find(|e| e.epoch_id == row.epoch_id)
+                    {
+                        epochs.insert(row.seq, epoch.clone());
+                    }
+                }
+            }
+        }
+        let mut look = |place: usize, spool: &crate::spool::GopSpool| {
+            let recorded_in = spool
+                .source_id()
+                .map_or(RecordedIn::Unnamed(place), RecordedIn::Session);
+            let snapshot = spool.snapshot_read_range(first, last);
+            for seq in snapshot.seqs() {
+                if groups.get(&seq) == Some(&recorded_in) && !epochs.contains_key(&seq) {
+                    let epoch = snapshot.epoch_id_for_seq(seq).flatten();
+                    if let Some(epoch) = epoch.and_then(|id| snapshot.codec_epoch(id)) {
+                        epochs.insert(seq, epoch.clone());
+                    }
+                }
+            }
+        };
+        if let Ok(active) = state.spool.lock() {
+            active.iter().for_each(|spool| look(0, spool));
+        }
+        if let Ok(archived) = state.archived_spools.lock() {
+            for (place, spool) in archived.iter().enumerate() {
+                look(place + 1, spool);
+            }
+        }
+        epochs.values().for_each(|epoch| self.note(epoch));
     }
 }
 
@@ -1480,12 +1573,7 @@ pub async fn get_seq_thumbnail(
     let Some(avc_header) = avc_header else {
         return Ok(None); // no decoding context anywhere
     };
-    let Some(keyframe) = gop
-        .frames
-        .iter()
-        .find(|f| f.is_video)
-        .map(|f| f.data.clone())
-    else {
+    let Some(keyframe) = gop.keyframe().map(|f| f.data.clone()) else {
         return Ok(None);
     };
 
@@ -1661,12 +1749,7 @@ pub(crate) fn seq_thumbnail_jpeg_blocking(
     let Some(avc_header) = avc_header else {
         return Ok(None);
     };
-    let Some(keyframe) = gop
-        .frames
-        .iter()
-        .find(|f| f.is_video)
-        .map(|f| f.data.clone())
-    else {
+    let Some(keyframe) = gop.keyframe().map(|f| f.data.clone()) else {
         return Ok(None);
     };
     let jpg = match generate_thumbnail_jpeg(backend, &avc_header, &keyframe) {
@@ -4419,5 +4502,94 @@ mod tests {
         })
         .unwrap();
         assert!(result.success);
+    }
+
+    /// Two recordings with their own headers, a third one that does not know its headers, and a live
+    /// stream with other ones.
+    #[test]
+    fn the_file_gets_the_headers_of_its_footage_and_says_when_they_differ() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool_dir = dir.path().join("spool");
+        std::fs::create_dir_all(&spool_dir).unwrap();
+        for (n, header) in [(1u64, Some(11u8)), (2, Some(22)), (3, None), (4, Some(11))] {
+            let path = spool_dir.join(format!("session-{n}.gopspool"));
+            let mut spool = crate::spool::GopSpool::create(&path).unwrap();
+            let gop = &footage(n * 10, 1, None)[0];
+            match header {
+                Some(header) => {
+                    let epoch = crate::buffer::CodecEpoch::from_headers(
+                        0,
+                        Some(&[0x17, 0, header]),
+                        Some(&[0xAF, 0, 5]),
+                    );
+                    spool.append_evidenced(n, 0, gop, &epoch).unwrap();
+                    spool.flush_codec_sidecar().unwrap();
+                }
+                None => spool.append(n, gop).unwrap(),
+            }
+        }
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        app.buffer.set_avc_sequence_header(vec![0x17, 0, 99]);
+        app.buffer.set_aac_sequence_header(vec![0xAF, 0, 99]);
+        for (takes, header, warned) in [
+            (vec![2, 1], 22, true),
+            (vec![1, 2], 11, true),
+            (vec![1, 4], 11, false),
+            (vec![2, 3], 22, false),
+            (vec![3], 99, false),
+        ] {
+            let mut project = one_take_project(take_with_press(1, 1000, 1, 1, None, None));
+            project.segments[0].takes = takes
+                .iter()
+                .map(|n| take_with_press(*n, 1000, *n, *n, None, None))
+                .collect();
+            *app.project.write().unwrap() = project;
+            let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+            let result = export_project_core_with(job, &app, |_, _, avc, _, _, path, _| {
+                assert_eq!(avc, Some(vec![0x17, 0, header]), "{takes:?}");
+                Ok(crate::stitcher::remux::ExportedFile {
+                    path: path.into(),
+                    warning: None,
+                })
+            })
+            .unwrap();
+            assert!(result.success);
+            assert_eq!(result.warning.is_some(), warned, "{takes:?}");
+        }
+    }
+
+    /// The first group of a recording begins with its codec header. Its picture is the keyframe.
+    #[test]
+    fn the_first_group_of_a_recording_has_a_picture_in_the_filmstrip() {
+        let flv = include_bytes!("../tests/fixtures/media-backend.flv");
+        let packet = |prefix: &[u8]| {
+            let mut rest = &flv[13..];
+            loop {
+                let len = u32::from_be_bytes([0, rest[1], rest[2], rest[3]]) as usize;
+                if rest[11..].starts_with(prefix) {
+                    return rest[11..11 + len].to_vec();
+                }
+                rest = &rest[15 + len..];
+            }
+        };
+        let header = packet(&[0x17, 0]);
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        // Other tests use the same cache of pictures.
+        app.buffer.clear_and_reseed(7_340_001);
+        app.buffer.set_avc_sequence_header(header.clone());
+        let mut group = gop(1);
+        group.frames = [header, packet(&[0x17, 1])]
+            .map(|data| MediaFrame {
+                data,
+                timestamp_ms: 0,
+                is_video: true,
+            })
+            .to_vec();
+        let seq = app.buffer.push_next(group).seq;
+        if crate::stitcher::remux::is_ffmpeg_available() {
+            let picture = seq_thumbnail_jpeg_blocking(&app, seq).unwrap();
+            assert!(picture.unwrap().starts_with(&[0xff, 0xd8]));
+        }
     }
 }

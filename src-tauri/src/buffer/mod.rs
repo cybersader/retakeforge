@@ -244,7 +244,11 @@ pub struct FrameBoundsMeter {
 }
 
 impl FrameBoundsMeter {
-    pub fn add(&mut self, is_video: bool, at: u32) {
+    /// `payload` may be cut after two bytes. Only pictures and sound count.
+    pub fn add(&mut self, is_video: bool, at: u32, payload: &[u8]) {
+        if !crate::video::is_media_packet(is_video, payload) {
+            return;
+        }
         let (first, last) = self.span.unwrap_or((at, at));
         self.span = Some((first.min(at), last.max(at)));
         let track = &mut self.tracks[usize::from(!is_video)];
@@ -279,7 +283,7 @@ impl FrameBounds {
     pub fn of(gop: &Gop) -> Option<Self> {
         let mut meter = FrameBoundsMeter::default();
         for frame in &gop.frames {
-            meter.add(frame.is_video, frame.timestamp_ms);
+            meter.add(frame.is_video, frame.timestamp_ms, &frame.data);
         }
         meter.finish()
     }
