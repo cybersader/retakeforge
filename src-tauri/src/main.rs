@@ -1310,7 +1310,7 @@ fn main() {
                             if let Some(p) = committed.project {
                                 // Autosave per assigned GOP (~1/s) so a crash mid-recording
                                 // preserves curation up to the latest GOP.
-                                project_commands::autosave_project(&st, &p);
+                                project_commands::autosave_project(&st);
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                         }
@@ -1337,7 +1337,7 @@ fn main() {
                                 tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
                             }
                             if let Some(p) = snap {
-                                project_commands::autosave_project(&st, &p);
+                                project_commands::autosave_project(&st);
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                             tracing::info!(target: "retakeforge::project", "Live: stream stopped");
@@ -1360,7 +1360,7 @@ fn main() {
                                 }
                             }
                             if let Some(p) = snap {
-                                project_commands::autosave_project(&st, &p);
+                                project_commands::autosave_project(&st);
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                         }

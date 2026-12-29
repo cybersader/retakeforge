@@ -971,7 +971,7 @@ pub async fn resume_buffer(
     }
 
     if let Some(project) = resumed.project {
-        crate::project_commands::autosave_project(&state, &project);
+        crate::project_commands::autosave_project(&state);
         let _ = app.emit("project-updated", &project);
     }
 

@@ -4,9 +4,10 @@
 
 use crate::types::{Project, SettingsPatch, Workspace};
 use std::fs;
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -69,23 +70,62 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StorageEr
     Ok(serde_json::from_str(&s)?)
 }
 
-// project_dir/.retakeforge/project.json
-pub fn save_project(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
-    write_json(&rf_path(project_dir, "project.json"), p)
-}
-pub fn load_project(project_dir: &Path) -> Result<Project, StorageError> {
-    read_json(&rf_path(project_dir, "project.json"))
+/// Project files are written one after another. Whoever comes second reads after the first has written.
+static SAVES: Mutex<()> = Mutex::new(());
+
+fn saving() -> MutexGuard<'static, ()> {
+    SAVES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Save with one-deep backup rotation: moves the previous `project.json` to
-/// `project.json.bak` first so a mid-write crash leaves the prior snapshot recoverable.
-pub fn save_project_with_backup(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
-    let path = rf_path(project_dir, "project.json");
-    let temp = write_beside(&path, p)?;
-    if path.exists() {
-        let _ = fs::rename(&path, rf_path(project_dir, "project.json.bak"));
+// project_dir/.retakeforge/project.json
+pub fn save_project(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
+    let _saving = saving();
+    write_json(&rf_path(project_dir, "project.json"), p)
+}
+
+/// If only the backup is there, it is the project.
+pub fn load_project(project_dir: &Path) -> Result<Project, StorageError> {
+    match read_json(&rf_path(project_dir, "project.json")) {
+        Err(StorageError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+            read_json(&rf_path(project_dir, "project.json.bak")).map_err(|_| error.into())
+        }
+        read => read,
     }
+}
+
+pub fn has_project(project_dir: &Path) -> bool {
+    ["project.json", "project.json.bak"]
+        .iter()
+        .any(|name| rf_path(project_dir, name).exists())
+}
+
+/// Save what `read` returns, and keep the version before as `project.json.bak`. `read` runs when it is
+/// this save's turn, so the newest project is always written last.
+pub fn save_newest(read: impl FnOnce() -> Option<(PathBuf, Project)>) -> Result<(), StorageError> {
+    let _saving = saving();
+    let Some((project_dir, project)) = read() else {
+        return Err(std::io::Error::other("the project cannot be read").into());
+    };
+    let path = rf_path(&project_dir, "project.json");
+    let temp = write_beside(&path, &project)?;
+    keep_backup(&path);
     install(&temp, &path)
+}
+
+/// `project.json` stays where it is until the new version takes its place. A second name for the same
+/// bytes becomes the backup. Without one the older backup stays, which is better than no save.
+fn keep_backup(path: &Path) {
+    let temp = path.with_extension(format!("json.bak-{}", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    if fs::hard_link(path, &temp).is_err() && fs::copy(path, &temp).is_err() {
+        let _ = fs::remove_file(&temp);
+        return;
+    }
+    if fs::rename(&temp, path.with_extension("json.bak")).is_err() {
+        let _ = fs::remove_file(&temp);
+    }
 }
 
 // workspace_root/.retakeforge/workspace.json
@@ -440,10 +480,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
         let mut p = rich_project();
-        save_project_with_backup(&dir, &p).unwrap(); // first save: no .bak yet
+        save_newest(|| Some((dir.clone(), p.clone()))).unwrap(); // first save: no .bak yet
         assert!(!dir.join(".retakeforge").join("project.json.bak").exists());
         p.name = "Episode 1 (renamed)".into();
-        save_project_with_backup(&dir, &p).unwrap(); // second save: prior rotates to .bak
+        save_newest(|| Some((dir.clone(), p.clone()))).unwrap(); // second save: prior rotates to .bak
         let bak = fs::read_to_string(dir.join(".retakeforge").join("project.json.bak")).unwrap();
         assert!(bak.contains("\"Episode 1\""));
         assert_eq!(load_project(&dir).unwrap().name, "Episode 1 (renamed)");
@@ -481,6 +521,47 @@ mod tests {
             ]
         );
         let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn a_project_that_only_has_its_backup_is_still_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        save_project(dir.path(), &rich_project()).unwrap();
+        fs::rename(
+            rf_path(dir.path(), "project.json"),
+            rf_path(dir.path(), "project.json.bak"),
+        )
+        .unwrap();
+        assert!(has_project(dir.path()));
+        assert_eq!(load_project(dir.path()).unwrap().name, rich_project().name);
+        // Damage is not the same as nothing. The backup must not hide it.
+        fs::write(rf_path(dir.path(), "project.json"), b"{").unwrap();
+        assert!(load_project(dir.path()).is_err());
+    }
+
+    #[test]
+    fn project_json_is_never_gone_while_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        save_project(dir.path(), &rich_project()).unwrap();
+        let path = rf_path(dir.path(), "project.json");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..60 {
+                    save_newest(|| Some((dir.path().to_path_buf(), rich_project()))).unwrap();
+                }
+                done.store(true, Ordering::SeqCst);
+            });
+            while !done.load(Ordering::SeqCst) {
+                let gone = matches!(fs::metadata(&path), Err(e) if e.kind() == ErrorKind::NotFound);
+                assert!(!gone);
+            }
+        });
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
     }
 
     #[test]

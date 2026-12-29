@@ -489,10 +489,7 @@ pub fn settle(app: &AppState) {
         }
     }
     if app.autosave_failed.load(SeqCst) {
-        let project = app.project.read().ok().map(|project| project.clone());
-        if let Some(project) = project {
-            project_commands::autosave_project(app, &project);
-        }
+        project_commands::autosave_project(app);
     }
 }
 
@@ -628,8 +625,8 @@ mod tests {
                     gop: &gop,
                 },
             );
-            if let Some(project) = &committed.project {
-                project_commands::autosave_project(&self.app, project);
+            if committed.project.is_some() {
+                project_commands::autosave_project(&self.app);
             }
             self.pts_ms += 1000;
             committed
@@ -796,7 +793,7 @@ mod tests {
                 r.second();
             }
             stream_stopped(&r.app, r.pts_ms);
-            project_commands::autosave_project(&r.app, &r.project());
+            project_commands::autosave_project(&r.app);
             let dir = r.dir;
             drop(r.app);
             if index_is_old {

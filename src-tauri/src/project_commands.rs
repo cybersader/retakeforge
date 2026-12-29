@@ -1560,17 +1560,18 @@ pub fn execute_marker_behavior_impl(
 /// loses curation (segments, takes, keep-states, markers, names). Writes
 /// `<data-dir>/autosave/.retakeforge/project.json` with one-deep `.bak` rotation. Failure is
 /// logged and never blocks the mutation (data stays in memory).
-pub fn autosave_project(app: &crate::AppState, p: &Project) {
+pub fn autosave_project(app: &crate::AppState) {
     use std::sync::atomic::Ordering::SeqCst;
-    // Autosave targets the open project's own dir; the legacy single `autosave/` slot remains the
-    // fallback until a project is opened or created.
-    let dir = app
-        .current_project_dir
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .unwrap_or_else(|| app.data_dir.join("autosave"));
-    match crate::storage::save_project_with_backup(&dir, p) {
+    // The project and its folder are read together when it is this save's turn, so a save that
+    // waited never puts an older project over a newer one, or into another folder.
+    let saved = crate::storage::save_newest(|| {
+        let project = app.project.read().ok()?;
+        let dir = app.current_project_dir.lock().ok()?.clone();
+        // The legacy single `autosave/` slot remains the fallback until a project is opened.
+        let dir = dir.unwrap_or_else(|| app.data_dir.join("autosave"));
+        Some((dir, project.clone()))
+    });
+    match saved {
         Ok(()) => {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1702,8 +1703,8 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
 /// Wrap a mutation result: autosave on success, pass through either way.
 fn autosaved(app: &crate::AppState, r: Result<Project, String>) -> Result<Project, String> {
     let r = r.map(|p| crate::recording::check_after_action(app, p));
-    if let Ok(p) = &r {
-        autosave_project(app, p);
+    if r.is_ok() {
+        autosave_project(app);
     }
     r
 }
@@ -1794,7 +1795,7 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
     drop(p);
     drop(rstack);
     drop(ustack);
-    autosave_project(app, &snap);
+    autosave_project(app);
     Ok(snap)
 }
 
@@ -1827,7 +1828,7 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     drop(p);
     drop(rstack);
     drop(ustack);
-    autosave_project(app, &snap);
+    autosave_project(app);
     Ok(snap)
 }
 
@@ -1949,7 +1950,7 @@ pub async fn project_seed_demo(
     let _transition = mutation.begin_transition()?;
     let demo = seed_demo_project();
     install_detached_project(app.inner(), &demo)?;
-    autosave_project(app.inner(), &demo);
+    autosave_project(app.inner());
     drop(_transition);
     drop(barrier);
     Ok(demo)
@@ -1999,7 +2000,7 @@ pub async fn project_start_recording(
     drop(gate);
     // Recording can have ended again by now, so the answer is the project as it is, not as it was.
     let snap = get_impl(&app.project)?;
-    autosave_project(app.inner(), &snap);
+    autosave_project(app.inner());
     Ok(snap)
 }
 
@@ -2414,10 +2415,7 @@ pub fn list_project_dirs(data_dir: &Path) -> Vec<(u64, PathBuf)> {
                         .strip_prefix("project-")?
                         .parse::<u64>()
                         .ok()?;
-                    p.join(".retakeforge")
-                        .join("project.json")
-                        .exists()
-                        .then_some((id, p))
+                    crate::storage::has_project(&p).then_some((id, p))
                 })
                 .collect()
         })
@@ -2532,7 +2530,7 @@ fn install_open_project(
     if let Ok(mut r) = app.redo_stack.lock() {
         r.clear();
     }
-    autosave_project(app, &project);
+    autosave_project(app);
     Ok(project)
 }
 
@@ -2596,13 +2594,12 @@ pub fn rename_project_file_impl(app: &crate::AppState, id: u64, name: &str) -> R
     }
     let is_current = app.project.read().map_err(|e| e.to_string())?.id == id;
     if is_current {
-        let snap = {
+        {
             let mut p = app.project.write().map_err(|e| e.to_string())?;
             p.name = name.to_string();
             p.modified_at = now();
-            p.clone()
-        };
-        autosave_project(app, &snap);
+        }
+        autosave_project(app);
         return Ok(());
     }
     let dir = project_dir_for(&app.data_dir, id);
@@ -2922,7 +2919,7 @@ pub fn new_project_impl(app: &crate::AppState) -> Result<Project, String> {
     if let Ok(mut r) = app.redo_stack.lock() {
         r.clear();
     }
-    autosave_project(app, &fresh);
+    autosave_project(app);
     Ok(fresh)
 }
 
@@ -4427,7 +4424,7 @@ mod tests {
         // Autosave targets the OPEN project's own file now.
         let renamed = rename_segment_impl(&app.project, 999, "x"); // err path: no autosave
         assert!(renamed.is_err());
-        autosave_project(&app, &app.project.read().unwrap().clone());
+        autosave_project(&app);
         let on_disk = crate::storage::load_project(&project_dir_for(&dir, 1)).unwrap();
         assert_eq!(on_disk.name, "Alpha");
 
@@ -4727,7 +4724,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let app = crate::AppState::new(dir.clone());
         *app.project.write().unwrap() = seed_demo_project();
-        autosave_project(&app, &app.project.read().unwrap().clone());
+        autosave_project(&app);
         // Simulate a stale opened-project route only after writing the legacy autosave this test
         // expects `new_project_impl` to preserve. The reset must detach both pieces atomically.
         *app.current_project_dir.lock().unwrap() = Some(dir.join("stale-project"));
@@ -4754,6 +4751,26 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(new_project_impl(&app).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Many actions save at the same time. The file has to end up with the last one.
+    #[test]
+    fn an_older_save_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let opened = create_project_impl(&app, "Order").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        create_segment_impl(&app.project).unwrap();
+                        autosave_project(&app);
+                    }
+                });
+            }
+        });
+        let on_disk = crate::storage::load_project(&project_dir_for(&app.data_dir, opened.id));
+        assert_eq!(on_disk.unwrap().segments.len(), 100);
     }
 
     #[test]
