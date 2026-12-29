@@ -1,4 +1,10 @@
-name: Alpha 17 rehearsal (temporary)
+# Replay rehearsal matrix (temporary workflow template).
+# Lessons preserved:
+# - Files ending in .mjs start with node also when they carry arguments (check the first token).
+# - The Replay Back menu is detected at both heights (y = 252, 302, 367, 410, 490, 520).
+# - Multi-hour (for example five-hour) runs set their own per-row timeout instead of sharing 70 minutes.
+# - Every script verifies on-screen state before trusting results.
+name: Replay rehearsal (temporary)
 on:
   push:
     branches: [test/next]
@@ -49,10 +55,10 @@ jobs:
           - { name: undo-2, run: "undo.py" }
           - { name: menu-1, run: "menu.py" }
           - { name: menu-2, run: "menu.py" }
-          - { name: camera-long-1, run: "camlong.py 90", camera: true }
-          - { name: camera-long-2, run: "camlong.py 90", camera: true }
+          - { name: camera-long-1, run: "camlong.py 90", camera: true, timeout: 140 }
+          - { name: camera-long-2, run: "camlong.py 90", camera: true, timeout: 140 }
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: ${{ matrix.timeout || 70 }}
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -71,15 +77,19 @@ jobs:
       - run: |
           set -euo pipefail
           chmod 755 longrun/*; mkdir -p out
+          job_timeout=${{ matrix.timeout || 70 }}
+          cmd_timeout=$(( (job_timeout - 15) * 60 ))
+          if (( cmd_timeout < 600 )); then cmd_timeout=600; fi
           RFID=rep KEEP=1 PLAYBACK_CONTAINER_ARGS="--cap-add SYS_ADMIN --security-opt apparmor=unconfined ${CAMERA_ARGS:-}" longrun/pair.sh files/*.rpm fedora out | tail -3
-          if [[ "${{ matrix.run }}" == *.mjs ]]; then
+          read -ra cmd <<< "${{ matrix.run }}"
+          if [[ "${cmd[0]}" == *.mjs ]]; then
             npm ci --ignore-scripts --no-audit --no-fund > /dev/null
             sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr zbar-tools imagemagick > /dev/null
             pid=$(docker inspect -f '{{.State.Pid}}' rep-tools)
-            sudo nsenter -t "$pid" -n sudo -u runner env HOME="$HOME" PATH="$PATH" timeout 3000 node longrun/${{ matrix.run }} | tee out/result.txt
+            sudo nsenter -t "$pid" -n sudo -u runner env HOME="$HOME" PATH="$PATH" timeout "$cmd_timeout" node "longrun/${cmd[0]}" "${cmd[@]:1}" | tee out/result.txt
           else
-            [[ "${{ matrix.run }}" != start.py ]] || { sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr imagemagick > /dev/null; }
-            timeout 3300 python3 longrun/${{ matrix.run }} | tee out/result.txt
+            [[ "${cmd[0]}" != start.py ]] || { sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr imagemagick > /dev/null; }
+            timeout "$cmd_timeout" python3 "longrun/${cmd[0]}" "${cmd[@]:1}" | tee out/result.txt
           fi
       - if: ${{ !cancelled() }}
         run: docker exec rep-tools sh -c 'cd /rf && tar cf - r-* press-* back-* 2>/dev/null' | tar xf - -C out || true

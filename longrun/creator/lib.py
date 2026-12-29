@@ -1,0 +1,889 @@
+"""Shared helper for RetakeForge Creator Mode container rehearsals with real OBS."""
+import array
+import csv
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+
+ID = os.environ.get("RFID", "cre")
+TOOLS = f"{ID}-tools"
+APP = f"{ID}-app"
+OUT = os.environ.get("CRE_OUT", "out")
+os.makedirs(OUT, exist_ok=True)
+
+SHOT_N = 0
+FAILS = 0
+SOURCE_FPS = 30
+SOURCE_SECS = 240
+SOURCE_FRAMES = SOURCE_FPS * SOURCE_SECS  # 7200 frames before loop wrap
+
+
+def say(what, ok):
+    global FAILS
+    if not ok:
+        FAILS += 1
+    print(("ok    " if ok else "WRONG ") + what, flush=True)
+    return ok
+
+
+def finish(case_name, extra=""):
+    status = "PASS" if FAILS == 0 else f"FAIL ({FAILS} wrong)"
+    tail = f" {extra}" if extra else ""
+    print(f"RESULT {case_name}: {status}{tail}", flush=True)
+    sys.exit(0 if FAILS == 0 else 1)
+
+
+def tools(*cmd, check=False, capture=False, input_bytes=None, env=None):
+    args = ["docker", "exec", "--user", "1000:1000", "-e", "HOME=/rf", "-e", "DISPLAY=:99"]
+    if env:
+        for k, v in env.items():
+            args += ["-e", f"{k}={v}"]
+    args += [TOOLS, *map(str, cmd)]
+    return subprocess.run(
+        args,
+        input=input_bytes,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.PIPE if capture else None,
+        check=check,
+    )
+
+
+def tools_sh(script, user="1000:1000"):
+    r = subprocess.run(
+        ["docker", "exec", "--user", user, "-e", "HOME=/rf", "-e", "DISPLAY=:99", TOOLS, "bash", "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    return r.stdout
+
+
+def app_sh(script, user="1000:1000"):
+    r = subprocess.run(
+        ["docker", "exec", "--user", user, "-e", "HOME=/rf", APP, "bash", "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    return r.stdout
+
+
+def picture(name=None):
+    global SHOT_N
+    raw = tools(
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "x11grab", "-draw_mouse", "0",
+        "-video_size", "1440x900", "-i", ":99", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-",
+        capture=True,
+    ).stdout
+    if name and raw:
+        SHOT_N += 1
+        with open(os.path.join(OUT, f"{SHOT_N:02d}-{name}.png"), "wb") as f:
+            f.write(raw)
+    return raw
+
+
+def grab_rgb(w, h, x, y, scale=None):
+    cmd = [
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "x11grab", "-draw_mouse", "0",
+        "-video_size", f"{w}x{h}", "-i", f":99+{x},{y}", "-frames:v", "1",
+    ]
+    if scale:
+        cmd += ["-vf", f"scale={scale}:flags=area"]
+    cmd += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    return tools(*cmd, capture=True).stdout
+
+
+def words(raw=None):
+    if raw is None:
+        raw = picture()
+    out = []
+    for negate in ([], ["-negate"]):
+        big = tools("convert", "-", "-colorspace", "Gray", "-resize", "200%", *negate, "png:-", capture=True, input_bytes=raw).stdout
+        t = tools("tesseract", "-", "-", "--psm", "11", "tsv", capture=True, input_bytes=big).stdout.decode("utf8", "replace")
+        for r in csv.DictReader(io.StringIO(t), delimiter="\t", quoting=csv.QUOTE_NONE):
+            txt = (r.get("text") or "").strip()
+            if txt:
+                out.append((txt, int(r["left"]) / 2, int(r["top"]) / 2, int(r["width"]) / 2, int(r["height"]) / 2))
+        out.append(("|", 0, 0, 0, 0))
+    return out
+
+
+def ocr_text(w=None):
+    if w is None:
+        w = words()
+    return " ".join(x[0] for x in w if x[0] != "|")
+
+
+def find_phrase(w, phrase, region=None):
+    """Find phrase in OCR words; region=(x0,y0,x1,y1) optionally restricts matches."""
+    p = phrase.lower().split()
+    for i in range(len(w) - len(p) + 1):
+        seg = w[i:i + len(p)]
+        if any(x[0] == "|" for x in seg):
+            continue
+        if all(a in x[0].lower() for a, x in zip(p, seg)):
+            cx = (seg[0][1] + seg[-1][1] + seg[-1][3]) / 2
+            cy = (seg[0][2] + seg[-1][2] + seg[-1][4]) / 2
+            if region:
+                x0, y0, x1, y1 = region
+                if not (x0 <= cx <= x1 and y0 <= cy <= y1):
+                    continue
+            return cx, cy
+    return None
+
+
+def wait_text(phrases, limit=30, name=None, region=None):
+    if isinstance(phrases, str):
+        phrases = [phrases]
+    end = time.time() + limit
+    last_w = []
+    while time.time() < end:
+        raw = picture()
+        last_w = words(raw)
+        for p in phrases:
+            pos = find_phrase(last_w, p, region=region)
+            if pos:
+                if name:
+                    picture(name)
+                return p, pos, last_w
+        time.sleep(0.8)
+    if name:
+        picture("missing-" + name)
+    return None, None, last_w
+
+
+def click_xy(x, y, wait=0.6):
+    tools("xdotool", "mousemove", round(x), round(y), "sleep", "0.15", "click", "1")
+    time.sleep(wait)
+
+
+def click_text(phrases, limit=25, name=None, region=None, wait=0.8):
+    found, pos, w = wait_text(phrases, limit=limit, name=name, region=region)
+    if not pos:
+        return None
+    click_xy(pos[0], pos[1], wait=wait)
+    return found
+
+
+def key(*keys, wait=0.6):
+    for k in keys:
+        tools("xdotool", "key", "--clearmodifiers", k)
+        time.sleep(wait)
+
+
+def hold_key(k, duration_s=1.2):
+    tools("xdotool", "keydown", k)
+    time.sleep(duration_s)
+    tools("xdotool", "keyup", k)
+    time.sleep(0.5)
+
+
+def type_text(text, delay_ms=25):
+    tools("xdotool", "type", "--clearmodifiers", "--delay", str(delay_ms), text)
+    time.sleep(0.4)
+
+
+def focus_retakeforge():
+    wid = tools_sh("xdotool search --onlyvisible --name 'RetakeForge' | head -n 1").strip()
+    if wid:
+        tools("xdotool", "windowactivate", "--sync", wid)
+        time.sleep(0.25)
+    return wid
+
+
+def resize_window(w, h):
+    wid = focus_retakeforge()
+    if not wid:
+        return False
+    tools("wmctrl", "-i", "-r", wid, "-b", "remove,maximized_vert,maximized_horz")
+    time.sleep(0.2)
+    tools("wmctrl", "-i", "-r", wid, "-e", f"0,0,0,{w},{h}")
+    time.sleep(0.6)
+    return True
+
+
+def close_window():
+    wid = focus_retakeforge()
+    if not wid:
+        return False
+    tools("wmctrl", "-i", "-c", wid)
+    return True
+
+
+def preview_check(small=False):
+    """Measure brightness and motion in the live/take preview viewport.
+    Returns (bright, moving, max_luma, mean_diff).
+    """
+    # Coordinates match Capture-Edit viewport on 1440x900 and 800x500 (excluding pills/HUD).
+    x, y, w, h = (255, 80, 170, 75) if small else (1090, 190, 310, 120)
+    a = grab_rgb(w, h, x, y, "64:32")
+    time.sleep(0.8)
+    b = grab_rgb(w, h, x, y, "64:32")
+    if not a or not b or len(a) != len(b):
+        return False, False, 0.0, 0.0
+    max_luma = max(max(a), max(b))
+    mean_luma = sum(a) / len(a)
+    diff = sum(abs(p - q) for p, q in zip(a, b)) / len(a)
+    bright = max_luma > 60 and mean_luma > 18
+    moving = diff > 1.2
+    return bright, moving, round(mean_luma, 1), round(diff, 2)
+
+
+def ensure_source_mkv():
+    """Generate a 240s 30fps synthetic MKV in /rf/source.mkv inside tools container.
+    Top strip encodes 16-bit dual-row binary frame counter (0..7199); left patch flashes white
+    on exact seconds (frame % 30 == 0); middle sweeps a bright bar; audio emits a 100ms 1000Hz
+    beep at every exact second.
+    """
+    if "OK" in tools_sh("test -s /rf/source.mkv && echo OK"):
+        return
+    gen_py = r'''
+import array, math, subprocess, sys
+W, H, FPS, SECS = 640, 360, 30, 240
+N = FPS * SECS
+
+# Generate PCM 48kHz stereo with 100ms 1000Hz beep at every exact second
+sr = 48000
+pcm = array.array("h", [0] * (sr * 2 * SECS))
+beep_len = int(sr * 0.100)
+for s in range(SECS):
+    base = s * sr * 2
+    for i in range(beep_len):
+        v = int(16000 * math.sin(2.0 * math.pi * 1000.0 * i / sr))
+        pcm[base + i * 2] = v
+        pcm[base + i * 2 + 1] = v
+with open("/rf/source.pcm", "wb") as f:
+    pcm.tofile(f)
+
+# Pre-build dark blue background frame
+bg = bytearray([26, 78, 122] * (W * H))
+# Pre-build solid row slices for speed
+white24 = bytes([250, 250, 250] * 24)
+black24 = bytes([12, 12, 12] * 24)
+flash_on = bytes([252, 252, 252] * 96)
+flash_off = bytes([16, 16, 16] * 96)
+bar_px = bytes([240, 170, 40] * 64)
+
+def paint_rect(buf, x0, y0, w, h, row_bytes):
+    stride = W * 3
+    off = y0 * stride + x0 * 3
+    for _ in range(h):
+        buf[off:off + w * 3] = row_bytes
+        off += stride
+
+# 7-segment digit bitmaps for big visible clock/frame display
+SEG = {
+    "0": (1,1,1,1,1,1,0), "1": (0,1,1,0,0,0,0), "2": (1,1,0,1,1,0,1),
+    "3": (1,1,1,1,0,0,1), "4": (0,1,1,0,0,1,1), "5": (1,0,1,1,0,1,1),
+    "6": (1,0,1,1,1,1,1), "7": (1,1,1,0,0,0,0), "8": (1,1,1,1,1,1,1),
+    "9": (1,1,1,1,0,1,1),
+}
+w_h = bytes([245, 245, 245] * 24)
+w_v = bytes([245, 245, 245] * 6)
+def draw_digit(buf, ch, x, y):
+    s = SEG.get(ch)
+    if not s: return
+    if s[0]: paint_rect(buf, x + 4, y, 24, 6, w_h)
+    if s[1]: paint_rect(buf, x + 28, y + 4, 6, 22, w_v)
+    if s[2]: paint_rect(buf, x + 28, y + 30, 6, 22, w_v)
+    if s[3]: paint_rect(buf, x + 4, y + 50, 24, 6, w_h)
+    if s[4]: paint_rect(buf, x, y + 30, 6, 22, w_v)
+    if s[5]: paint_rect(buf, x, y + 4, 6, 22, w_v)
+    if s[6]: paint_rect(buf, x + 4, y + 25, 24, 6, w_h)
+
+cmd = [
+    "ffmpeg", "-nostdin", "-y", "-v", "error",
+    "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "pipe:0",
+    "-f", "s16le", "-ar", str(sr), "-ac", "2", "-i", "/rf/source.pcm",
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", "-g", str(FPS), "-bf", "0",
+    "-c:a", "pcm_s16le", "/rf/source.mkv",
+]
+p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+for f in range(N):
+    buf = bytearray(bg)
+    # 16 bits across x=128..512 (24px each): bit 0 = 1 (sync), bits 1..14 = f, bit 15 = 0 (sync)
+    word = 1 | ((f & 0x3FFF) << 1)
+    for bit in range(16):
+        val = (word >> bit) & 1
+        bx = 128 + bit * 24
+        paint_rect(buf, bx, 8, 24, 24, white24 if val else black24)
+        paint_rect(buf, bx, 36, 24, 24, black24 if val else white24)  # inverted check row
+    # Flash box on left
+    paint_rect(buf, 16, 80, 96, 96, flash_on if (f % FPS == 0) else flash_off)
+    # Moving orange bar across lower middle
+    mx = 24 + int(((f % 60) / 60.0) * 520)
+    paint_rect(buf, mx, 250, 64, 60, bar_px)
+    # Big 5-digit frame number
+    txt = f"{f:05d}"
+    for idx, ch in enumerate(txt):
+        draw_digit(buf, ch, 160 + idx * 46, 110)
+    p.stdin.write(buf)
+p.stdin.close()
+if p.wait() != 0:
+    sys.exit(1)
+'''
+    r = tools("python3", "-c", gen_py, capture=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"source.mkv generation failed: {r.stderr.decode('utf8', 'replace')}")
+
+
+def stop_obs():
+    tools_sh("pkill -TERM -x obs 2>/dev/null || true; sleep 1.5; pkill -KILL -x obs 2>/dev/null || true; sleep 0.5")
+
+
+def start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800, rtmp_port=1935, record_mkv=False):
+    ensure_source_mkv()
+    stop_obs()
+    cfg = "/rf/obs-config/obs-studio"
+    prof = f"{cfg}/basic/profiles/Test"
+    scenes = f"{cfg}/basic/scenes"
+    global_ini = f"""[General]
+FirstRun=true
+EnableAutoUpdates=false
+PreDistribution=true
+[Basic]
+Profile=Test
+ProfileDir=Test
+SceneCollection=Test
+SceneCollectionFile=Test
+[OBSWebSocket]
+FirstLoad=false
+ServerEnabled=true
+ServerPort=4455
+AlertsEnabled=false
+AuthRequired=false
+"""
+    basic_ini = f"""[General]
+Name=Test
+[Output]
+Mode=Advanced
+[AdvOut]
+TrackIndex=1
+RecType=Standard
+RecFilePath=/rf/out
+RecFormat2=mkv
+RecEncoder=none
+Encoder=obs_x264
+Rescale=false
+ApplyServiceSettings=false
+Bitrate={bitrate_kbps}
+UseCBR=true
+KeyframeIntervalSec={keyint}
+Track1Bitrate=128
+[Video]
+BaseCX={width}
+BaseCY={height}
+OutputCX={width}
+OutputCY={height}
+FPSType=0
+FPSCommon=30
+ScaleType=bicubic
+ColorFormat=NV12
+ColorSpace=709
+ColorRange=Partial
+[Audio]
+SampleRate=48000
+ChannelSetup=Stereo
+"""
+    service_json = json.dumps({
+        "type": "rtmp_custom",
+        "settings": {"server": f"rtmp://127.0.0.1:{rtmp_port}/live", "key": "retake", "use_auth": False},
+    })
+    x264_json = json.dumps({
+        "rate_control": "CBR",
+        "bitrate": bitrate_kbps,
+        "keyint_sec": keyint,
+        "preset": "ultrafast",
+        "profile": "high",
+        "tune": "zerolatency",
+        "x264opts": "bframes=0",
+    })
+    scene_json = json.dumps({
+        "current_scene": "Scene",
+        "current_program_scene": "Scene",
+        "scene_order": [{"name": "Scene"}],
+        "name": "Test",
+        "sources": [
+            {
+                "id": "scene",
+                "name": "Scene",
+                "versioned_id": "scene",
+                "settings": {
+                    "id_counter": 1,
+                    "custom_size": False,
+                    "items": [{
+                        "name": "Clock",
+                        "source_uuid": "11111111-1111-1111-1111-111111111111",
+                        "visible": True,
+                        "locked": False,
+                        "bounds_type": 2,
+                        "bounds_align": 0,
+                        "bounds": {"x": float(width), "y": float(height)},
+                        "pos": {"x": 0.0, "y": 0.0},
+                        "scale": {"x": 1.0, "y": 1.0},
+                    }],
+                },
+            },
+            {
+                "id": "ffmpeg_source",
+                "versioned_id": "ffmpeg_source",
+                "name": "Clock",
+                "uuid": "11111111-1111-1111-1111-111111111111",
+                "volume": 1.0,
+                "muted": False,
+                "mixers": 255,
+                "settings": {
+                    "local_file": "/rf/source.mkv",
+                    "looping": True,
+                    "hw_decode": False,
+                    "restart_on_activate": False,
+                    "clear_on_media_end": False,
+                },
+            },
+        ],
+    })
+    setup_cmd = f"""
+set -euo pipefail
+rm -rf {cfg}/logs {cfg}/.sentinel && mkdir -p {prof} {scenes} {cfg}/logs
+cat > {cfg}/global.ini <<'EOF'
+{global_ini}
+EOF
+cat > {prof}/basic.ini <<'EOF'
+{basic_ini}
+EOF
+cat > {prof}/service.json <<'EOF'
+{service_json}
+EOF
+cat > {prof}/streamEncoder.json <<'EOF'
+{x264_json}
+EOF
+cat > {scenes}/Test.json <<'EOF'
+{scene_json}
+EOF
+"""
+    tools("bash", "-c", setup_cmd, check=True)
+    extra = ["--startrecording"] if record_mkv else []
+    subprocess.run(
+        [
+            "docker", "exec", "-d", "--user", "1000:1000", "-w", "/rf",
+            "-e", "HOME=/rf", "-e", "XDG_CONFIG_HOME=/rf/obs-config",
+            "-e", "XDG_RUNTIME_DIR=/rf/run", "-e", "DISPLAY=:98",
+            "-e", "QT_QPA_PLATFORM=xcb", "-e", "LIBGL_ALWAYS_SOFTWARE=1",
+            "-e", "PULSE_SERVER=unix:/tmp/.X11-unix/pulse",
+            "-e", "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/.X11-unix/bus",
+            TOOLS, "bash", "-c",
+            f"obs --startstreaming {' '.join(extra)} --disable-updater --disable-shutdown-check --minimize-to-tray >/rf/obs.log 2>&1",
+        ],
+        check=True,
+    )
+    # Wait for OBS to connect to RTMP
+    end = time.time() + 30
+    while time.time() < end:
+        log = tools_sh("cat /rf/obs.log /rf/obs-config/obs-studio/logs/*.txt 2>/dev/null | tail -n 80")
+        if "Connection to rtmp://" in log and "successful" in log:
+            time.sleep(max(1.5, keyint + 0.5))
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def stop_app():
+    app_sh('pkill -TERM -x retakeforge 2>/dev/null || true; sleep 2.5; pkill -KILL -x retakeforge 2>/dev/null || true; sleep 0.5', user="0:0")
+
+
+def kill_app():
+    app_sh('pkill -KILL -x retakeforge 2>/dev/null || true; sleep 1', user="0:0")
+
+
+def app_running():
+    return "yes" in app_sh("pgrep -x retakeforge >/dev/null && echo yes || true")
+
+
+def start_app(xdg_data_home=None, extra_env=None, wait_s=7):
+    env = {
+        "HOME": "/rf",
+        "XDG_RUNTIME_DIR": "/rf/run",
+        "DISPLAY": ":99",
+        "GDK_BACKEND": "x11",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/.X11-unix/bus",
+        "PULSE_SERVER": "unix:/tmp/.X11-unix/pulse",
+        "EGL_LOG_LEVEL": "warning",
+    }
+    if xdg_data_home:
+        env["XDG_DATA_HOME"] = xdg_data_home
+    if extra_env:
+        env.update(extra_env)
+    cmd = ["docker", "exec", "-d", "--user", "1000:1000", "-w", "/rf"]
+    for k, v in env.items():
+        cmd += ["-e", f"{k}={v}"]
+    cmd += [APP, "setsid", "bash", "-c", "retakeforge >> /rf/app.log 2>&1"]
+    subprocess.run(cmd, check=True)
+    time.sleep(wait_s)
+    focus_retakeforge()
+
+
+def install_pkg_in_app(local_pkg_path, system):
+    base = os.path.basename(local_pkg_path)
+    subprocess.run(["docker", "cp", local_pkg_path, f"{APP}:/tmp/{base}"], check=True)
+    if system == "fedora":
+        out = app_sh(f"dnf -y --setopt=retries=10 --setopt=install_weak_deps=False install /tmp/{base}", user="0:0")
+    else:
+        out = app_sh(
+            f"DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y -qq --allow-downgrades /tmp/{base}",
+            user="0:0",
+        )
+    return out
+
+
+def data_root(xdg_data_home=None):
+    base = xdg_data_home or "/rf/.local/share"
+    return f"{base}/com.retakeforge.app"
+
+
+def read_project(xdg_data_home=None):
+    root = data_root(xdg_data_home)
+    raw = app_sh(f"ls -t {root}/projects/project-*/.retakeforge/project.json 2>/dev/null | head -n 1 | xargs -r cat")
+    if not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+
+
+def spool_files(xdg_data_home=None):
+    root = data_root(xdg_data_home)
+    out = app_sh(f"find {root} -name '*.gopspool' -type f -exec sh -c 'for f; do echo \"$(stat -c %s \"$f\") $(sha256sum \"$f\" | cut -d\" \" -f1) $f\"; done' _ {{}} + 2>/dev/null")
+    rows = []
+    for line in out.strip().splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3:
+            rows.append((parts[2], int(parts[0]), parts[1]))
+    return sorted(rows)
+
+
+def total_spool_bytes(xdg_data_home=None):
+    return sum(sz for _, sz, _ in spool_files(xdg_data_home))
+
+
+def create_project(name="project"):
+    """Click Create my first project (or New project) so Capture-Edit opens."""
+    found = click_text(["Create my first project", "New project"], limit=30, name=f"welcome-{name}", wait=1.5)
+    if not found:
+        return False
+    # Wait for Capture-Edit workspace to appear
+    p, _, _ = wait_text(["SEGMENTS", "Start Recording", "Rewind"], limit=20, name=f"opened-{name}")
+    return p is not None
+
+
+def start_recording(name="rec", limit=25):
+    found = click_text(["Start Recording"], limit=limit, name=f"before-{name}", wait=1.5)
+    if not found:
+        return False
+    p, _, _ = wait_text(["REC", "recording", "Pause"], limit=15, name=f"during-{name}")
+    return p is not None
+
+
+def play_take(row=0, label="play"):
+    """Click the Play icon on a Take row in Segment 1, then verify the preview moves with no error."""
+    _, pos, _ = wait_text(["Segment 1"], limit=20, name=f"{label}-list", region=(0, 60, 600, 400))
+    seg_y = pos[1] if pos else 118
+    click_xy(76, seg_y + 38 + row * 30, wait=2.5)
+    raw = picture(f"{label}-playing")
+    txt = ocr_text(words(raw)).lower()
+    refused = ("does not say which video" in txt) or ("preview unavailable" in txt) or ("could not play" in txt)
+    bright, moving, luma, diff = preview_check()
+    return (not refused) and bright and moving, luma, diff, refused
+
+
+def export_mp4(dest_path, name="export", timeout_s=120, close_during=False):
+    """Switch to Export-Prep, open Save dialog, type dest_path, and wait for export completion."""
+    focus_retakeforge()
+    key("ctrl+4", wait=1.0)
+    found = click_text(["Export MP4"], limit=15, name=f"{name}-prep", wait=1.2)
+    if not found:
+        key("e", wait=1.2)
+    # Wait for GTK Save dialog window
+    end = time.time() + 15
+    dlg_wid = None
+    while time.time() < end:
+        wids = tools_sh("wmctrl -l | grep -iE 'Export MP4|Save' | awk '{print $1}' | head -n 1").strip()
+        if wids:
+            dlg_wid = wids
+            break
+        time.sleep(0.3)
+    if not dlg_wid:
+        picture(f"{name}-no-dialog")
+        return False
+    tools("xdotool", "windowactivate", "--sync", dlg_wid)
+    time.sleep(0.5)
+    # In GTK3 Save dialogs, the Name entry is focused and accepts a full absolute path.
+    key("ctrl+a", wait=0.2)
+    key("BackSpace", wait=0.2)
+    type_text(dest_path, delay_ms=15)
+    key("Return", wait=0.9)
+    # If file already exists, GTK shows a Replace confirmation dialog
+    raw = picture()
+    w = words(raw)
+    if find_phrase(w, "Replace"):
+        click_text(["Replace"], limit=5, name=f"{name}-replace", wait=0.4)
+    if close_during:
+        # Wait until ffmpeg is running inside app container, then close window
+        end = time.time() + 20
+        saw_ffmpeg = False
+        while time.time() < end:
+            if "yes" in app_sh("pgrep -x ffmpeg >/dev/null && echo yes || true"):
+                saw_ffmpeg = True
+                break
+            time.sleep(0.15)
+        picture(f"{name}-mid-export")
+        close_window()
+        return saw_ffmpeg
+    # Wait for export to finish (file exists and stable + Exported text or no ffmpeg)
+    end = time.time() + timeout_s
+    last_sz = -1
+    stable = 0
+    while time.time() < end:
+        sz_s = app_sh(f"stat -c %s '{dest_path}' 2>/dev/null || echo -1").strip()
+        sz = int(sz_s) if sz_s.lstrip("-").isdigit() else -1
+        running_ff = "yes" in app_sh("pgrep -x ffmpeg >/dev/null && echo yes || true")
+        if sz > 1000 and sz == last_sz and not running_ff:
+            stable += 1
+            if stable >= 2:
+                picture(f"{name}-done")
+                return True
+        else:
+            stable = 0
+        last_sz = sz
+        time.sleep(0.8)
+    picture(f"{name}-timeout")
+    return False
+
+
+def copy_from_app(app_path, local_path):
+    subprocess.run(["docker", "cp", f"{APP}:{app_path}", local_path], check=True)
+
+
+def analyze_mp4(local_mp4):
+    """Decode an exported MP4 on the host (or tools) and verify frames, cuts, chapters, flash-beep sync, seeks."""
+    # Run analysis inside tools container where ffmpeg/ffprobe/python3 are guaranteed present.
+    subprocess.run(["docker", "cp", local_mp4, f"{TOOLS}:/rf/check.mp4"], check=True)
+    analyzer = r'''
+import array, json, math, statistics, subprocess, sys
+
+mp4 = "/rf/check.mp4"
+probe = json.loads(subprocess.check_output([
+    "ffprobe", "-v", "error", "-print_format", "json",
+    "-show_format", "-show_streams", "-show_chapters", mp4
+], text=True))
+
+dur = float(probe["format"]["duration"])
+vstream = next((s for s in probe["streams"] if s["codec_type"] == "video"), None)
+astream = next((s for s in probe["streams"] if s["codec_type"] == "audio"), None)
+chapters = [
+    {"start": float(c["start_time"]), "end": float(c["end_time"]), "title": c.get("tags", {}).get("title", "")}
+    for c in probe.get("chapters", [])
+]
+
+# Read exact video frame PTS values
+pts_lines = subprocess.check_output([
+    "ffprobe", "-v", "error", "-select_streams", "v:0",
+    "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", mp4
+], text=True).strip().splitlines()
+pts_list = [float(x) for x in pts_lines if x.strip() and x.strip() != "N/A"]
+
+# Decode frames scaled to 320x180 rgb24 (half of 640x360: each 24px bit cell becomes 12px)
+W, H = 320, 180
+frame_bytes = W * H * 3
+proc = subprocess.Popen([
+    "ffmpeg", "-nostdin", "-v", "error", "-i", mp4,
+    "-vf", f"scale={W}:{H}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"
+], stdout=subprocess.PIPE)
+
+def cell_luma(buf, x0, y0, w, h):
+    s = 0; c = 0
+    for yy in range(y0 + 2, y0 + h - 2):
+        row = yy * W * 3
+        for xx in range(x0 + 2, x0 + w - 2):
+            off = row + xx * 3
+            s += (buf[off] + buf[off+1] + buf[off+2]) // 3
+            c += 1
+    return s / max(1, c)
+
+counters = []
+flashes = []
+bad_frames = 0
+idx = 0
+while True:
+    buf = proc.stdout.read(frame_bytes)
+    if len(buf) < frame_bytes:
+        break
+    val = 0
+    ok = True
+    for bit in range(16):
+        bx = 64 + bit * 12
+        top = cell_luma(buf, bx, 4, 12, 12)
+        bot = cell_luma(buf, bx, 18, 12, 12)
+        if abs(top - bot) < 40:
+            ok = False
+            break
+        if top > bot:
+            val |= (1 << bit)
+    if ok and (val & 1) == 1 and ((val >> 15) & 1) == 0:
+        fnum = (val >> 1) & 0x3FFF
+        counters.append(fnum)
+    else:
+        bad_frames += 1
+        counters.append(-1)
+    fl = cell_luma(buf, 8, 40, 48, 48)
+    if fl > 170:
+        flashes.append(idx)
+    idx += 1
+proc.wait()
+
+WRAP = 7200
+dups = []
+cuts = []
+prev = None
+for i, c in enumerate(counters):
+    if c < 0:
+        continue
+    if prev is not None:
+        d = (c - prev) % WRAP
+        if d == 0:
+            dups.append({"idx": i, "counter": c})
+        elif d != 1:
+            # Distinguish wrap-safe forward cut vs tiny backward jump
+            signed = d if d < WRAP // 2 else d - WRAP
+            cuts.append({"idx": i, "from": prev, "to": c, "delta": signed, "pts": pts_list[i] if i < len(pts_list) else None})
+    prev = c
+
+# Audio beep onset vs video flash PTS
+offsets_ms = []
+if astream and flashes:
+    a_start = float(astream.get("start_time", 0.0))
+    pcm_raw = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-i", mp4,
+        "-ac", "1", "-ar", "48000", "-f", "s16le", "-"
+    ])
+    samples = array.array("h")
+    samples.frombytes(pcm_raw)
+    # 1ms window RMS (48 samples)
+    step = 48
+    beeps = []
+    in_beep = False
+    quiet = 1000
+    for ms in range(0, len(samples) // step):
+        seg = samples[ms * step:(ms + 1) * step]
+        rms = math.sqrt(sum(v * v for v in seg) / len(seg))
+        if rms > 2500:
+            if not in_beep and quiet >= 200:
+                beeps.append(a_start + ms / 1000.0)
+                in_beep = True
+            quiet = 0
+        else:
+            quiet += 1
+            if quiet >= 30:
+                in_beep = False
+    for fi in flashes:
+        if fi < len(pts_list) and beeps:
+            ft = pts_list[fi]
+            nearest = min(beeps, key=lambda bt: abs(bt - ft))
+            diff_ms = (nearest - ft) * 1000.0
+            if abs(diff_ms) < 250:
+                offsets_ms.append(round(diff_ms, 2))
+
+# Check chapter starts against nearest frame PTS
+chapter_checks = []
+for ch in chapters:
+    st = ch["start"]
+    if pts_list:
+        nearest_idx = min(range(len(pts_list)), key=lambda i: abs(pts_list[i] - st))
+        err_ms = round((st - pts_list[nearest_idx]) * 1000.0, 1)
+        chapter_checks.append({
+            "title": ch["title"], "start": st, "nearest_idx": nearest_idx,
+            "nearest_pts": pts_list[nearest_idx], "counter": counters[nearest_idx] if nearest_idx < len(counters) else -1,
+            "err_ms": err_ms,
+        })
+
+# Seek test at 10 positions including chapters and near end
+seek_targets = sorted(set(
+    [0.0, max(0.0, dur - 0.5)] +
+    [dur * k / 8.0 for k in range(1, 8)] +
+    [c["start"] for c in chapters]
+))
+seeks_ok = 0
+for t in seek_targets:
+    r = subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-ss", f"{t:.3f}", "-i", mp4,
+        "-frames:v", "1", "-f", "null", "-"
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if r.returncode == 0 and not r.stderr:
+        seeks_ok += 1
+
+out = {
+    "duration_s": round(dur, 3),
+    "frame_count": len(counters),
+    "expected_dur_s": round(len(counters) / 30.0, 3),
+    "bad_frames": bad_frames,
+    "duplicates": len(dups),
+    "cuts": cuts,
+    "chapters": chapter_checks,
+    "flash_count": len(flashes),
+    "beep_pairs": len(offsets_ms),
+    "offset_start_ms": offsets_ms[0] if offsets_ms else None,
+    "offset_mid_ms": offsets_ms[len(offsets_ms) // 2] if offsets_ms else None,
+    "offset_end_ms": offsets_ms[-1] if offsets_ms else None,
+    "offset_drift_ms": round(offsets_ms[-1] - offsets_ms[0], 2) if len(offsets_ms) >= 2 else None,
+    "seeks_ok": seeks_ok,
+    "seeks_total": len(seek_targets),
+    "first_counter": counters[0] if counters else None,
+    "last_counter": counters[-1] if counters else None,
+    "counters": counters if len(counters) <= 6000 else counters[:100] + counters[-100:],
+}
+print(json.dumps(out))
+'''
+    r = tools("python3", "-c", analyzer, capture=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"analyze_mp4 failed: {r.stderr.decode('utf8', 'replace')}")
+    return json.loads(r.stdout.decode("utf8"))
+
+
+def proc_metrics():
+    """Return (app_rss_mib, tree_pss_mib, obs_rss_mib, cpu_jiffies_total) from /proc without python in app."""
+    sh = r'''
+app_rss=0; tree_pss=0; jiffies=0
+for p in /proc/[0-9]*; do
+  [ -r "$p/comm" ] || continue
+  comm=$(cat "$p/comm" 2>/dev/null) || continue
+  cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)
+  case "$comm:$cmd" in
+    retakeforge:*|*WebKit*:*|ffmpeg:*|*:*retakeforge*)
+      j=$(awk '{n=split($0,a,") "); split(a[2],b," "); print b[12]+b[13]}' "$p/stat" 2>/dev/null || echo 0)
+      jiffies=$((jiffies + ${j:-0}))
+      pss=$(awk '/^Pss:/{print $2}' "$p/smaps_rollup" 2>/dev/null || echo 0)
+      tree_pss=$((tree_pss + ${pss:-0}))
+      if [ "$comm" = retakeforge ]; then
+        rss=$(awk '/^Rss:/{print $2}' "$p/smaps_rollup" 2>/dev/null || echo 0)
+        app_rss=$((app_rss + ${rss:-0}))
+      fi
+      ;;
+  esac
+done
+awk -v a="$app_rss" -v t="$tree_pss" -v j="$jiffies" 'BEGIN{printf "%.1f %.1f %d\n", a/1024, t/1024, j}'
+'''
+    a_out = app_sh(sh).strip().split()
+    obs_out = tools_sh(
+        "for p in /proc/[0-9]*; do [ \"$(cat $p/comm 2>/dev/null)\" = obs ] && awk '/VmRSS/{print $2/1024}' $p/status 2>/dev/null; done | head -n 1"
+    ).strip()
+    app_rss = float(a_out[0]) if len(a_out) >= 3 else 0.0
+    tree_pss = float(a_out[1]) if len(a_out) >= 3 else 0.0
+    jiffies = int(a_out[2]) if len(a_out) >= 3 else 0
+    obs_rss = float(obs_out) if obs_out else 0.0
+    return app_rss, tree_pss, obs_rss, jiffies

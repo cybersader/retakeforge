@@ -1,0 +1,129 @@
+# Creator Mode release rehearsal matrix (temporary workflow template).
+# Builds the Linux .deb and .rpm packages once, then runs all 7 Creator cases in parallel with real OBS.
+# Lessons preserved from earlier rehearsals:
+# - Files ending in .mjs start with node also when they carry arguments (check the first token).
+# - Replay menu checks look at both menu heights (y = 252, 302, 367, 410, 490, 520).
+# - Multi-hour runs (2-hour Creator long run or 5-hour Replay run) set their own per-row timeout.
+# - Every script verifies on-screen state (screenshots, OCR, preview brightness/motion) before trusting results.
+name: Creator rehearsal matrix (temporary)
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to build and rehearse (for example next/alpha.19)"
+        required: false
+        default: "next/alpha.19"
+      repeats:
+        description: "How often to run each case (1 to 5)"
+        required: false
+        default: "1"
+      long_minutes:
+        description: "Minutes for the 1080p30 long recording case (default 120 for 2 hours)"
+        required: false
+        default: "120"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: creator-rehearsal-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Linux packages (${{ inputs.branch || 'next/alpha.19' }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.branch || 'next/alpha.19' }}
+          persist-credentials: false
+      - uses: ./.github/actions/build-release-target
+        with:
+          target: linux-x86_64
+          bundles: "deb,rpm"
+          release-build: "false"
+          bun-version: "1.3.14"
+
+  creator:
+    name: Creator ${{ matrix.name }} (${{ matrix.system }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: walk-ubuntu, run: "walk.py", package: deb, system: ubuntu, timeout: 45 }
+          - { name: walk-fedora, run: "walk.py", package: rpm, system: fedora, timeout: 45 }
+          - { name: diskfull-ubuntu, run: "diskfull.py", package: deb, system: ubuntu, small_mb: "85", timeout: 45 }
+          - { name: close-ubuntu, run: "close.py", package: deb, system: ubuntu, timeout: 45 }
+          - { name: close-fedora, run: "close.py", package: rpm, system: fedora, timeout: 45 }
+          - { name: preview-ubuntu, run: "preview.py 6", package: deb, system: ubuntu, timeout: 55 }
+          - { name: rewind-ubuntu, run: "rewind.py", package: deb, system: ubuntu, timeout: 45 }
+          - { name: long-ubuntu, run: "long.py", package: deb, system: ubuntu, is_long: true, timeout: 240 }
+          - { name: old-ubuntu, run: "old.py", package: deb, system: ubuntu, old_tag: "v0.1.0-alpha.18", timeout: 45 }
+          - { name: old-fedora, run: "old.py", package: rpm, system: fedora, old_tag: "v0.1.0-alpha.18", timeout: 45 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout || 60 }}
+    env:
+      GH_TOKEN: "${{ github.token }}"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets-linux-x86_64
+          path: files
+      - name: Run Creator rehearsal case
+        shell: bash
+        env:
+          REPEATS: ${{ inputs.repeats || '1' }}
+          LONG_MINUTES: ${{ inputs.long_minutes || '120' }}
+          JOB_TIMEOUT_MIN: ${{ matrix.timeout || 60 }}
+          SMALL_MB: ${{ matrix.small_mb || '' }}
+          OLD_TAG: ${{ matrix.old_tag || '' }}
+          IS_LONG: ${{ matrix.is_long && '1' || '' }}
+        run: |
+          set -euo pipefail
+          chmod 755 longrun/creator/setup.sh longrun/creator/*.py
+          mkdir -p out
+          new_pkg=(files/*.${{ matrix.package }})
+          start_pkg="${new_pkg[0]}"
+          if [[ -n "${OLD_TAG}" ]]; then
+            mkdir -p old-files
+            gh release download "${OLD_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "*.${{ matrix.package }}" --dir old-files
+            old_pkg=(old-files/*.${{ matrix.package }})
+            start_pkg="${old_pkg[0]}"
+          fi
+
+          cmd_timeout=$(( (JOB_TIMEOUT_MIN - 15) * 60 ))
+          if (( cmd_timeout < 600 )); then cmd_timeout=600; fi
+          read -ra cmd <<< "${{ matrix.run }}"
+          if [[ -n "${IS_LONG}" ]]; then
+            cmd+=("${LONG_MINUTES}")
+          elif [[ -n "${OLD_TAG}" ]]; then
+            cmd+=("${new_pkg[0]}" "${{ matrix.system }}")
+          fi
+
+          for ((r = 1; r <= REPEATS; r++)); do
+            run_out="out/run-${r}"
+            mkdir -p "${run_out}"
+            RFID=cre SMALL_DISK_MB="${SMALL_MB}" LIFE_SECONDS=$(( cmd_timeout + 900 )) \
+              longrun/creator/setup.sh "${start_pkg}" "${{ matrix.system }}" "${run_out}"
+            if [[ "${cmd[0]}" == *.mjs ]]; then
+              CRE_OUT="${run_out}" RFID=cre timeout "${cmd_timeout}" node "longrun/creator/${cmd[0]}" "${cmd[@]:1}" | tee "${run_out}/result.txt"
+            else
+              CRE_OUT="${run_out}" RFID=cre timeout "${cmd_timeout}" python3 "longrun/creator/${cmd[0]}" "${cmd[@]:1}" | tee "${run_out}/result.txt"
+            fi
+            docker cp cre-app:/rf/app.log "${run_out}/app.log" >/dev/null 2>&1 || true
+            docker cp cre-tools:/rf/obs.log "${run_out}/obs.log" >/dev/null 2>&1 || true
+            ! grep -q "^WRONG " "${run_out}/result.txt"
+          done
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: "creator-${{ matrix.name }}"
+          path: out/
+          retention-days: 3
