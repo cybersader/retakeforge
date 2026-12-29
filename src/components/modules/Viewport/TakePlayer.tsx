@@ -12,6 +12,13 @@ import {
 } from "../../../lib/playbackBuffer";
 import { log } from "../../../logger";
 
+/** WebKitGTK can block the whole page in a jump that is made before the first picture is out. */
+const FIRST_PICTURE_BEFORE_JUMP = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
+/** WebKit plays on from 0 when sound or picture begin this much later. */
+const SMALL_GAP_MS = 80;
+/** With the first media in place, a picture has to be there after this time. */
+const FIRST_PICTURE_MS = 10_000;
+
 let nextPlaybackSessionId = 0;
 export type PreviewState = "loading" | "playing" | "paused" | "buffering" | "ended" | "error";
 export interface TakePlayerApi {
@@ -58,6 +65,8 @@ export function TakePlayer(props: {
   let startedAt = 0;
   let firstFrameLogged = false;
   let stallLogged = false;
+  let hadPicture = false;
+  let waitForPicture: ReturnType<typeof setTimeout> | undefined;
   let lastVideoTime = -1;
   let initialPosition = true;
   let wanted = !props.startPaused;
@@ -115,6 +124,18 @@ export function TakePlayer(props: {
   }
   function changed(session: PlaybackBuffer, el: HTMLVideoElement) {
     if (!session.active || current !== session || session.origin == null) return;
+    if (!waitForPicture) {
+      waitForPicture = setTimeout(session.guard(() => {
+        if (hadPicture || el.readyState >= 2) return;
+        log.warn("preview", "No picture", { ready: el.readyState, seeking: el.seeking });
+        session.fail("The preview did not start. Retry to load again, or return to live.");
+      }), FIRST_PICTURE_MS);
+    }
+    if (el.readyState >= 2) hadPicture = true;
+    const begin = session.origin + (session.ranges[0]?.startMs ?? 0) / 1000;
+    const beginsHere = initialPosition && Math.abs(begin - el.currentTime) <= SMALL_GAP_MS / 1000;
+    // The events of the element come back here when the picture is there.
+    if (FIRST_PICTURE_BEFORE_JUMP && !hadPicture && beginsHere) return;
     const target = session.pendingSeekMs;
     if (state() === "ended" && !wanted && target == null) return;
     if (target != null) {
@@ -130,7 +151,7 @@ export function TakePlayer(props: {
       const first = session.ranges[0];
       if (!first) return; // Both required tracks, not just video's updateend.
       initialPosition = false;
-      el.currentTime = session.origin + first.startMs / 1000;
+      if (!FIRST_PICTURE_BEFORE_JUMP || !beginsHere) el.currentTime = begin;
     }
     if (wanted) requestPlay(session, el);
     else {
@@ -170,6 +191,7 @@ export function TakePlayer(props: {
     lastVideoTime = -1;
     firstFrameLogged = false;
     stallLogged = false;
+    hadPicture = false;
     startedAt = performance.now();
     setErrMsg(""); setRetryable(true); setStale(false);
     setStateRaw("loading"); props.onState?.("loading");
@@ -271,6 +293,8 @@ export function TakePlayer(props: {
       session.own(() => target.removeEventListener(type, handler));
     }
     session.own(() => {
+      clearTimeout(waitForPicture);
+      waitForPicture = undefined;
       session.cancelPlay();
       el.pause(); el.removeAttribute("src"); el.load(); el.remove();
       void audioCtx?.close().catch(() => {});

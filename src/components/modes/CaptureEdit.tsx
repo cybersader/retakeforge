@@ -1210,7 +1210,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                   box must NOT clip, or it traps the ⋯ ViewportControls popover. */}
               <Show when={hasEverStreamed()}>
                 <div class="absolute inset-0 overflow-hidden">
-                  <VideoPlayer gopCount={stream().gop_count} gopTotal={stream().gops_completed} session={stream().stream_session} />
+                  <VideoPlayer
+                    gopTotal={stream().gops_completed}
+                    session={stream().stream_session}
+                    arriving={monitor() === "live" || monitor() === "recording"}
+                  />
                 </div>
               </Show>
               {/* Opt-in OBS Virtual Camera live monitor over the GOP player (default off).
