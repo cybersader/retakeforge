@@ -7,6 +7,7 @@
 //! Wire format is the camelCase serde mirror in `types`, matching the shape of the
 //! TS `Project` in `src/types/primitives.ts`.
 
+use crate::history::Step;
 use crate::project_ops;
 use crate::types::{
     BufferRange, InsertAt, Marker, MarkerBehavior, MarkerType, Project, ProjectStatus,
@@ -1715,12 +1716,13 @@ const UNDO_CAP: usize = 50;
 /// Undo and redo work mid-recording for verbs that do not touch the currently-recording take's
 /// identity or footage (rename, tags, notes, keep-status on a non-recording take, etc.). The live
 /// recording take's growth is carried forward into the restored snapshot so footage is never
-/// rolled back (`carry_forward_recording_take`). Only a verb that actually moved
+/// rolled back (`history::Step::restore`), also after recording has ended. Only a verb that actually moved
 /// `recording_take_id` (+Take, Retry, New-segment) is refused while still recording, returning an
 /// explicit `Err`. See `undo_impl` and `redo_impl`.
 pub fn push_undo(app: &crate::AppState, before: Project) {
     if let (Ok(mut u), Ok(mut r)) = (app.undo_stack.lock(), app.redo_stack.lock()) {
-        u.push(before);
+        let step = Step::after(before, u.last());
+        u.push(step);
         if u.len() > UNDO_CAP {
             let overflow = u.len() - UNDO_CAP;
             u.drain(0..overflow);
@@ -1757,56 +1759,6 @@ fn mutated_stamped(
     mutated(app, before, stamped)
 }
 
-/// Carry forward the currently-recording take's buffer growth when applying an undo/redo snapshot
-/// mid-recording. Per-GOP buffer growth mutates the recording take directly without pushing an
-/// undo snapshot, so a naive full-snapshot restore would roll the growing take's `buffer_range`
-/// and `duration_ms` backward.
-///
-/// Pure metadata verbs (segment rename, tags, notes) do not change `recording_take_id` or the
-/// recording take's growth fields, so undo/redo is allowed mid-recording as long as the recording
-/// take still exists in `target`. Splicing the live recording take's growth fields into `target`
-/// preserves recording continuity while allowing every other field to restore.
-///
-/// Only the fields mutated by `live_extend_take` are spliced: `buffer_range` (all 4 sub-fields),
-/// `duration_ms`, `modified_at`, and media identity/generation. Verb-authored fields on the Take
-/// (`markers`, `notes`, `tags`, `state`, `moved_from`, `recorded_at`,
-/// `press_started_ms`/`press_ended_ms`) must come from `target` untouched so undoing a marker,
-/// tag, or note added to the recording take still takes effect.
-///
-/// Returns `Err` if the currently-recording take does not exist in `target` (for example, when
-/// trying to undo a structural verb that moved `recording_take_id`).
-fn carry_forward_recording_take(target: &mut Project, live: &Project) -> Result<(), String> {
-    let Some(tid) = live.recording_take_id else {
-        return Ok(());
-    };
-    let Some(live_take) = live
-        .segments
-        .iter()
-        .find_map(|s| s.takes.iter().find(|t| t.id == tid))
-    else {
-        // Shouldn't happen (recording_take_id always points at a real take once set) — nothing to
-        // protect if it does.
-        return Ok(());
-    };
-    for seg in target.segments.iter_mut() {
-        if let Some(t) = seg.takes.iter_mut().find(|t| t.id == tid) {
-            t.buffer_range = live_take.buffer_range.clone();
-            t.duration_ms = live_take.duration_ms;
-            // Media identity travels with the growth fields: rolling a snapshot back must not
-            // resurrect a take whose range is newer than its ownership proof.
-            t.media_source_id = live_take.media_source_id.clone();
-            t.media_generation = live_take.media_generation;
-            t.modified_at = live_take.modified_at.clone();
-            return Ok(());
-        }
-    }
-    Err(
-        "Can't undo/redo while recording: it would remove the take currently in progress. \
-         Stop recording first."
-            .into(),
-    )
-}
-
 /// Lock-order invariant: `undo_impl` and `redo_impl` both touch `undo_stack`, `redo_stack`, and
 /// `project`. Acquiring them in opposite orders across the two functions would create an AB-BA
 /// deadlock under concurrent Cmd+Z / Cmd+Shift+Z invocations on Tauri's multi-thread runtime.
@@ -1820,26 +1772,23 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
     use std::sync::atomic::Ordering::SeqCst;
     let mut ustack = app.undo_stack.lock().map_err(|e| e.to_string())?;
     let mut rstack = app.redo_stack.lock().map_err(|e| e.to_string())?;
-    let Some(mut prev) = ustack.pop() else {
+    let Some(step) = ustack.pop() else {
         drop(rstack);
         drop(ustack);
         tracing::info!(target: "retakeforge::project", "Undo: stack empty");
         return get_impl(&app.project);
     };
     let mut p = app.project.write().map_err(|e| e.to_string())?;
-    if app.assignment_started.load(SeqCst) {
-        if let Err(e) = carry_forward_recording_take(&mut prev, &p) {
-            ustack.push(prev); // refused — don't consume the stack
+    let previous = match step.restore(&p, app.assignment_started.load(SeqCst)) {
+        Ok(project) => project,
+        Err(e) => {
+            ustack.push(step); // refused — don't consume the stack
             tracing::warn!(target: "retakeforge::project", "Undo refused: {e}");
             return Err(e);
         }
-    }
-    rstack.push(p.clone());
-    *p = prev;
-    if !app.assignment_started.load(SeqCst) {
-        // The step can be from the time of the recording. It must not bring that state back.
-        not_recording(&mut p);
-    }
+    };
+    rstack.push(Step::after(p.clone(), Some(&step)));
+    *p = previous;
     let snap = p.clone();
     drop(p);
     drop(rstack);
@@ -1854,42 +1803,31 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     use std::sync::atomic::Ordering::SeqCst;
     let mut ustack = app.undo_stack.lock().map_err(|e| e.to_string())?;
     let mut rstack = app.redo_stack.lock().map_err(|e| e.to_string())?;
-    let Some(mut next) = rstack.pop() else {
+    let Some(step) = rstack.pop() else {
         drop(rstack);
         drop(ustack);
         tracing::info!(target: "retakeforge::project", "Redo: stack empty");
         return get_impl(&app.project);
     };
     let mut p = app.project.write().map_err(|e| e.to_string())?;
-    if app.assignment_started.load(SeqCst) {
-        if let Err(e) = carry_forward_recording_take(&mut next, &p) {
-            rstack.push(next); // refused — don't consume the stack
+    let next = match step.restore(&p, app.assignment_started.load(SeqCst)) {
+        Ok(project) => project,
+        Err(e) => {
+            rstack.push(step); // refused — don't consume the stack
             tracing::warn!(target: "retakeforge::project", "Redo refused: {e}");
             return Err(e);
         }
-    }
+    };
     // Push current straight onto the undo stack (NOT push_undo — that clears redo).
-    ustack.push(p.clone());
+    let current = Step::after(p.clone(), ustack.last());
+    ustack.push(current);
     *p = next;
-    if !app.assignment_started.load(SeqCst) {
-        // The step can be from the time of the recording. It must not bring that state back.
-        not_recording(&mut p);
-    }
     let snap = p.clone();
     drop(p);
     drop(rstack);
     drop(ustack);
     autosave_project(app, &snap);
     Ok(snap)
-}
-
-/// Nothing is being recorded, so the project must not say so.
-fn not_recording(p: &mut Project) {
-    p.recording_take_id = None;
-    p.pending_press_started_ms = None;
-    if matches!(p.status, ProjectStatus::Recording) {
-        p.status = ProjectStatus::Draft;
-    }
 }
 
 /// Restore normalization: transient recording state must not survive a relaunch, because the
@@ -1899,7 +1837,11 @@ pub fn normalize_restored_project(p: &mut Project) {
     // The lazy press-stamp latch is transient like the pointers: a relaunch means whatever verb
     // armed it is gone and the take it would have stamped did not survive. Leaving it set would
     // mis-stamp the next session's first take with a stale press instant.
-    not_recording(p);
+    p.recording_take_id = None;
+    p.pending_press_started_ms = None;
+    if matches!(p.status, ProjectStatus::Recording) {
+        p.status = ProjectStatus::Draft;
+    }
     p.recording_segment_id = None;
     p.recording_insert_after = None;
     // Prune zero-duration takes: placeholders that never received a GOP (for example created by
@@ -4515,7 +4457,10 @@ mod tests {
         let app = crate::AppState::new(dir.clone());
         let opened = create_project_impl(&app, "Open project").unwrap();
         push_undo(&app, empty_project());
-        app.redo_stack.lock().unwrap().push(empty_project());
+        app.redo_stack
+            .lock()
+            .unwrap()
+            .push(Step::after(empty_project(), None));
 
         archive_project_impl(&app, opened.id).unwrap();
         assert_eq!(app.project.read().unwrap().id, 0);
@@ -4989,7 +4934,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Verify that `carry_forward_recording_take` splices only per-GOP growth fields rather than
+    /// Verify that `history::Step::restore` splices only per-GOP growth fields rather than
     /// overwriting the whole take, so undoing a marker added to the recording take takes effect
     /// while live footage growth is still preserved.
     #[test]
@@ -5118,7 +5063,7 @@ mod tests {
         }
         if let Ok(mut r) = app.redo_stack.lock() {
             for _ in 0..5 {
-                r.push(empty_project());
+                r.push(Step::after(empty_project(), None));
             }
         }
 

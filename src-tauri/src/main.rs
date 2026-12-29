@@ -9,6 +9,7 @@ mod delay;
 mod diag_ipc;
 mod edl;
 mod global_shortcuts;
+mod history;
 mod launcher;
 mod local_log;
 mod log_paths;
@@ -116,8 +117,8 @@ pub struct AppState {
     pub autosave_failed: AtomicBool,
     /// Pre-mutation snapshots of `Project` for undo/redo, pushed on user verbs (not per-GOP
     /// growth) and bounded in size.
-    pub undo_stack: std::sync::Mutex<Vec<types::Project>>,
-    pub redo_stack: std::sync::Mutex<Vec<types::Project>>,
+    pub undo_stack: std::sync::Mutex<Vec<history::Step>>,
+    pub redo_stack: std::sync::Mutex<Vec<history::Step>>,
     /// Active project's directory where autosave writes; `None` until opened/created (falls back
     /// to the legacy single autosave slot).
     pub current_project_dir: std::sync::Mutex<Option<PathBuf>>,
