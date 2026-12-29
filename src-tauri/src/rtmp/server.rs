@@ -50,14 +50,6 @@ pub enum RtmpEvent {
     StreamStopped {
         last_pts_ms: u64,
     },
-    VideoDataReceived {
-        timestamp_ms: u32,
-        size: usize,
-    },
-    AudioDataReceived {
-        timestamp_ms: u32,
-        size: usize,
-    },
     /// A complete GOP was pushed to the buffer. Identity and evidence are captured at the ring
     /// insertion site; consumers must not derive them from telemetry or current headers.
     GopPushed {
@@ -159,6 +151,9 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
         stats: Arc<StreamStats>,
         is_paused: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
+        // Room for 100 groups, over a minute with the usual keyframe interval. A slow disk may hold
+        // up one save for seconds, and a full queue ends the recording. That is why nothing is sent
+        // for single packets.
         let (event_tx, _) = broadcast::channel(100);
         Self {
             port,
@@ -1087,11 +1082,6 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 info!("AVC sequence header detected ({} bytes)", header.len());
                 buffer.set_avc_sequence_header(header);
             }
-
-            let _ = event_tx.send(RtmpEvent::VideoDataReceived {
-                timestamp_ms,
-                size: data_len,
-            });
         }
 
         ServerSessionEvent::AudioDataReceived {
@@ -1144,11 +1134,6 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 info!("AAC sequence header detected ({} bytes)", header.len());
                 buffer.set_aac_sequence_header(header);
             }
-
-            let _ = event_tx.send(RtmpEvent::AudioDataReceived {
-                timestamp_ms,
-                size: data_len,
-            });
         }
 
         ServerSessionEvent::PublishStreamFinished {
@@ -1198,6 +1183,71 @@ mod tests {
             key_summary(&"x".repeat(80)),
             "key_given=true key_length=long"
         );
+    }
+
+    /// Saving one group can take seconds while an export writes to the same disk. Nothing that arrives
+    /// meanwhile may push a group out of the queue, because that ends the recording.
+    #[tokio::test]
+    async fn a_slow_save_loses_no_group() {
+        use super::super::dvr::tests::sample;
+        use crate::buffer::RingBuffer;
+        use rml_rtmp::time::RtmpTimestamp;
+        let buffer = Arc::new(RingBuffer::with_defaults());
+        let stats = Arc::new(StreamStats::new());
+        let paused = Arc::new(AtomicBool::new(false));
+        let server = RtmpServer::new(1935, buffer.clone(), stats.clone(), paused.clone());
+        let mut slow = server.subscribe();
+        let mut lease = PublisherLease::new(server.active_publisher.clone());
+        assert!(lease.try_acquire());
+        let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
+        let builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new()));
+        let mut was_paused = false;
+        // Ten seconds with 50 pictures and 50 sound packets each.
+        for t in (0..=10_000).step_by(20) {
+            for video in [true, false] {
+                let app_name = String::new();
+                let stream_key = String::new();
+                let timestamp = RtmpTimestamp::new(t);
+                let event = if video {
+                    let kind = if t % 1000 == 0 { 0x17 } else { 0x27 };
+                    ServerSessionEvent::VideoDataReceived {
+                        app_name,
+                        stream_key,
+                        data: Bytes::from_static(sample(&[kind, 1])),
+                        timestamp,
+                    }
+                } else {
+                    ServerSessionEvent::AudioDataReceived {
+                        app_name,
+                        stream_key,
+                        data: Bytes::from_static(sample(&[0xaf, 1])),
+                        timestamp,
+                    }
+                };
+                handle_session_event(
+                    &event,
+                    &mut tokio::io::sink(),
+                    &mut session,
+                    &buffer,
+                    &builder,
+                    &stats,
+                    &paused,
+                    &mut was_paused,
+                    &server.event_tx,
+                    &server.ingest_transaction,
+                    &mut lease,
+                    &mut server.turn(),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        for second in 0..10 {
+            match slow.try_recv() {
+                Ok(RtmpEvent::GopPushed { pts_ms, .. }) => assert_eq!(pts_ms, second * 1000),
+                other => panic!("group {second} is gone: {other:?}"),
+            }
+        }
     }
 
     /// The picture stands while the recording is paused and resumed, so no video packet tells the
