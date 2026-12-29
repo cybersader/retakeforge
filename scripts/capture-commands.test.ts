@@ -131,6 +131,16 @@ describe("CaptureCommandController", () => {
     expect(h.controller.status("capture.chapter", { source: "global" }).available).toBe(false);
   });
 
+  test("without a Take the page says why, in the same words for a button and a key", () => {
+    const h = harness();
+    h.setPreview({ projectId: h.project.id, noTarget: "Open a Take first." });
+    for (const command of ["capture.good", "capture.discard", "capture.marker", "capture.chapter"]) {
+      for (const source of ["ui", "local", "global"] as const) {
+        expect(h.controller.status(command, { source })).toEqual({ available: false, reason: "Open a Take first." });
+      }
+    }
+  });
+
   test("marker and chapter share the exact annotation target, with atomic chapter behavior", async () => {
     const h = harness();
     h.setPreview({

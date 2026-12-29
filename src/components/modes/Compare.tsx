@@ -76,7 +76,7 @@ export function Compare(props?: {
   onClose?: () => void;
 }) {
   const proj = useProject();
-  const seg = () => props?.seg ?? 1;
+  const seg = () => props?.seg ?? proj.project.segments[0]?.id ?? 0;
   const tiles = () => proj.takeTiles(seg());
   const activeId = () => tiles().find((t) => t.current)?.takeId;
   const takeA = () => props?.takeA ?? activeId() ?? tiles()[0]?.takeId ?? 0;

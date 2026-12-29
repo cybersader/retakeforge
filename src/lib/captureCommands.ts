@@ -16,6 +16,8 @@ export interface CapturePreviewContext {
   projectId: number;
   stateTarget?: CaptureTarget;
   annotationTarget?: CaptureAnnotationTarget;
+  /** Why there is no Take to act on, in one sentence. */
+  noTarget?: string;
   previewPlayback?: PreviewPlayback;
 }
 
@@ -67,7 +69,8 @@ function findTake(project: Project, target: CaptureTarget | undefined) {
   return segment && take ? { segment, take } : undefined;
 }
 
-function recordingSegmentId(project: Project): number | undefined {
+/** The Segment that the next pictures go into. */
+export function recordingSegmentId(project: Project): number | undefined {
   if (project.recordingTakeId != null) {
     const segment = project.segments.find((candidate) =>
       candidate.takes.some((take) => take.id === project.recordingTakeId),
@@ -150,12 +153,12 @@ export class CaptureCommandController {
       case "capture.discard":
         return findTake(project, preview?.stateTarget)
           ? ok()
-          : unavailable("Open a take in Capture-Edit");
+          : unavailable(preview?.noTarget ?? "Open a take in Capture-Edit");
       case "capture.marker":
       case "capture.chapter":
         return findTake(project, preview?.annotationTarget)
           ? ok()
-          : unavailable("Open a take in Capture-Edit");
+          : unavailable(preview?.noTarget ?? "Open a take in Capture-Edit");
       case "capture.label":
         return unavailable("Label moment is not implemented yet");
       case "capture.pause":
