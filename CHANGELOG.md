@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Replay remembers which hints you have used or had time to read. To see them again, choose "Show the hints again" in the Back menu or under the three dots on the start screen.
 
 ### Fixed
+- **The live preview keeps its picture at every window size:** If you made the window small, for example 800 by 500, the preview turned black until the window was larger again. The recording was right. Now the picture stays while you change the size, and goes on at once.
+- **Back to live always works while a Take opens:** "Cancel" in the middle of the picture disappeared when the Take began to play, so a click could come too late. In Capture, "PREVIEW ESC ✕" at the top left now is the way back. It stays at its place while a Take loads and plays. Escape works as before.
+- **The end of a Take is no fault:** On Linux, RetakeForge took the normal end of a Take for a recording that had changed, and noted that in its log.
 - **Good and Discard act on the Take you see:** If you pressed X while the third part was recording, the second part left the video. Good, Discard, Marker and Chapter now act on the Take that you opened, or else on the one that is recording. If there is none, a short sentence says so. Discard while recording takes out the current Take so far, and recording goes on in a new one.
 - **Markers and chapters sit on the right picture:** While you record, a marker now belongs to the picture that arrives when you press the key. In an opened Take it is the place of its player. Before, it could land in another Take, at 35 percent of its length.
 - **A Take from before a crash plays again:** After a crash or a power cut, a short Take could be exported, but not played. That works now for new recordings. For older ones RetakeForge cannot be sure about the video settings and says so. The export uses the settings that fit best and warns you.
