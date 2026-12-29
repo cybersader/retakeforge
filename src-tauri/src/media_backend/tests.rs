@@ -1191,9 +1191,18 @@ mod fixture {
             },
         )
         .unwrap_err();
-        assert!(!called, "exporter must not run when overwrite is disallowed");
-        assert!(refused.is::<DestinationExists>(), "unexpected error: {refused}");
-        assert_eq!(refused.to_string(), "walk.mp4 already exists. Choose another name.");
+        assert!(
+            !called,
+            "exporter must not run when overwrite is disallowed"
+        );
+        assert!(
+            refused.is::<DestinationExists>(),
+            "unexpected error: {refused}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "walk.mp4 already exists. Choose another name."
+        );
         assert_eq!(std::fs::read(&output).unwrap(), b"original video");
 
         export_with_overwrite::<anyhow::Error>(
