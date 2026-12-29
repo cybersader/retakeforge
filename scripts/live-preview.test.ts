@@ -116,11 +116,14 @@ describe("the live preview", () => {
     expect(b.video().time - b.video().buffer!.ranges[0][0]).toBeLessThanOrEqual(2 * length + 1);
   });
 
-  test("a first picture that comes later than its group still begins at 0", async () => {
-    const b = bench(); b.opts.late = 0.066;
+  for (const late of [0.066, 0.2]) test(`a first picture that comes ${late} s after its group leaves no hole`, async () => {
+    const b = bench(); b.opts.late = late;
     await b.run(1.5);
+    expect(b.video().buffer!.groups[0][0]).toBeCloseTo(0, 5);
+    b.opts.start = seq => seq < 5 ? seq : seq + 60; // A pause does not change that.
+    await b.run(10.5);
     expect(b.states).toEqual(["showing"]); expect(b.jumps).toEqual([]);
-    expect(b.video().buffer!.ranges[0][0]).toBeCloseTo(0, 5);
+    expect(b.video().buffer!.ranges).toHaveLength(1); expect(b.video().time).toBeGreaterThan(9);
   });
 
   test("time that jumps after a pause leaves no hole", async () => {

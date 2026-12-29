@@ -116,6 +116,8 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     const append = (data: ArrayBuffer) => event(buffer, "updateend", () => buffer.appendBuffer(data));
     await append(head.init);
     let last = 0, longest = 0, offset: number | undefined, refused = false;
+    /** With reordered pictures, the first one of a group comes this much later than the group begins. */
+    let lead = 0;
     /** Where the groups in the buffer begin. */
     let begins: number[] = [];
     for (;;) {
@@ -131,15 +133,15 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
       next++;
       const start = groupStart(data);
       // After a pause or in a new stream the time jumps. The picture goes on without a hole.
-      if (start !== undefined && (offset === undefined || Math.abs(start + offset - last) > 0.1)) {
-        buffer.timestampOffset = offset = last - start;
+      if (start !== undefined && (offset === undefined || Math.abs(start + offset + lead - last) > 0.1)) {
+        buffer.timestampOffset = offset = last - start - lead;
       }
       await append(data);
       if (!last && buffer.buffered.length && buffer.buffered.start(0) > 0.001) {
-        // With reordered pictures the first one comes a little later. Nothing plays before it, so move it to 0 too.
-        const late = buffer.buffered.start(0);
+        // Nothing plays before the first picture, so move it to 0 too.
+        lead = buffer.buffered.start(0);
         await event(buffer, "updateend", () => buffer.remove(0, Infinity));
-        buffer.timestampOffset = offset = (offset ?? 0) - late;
+        buffer.timestampOffset = offset = (offset ?? 0) - lead;
         await append(data);
       }
       const ranges = buffer.buffered;
