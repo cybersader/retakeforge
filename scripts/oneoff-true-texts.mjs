@@ -55,13 +55,18 @@ export async function trueTextsTest(page, base) {
     return { PASS: [early, menu].every(m => !m.text.includes("rtmp://")) && !early.text.includes("1935"), early, menu };
   });
 
+  // The project of the section before stays open, so a reload leads back into it, with nothing recorded.
+  const again = async () => {
+    await navigate(page, `${base}/?ui=forge&data=sim`);
+    await page.waitForSelector('[data-rf-name="Start recording"]');
+  };
   const label = () => read('[data-rf-name="Viewport status"]').then(w => w.text.split(" ·")[0].trim());
   const transport = '[data-rf-name="Transport status"]', stopped = '[data-rf-name="Recording stopped"]';
   const shown = selector => page.evaluate(s => !!document.querySelector(s), selector);
   const DISK_FULL = { recording_integrity_error: true, recording_stop: { cause: "disk_full", saved_ms: 9_000 } };
 
   await run("aFailedSaveIsSaidAtOnce", async () => {
-    await openProject(page, base);
+    await again();
     await stats({});
     await page.waitForSelector('[data-rf-name="Start recording"]');
     await page.click('[data-rf-name="Start recording"]');
@@ -83,7 +88,7 @@ export async function trueTextsTest(page, base) {
   });
 
   await run("aLowDiskIsSaidOnce", async () => {
-    await openProject(page, base);
+    await again();
     await stats({ recording_space_left_s: 599 });
     await until('[data-rf-name="Low disk space"]', "The disk has room for about 9 more minutes of recording.");
     await waitFor(page, () => !document.querySelector('[data-rf-name="Low disk space"]'), 20_000);
@@ -93,7 +98,7 @@ export async function trueTextsTest(page, base) {
   });
 
   await run("nothingIsLiveWithoutVideo", async () => {
-    await openProject(page, base);
+    await again();
     await stats({});
     await waitFor(page, () => document.querySelector('[data-rf-name="Viewport status"]')?.innerText.includes("LIVE"), 5_000);
     const ended = { recording_stop: { cause: "stream_ended", saved_ms: 9_000 } };
@@ -108,7 +113,6 @@ export async function trueTextsTest(page, base) {
       back.label === "LIVE" && !back.overlay && back.start, stop: stop.label, back };
   });
 
-  // The project of the section before stays open. The app returns to it, also after a reload.
   await run("theBannersNameWhatExists", async () => {
     const all = () => page.evaluate(() => document.body.innerText.replace(/\s+/g, " "));
     await stats({ is_streaming: false, rtmp_port: 0 });

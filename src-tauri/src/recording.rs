@@ -325,9 +325,9 @@ fn log_stop(cause: StopCause, step: &'static str, os_error: Option<i32>, ended: 
     let last_group = ended.map(|take| take.last_group);
     let saved_ms = ended.map(|take| take.saved_ms);
     if cause == StopCause::StreamEnded {
-        tracing::info!(name: "rf.recording_end", code=?cause, step, last_group, saved_ms);
+        tracing::info!(name: "rf.recording_end", code=?cause, step, last_group, saved_ms, "Recording ended with the stream");
     } else {
-        tracing::error!(name: "rf.recording_failed", code=?cause, step, os_error, last_group, saved_ms);
+        tracing::error!(name: "rf.recording_failed", code=?cause, step, os_error, last_group, saved_ms, "Recording is not possible");
     }
 }
 
@@ -395,7 +395,7 @@ pub fn started(app: &AppState) {
     app.recording_integrity_error.store(false, SeqCst);
     app.recording_space_left_s.store(SPACE_UNKNOWN, SeqCst);
     let next_group = app.stats.gops_completed.load(SeqCst);
-    tracing::info!(name: "rf.recording_start", next_group);
+    tracing::info!(name: "rf.recording_start", next_group, "Recording started");
 }
 
 /// After a failure the index of the footage or the project file may only exist in memory. Write them

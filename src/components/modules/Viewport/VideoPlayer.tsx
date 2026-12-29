@@ -44,7 +44,8 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
   let disposed = false;
   let rafId: number | undefined;
   let isResetting = false;
-  let newStream = false; // a stream began, and none of its video is here yet
+  // A stream began, and none of its video is here yet: everything before this number is old.
+  let newStreamFrom: number | undefined;
   // Byte transport for THIS MSE session (media-transport variant + probe) — resolved once at
   // sourceopen before the init fetch; the poll loop only runs after initDone, so a session is
   // wholly protocol or wholly invoke.
@@ -104,7 +105,7 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
     if (disposed) return;
     const now = performance.now();
 
-    if (!newStream && videoEl && canvasEl && videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+    if (newStreamFrom === undefined && videoEl && canvasEl && videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
       // 1) Compute target canvas buffer size, before any draw decision.
       //    Setting canvas.width / canvas.height wipes the pixel buffer,
       //    so we must always immediately redraw whenever the size changes
@@ -307,7 +308,7 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
     on(() => props.session, (session, before) => {
       if (before === undefined || session === before) return;
       log.info("mse", "New stream: the old picture is cleared");
-      newStream = true;
+      newStreamFrom = props.gopTotal;
       isResetting = false; // a set-up that failed with the old stream must not block this one
       canvasEl?.getContext("2d")?.clearRect(0, 0, canvasEl.width, canvasEl.height);
     })
@@ -318,12 +319,13 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
       if (disposed || total <= 0) return;
 
       // Set up again with the first video of a new stream. Its header is known by then.
-      if (newStream) {
-        if (isResetting) return;
-        lastAppendedSeq = total - 2;
+      // This also runs when the number did not change.
+      if (newStreamFrom !== undefined) {
+        if (isResetting || total <= newStreamFrom) return;
+        lastAppendedSeq = newStreamFrom - 1;
         lastVideoTime = -1;
         await resetPipeline();
-        newStream = false;
+        newStreamFrom = undefined;
         return;
       }
 
