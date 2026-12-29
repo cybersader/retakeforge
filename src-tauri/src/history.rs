@@ -233,6 +233,20 @@ mod tests {
     }
 
     #[test]
+    fn a_take_that_never_got_a_group_does_not_come_back() {
+        let (app, _dir) = app();
+        start(&app);
+        act(&app, |p| {
+            new_take_impl(p, 1).unwrap();
+        });
+        act(&app, rename);
+        recording::stream_stopped(&app, 1_000);
+        let undone = undo_impl(&app).unwrap();
+        assert_eq!(undone.segments[0].label, None);
+        assert!(lengths(&undone).is_empty());
+    }
+
+    #[test]
     fn a_deleted_take_can_be_brought_back_and_deleted_again() {
         let (app, _dir) = app();
         start(&app);

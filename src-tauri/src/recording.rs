@@ -1075,19 +1075,31 @@ mod tests {
         assert_eq!(shown.segments[0].takes.len(), 1);
     }
 
-    /// Start and the end of a recording come at the same moment, many times.
+    /// While something else holds the project, neither side may have changed only the flag.
     #[test]
-    fn the_flag_and_the_project_never_disagree() {
+    fn the_flag_changes_together_with_the_project() {
         let r = Recorder::new();
         let app = &r.app;
-        for _ in 0..200 {
+        for starts in [true, false] {
             std::thread::scope(|scope| {
-                scope.spawn(|| arm(app, false).unwrap());
-                scope.spawn(|| fail(app, &Failure::new(StopCause::Unknown, "test")));
+                let project = app.project.write().unwrap();
+                let change = scope.spawn(|| {
+                    if starts {
+                        arm(app, false).unwrap();
+                    } else {
+                        end(app, None, true);
+                    }
+                });
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(app.assignment_started.load(SeqCst), !starts);
+                drop(project);
+                change.join().unwrap();
             });
-            let recording = matches!(r.project().status, ProjectStatus::Recording);
-            assert_eq!(recording, app.assignment_started.load(SeqCst));
-            fail(app, &Failure::new(StopCause::Unknown, "test"));
+            assert_eq!(app.assignment_started.load(SeqCst), starts);
+            assert_eq!(
+                matches!(r.project().status, ProjectStatus::Recording),
+                starts
+            );
         }
     }
 

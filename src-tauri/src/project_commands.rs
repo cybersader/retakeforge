@@ -4755,26 +4755,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Many actions save at the same time. The file has to end up with the last one.
-    #[test]
-    fn an_older_save_never_replaces_a_newer_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = crate::AppState::new(dir.path().to_path_buf());
-        let opened = create_project_impl(&app, "Order").unwrap();
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..25 {
-                        create_segment_impl(&app.project).unwrap();
-                        autosave_project(&app);
-                    }
-                });
-            }
-        });
-        let on_disk = crate::storage::load_project(&project_dir_for(&app.data_dir, opened.id));
-        assert_eq!(on_disk.unwrap().segments.len(), 100);
-    }
-
     #[test]
     fn undo_on_empty_stack_is_a_benign_noop() {
         let dir = std::env::temp_dir().join(format!("rf-undo-noop-{}", std::process::id()));

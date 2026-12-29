@@ -539,6 +539,33 @@ mod tests {
         assert!(load_project(dir.path()).is_err());
     }
 
+    /// The first save is slow. The second one began later, so its project has to stay.
+    #[test]
+    fn an_older_save_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |name: &str| {
+            let mut project = rich_project();
+            project.name = name.into();
+            Some((dir.path().to_path_buf(), project))
+        };
+        let named = &named;
+        let (reading, read) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                save_newest(|| {
+                    let older = named("older");
+                    reading.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    older
+                })
+                .unwrap();
+            });
+            read.recv().unwrap();
+            save_newest(|| named("newer")).unwrap();
+        });
+        assert_eq!(load_project(dir.path()).unwrap().name, "newer");
+    }
+
     #[test]
     fn project_json_is_never_gone_while_it_is_saved() {
         let dir = tempfile::tempdir().unwrap();
