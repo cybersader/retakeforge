@@ -342,7 +342,7 @@ const SETTLED_HEADER_STATES: readonly HeaderState[] = ["missing", "divergent", "
 function headerFailure(track: "video" | "audio", state?: HeaderState): Error {
   const problem = headerProblem(track, state);
   return state && SETTLED_HEADER_STATES.includes(state)
-    ? new UnsupportedMediaError(`${problem} Return to live.`)
+    ? new UnsupportedMediaError(`${problem} Return to live.${state === "unknown" ? " Exporting this take may still work." : ""}`)
     : new Error(`${problem} Retry to load again, or return to live.`);
 }
 

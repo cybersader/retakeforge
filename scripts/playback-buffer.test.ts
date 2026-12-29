@@ -627,6 +627,7 @@ describe("bounded playback-plan evidence", () => {
     const attempt = run(spanSeqs(0, 9), backend({ videoHeader: "unknown" }).page);
     await attempt.catch((error: Error) => {
       expect(error.message).toContain("does not say which video configuration");
+      expect(error.message).toContain("Exporting this take may still work.");
       expect(error.message).not.toContain("more than one");
       expect(error.message).not.toContain("was not recorded with its media");
       expect(error.message).not.toContain("cannot be read");

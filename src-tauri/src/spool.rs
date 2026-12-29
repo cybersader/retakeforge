@@ -150,9 +150,13 @@ pub struct SweptSpoolEvidence {
 }
 
 /// Codec assignments are checkpointed coarsely so steady-state GOP append remains O(1).
-/// A crash before the next checkpoint leaves only the payload tail, whose epoch stays unknown.
+/// A crash before the next checkpoint leaves the end of the payload without a range. Which epoch it
+/// belongs to is known from `CodecSidecarV2::follows`.
 const SIDECAR_CHECKPOINT_GOPS: u64 = 64;
 const SIDECAR_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
+/// So many changes of the settings between two checkpoints are written at once. An encoder that changes
+/// them with every group must not cost a write for each.
+const CHANGES_AT_ONCE: u32 = 3;
 const CODEC_EPOCH_WARNING_THRESHOLD: usize = 256;
 
 #[derive(Debug, Clone)]
@@ -242,6 +246,7 @@ pub struct GopSpool {
     /// A failed checkpoint is retried at the next persistence opportunity.
     checkpoint_retry_pending: bool,
     gops_since_sidecar_checkpoint: u64,
+    changes_since_checkpoint: u32,
     last_sidecar_checkpoint: Instant,
     /// Suppresses repeated diagnostics for pathological codec-header churn.
     large_registry_warned: bool,
@@ -326,6 +331,18 @@ struct CodecSidecarV2 {
     /// and remain unproven, while a malformed value fails the sidecar read fail-closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_session_id: Option<SourceId>,
+    /// Every group from here on belongs to this epoch, until a range says otherwise. It is written
+    /// before the first group of an epoch, so a crash cannot leave a group that nobody can assign.
+    /// Older sidecars do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follows: Option<FollowingEpoch>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct FollowingEpoch {
+    from_seq: u64,
+    epoch_id: u32,
 }
 
 impl CodecSidecarV2 {
@@ -337,6 +354,7 @@ impl CodecSidecarV2 {
             epochs: Vec::new(),
             ranges: Vec::new(),
             source_session_id: None,
+            follows: None,
         }
     }
 
@@ -512,6 +530,26 @@ impl CodecSidecarV2 {
         self.ranges != before
     }
 
+    /// The epoch of the groups behind the last range, and from where on.
+    ///
+    /// `follows` says it. Without that, a file that knows exactly one configuration can only have been
+    /// recorded with that one, unless the groups themselves carry another (`true`: look at them).
+    fn epoch_of_the_end(&self) -> Option<(FollowingEpoch, bool)> {
+        let behind = self.ranges.last().map_or(0, |range| range.last_seq + 1);
+        if let Some(follows) = self.follows {
+            let from_seq = follows.from_seq.max(behind);
+            let epoch_id = follows.epoch_id;
+            return Some((FollowingEpoch { from_seq, epoch_id }, false));
+        }
+        match self.epochs.as_slice() {
+            [only] if only.avc_b64.is_some() => {
+                let (from_seq, epoch_id) = (behind, only.epoch_id);
+                Some((FollowingEpoch { from_seq, epoch_id }, true))
+            }
+            _ => None,
+        }
+    }
+
     fn epoch_for_seq(&self, seq: u64) -> Option<u32> {
         let index = self.ranges.partition_point(|range| range.last_seq < seq);
         self.ranges
@@ -647,6 +685,7 @@ fn read_sidecar(path: &Path) -> io::Result<Option<CodecSidecarV2>> {
             epochs: vec![CodecEpoch::from_headers(0, avc.as_deref(), aac.as_deref())],
             ranges: Vec::new(),
             source_session_id: None,
+            follows: None,
         }
     };
     // Early v2 builds omitted the rollback fields. Derive them from canonical epoch zero on read.
@@ -656,7 +695,8 @@ fn read_sidecar(path: &Path) -> io::Result<Option<CodecSidecarV2>> {
 }
 
 /// Distinguish proven native-v2 coverage, genuine legacy/absence, and evidence read errors.
-/// Scanning payload bounds requires walking every variable-length record, so retention does not do it.
+/// Scanning payload bounds requires walking every variable-length record, so retention does that only
+/// for a file that it is about to delete (`holds_any`).
 fn read_seq_coverage_evidence(path: &Path) -> io::Result<SeqCoverageEvidence> {
     let bytes = match fs::read(sidecar_path(path)) {
         Ok(bytes) => bytes,
@@ -697,6 +737,24 @@ fn read_seq_coverage_evidence(path: &Path) -> io::Result<SeqCoverageEvidence> {
             .collect(),
     );
     Ok(SeqCoverageEvidence::NativeV2(coverage))
+}
+
+/// Whether a footage file has a group in one of the ranges. If it cannot be opened, it is kept.
+fn holds_any(path: &Path, wanted: impl Fn(SeqRange) -> bool) -> bool {
+    let look = || -> io::Result<bool> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let (mut reader, mut offset) = (BufReader::new(file), 0);
+        while offset < len {
+            match skip_record(&mut reader) {
+                Ok((seq, _)) if SeqRange::new(seq, seq).is_some_and(&wanted) => return Ok(true),
+                Ok((_, size)) => offset += size,
+                Err(_) => return Ok(false),
+            }
+        }
+        Ok(false)
+    };
+    look().unwrap_or(true)
 }
 
 /// A group number this high is damage. It must not hide the true highest number beside it.
@@ -906,6 +964,46 @@ fn r_u32(reader: &mut impl Read) -> io::Result<u32> {
     reader.read_exact(&mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
 }
+/// Whether no group of these brings its own sequence header that differs from `known`. OBS sends one
+/// when its settings change, and earlier versions stored it with the pictures.
+fn carries_no_other_header(
+    path: &Path,
+    entries: &[SpoolIndexEntry],
+    known: &(Option<Vec<u8>>, Option<Vec<u8>>),
+) -> bool {
+    let look = || -> io::Result<bool> {
+        let mut reader = BufReader::new(File::open(path)?);
+        for entry in entries {
+            reader.seek(SeekFrom::Start(entry.offset + 8 * 4))?;
+            for _ in 0..r_u32(&mut reader)? {
+                let is_video = r_u8(&mut reader)? == 1;
+                let _timestamp = r_u32(&mut reader)?;
+                let len = r_u32(&mut reader)?;
+                let mut head = [0u8; 2];
+                let read = head.len().min(len as usize);
+                reader.read_exact(&mut head[..read])?;
+                let (kind, known) = if is_video {
+                    (head[0] == 0x17, &known.0)
+                } else {
+                    (head[0] & 0xf0 == 0xa0, &known.1)
+                };
+                if read == 2 && kind && head[1] == 0 {
+                    let mut header = head.to_vec();
+                    header.resize(len as usize, 0);
+                    reader.read_exact(&mut header[2..])?;
+                    if known.as_ref() != Some(&header) {
+                        return Ok(false);
+                    }
+                } else {
+                    reader.seek_relative(i64::from(len) - read as i64)?;
+                }
+            }
+        }
+        Ok(true)
+    };
+    look().unwrap_or(false)
+}
+
 /// Step over one v1 record without reading its frames. Returns its seq and its length.
 fn skip_record(reader: &mut BufReader<File>) -> io::Result<(u64, u64)> {
     let seq = r_u64(reader)?;
@@ -1515,6 +1613,7 @@ impl GopSpool {
             sidecar_persisted: false,
             checkpoint_retry_pending: false,
             gops_since_sidecar_checkpoint: 0,
+            changes_since_checkpoint: 0,
             last_sidecar_checkpoint: Instant::now(),
             large_registry_warned: false,
             legacy_epoch_zero_authorized: false,
@@ -1660,6 +1759,24 @@ impl GopSpool {
             for entry in &mut index {
                 entry.epoch_id = sidecar.epoch_for_seq(entry.seq);
             }
+            let end = sidecar
+                .epoch_of_the_end()
+                .filter(|_| append_order_valid && !legacy_epoch_zero_authorized);
+            if let Some((end, look)) = end {
+                let first = index.partition_point(|entry| entry.seq < end.from_seq);
+                let headers = sidecar
+                    .epochs
+                    .get(end.epoch_id as usize)
+                    .and_then(CodecEpoch::header_bytes);
+                let agrees = headers.is_some_and(|headers| {
+                    !look || carries_no_other_header(path, &index[first..], &headers)
+                });
+                if agrees {
+                    for entry in &mut index[first..] {
+                        entry.epoch_id = entry.epoch_id.or(Some(end.epoch_id));
+                    }
+                }
+            }
         }
 
         let sidecar_persisted = codec_memo.is_some();
@@ -1683,6 +1800,7 @@ impl GopSpool {
             sidecar_persisted,
             checkpoint_retry_pending: false,
             gops_since_sidecar_checkpoint: 0,
+            changes_since_checkpoint: 0,
             last_sidecar_checkpoint: Instant::now(),
             large_registry_warned: false,
             legacy_epoch_zero_authorized,
@@ -1755,7 +1873,9 @@ impl GopSpool {
         let newest = files.split_off(candidate_count);
         let mut retained = Vec::with_capacity(files.len() + newest.len());
         for victim in files {
-            let known_coverage = match read_seq_coverage_evidence(&victim) {
+            let evidence = read_seq_coverage_evidence(&victim);
+            let has_ranges = matches!(evidence, Ok(SeqCoverageEvidence::NativeV2(_)));
+            let known_coverage = match evidence {
                 Ok(SeqCoverageEvidence::NativeV2(coverage)) if !coverage.is_empty() => {
                     Some(coverage)
                 }
@@ -1770,13 +1890,16 @@ impl GopSpool {
                     continue;
                 }
             };
-            let pins_project_media = known_coverage.as_ref().is_some_and(|coverage| {
-                coverage.iter().any(|spool_range| {
-                    pinned_ranges
-                        .iter()
-                        .any(|project_range| spool_range.intersects(*project_range))
-                })
-            });
+            let is_pinned = |range: SeqRange| {
+                let mut pinned = pinned_ranges.iter();
+                pinned.any(|project_range| range.intersects(*project_range))
+            };
+            // After a crash the ranges can end before the footage does. Before a file of this version is
+            // deleted, its groups themselves are asked.
+            let pins_project_media = known_coverage
+                .as_ref()
+                .is_some_and(|coverage| coverage.iter().any(|range| is_pinned(*range)))
+                || (has_ranges && holds_any(&victim, is_pinned));
             if pins_project_media {
                 tracing::info!(
                     "Spool retention: pinned {:?} because its seq coverage is project-referenced",
@@ -2006,6 +2129,7 @@ impl GopSpool {
         let evidence_changed = self.ensure_codec_memo()?.merge_epoch(epoch)?;
         self.sidecar_dirty |= evidence_changed;
         self.warn_if_large_registry();
+        self.announce(seq, epoch_id)?;
 
         // Payload first makes a crash recoverable: a sidecar can lag and fail closed, but it can
         // never claim an assignment for bytes that were not durably appended.
@@ -2014,17 +2138,46 @@ impl GopSpool {
         {
             self.sidecar_operations.range_tail_checks += 1;
         }
-        self.ensure_codec_memo()?.assign(seq, epoch_id)?;
+        let memo = self.ensure_codec_memo()?;
+        let first_in_file = memo.ranges.is_empty();
+        memo.assign(seq, epoch_id)?;
         self.sidecar_dirty = true;
         self.gops_since_sidecar_checkpoint = self.gops_since_sidecar_checkpoint.saturating_add(1);
         #[cfg(test)]
         {
             self.sidecar_operations.checkpoint_checks += 1;
         }
-        if self.checkpoint_due() {
+        if first_in_file || self.checkpoint_due() {
+            // Everything so far has its range, so the next groups can follow this one again.
+            self.changes_since_checkpoint = 0;
+            let memo = self.ensure_codec_memo()?;
+            memo.follows = memo.follows.or(Some(FollowingEpoch {
+                from_seq: seq + 1,
+                epoch_id,
+            }));
             self.persist_codec_checkpoint()?;
         }
         Ok(())
+    }
+
+    /// Say on the disk which epoch the groups from `seq` on belong to, before the first of them is
+    /// written. As long as the settings stay the same, there is nothing to say.
+    fn announce(&mut self, seq: u64, epoch_id: u32) -> io::Result<()> {
+        let follows = self.ensure_codec_memo()?.follows;
+        if follows.is_some_and(|follows| follows.epoch_id == epoch_id) {
+            return Ok(());
+        }
+        let next = (self.changes_since_checkpoint < CHANGES_AT_ONCE).then_some(FollowingEpoch {
+            from_seq: seq,
+            epoch_id,
+        });
+        if next == follows {
+            return Ok(());
+        }
+        self.changes_since_checkpoint += 1;
+        self.ensure_codec_memo()?.follows = next;
+        self.sidecar_dirty = true;
+        self.persist_codec_checkpoint()
     }
 
     /// `append_evidenced` for a GOP committed under `source_id` (the stamp on the ring row / event,
@@ -2839,7 +2992,9 @@ mod tests {
         let epoch = CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
         {
             let mut spool = GopSpool::create(&path).unwrap();
-            spool.merge_codec_sidecar(&[epoch.clone()]).unwrap();
+            // With one configuration in the file there would be nothing to doubt.
+            let other = CodecEpoch::from_headers(1, Some(&[9]), Some(&[2]));
+            spool.merge_codec_sidecar(&[epoch.clone(), other]).unwrap();
             // `append` (no evidence) leaves the record unassigned on purpose.
             spool.append(30, &gop(30_000, &[30])).unwrap();
             spool.flush_codec_sidecar().unwrap();
@@ -2935,27 +3090,74 @@ mod tests {
         cleanup(&path);
     }
 
-    #[test]
-    fn payload_ahead_of_sidecar_reopens_with_unknown_epoch_tail() {
-        let path = tmp("payload-ahead");
-        cleanup(&path);
-        let epoch = CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
-        {
-            let mut spool = GopSpool::create(&path).unwrap();
-            spool.append(20, &gop(20_000, &[20])).unwrap();
-            spool.append(21, &gop(21_000, &[21])).unwrap();
-        }
-        let mut behind = CodecSidecarV2::empty();
-        behind.merge_epoch(&epoch).unwrap();
-        behind.assign(20, 0).unwrap();
-        write_sidecar(&path, &behind).unwrap();
+    /// A group whose first video frame is `head`, as it comes from OBS.
+    fn from_obs(seq: u64, head: &[u8]) -> Gop {
+        gop(seq * 1_000, head)
+    }
 
-        let reopened = GopSpool::open(&path).unwrap();
-        assert_eq!(
-            reopened.epoch_ids_for_seq_range(20, 21),
-            vec![Some(0), None]
-        );
+    /// The app is killed before the next checkpoint: nothing is flushed, and what is on the disk stays.
+    fn killed(spool: GopSpool) {
+        std::mem::forget(spool);
+    }
+
+    #[test]
+    fn a_short_recording_that_was_killed_knows_its_configuration() {
+        let path = tmp("killed-early");
         cleanup(&path);
+        let first = CodecEpoch::from_headers(0, Some(&[0x17, 0, 1]), Some(&[0xaf, 0, 2]));
+        let second = CodecEpoch::from_headers(1, Some(&[0x17, 0, 9]), Some(&[0xaf, 0, 2]));
+        let mut spool = GopSpool::create(&path).unwrap();
+        // As in a recording: the headers are known before Start is pressed.
+        spool.merge_codec_sidecar(&[first.clone()]).unwrap();
+        for seq in 5..14 {
+            spool
+                .append_evidenced(seq, 0, &from_obs(seq, &[0x17, 1]), &first)
+                .unwrap();
+        }
+        // The settings change, and recording goes on after a gap.
+        for seq in 20..23 {
+            spool
+                .append_evidenced(seq, 1, &from_obs(seq, &[0x17, 1]), &second)
+                .unwrap();
+        }
+        let writes = spool.sidecar_operation_counts().checkpoint_writes;
+        killed(spool);
+        let opened = GopSpool::open(&path).unwrap();
+        assert_eq!(opened.epoch_ids_for_seq_range(5, 13), [Some(0)]);
+        assert_eq!(opened.epoch_ids_for_seq_range(20, 22), [Some(1)]);
+        assert_eq!(writes, 4, "not one for each group");
+        cleanup(&path);
+    }
+
+    /// Footage from before this was written at once: the sidecar names configurations and no ranges.
+    #[test]
+    fn one_known_configuration_is_evidence_and_two_are_not() {
+        let known = CodecEpoch::from_headers(0, Some(&[0x17, 0, 1]), Some(&[0xaf, 0, 2]));
+        let other = CodecEpoch::from_headers(1, Some(&[0x17, 0, 9]), Some(&[0xaf, 0, 2]));
+        let picture: &[u8] = &[0x17, 1, 0, 0];
+        for (epochs, heads, expected) in [
+            (vec![known.clone()], [picture, picture], vec![Some(0)]),
+            // The same header again changes nothing.
+            (vec![known.clone()], [picture, &[0x17, 0, 1]], vec![Some(0)]),
+            // The footage itself brings another configuration.
+            (vec![known.clone()], [picture, &[0x17, 0, 9]], vec![None]),
+            (vec![known.clone(), other], [picture, picture], vec![None]),
+        ] {
+            let path = tmp("one-configuration");
+            cleanup(&path);
+            let mut spool = GopSpool::create(&path).unwrap();
+            for (seq, head) in heads.into_iter().enumerate() {
+                let seq = seq as u64 + 5;
+                spool.append(seq, &from_obs(seq, head)).unwrap();
+            }
+            killed(spool);
+            let mut sidecar = CodecSidecarV2::empty();
+            sidecar.merge_epochs(&epochs).unwrap();
+            write_sidecar(&path, &sidecar).unwrap();
+            let opened = GopSpool::open(&path).unwrap();
+            assert_eq!(opened.epoch_ids_for_seq_range(5, 6), expected);
+            cleanup(&path);
+        }
     }
 
     #[test]
@@ -3011,9 +3213,9 @@ mod tests {
                 .append_evidenced(seq, seq as u32, &gop(seq * 1_000, &[seq as u8]), &epoch)
                 .unwrap();
         }
-        // Before debouncing this adversarial case wrote eight complete snapshots. The first snapshot
-        // is now immediate, while the remaining seven epochs stay in memory until the coarse bound.
-        assert_eq!(spool.sidecar_operation_counts().checkpoint_writes, 1);
+        // The first group costs two writes. Three changes are written before their groups, and the next
+        // one says that nothing can be said any more. The rest stays in memory.
+        assert_eq!(spool.sidecar_operation_counts().checkpoint_writes, 6);
 
         for seq in 8..65u64 {
             let header = if seq % 2 == 0 { [1] } else { [2] };
@@ -3022,7 +3224,7 @@ mod tests {
                 .append_evidenced(seq, seq as u32, &gop(seq * 1_000, &[seq as u8]), &epoch)
                 .unwrap();
         }
-        assert_eq!(spool.sidecar_operation_counts().checkpoint_writes, 2);
+        assert!(spool.sidecar_operation_counts().checkpoint_writes <= 6);
         spool.flush_codec_sidecar().unwrap();
         cleanup(&path);
     }
@@ -3145,6 +3347,7 @@ mod tests {
         let mut absent = GopSpool::create(&absent_path).unwrap();
         absent.append(10, &gop(10_000, &[10])).unwrap();
         drop(absent);
+        fs::remove_file(sidecar_path(&absent_path)).unwrap();
 
         let legacy_path = dir.join("session-200.gopspool");
         let mut legacy = GopSpool::create(&legacy_path).unwrap();
@@ -3172,11 +3375,12 @@ mod tests {
         GopSpool::sweep_keep_newest_pinned(&data_dir, 1, &[SeqRange::new(10, 30).unwrap()]);
         assert!(!absent_path.exists());
         assert!(!legacy_path.exists());
-        assert!(!no_range_path.exists());
+        // The project still needs it, and after a crash the sidecar does not have to know that.
+        assert!(no_range_path.exists());
         assert!(newest_path.exists());
         assert_eq!(swept_spool_identity_for_range(&data_dir, 10, 30), None);
         let tombstones = read_sweep_tombstones(&data_dir).unwrap();
-        assert_eq!(tombstones.len(), 3);
+        assert_eq!(tombstones.len(), 2);
         assert!(tombstones
             .iter()
             .all(|tombstone| tombstone.known_seq_coverage.is_none()));
