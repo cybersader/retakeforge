@@ -156,8 +156,14 @@ export async function uiChecks(p, base) {
       if (!current || current === previous) return false;
       return { blocks: document.querySelectorAll('[data-rf-name="Assembled timeline"] button').length };
     }, 10_000, duration, initial);
-    const PASS = after.blocks === before + 1 && after.flashing === 1 && reconciledBlocks === after.blocks;
-    return { before, after, reconciledBlocks, PASS };
+    // Capture stays mounted behind Export-Prep. Both totals should now include the retry
+    // and the earlier Take we just made Good. Read both in the same rendering frame.
+    const totals = await p.evaluate(() => ({
+      segment: document.querySelector('[data-rf-name="Segment duration"]')?.textContent,
+      output: document.querySelector('[data-rf-name="Assembled timeline"] > span')?.textContent,
+    }));
+    const PASS = !!totals.output && totals.segment === totals.output.padStart(5, "0") && after.blocks === before + 1 && after.flashing === 1 && reconciledBlocks === after.blocks;
+    return { before, after, reconciledBlocks, totals, PASS };
   });
 
   await section("trickPlay", async () => {

@@ -1,7 +1,8 @@
 import { For, Show, createSignal, createEffect, onCleanup } from "solid-js";
 import type { TakeState } from "../../types/primitives";
 import { TAKE_STATE, takeRowStatusLayout } from "./takeState";
-import { stateLabel } from "../../lib/takeStates";
+import { fmtClock } from "../../demo/sampleProject";
+import { shipsToOutput, stateLabel } from "../../lib/takeStates";
 import { StateMark } from "./StateMark";
 import { variant } from "../../lib/appearance";
 import { FocusIndicator } from "./FocusIndicator";
@@ -47,11 +48,8 @@ export interface SegmentRowData {
 }
 
 function fmtTotal(takes: TakeTileData[]): string {
-  // segment duration = the active take's duration (the take that ships), else longest.
-  const active = takes.find((t) => t.current) ?? takes.reduce<TakeTileData | undefined>(
-    (a, t) => (!a || (t.durMs ?? 0) > (a.durMs ?? 0) ? t : a), undefined,
-  );
-  return active?.dur ?? "";
+  const total = takes.reduce((ms, take) => ms + (shipsToOutput(take.state) ? take.durMs ?? 0 : 0), 0);
+  return fmtClock(total);
 }
 
 /** Playback-session state mirrored onto a take row's play button. */
@@ -705,7 +703,7 @@ export function SegmentBrowser(props: {
                       />
                     </Show>
                     <span class="shrink-0 rounded bg-surface px-1.5 py-px text-[10px] text-text-secondary">{s.takes} takes</span>
-                    <span class="shrink-0 font-mono text-[10px] text-text-secondary">{fmtTotal(takes())}</span>
+                    <span data-rf-name="Segment duration" class="shrink-0 font-mono text-[10px] text-text-secondary">{fmtTotal(takes())}</span>
                     {/* Anchor here: move the recording target to this segment (also starts a fresh
                         take immediately if recording). Visibility follows the `anchor-controls`
                         variant (hover glyph by default, or always-visible button). */}
