@@ -1,36 +1,46 @@
 RetakeForge Replay | Flirc USB IR teaching sheet
-Linux pilot, Stage 1: keep the Room TV window in focus.
+Keep the Room TV window in focus. For unfocused control (Stage 2A-1),
+turn on "Use the remote while another window is in front" in Settings
+and teach F13 to F16 or dedicated media keys.
 
-This is a manual key map, not an importable Flirc configuration.
-Plug Flirc into the Replay computer, not the TV. In the Flirc desktop
-app, select a keyboard key, then aim the infrared remote at Flirc and
-press the button to teach. Use a different button for each action.
+This file is a manual key map and cannot be imported into Flirc.
+Plug Flirc into the Replay computer instead of the TV. In the Flirc
+desktop app, select a keyboard key, aim the infrared remote at Flirc,
+and press the button to teach. Use a different button for each action.
 
-ROOM TV ACTION                         KEY TO TEACH
-Play / pause                           Space (or MediaPlayPause)
-Play only                              MediaPlay, if offered
-Pause only                             MediaPause, if offered
-Jump back 10 seconds                    J
-Scrub back / forward 1 second          Left / Right
-Scrub back / forward 5 seconds         Shift+Left / Shift+Right
-Open / close filmstrip                 Up / Down
-Cycle speed: 1x, 0.5x, 0.25x, 1x      V
-Return to Live Delay                   Esc
-Jump to oldest buffered frame          Home
-One-button Save, even controls hidden  S (or F13, if offered)
+ROOM TV ACTION                           KEY TO TEACH
+Play / pause                             Space (or MediaPlayPause; F14 unfocused)
+Play only                                MediaPlay, if offered
+Pause only                               MediaPause, if offered
+Jump back 10 seconds                     J (or MediaRewind; F15 unfocused)
+Scrub back / forward 1 second            Left / Right
+Scrub back / forward 5 seconds           Shift+Left / Shift+Right
+Choose part of clip to save              Up (opens Frames if Save is fixed at 6s)
+Go to Save                               Down (closes Frames if Save is fixed at 6s)
+Cycle speed: 1x, 0.5x, 0.25x, 1x         V (or MediaFastForward; F16 unfocused)
+Return to Live Delay                     End
+Back (leave Look-Back, hide controls,    Esc (or Backspace)
+or open the menu)
+Jump to oldest buffered frame            Home
+One-button Save, even controls hidden    S (or MediaRecord; F13 focused or unfocused)
 
-Use the media controller for media keys if available. Space and Enter
-activate a focused button instead of toggling playback. For a small
-remote, start with Space, J, Esc and S. Use a distinct button for Save.
+Use the media controller in Flirc for media keys if available. Space
+and Enter activate a focused button instead of toggling playback. For a
+small remote, start with Space, J, Esc and S. Teach End if you want a
+separate button that always returns to Live Delay. Use a distinct
+button for Save.
 
 VERIFY
-1. In the RetakeForge docs, open User Guide > Physical Remotes.
+1. In the RetakeForge docs, open RetakeForge Replay > Physical Remotes.
 2. Select Start listening in the Remote Key Tester. Try each button
-   once. Compare the Mapped action with this sheet. Esc should show
-   Return to Live Delay. Two quick Esc presses stop the test.
+   once. Compare the Mapped action (or Global shortcut for F14 to F16)
+   with this sheet. Esc should show "Back: leave Look-Back, hide the
+   controls, or open the menu". End should show "Return to Live Delay".
+   Two quick Esc presses stop the test.
 3. If a key is Unmapped, erase that binding in Flirc and teach it
    again. If nothing appears, check line of sight and try a normal
    keyboard key instead of a media key. Select Stop listening.
 4. Test in Replay with non-sensitive practice footage. Focus Room TV,
-   start playback, then try J and Esc. Let controls hide and press Save
-   once. Check for the Saved clip receipt. The tester never saves video.
+   start Live Delay, then try J and Esc. Let the controls hide and
+   press Save once. Check for the Saved clip receipt. The tester never
+   saves video.
