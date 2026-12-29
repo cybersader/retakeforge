@@ -46,8 +46,24 @@ export async function diagFlightRecorderTest(page, base) {
       };
     });
 
-    await page.focus('[data-rf-issue-inspect="true"] summary');
+    await waitFor(page, () => !!document.activeElement?.closest('[data-rf-issue-sheet="true"]'));
+
+    let focusedSummary = false;
+    for (let step = 0; step < 20; step += 1) {
+      focusedSummary = await page.evaluate(() => {
+        const summary = document.querySelector('[data-rf-issue-inspect="true"] summary');
+        return !!summary && document.activeElement === summary;
+      });
+      if (focusedSummary) break;
+      await page.keyboard.press("Tab");
+    }
+
     await page.keyboard.press("Enter");
+    await waitFor(page, () => !!document.querySelector('[data-rf-issue-inspect="true"]')?.hasAttribute("open"));
+    await waitFor(page, () => {
+      const chevron = document.querySelector('[data-rf-issue-inspect="true"] summary svg');
+      return !!chevron && getComputedStyle(chevron).rotate === "90deg";
+    });
     const afterEnter = await page.evaluate(() => {
       const details = document.querySelector('[data-rf-issue-inspect="true"]');
       const chevron = details?.querySelector("summary svg");
@@ -69,8 +85,16 @@ export async function diagFlightRecorderTest(page, base) {
     }
 
     await page.keyboard.press("Space");
+    await waitFor(page, () => !document.querySelector('[data-rf-issue-inspect="true"]')?.hasAttribute("open"));
+    await waitFor(page, () => {
+      const chevron = document.querySelector('[data-rf-issue-inspect="true"] summary svg');
+      return !!chevron && getComputedStyle(chevron).rotate === "none";
+    });
     const closedBySpace = await page.evaluate(() => !document.querySelector('[data-rf-issue-inspect="true"]')?.hasAttribute("open"));
+
     await page.keyboard.press("Enter");
+    await waitFor(page, () => !!document.querySelector('[data-rf-issue-inspect="true"]')?.hasAttribute("open"));
+    await waitFor(page, () => (document.querySelector('[data-rf-issue-inspect="true"] pre')?.textContent ?? "").includes('"personal_files": 0'));
 
     await page.evaluate(() => {
       const chip = [...document.querySelectorAll('[data-rf-issue-sheet="true"] button')]
@@ -111,6 +135,7 @@ export async function diagFlightRecorderTest(page, base) {
         beforeInspect.inspectCollapsedByDefault &&
         beforeInspect.listNone &&
         beforeInspect.chevronClosed &&
+        focusedSummary &&
         afterEnter.open &&
         afterEnter.rotated &&
         reducedNoTransition &&
@@ -121,6 +146,7 @@ export async function diagFlightRecorderTest(page, base) {
         exported.videoFrames === 0 &&
         exported.symptoms.includes("dock_shift"),
       beforeInspect,
+      focusedSummary,
       afterEnter,
       reducedNoTransition,
       closedBySpace,
