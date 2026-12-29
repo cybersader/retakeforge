@@ -453,7 +453,8 @@ jobs:
             "- In-app updates on Linux deliver the AppImage. If you installed the .rpm or .deb, update by installing the newer package from this page." \
             "- The macOS build is Apple Silicon (arm64) only; Intel Macs are not built in this release." \
             "- Installers do not bundle the FFmpeg program or OBS Studio. Install FFmpeg on your PATH for MP4 export and for a camera in RetakeForge Replay, which needs FFmpeg 5.1 or later. Install OBS Studio 28+ for Creator Mode." \
-            "- RetakeForge Replay can now use a camera that is plugged into the computer, without OBS. This has been tried with a virtual camera on Linux only. Nobody has tried a real camera yet, and nobody has tried it on Windows or macOS. If video is already arriving from OBS, or if you used OBS last, Replay keeps using OBS." \
+            "- RetakeForge Replay can use a camera that is plugged into the computer, without OBS. The long tests used a virtual camera on Linux. One real USB camera has run for a few minutes with an earlier version. Nobody has tried it on Windows or macOS. If video is already arriving from OBS, or if you used OBS last, Replay keeps using OBS." \
+            "- New in RetakeForge Replay: it opens your camera as soon as it starts and shows you the live picture, but only on a screen that nobody else sees. Two switches in the settings change that. The delay is now the time you wait before you press Play, and a wrong press can be undone." \
             "- In RetakeForge Replay, saving clips and Private Review now also work on Windows and macOS. They have passed automated tests there, but nobody has tried them on a physical Windows PC or Mac yet. Exporting a copy of a clip and Domain Packs still work on Linux only." \
             "- While Live Delay runs, RetakeForge Replay asks the computer to keep its screen on. If the computer sleeps anyway, Live Delay starts again after it wakes, on the same screen and camera. This has been tested with a simulated sleep only. Nobody has tried it with a computer that really slept yet." \
             "- Please update from v0.1.0-alpha.12 or older. On Linux, those versions could close by themselves during a long practice." \
@@ -464,7 +465,7 @@ jobs:
             "- Live Delay from OBS needs 30 or 29.97 fps, 1-second keyframes, no B-frames, and 48 kHz stereo audio. Streams with 60 fps, 2-second keyframes, or 44.1 kHz audio are refused." \
             "- Default installers include the experimental pure-Rust ArtCraft backend, which contains H.264 and AAC decoders (craft-video and craft-audio)." \
             "- Direct computer-to-computer transfer (the optional remote-share-iroh feature) is not included in these builds." \
-            "- Capture on physical Windows and Mac hardware is untested, and wired HDMI delay timing (12s and 45s) and Remote Clip Sharing between two real computers have not been tested yet. Treat those workflows as experimental until verified on physical hardware." \
+            "- Capture on physical Windows and Mac hardware is untested, and the timing of the delay on a wired TV and Remote Clip Sharing between two real computers have not been tested yet. Treat those workflows as experimental until verified on physical hardware." \
             "- Licensed under AGPL-3.0-or-later. Matching source code for this build is at https://github.com/${GITHUB_REPOSITORY}/tree/${TAG}." \
             "" \
             "Verify downloads against SHA256SUMS.txt. First-launch steps for each operating system are at https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/docs-site/src/content/docs/getting-started/installation.md.")
