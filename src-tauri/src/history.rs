@@ -55,6 +55,7 @@ impl Step {
                     .into());
             }
         }
+        let mut recorded_since = matches!(self.project.status, ProjectStatus::Recording);
         for (place, segment) in live.segments.iter().enumerate() {
             for (row, take) in segment.takes.iter().enumerate() {
                 if take.duration_ms == 0 {
@@ -67,8 +68,9 @@ impl Step {
                     .flat_map(|s| &mut s.takes)
                     .find(|t| self::key(t) == key)
                 {
-                    keep_longer(old, take);
+                    recorded_since |= keep_longer(old, take);
                 } else if !self.known.contains(&key) {
+                    recorded_since = true;
                     carry_over(&mut target, live, place, row);
                 }
             }
@@ -83,12 +85,16 @@ impl Step {
         let after = live.recording_insert_after.and_then(moved);
         target.recording_take_id = running;
         target.pending_press_started_ms = live.pending_press_started_ms.filter(|_| recording);
-        if recording {
-            target.status = live.status.clone();
+        // The place for the next Take belonged to a recording that is over. Without one since, it is a
+        // choice of the person, and part of the step.
+        if recording || recorded_since {
             target.recording_segment_id = live
                 .recording_segment_id
                 .filter(|id| target.segments.iter().any(|s| s.id == *id));
             target.recording_insert_after = after;
+        }
+        if recording {
+            target.status = live.status.clone();
         } else if matches!(target.status, ProjectStatus::Recording) {
             target.status = ProjectStatus::Draft;
         }
@@ -105,9 +111,9 @@ impl Step {
 
 /// Only what grows with the footage comes from `live`. Markers, notes and the state of the Take are
 /// what the step is about. The proof of the source travels with the range.
-fn keep_longer(old: &mut Take, live: &Take) {
+fn keep_longer(old: &mut Take, live: &Take) -> bool {
     if live.duration_ms <= old.duration_ms && live.media_generation <= old.media_generation {
-        return;
+        return false;
     }
     old.buffer_range = live.buffer_range.clone();
     old.duration_ms = live.duration_ms;
@@ -115,6 +121,7 @@ fn keep_longer(old: &mut Take, live: &Take) {
     old.media_generation = live.media_generation;
     old.modified_at = live.modified_at.clone();
     old.press_ended_ms = old.press_ended_ms.or(live.press_ended_ms);
+    true
 }
 
 fn carry_over(target: &mut Project, live: &Project, place: usize, row: usize) {
@@ -274,6 +281,36 @@ mod tests {
         assert!(lengths(&redo_impl(&app).unwrap()).is_empty());
         assert_eq!(lengths(&undo_impl(&app).unwrap()), [3]);
         assert_eq!(lengths(&undo_impl(&app).unwrap()), [3]);
+    }
+
+    #[test]
+    fn the_place_of_an_ended_recording_does_not_come_back() {
+        let (app, _dir) = app();
+        start(&app);
+        record(&app, 1..3);
+        act(&app, |p| {
+            create_segment_impl(p).unwrap();
+        });
+        record(&app, 3..5);
+        act(&app, |p| {
+            record_into_segment_impl(p, 1).unwrap();
+        });
+        act(&app, rename);
+        record(&app, 5..7);
+        recording::stream_stopped(&app, 7_000);
+        let undone = undo_impl(&app).unwrap();
+        assert_eq!(undone.recording_segment_id, None);
+        assert_eq!(undone.recording_insert_after, None);
+
+        // A place that was chosen while nothing was recorded is still part of the step.
+        act(&app, |p| {
+            set_anchor_impl(p, 1).unwrap();
+        });
+        act(&app, |p| {
+            set_anchor_impl(p, 2).unwrap();
+        });
+        assert_eq!(undo_impl(&app).unwrap().recording_segment_id, Some(1));
+        assert_eq!(undo_impl(&app).unwrap().recording_segment_id, None);
     }
 
     /// Take 2 is deleted, and the next one gets its number.
