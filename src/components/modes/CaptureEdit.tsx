@@ -13,12 +13,14 @@ import { variant } from "../../lib/appearance";
 import { useObsMeter } from "../../lib/useObsMeter";
 import type { TakeTileData } from "../shared/TakeTile";
 import { useProject } from "../../state/projectStore";
-import { dispatchCommandById, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
+import { dispatchCommandById, refusedCommand, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
 import { useStreamStats } from "../../lib/useStreamStats";
 import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
+import { recordingSegmentId } from "../../lib/captureCommands";
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
-import { resolveCaptureTargetTake } from "../../lib/captureTarget";
+import { numberOf, resolveTakeOnPage, shownPosition } from "../../lib/captureTarget";
+import { takeKey } from "../../demo/sampleProject";
 import { setAllSegsCollapsed } from "../../lib/segmentCollapse";
 import { createProjectExport } from "../../lib/projectExport";
 import { hasTauri } from "../../lib/globalKeymap";
@@ -73,7 +75,41 @@ interface MarkerRow {
   behavior?: MarkerBehaviorKind;
 }
 
+/** The note of one Take. It is saved while the person types, and when the field or the Take goes away. */
+function TakeNote(props: { body: string; save: (text: string) => void }) {
+  let field!: HTMLTextAreaElement;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let saved = "";
+  const save = () => {
+    clearTimeout(timer);
+    const text = field.value.trim();
+    if (text === saved) return;
+    saved = text;
+    props.save(text);
+  };
+  createEffect(() => {
+    // New data comes every second. It must not write over what is being typed.
+    const body = props.body;
+    if (document.activeElement !== field) saved = field.value = body;
+  });
+  onCleanup(save);
+  return (
+    <textarea
+      ref={field}
+      aria-label="Take note"
+      onInput={() => { clearTimeout(timer); timer = setTimeout(save, 1000); }}
+      onBlur={save}
+      class="min-h-12 w-full resize-y rounded border border-border bg-surface-inset p-2 text-[11px] text-text-primary outline-none placeholder:italic placeholder:text-text-secondary focus:border-accent"
+      placeholder="Add a note for this take (e.g., 'best hook delivery, save')…"
+    />
+  );
+}
+
 function TakeInspector(props: {
+  /** The Take that the note belongs to. */
+  noteOf: string | undefined;
+  note: string;
+  onNote: (takeKey: string, text: string) => void;
   live: boolean;
   segName: string;
   take: TakeTileData | undefined;
@@ -118,11 +154,13 @@ function TakeInspector(props: {
           Note
           <span class="ml-auto normal-case tracking-normal text-text-secondary opacity-70">curator-only</span>
         </div>
-        <textarea
-          aria-label="Take note"
-          class="min-h-12 w-full resize-y rounded border border-border bg-surface-inset p-2 text-[11px] text-text-primary outline-none placeholder:italic placeholder:text-text-secondary focus:border-accent"
-          placeholder="Add a note for this take (e.g., 'best hook delivery, save')…"
-        />
+        <Show
+          keyed
+          when={props.noteOf}
+          fallback={<div class="min-h-12 rounded border border-border bg-surface-inset p-2 text-[11px] text-text-secondary">Open a Take to write a note.</div>}
+        >
+          {(take) => <TakeNote body={props.note} save={(text) => props.onNote(take, text)} />}
+        </Show>
         {/* Keep publishing toggles (such as YouTube description inclusion) in Export-Prep
             rather than Capture-Edit; capture notes stay curator-only. */}
       </div>
@@ -383,8 +421,16 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // mode-owned overlays/hooks that previously died on unmount gate on it instead.
   const modeActive = () => props.active?.() ?? true;
   const segments = createMemo(() => proj.segmentRows());
-  const [selectedId, setSelectedId] = createSignal(2);
-  const [previewTakeId, setPreviewTakeId] = createSignal<number | undefined>();
+  const [selectedId, setSelectedId] = createSignal<number | undefined>();
+  const [openedKey, setOpenedKey] = createSignal<string | undefined>();
+  const previewTakeId = createMemo(() => {
+    const key = openedKey();
+    return key == null ? undefined : numberOf(proj.project, key);
+  });
+  const setPreviewTakeId = (id: number | undefined) => {
+    const take = proj.project.segments.flatMap((s) => s.takes).find((t) => t.id === id);
+    setOpenedKey(take && takeKey(take));
+  };
   // Preview-derived command targets are valid for the project in which this mode established
   // them. A project swap invalidates the context even if the next project reuses numeric ids;
   // deliberate navigation/selection re-arms it for the new project.
@@ -431,7 +477,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         const t = s.takes.find((tk) => tk.id === id);
         if (t && t.durationMs > 0) {
           return {
-            key: `${proj.project.id}:${id}:${t.takeOwnershipId ?? "legacy"}`,
+            key: `${proj.project.id}:${takeKey(t)}`,
             projectId: proj.project.id,
             first: t.bufferRange.firstGopIndex,
             last: t.bufferRange.lastGopIndex,
@@ -445,13 +491,12 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     undefined,
     { equals: (a, b) => a?.key === b?.key },
   );
-  // Decoupled preview state: whether a take is loaded in the viewport (previewActive) is
+  // Whether a Take is open (previewActive) is
   // separate from whether playback is running (playWanted). In the 'select' take-click
   // variant, clicking a take loads it paused at the first frame so play/Space starts
   // playback and Esc exits; in the default 'play' variant, clicking both loads and plays.
   const [playWanted, setPlayWanted] = createSignal(false);
-  const selectToView = () => variant("take-click") === "select";
-  const previewActive = () => previewTakeId() != null && (playWanted() || selectToView());
+  const previewActive = () => previewTakeId() != null;
   const session = createMemo(
     // On another page nothing loads or plays.
     () => (previewActive() && modeActive() ? previewRange() : undefined),
@@ -459,8 +504,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     { equals: (a, b) => a?.key === b?.key },
   );
   createEffect(on(previewTakeId, (id) => { if (id == null) setPlayWanted(false); }));
-  // Whoever comes back does not hear a Take start by itself.
-  createEffect(on(modeActive, (here) => { if (!here) setPlayWanted(false); }));
+  // An opened Take is over when its player is gone, and no other page keeps the player.
+  createEffect(on(modeActive, (here) => { if (!here) setPreviewTakeId(undefined); }));
   // Resident ranges and phase belong to the active player, never to fetch progress.
   const [buffered, setBuffered] = createSignal<BufferedSnapshot | undefined>();
   const [playbackStatus, setPlaybackStatus] = createSignal<PlaybackStatus | undefined>();
@@ -534,52 +579,52 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     if (s === "paused" || s === "ended") playerApi()?.toggle();
   };
 
-  const selSeg = () => segments().find((s) => s.id === selectedId());
-  const selTakes = () => proj.takeTiles(selectedId());
-  // Does the explicitly previewed id still name a take anywhere in the CURRENT project? Browsing
-  // to another segment is not deletion, so this looks past the selected segment's list.
-  const explicitTakeExists = () => {
-    const id = previewTakeId();
-    if (id == null) return false;
-    return proj.project.segments.some((s) => s.takes.some((t) => t.id === id));
-  };
-  // previewed take: the explicitly-clicked one, else the segment's active take. Only the EXPLICIT
-  // id carries project ownership (reused numeric ids must not attach after a swap); the current
-  // take is read from the project on screen and stays a legitimate target on its own.
-  const targetResolution = () =>
-    resolveCaptureTargetTake<TakeTileData>({
-      takes: selTakes(),
-      explicitTakeId: previewTakeId(),
-      explicitProjectId: targetContextProjectId(),
-      projectId: proj.project.id,
-      explicitExists: explicitTakeExists(),
+  // Live stream stats (real, when running in Tauri; idle in demo). Live = actively
+  // receiving an OBS stream. Once we've ever had GOPs, keep the video canvas mounted —
+  // unmounting kills the MSE pipeline (per the proven VideoPlayer in the legacy module).
+  const stream = useStreamStats();
+  const isLive = () => stream().is_streaming; // Receiving a stream (ingesting), distinct from recording
+  // Recording means assignment has been armed via Start Recording; streaming alone only
+  // buffers ingest without growing takes. status === "recording" is set by project_start_recording
+  // (or the sim) and cleared on stream stop.
+  // The backend knows whether footage is being saved. The project can be older than that.
+  const isRecording = () => stream().recording_armed ?? proj.project.status === "recording";
+  const isPaused = () => effectivePaused(stream().is_paused);
+
+  // The Take that this page shows. Everything that names a Take and every command reads it from here,
+  // so that they cannot mean different ones.
+  const takeOnPage = () =>
+    resolveTakeOnPage({
+      project: proj.project,
+      openedTakeId: previewTakeId(),
+      openedProjectId: targetContextProjectId(),
+      recording: isRecording(),
     });
+  const takeOnPageData = () => {
+    const on = takeOnPage();
+    if (on.kind !== "opened" && on.kind !== "recording") return undefined;
+    return proj.project.segments.find((s) => s.id === on.segmentId)?.takes.find((t) => t.id === on.takeId);
+  };
   const previewTake = (): TakeTileData | undefined => {
-    const resolved = targetResolution();
-    return resolved.kind === "explicit" || resolved.kind === "current" ? resolved.take : undefined;
+    const on = takeOnPage();
+    if (on.kind !== "opened" && on.kind !== "recording") return undefined;
+    return proj.takeTiles(on.segmentId).find((t) => t.takeId === on.takeId);
   };
   // Transcription is intentionally stricter than the inspector's visual fallback: only an
   // explicitly selected take creates a command target. The immutable owner travels with every
   // request, and changing it resets the child controller even if project/take numbers are reused.
   const transcriptSelection = (): TranscriptSelection | undefined => {
-    const takeId = previewTakeId();
-    if (takeId == null) return undefined;
-    const segment = proj.project.segments.find((candidate) => candidate.id === selectedId());
-    const take = segment?.takes.find((candidate) => candidate.id === takeId);
-    if (!segment || !take) return undefined;
-    const recordingTake =
-      proj.project.recordingTakeId === take.id &&
-      (proj.project.recordingSegmentId == null || proj.project.recordingSegmentId === segment.id);
+    const on = takeOnPage();
+    if (on.kind !== "opened") return undefined;
     return {
-      takeRef: { project: proj.project.id, segment: segment.id, take: take.id },
-      takeOwnershipId: take.takeOwnershipId,
-      recordingTake,
+      takeRef: { project: proj.project.id, segment: on.segmentId, take: on.takeId },
+      takeOwnershipId: takeOnPageData()?.takeOwnershipId,
+      recordingTake: proj.project.recordingTakeId === on.takeId,
     };
   };
   // marker ticks for the previewed take's scrubber (positionMs → % of take length).
   const previewMarks = () => {
-    const seg = proj.project.segments.find((s) => s.id === selectedId());
-    const tk = seg?.takes.find((t) => t.id === previewTake()?.takeId);
+    const tk = takeOnPageData();
     const dur = previewRealDurMs() ?? tk?.durationMs ?? 0;
     if (!tk || !dur) return [];
     return tk.markers.map((m) => ({
@@ -594,8 +639,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // row every ~1s and clobbered an in-progress rename input — you couldn't keep typing.
   const previewMarkerList = createMemo<MarkerRow[]>(
     () => {
-      const seg = proj.project.segments.find((s) => s.id === selectedId());
-      const tk = seg?.takes.find((t) => t.id === previewTake()?.takeId);
+      const tk = takeOnPageData();
       if (!tk) return [];
       return tk.markers.map((m) => {
         // The marker's TYPE id doubles as the registry key (default registry ids mirror the
@@ -621,21 +665,6 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     const t = previewTake();
     if (t?.segmentId != null && t?.takeId != null) proj.actions.setMarkerLabel(t.segmentId, t.takeId, markerId, label);
   };
-  // Live stream stats (real, when running in Tauri; idle in demo). Live = actively
-  // receiving an OBS stream. Once we've ever had GOPs, keep the video canvas mounted —
-  // unmounting kills the MSE pipeline (per the proven VideoPlayer in the legacy module).
-  const stream = useStreamStats();
-  const isLive = () => stream().is_streaming; // Receiving a stream (ingesting), distinct from recording
-  // Recording means assignment has been armed via Start Recording; streaming alone only
-  // buffers ingest without growing takes. status === "recording" is set by project_start_recording
-  // (or the sim) and cleared on stream stop.
-  // The backend knows whether footage is being saved. The project can be older than that.
-  const isRecording = () => stream().recording_armed ?? proj.project.status === "recording";
-  const isPaused = () => effectivePaused(stream().is_paused);
-  // View context vs raw stream state: "live" only while receiving and not explicitly
-  // previewing a take. Previewing flips the viewport, transport, and inspector to playback
-  // while ingest continues in the background. Only explicit clicks set previewTakeId.
-  const liveView = () => isLive() && !previewActive();
   // The mic meter follows the OBS metering session rather than GOP arrival, so it stays
   // visible during pauses, brief ingest stalls, or Virtual Camera monitoring. Activate
   // whenever a live session is active and not previewing; fresh() still hides dead feeds.
@@ -749,26 +778,14 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   };
   // Duration of the take currently being recorded (per-clip REC timer, not session elapsed).
   const currentTakeMs = () => recordingTake()?.take.durationMs ?? 0;
-  // Recording take tile for the transport timer and inspector during live view. Must read the
-  // active recording take rather than previewTake() (which follows the selected segment), so
-  // recording into another segment still shows live duration instead of 00:00.
-  const recordingTakeTile = (): TakeTileData | undefined => {
-    const r = recordingTake();
-    if (!r) return undefined;
-    return proj.takeTiles(r.seg.id).find((t) => t.takeId === r.take.id);
-  };
-  // What the playback-context modules show: the recording take while live, else the previewed take.
-  const contextTake = (): TakeTileData | undefined => (liveView() ? recordingTakeTile() : previewTake());
-  // Segment name for the Take Inspector header: the recording segment while live, else the selected.
+  // The Segment of that Take. Right after New Segment or Retry the next Take has no pictures yet, and
+  // then it is the Segment where it will be.
   const contextSegName = (): string => {
-    if (liveView()) {
-      const r = recordingTake();
-      if (r) {
-        const s = proj.project.segments.find((x) => x.id === r.seg.id);
-        return s?.label ?? `Segment ${r.seg.id}`;
-      }
-    }
-    return selSeg()?.name ?? "";
+    const on = takeOnPage();
+    const id = on.kind === "opened" || on.kind === "recording"
+      ? on.segmentId
+      : on.kind === "none" && isRecording() ? recordingSegmentId(proj.project) : undefined;
+    return segments().find((s) => s.id === id)?.name ?? "";
   };
   const liveStats = () => {
     const s = stream();
@@ -806,9 +823,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   createEffect(() => { if (modeActive()) browserFocus.activate(); });
 
   // Playhead (ms) for the previewed take. Starts at 0 with a real player and tracks onTime;
-  // resets to a visual placeholder offset in demo/sim mode.
+  // the demo, which has no player, shows a made-up place.
   const [playheadMs, setPlayheadMs] = createSignal(0);
-  createEffect(() => setPlayheadMs(session() ? 0 : Math.round((previewTake()?.durMs ?? 0) * 0.35)));
+  createEffect(() =>
+    setPlayheadMs(session() || proj.sourceStatus() !== "demo" ? 0 : Math.round((previewTake()?.durMs ?? 0) * 0.35)),
+  );
   const stepFrames = (frames: number) => {
     const d = previewTake()?.durMs ?? 0;
     const next = Math.max(0, Math.min(d, playheadMs() + Math.round((frames * 1000) / FPS)));
@@ -818,30 +837,41 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     playerApi()?.seekMs(next); // real frame-step when a preview session is live
   };
 
-  // Capture-Edit owns preview-sensitive target policy. The shell receives only these resolved
-  // targets and revalidates them on every command invocation; it never guesses another take.
-  // Good/Discard preserve the existing preview-first, recording-take fallback. Annotation verbs
-  // preserve the stricter existing marker rule: the take resolved by this mode plus its playhead.
+  // The shell receives only this target and checks it again with every command.
   const stateTarget = () => {
-    // A deleted explicit selection is a hard stop, not a reason to fall through to the recording
-    // take: the user chose a take that is gone, so Good/Discard has nothing legitimate to act on.
-    if (targetResolution().kind === "deleted") return undefined;
-    const preview = previewTake();
-    if (preview?.segmentId != null && preview?.takeId != null) {
-      return { segmentId: preview.segmentId, takeId: preview.takeId };
-    }
-    const recording = recordingTake();
-    return recording ? { segmentId: recording.seg.id, takeId: recording.take.id } : undefined;
+    const on = takeOnPage();
+    return on.kind === "opened" || on.kind === "recording" ? { segmentId: on.segmentId, takeId: on.takeId } : undefined;
   };
+  const noTarget = () =>
+    takeOnPage().kind === "deleted"
+      ? "This Take was deleted. Open another one."
+      : takeOnPage().kind === "opened" ? "Play the Take first."
+        : isRecording() ? "The new Take has no pictures yet." : "Open a Take first.";
+  // While a Take records, a mark belongs to the picture that arrives now, and the backend knows that
+  // place. In an opened Take it is the place of its player, once there is one.
+  const playerReady = () => !hasTauri() || ["playing", "paused", "ended", "buffering"].includes(previewState() ?? "");
   const annotationTarget = () => {
-    const preview = previewTake();
-    return preview?.segmentId != null && preview?.takeId != null
-      ? { segmentId: preview.segmentId, takeId: preview.takeId, positionMs: playheadMs() }
-      : undefined;
+    const on = takeOnPage();
+    if (on.kind === "opened") {
+      return playerReady() ? { segmentId: on.segmentId, takeId: on.takeId, positionMs: playheadMs() } : undefined;
+    }
+    return on.kind !== "deleted" && isRecording() ? ("recording" as const) : undefined;
   };
+  // A key that can do nothing says why, in the place where the buttons are.
+  const [refusal, setRefusal] = createSignal("");
+  let refusalTimer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(on(refusedCommand, (refused) => {
+    if (!modeActive() || !refused?.command.startsWith("capture.")) return;
+    clearTimeout(refusalTimer);
+    setRefusal(refused.reason);
+    refusalTimer = setTimeout(() => setRefusal(""), 4500);
+  }, { defer: true }));
+  onCleanup(() => clearTimeout(refusalTimer));
   useCapturePreviewContext(() => ({
     projectId: proj.project.id,
+    hidden: !modeActive(),
     stateTarget: stateTarget(),
+    noTarget: noTarget(),
     annotationTarget: annotationTarget(),
     previewPlayback: {
       // Keep-alive: while another mode is showing, this hidden mode never owns Space/Pause.
@@ -894,6 +924,12 @@ export function CaptureEdit(props: { active?: () => boolean }) {
       ? capture.status(commandId, { source: "ui" })
       : { available: false, reason: "This action is not registered" };
   };
+  // In a small window the Resume button can be out of sight, and its key can be another one.
+  const pauseHint = () => {
+    const entry = ACTION_CATALOG.find((e) => e.commandId === "capture.pause");
+    const key = entry && keysForEntry(entry)[0];
+    return key ? `Press ${fmtKeys(key)} to continue` : "Click Resume to continue";
+  };
   const fireAction = (actionBarId: string) => {
     const commandId = actionCommand(actionBarId);
     if (!commandId) return;
@@ -927,8 +963,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
 
   const moveSel = (d: number) => {
     const list = segments();
-    const i = Math.max(0, list.findIndex((s) => s.id === selectedId()));
-    const next = list[(i + d + list.length) % list.length];
+    const i = list.findIndex((s) => s.id === selectedId());
+    const next = i < 0 ? list.at(d > 0 ? 0 : -1) : list[(i + d + list.length) % list.length];
     if (next) { activateTargetContext(); setSelectedId(next.id); setPreviewTakeId(undefined); }
   };
   useCommands([
@@ -1069,10 +1105,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         {/* Pass only the explicitly previewed take id as selectedTakeId so transient fallback
             changes during recording do not jump the selection ring. */}
         <SegmentBrowser
+          projectId={proj.project.id}
           segments={segments()}
           takesFor={rowsFor}
           selectedId={selectedId()}
-          selectedTakeId={previewTakeId()}
+          selectedTakeId={takeOnPage().kind === "opened" ? previewTakeId() : undefined}
           onSelect={(segmentId) => { activateTargetContext(); setSelectedId(segmentId); }}
           onSelectTake={(_seg, takeId) => {
             activateTargetContext();
@@ -1158,7 +1195,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                     onPointerLeave={() => setHoverThumb(undefined)}
                     onPointerDown={(e) => {
                       const r = e.currentTarget.getBoundingClientRect();
-                      const d = (previewRealDurMs() ?? contextTake()?.durMs ?? 0);
+                      const d = (previewRealDurMs() ?? previewTake()?.durMs ?? 0);
                       if (!d || !r.width) return;
                       const ms = Math.max(0, Math.min(d, ((e.clientX - r.left) / r.width) * d));
                       setPlayheadMs(Math.round(ms));
@@ -1167,14 +1204,14 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                   >
                     <div
                       class="absolute inset-y-0 left-0 rounded-full bg-accent"
-                      style={{ width: `${Math.min(100, (playheadMs() / Math.max(1, (previewRealDurMs() ?? contextTake()?.durMs ?? 0))) * 100)}%` }}
+                      style={{ width: `${Math.min(100, (playheadMs() / Math.max(1, (previewRealDurMs() ?? previewTake()?.durMs ?? 0))) * 100)}%` }}
                     />
                     <For each={previewMarks()}>
                       {(m) => <span title={m.label} class="absolute top-1/2 h-3 w-px -translate-y-1/2 bg-white/70" style={{ left: `${m.pct}%` }} />}
                     </For>
                   </div>
                   <span class="shrink-0 font-mono text-xs text-white">
-                    {mmss(playheadMs())} / {mmss((previewRealDurMs() ?? contextTake()?.durMs ?? 0))}
+                    {mmss(playheadMs())} / {mmss((previewRealDurMs() ?? previewTake()?.durMs ?? 0))}
                   </span>
                 </div>
               </Show>
@@ -1253,7 +1290,10 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       durationMs={r.dur}
                       takeName={r.name}
                       onState={(state) => { if (session() === r && proj.project.id === r.projectId) setPreviewState(state); }}
-                      onTime={(ms) => { if (session() === r && proj.project.id === r.projectId) setPlayheadMs(Math.round(ms)); }}
+                      onTime={(ms) => {
+                        if (session() !== r || proj.project.id !== r.projectId) return;
+                        setPlayheadMs((before) => Math.round(shownPosition(before, ms, previewRealDurMs() ?? r.dur)));
+                      }}
                       onBuffered={(snapshot) => { if (session() === r && proj.project.id === r.projectId) setBuffered(snapshot); }}
                       onStatus={(status, canRetry) => {
                         if (session() !== r || proj.project.id !== r.projectId) return;
@@ -1294,7 +1334,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                   <span class="flex items-center gap-2 rounded-md border border-warn/60 bg-black/70 px-3 py-1.5 text-sm font-semibold text-warn">
                     <Icon name="pause" size={16} /> Capture paused
                   </span>
-                  <span class="text-[11px] text-gray-300">Click Resume or press Space to continue</span>
+                  <span class="text-[11px] text-gray-300">{pauseHint()}</span>
                 </div>
               </Show>
               {/* The picture underneath is the last one that arrived. */}
@@ -1384,7 +1424,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                     </Show>
                   </Show>
                 </Show>
-                <span class="opacity-80">· {recView() || (isRecording() && isPaused()) ? contextSegName() : selSeg()?.name ?? ""}</span>
+                <Show when={contextSegName()}><span class="opacity-80">· {contextSegName()}</span></Show>
               </div>
               {/* Idle placeholder glyph — only before any stream has arrived. */}
               <Show when={!hasEverStreamed()}>▶</Show>
@@ -1428,7 +1468,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
             <Timeline
               scale="take"
               live={recView()}
-              take={contextTake()}
+              take={previewTake()}
               playheadMs={playheadMs()}
               marks={previewMarks()}
               onStep={stepFrames}
@@ -1459,7 +1499,14 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           <TakeInspector
             live={recView()}
             segName={contextSegName()}
-            take={contextTake()}
+            noteOf={previewTake()?.key}
+            note={takeOnPageData()?.notes[0]?.body ?? ""}
+            onNote={(key, text) => {
+              const id = numberOf(proj.project, key);
+              const segment = proj.project.segments.find((s) => s.takes.some((t) => t.id === id));
+              if (segment) proj.actions.setTakeNote(segment.id, id, text);
+            }}
+            take={previewTake()}
             transcriptSelection={transcriptSelection()}
             transcriptDesktopAvailable={hasTauri()}
             transcriptSourceStatus={proj.sourceStatus()}
@@ -1474,7 +1521,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           />
         </div>
 
-        <ActionBar items={actionItems()} onExport={goExport} onQuickExport={quickExportNow} exportMsg={exportMsg()} />
+        <ActionBar items={actionItems()} onExport={goExport} onQuickExport={quickExportNow} exportMsg={refusal() || exportMsg()} />
       </div>
     </div>
   );

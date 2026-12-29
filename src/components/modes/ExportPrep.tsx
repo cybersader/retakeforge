@@ -204,6 +204,7 @@ function OutputRail() {
 
 export function ExportPrep() {
   const proj = useProject();
+  const chapters = () => `${proj.chapterCount()} ${proj.chapterCount() === 1 ? "chapter" : "chapters"}`;
   // flat marker list (across lanes) for keyboard focus + promote.
   const markers = createMemo(() => proj.exportLanes().flatMap((l) => l.markers));
   const [focusedMarkerId, setFocusedMarkerId] = createSignal<number | undefined>();
@@ -373,13 +374,14 @@ export function ExportPrep() {
     createProjectExport(proj.totalOutputMs);
   const copyChapters = async () => {
     log.info("action", "copy chapters");
-    const text = proj.exportLanes().map((l) => l.chapter).filter(Boolean).join("\n");
-    try { await navigator.clipboard.writeText(text); setExportStatus(`Copied ${proj.chapterCount()} chapters`); }
+    const names = proj.exportLanes().map((l) => l.chapter).filter(Boolean);
+    const copied = names.length === 1 ? "Copied the name of 1 Segment" : `Copied the names of ${names.length} Segments`;
+    try { await navigator.clipboard.writeText(names.join("\n")); setExportStatus(copied); }
     catch { setExportStatus("Couldn't copy to clipboard"); }
   };
   const exportActions = (): OverflowItem[] => [
     { id: "export", label: "Export MP4", icon: <Icon name="export" size={13} />, variant: "primary", title: "Export the recording to an MP4 (E)", onClick: doExport },
-    { id: "copy", label: "Copy chapters", icon: <Icon name="copy" size={13} />, title: "Copy the chapter list to the clipboard", onClick: copyChapters },
+    { id: "copy", label: "Copy chapters", icon: <Icon name="copy" size={13} />, title: "Copy the names of the Segments to the clipboard", onClick: copyChapters },
     { id: "settings", label: "Output settings", icon: <Icon name="settings" size={13} />, title: "Output settings (coming soon)", onClick: () => { setExportStatus("Output settings coming soon"); log.info("action", "output-settings: not implemented"); } },
   ];
 
@@ -462,7 +464,7 @@ export function ExportPrep() {
         )}
       </Show>
       <div class="flex shrink-0 items-center gap-3 border-b border-border px-3 py-1.5">
-        <span class="text-xs text-text-secondary">{proj.chapterCount()} chapters · {fmtChapter(proj.totalOutputMs())} output</span>
+        <span class="text-xs text-text-secondary">{chapters()} · {fmtChapter(proj.totalOutputMs())} output</span>
       </div>
 
       <Show when={exportWarning()}>
@@ -749,7 +751,7 @@ export function ExportPrep() {
         <div class="flex min-w-0 items-center gap-3 bg-surface-raised px-3" style={{ "grid-area": "actionbar" }}>
           <OverflowBar items={exportActions()} class="flex-1" />
           <span role="status" class="min-w-0 max-w-[60%] truncate text-xs text-text-secondary" title={exportStatus()}>
-            {exportStatus() || `${proj.chapterCount()} chapters`}
+            {exportStatus() || chapters()}
           </span>
         </div>
       </div>

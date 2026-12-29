@@ -22,6 +22,8 @@ export interface TakeTileData {
   // stable entity ids so action handlers can target this take
   segmentId?: number;
   takeId?: number;
+  /** The same Take for as long as it exists. Its number can be another one after Undo. */
+  key?: string;
   // GOP seq range of this take (buffer_range) — for the filmstrip's keyframe thumbnails.
   firstSeq?: number;
   lastSeq?: number;

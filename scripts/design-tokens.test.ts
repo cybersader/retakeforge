@@ -49,7 +49,7 @@ const LEGACY_VIOLATION_BUDGETS: Record<string, LegacyBudget> = {
   "src/components/modes/Compare.tsx": { rawTw: 5, midDot: 4 },
   "src/components/modes/DelayLoop.tsx": { rawTw: 6 },
   "src/components/modes/ExportPrep.tsx": { rawTw: 25, midDot: 14 },
-  "src/components/modes/Review.tsx": { rawTw: 5, midDot: 4 },
+  "src/components/modes/Review.tsx": { rawTw: 5, midDot: 3 },
   "src/components/modules/ActionBar/ActionButton.tsx": { rawTw: 6 },
   "src/components/modules/ExportBar/ExportBar.tsx": { rawTw: 5 },
   "src/components/modules/SegmentBrowser/BrowserHeader.tsx": { midDot: 2 },

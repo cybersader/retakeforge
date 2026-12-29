@@ -10,8 +10,8 @@
 use crate::history::Step;
 use crate::project_ops;
 use crate::types::{
-    BufferRange, InsertAt, Marker, MarkerBehavior, MarkerType, Project, ProjectStatus,
-    ScopedSettings, Segment, Take, TakeOwnershipId, TakeState,
+    BufferRange, InsertAt, Marker, MarkerBehavior, MarkerType, Note, NoteTarget, Project,
+    ProjectStatus, ScopedSettings, Segment, Take, TakeOwnershipId, TakeRef, TakeState,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
@@ -139,6 +139,31 @@ pub struct EndedTake {
     pub last_group: u64,
 }
 
+/// The running Take is about to end. A Discard goes on in a new Take, and the first group in that one is
+/// the group that was open at the press, so it holds the end of the mistake. If nothing else came, it is
+/// no Take of its own and is discarded as well.
+fn leave_out_the_rest(project: &mut Project, take_id: Option<u64>, now: &str) {
+    let mut takes = project.segments.iter().flat_map(|s| &s.takes);
+    let Some(take) = takes.clone().find(|t| Some(t.id) == take_id) else {
+        return;
+    };
+    let range = &take.buffer_range;
+    let one_group = take.duration_ms > 0 && range.first_gop_index == range.last_gop_index;
+    let press = take
+        .press_started_ms
+        .filter(|press| range.start_timestamp_ms <= *press);
+    let after_a_discard = press.is_some()
+        && takes.any(|t| t.state == TakeState::Discarded && t.press_ended_ms == press);
+    if !one_group || !after_a_discard || take.state != TakeState::Active {
+        return;
+    }
+    let mut takes = project.segments.iter_mut().flat_map(|s| &mut s.takes);
+    if let Some(take) = takes.find(|t| Some(t.id) == take_id) {
+        take.state = TakeState::Discarded;
+        take.modified_at = now.to_string();
+    }
+}
+
 /// Recording is over: the Take keeps what it has, nothing grows any more, and the project is a
 /// draft again. `keep_place` is for a stop nobody asked for. The next Take then lands where this one
 /// was, not at the end of the project.
@@ -157,6 +182,7 @@ pub fn live_end_recording(
         .or(project.recording_segment_id);
     // A placeholder without footage must not stay as a 00:00 row.
     remove_empty_recording_take(project);
+    leave_out_the_rest(project, project.recording_take_id, now);
     let mut ended = None;
     if let Some(take) = project
         .segments
@@ -345,6 +371,7 @@ pub fn live_resume(project: &mut Project, creates_segment: bool, now: &str) {
     // a 0:00 kept take with an empty frame. Same cleanup StreamStopped uses; a no-op when the take
     // has footage.
     remove_empty_recording_take(project);
+    leave_out_the_rest(project, project.recording_take_id, now);
     // The frozen take stays as-is (a kept part); just stop pointing capture at it.
     project.recording_take_id = None;
     project.recording_insert_after = None;
@@ -1057,8 +1084,10 @@ pub fn set_take_state_impl(
     // If the take that's RECORDING was just given a non-recording keep-status (e.g. Discard the take
     // you're recording), stop recording into it — clear the pointer so the next GOP starts a FRESH
     // take. Marking it Good (Active) keeps recording (it's good-so-far).
+    // It goes into the same Segment, which can have been moved away from the end.
     if p.recording_take_id == Some(take_id) && state != TakeState::Active {
         p.recording_take_id = None;
+        p.recording_segment_id = Some(segment_id);
     }
     p.modified_at = now;
     Ok(p.clone())
@@ -1397,6 +1426,17 @@ pub fn new_take_impl(project: &RwLock<Project>, segment_id: u64) -> Result<Proje
     start_new_take_impl(project, segment_id, None)
 }
 
+pub fn next_marker_id(p: &Project) -> u64 {
+    p.segments
+        .iter()
+        .flat_map(|s| &s.takes)
+        .flat_map(|t| &t.markers)
+        .map(|m| m.id)
+        .max()
+        .unwrap_or(100)
+        + 1
+}
+
 /// Drop a marker on a take (default `Flag`). Optional behavior is written in the same
 /// locked mutation, so Chapter creation never guesses a just-created marker id.
 pub fn add_marker_impl(
@@ -1409,21 +1449,16 @@ pub fn add_marker_impl(
 ) -> Result<Project, String> {
     let mut p = project.write().map_err(|e| e.to_string())?;
     let now = now();
-    let marker_id = p
-        .segments
-        .iter()
-        .flat_map(|s| &s.takes)
-        .flat_map(|t| &t.markers)
-        .map(|m| m.id)
-        .max()
-        .unwrap_or(100)
-        + 1;
+    let marker_id = next_marker_id(&p);
     let seg = find_seg(&mut p, segment_id).ok_or("segment not found")?;
     let take = seg
         .takes
         .iter_mut()
         .find(|t| t.id == take_id)
         .ok_or("take not found")?;
+    // The player can stand a little behind this: the sound of a Take is some milliseconds longer. A mark
+    // behind the end would be in no part of the video.
+    let position_ms = position_ms.min(take.duration_ms);
     take.markers.push(Marker {
         id: marker_id,
         take_id,
@@ -1491,6 +1526,49 @@ pub fn set_marker_label_impl(
     marker.label = label.trim().to_string();
     p.modified_at = now;
     Ok(p.clone())
+}
+
+/// Set the note of a Take. An empty text removes it. Returns `None` if nothing changes.
+pub fn set_take_note_impl(
+    project: &RwLock<Project>,
+    segment_id: u64,
+    take_id: u64,
+    text: &str,
+) -> Result<Option<Project>, String> {
+    let mut p = project.write().map_err(|e| e.to_string())?;
+    let now = now();
+    let text = text.trim();
+    let takes = p.segments.iter().flat_map(|s| &s.takes);
+    let id = takes.flat_map(|t| &t.notes).map(|n| n.id).max();
+    let reference = TakeRef {
+        project: p.id,
+        segment: segment_id,
+        take: take_id,
+    };
+    let seg = find_seg(&mut p, segment_id).ok_or("segment not found")?;
+    let take = seg.takes.iter_mut().find(|t| t.id == take_id);
+    let take = take.ok_or("take not found")?;
+    if take.notes.first().map_or("", |note| note.body.as_str()) == text {
+        return Ok(None);
+    }
+    if text.is_empty() {
+        take.notes.remove(0);
+    } else if let Some(note) = take.notes.first_mut() {
+        note.body = text.to_string();
+        note.modified_at = now.clone();
+    } else {
+        take.notes.push(Note {
+            id: id.unwrap_or(0) + 1,
+            target: NoteTarget::Take { reference },
+            body: text.to_string(),
+            include_in_output: false,
+            created_at: now.clone(),
+            modified_at: now.clone(),
+        });
+    }
+    take.modified_at = now.clone();
+    p.modified_at = now;
+    Ok(Some(p.clone()))
 }
 
 /// Unified marker execution: dispatch a canonical `types::MarkerBehavior` against the Project
@@ -1665,6 +1743,7 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
 
     if let Some(prior_id) = before.recording_take_id {
         if after.recording_take_id != Some(prior_id) {
+            leave_out_the_rest(after, Some(prior_id), &now());
             if let Some(t) = after
                 .segments
                 .iter_mut()
@@ -2022,11 +2101,25 @@ pub async fn project_set_take_state(
     state: TakeState,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    set_take_state(app.inner(), segment_id, take_id, state)
+}
+
+pub fn set_take_state(
+    app: &crate::AppState,
+    segment_id: u64,
+    take_id: u64,
+    state: TakeState,
+) -> Result<Project, String> {
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
+    let mut takes = before.segments.iter().flat_map(|s| &s.takes);
+    if takes.any(|t| t.id == take_id && t.state == state) {
+        // Good on a Take that is Good. Undo would seem to do nothing.
+        return Ok(before);
+    }
     // Stamped: discarding or demoting the currently-recording take ends it and starts a successor,
     // so this verb is a press boundary too (plain `mutated` would leave both sides unstamped).
     mutated_stamped(
-        app.inner(),
+        app,
         before,
         set_take_state_impl(&app.project, segment_id, take_id, state),
     )
@@ -2246,6 +2339,18 @@ pub async fn project_add_marker(
     )
 }
 
+/// Set a mark in the running Take, at the picture that arrived last.
+#[tauri::command]
+pub async fn project_mark_recording(
+    behavior: Option<MarkerBehavior>,
+    app: State<'_, crate::AppState>,
+) -> Result<Project, String> {
+    if let Some(before) = crate::marks::set(app.inner(), behavior)? {
+        push_undo(app.inner(), before);
+    }
+    autosaved(app.inner(), get_impl(&app.project))
+}
+
 /// Toggle a marker's promote-to-chapter behavior (mirrors `togglePromote`).
 #[tauri::command]
 pub async fn project_toggle_promote(
@@ -2367,6 +2472,20 @@ pub async fn project_set_marker_label(
     )
 }
 
+#[tauri::command]
+pub async fn project_set_take_note(
+    segment_id: u64,
+    take_id: u64,
+    text: String,
+    app: State<'_, crate::AppState>,
+) -> Result<Project, String> {
+    let before = app.project.read().map_err(|e| e.to_string())?.clone();
+    match set_take_note_impl(&app.project, segment_id, take_id, &text)? {
+        Some(project) => mutated(app.inner(), before, Ok(project)),
+        None => Ok(before),
+    }
+}
+
 /// Unified marker execution entry point: fire a canonical `MarkerBehavior` against the Project
 /// model. Mirrors the structural-verb wrappers above (`project_retry`, `project_new_take`, ...)
 /// via `mutated_stamped`, so a marker that moves `recording_take_id` (`RetryTake`, `NewTake`, or
@@ -2381,17 +2500,39 @@ pub async fn project_execute_marker(
     behavior: MarkerBehavior,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    log_verb(
-        app.inner(),
-        "execute-marker",
-        Some(segment_id),
-        Some(take_id),
-    );
+    execute_marker(app.inner(), segment_id, take_id, marker_id, &behavior)
+}
+
+pub fn execute_marker(
+    app: &crate::AppState,
+    segment_id: u64,
+    take_id: u64,
+    marker_id: Option<u64>,
+    behavior: &MarkerBehavior,
+) -> Result<Project, String> {
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
+    let mut target = segment_id;
+    if matches!(
+        behavior,
+        MarkerBehavior::RetryTake { .. } | MarkerBehavior::NewTake
+    ) {
+        // Like the buttons: these belong to the recording, and not to the Take with the marker.
+        if !is_recording(app) {
+            return Ok(before);
+        }
+        let running = before.recording_take_id;
+        let holds = |s: &&Segment| s.takes.iter().any(|t| Some(t.id) == running);
+        let anchored = |s: &&Segment| Some(s.id) == before.recording_segment_id;
+        let segments = &before.segments;
+        let place = segments.iter().find(holds);
+        let place = place.or_else(|| segments.iter().find(anchored));
+        target = place.or(segments.last()).map_or(segment_id, |s| s.id);
+    }
+    log_verb(app, "execute-marker", Some(target), Some(take_id));
     mutated_stamped(
-        app.inner(),
+        app,
         before,
-        execute_marker_behavior_impl(&app.project, segment_id, take_id, marker_id, &behavior),
+        execute_marker_behavior_impl(&app.project, target, take_id, marker_id, behavior),
     )
 }
 
@@ -4178,6 +4319,42 @@ mod tests {
             (p.segments[0].id, p.recording_take_id.unwrap())
         };
         assert!(move_take_to_impl(&lock, seg, rec, seg, 0).is_err());
+    }
+
+    #[test]
+    fn a_note_is_kept_with_its_take_and_undo_takes_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        *app.project.write().unwrap() = project_with(vec![
+            take(1, TakeState::Active, vec![]),
+            take(2, TakeState::Active, vec![]),
+        ])
+        .into_inner()
+        .unwrap();
+        let write = |text: &str| {
+            let before = app.project.read().unwrap().clone();
+            let done = set_take_note_impl(&app.project, 1, 2, text).unwrap();
+            if let Some(done) = done {
+                mutated(&app, before, Ok(done)).unwrap();
+            }
+        };
+        let notes = |p: &Project| -> Vec<Vec<String>> {
+            let takes = p.segments[0].takes.iter();
+            takes
+                .map(|t| t.notes.iter().map(|n| n.body.clone()).collect())
+                .collect()
+        };
+        write("  best opening ");
+        write("best opening");
+        write("best opening, save it");
+        assert_eq!(app.undo_stack.lock().unwrap().len(), 2);
+        let json = serde_json::to_string(&*app.project.read().unwrap()).unwrap();
+        let saved: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(notes(&saved), [vec![], vec!["best opening, save it"]]);
+        let undone = undo_impl(&app).unwrap();
+        assert_eq!(notes(&undone), [vec![], vec!["best opening"]]);
+        write("");
+        assert!(notes(&app.project.read().unwrap()).concat().is_empty());
     }
 
     #[test]

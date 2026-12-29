@@ -1099,17 +1099,19 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 .bytes_received
                 .fetch_add(data_len as u64, Ordering::SeqCst);
             stats.video_frames.fetch_add(1, Ordering::SeqCst);
-            stats
-                .last_timestamp_ms
-                .store(timestamp_ms as u64, Ordering::SeqCst);
             mark_video_arrival(stats, epoch_now_us());
-
-            let _ = stats.first_timestamp_ms.compare_exchange(
-                u64::MAX,
-                timestamp_ms as u64,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            );
+            // A header in the middle of the stream can carry the time 0. The clock is that of the pictures.
+            if avc_sequence_header(data).is_none() {
+                stats
+                    .last_timestamp_ms
+                    .store(timestamp_ms as u64, Ordering::SeqCst);
+                let _ = stats.first_timestamp_ms.compare_exchange(
+                    u64::MAX,
+                    timestamp_ms as u64,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
+            }
 
             // Only feed data to GOP builder when NOT paused.
             let currently_paused = is_paused.load(Ordering::SeqCst);
@@ -1213,6 +1215,12 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 .bytes_received
                 .fetch_add(data_len as u64, Ordering::SeqCst);
             stats.audio_frames.fetch_add(1, Ordering::SeqCst);
+            // While the picture stands still, the sound shows how the time goes on.
+            if aac_sequence_header(data).is_none() {
+                stats
+                    .last_timestamp_ms
+                    .fetch_max(timestamp_ms as u64, Ordering::SeqCst);
+            }
 
             // A pause can begin and end while no picture arrives. Sound after it must not join the
             // group from before it.
@@ -1291,6 +1299,70 @@ mod tests {
             key_summary(&"x".repeat(80)),
             "key_given=true key_length=long"
         );
+    }
+
+    /// The time of a press is read from this clock.
+    #[tokio::test]
+    async fn the_clock_follows_the_sound_and_ignores_headers() {
+        use super::super::dvr::tests::sample;
+        use crate::buffer::RingBuffer;
+        use rml_rtmp::time::RtmpTimestamp;
+        let buffer = Arc::new(RingBuffer::with_defaults());
+        let stats = Arc::new(StreamStats::new());
+        let paused = Arc::new(AtomicBool::new(false));
+        let server = RtmpServer::new(1935, buffer.clone(), stats.clone(), paused.clone());
+        let mut lease = PublisherLease::new(server.active_publisher.clone());
+        assert!(lease.try_acquire());
+        let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
+        let builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new()));
+        let mut was_paused = false;
+        for (video, kind, sent, clock) in [
+            (true, [0x17, 1], 1_000, 1_000),
+            (false, [0xaf, 1], 1_010, 1_010),
+            // The picture stands still for four seconds.
+            (false, [0xaf, 1], 5_000, 5_000),
+            // Headers in the middle of a stream.
+            (true, [0x17, 0], 0, 5_000),
+            (false, [0xaf, 0], 0, 5_000),
+            (true, [0x27, 1], 5_040, 5_040),
+        ] {
+            let (app_name, stream_key) = (String::new(), String::new());
+            let data = Bytes::from_static(sample(&kind));
+            let timestamp = RtmpTimestamp::new(sent);
+            let event = if video {
+                ServerSessionEvent::VideoDataReceived {
+                    app_name,
+                    stream_key,
+                    data,
+                    timestamp,
+                }
+            } else {
+                ServerSessionEvent::AudioDataReceived {
+                    app_name,
+                    stream_key,
+                    data,
+                    timestamp,
+                }
+            };
+            handle_session_event(
+                &event,
+                &mut tokio::io::sink(),
+                &mut session,
+                &buffer,
+                &builder,
+                &stats,
+                &paused,
+                &mut was_paused,
+                &server.event_tx,
+                &server.ingest_transaction,
+                &mut lease,
+                &mut server.turn(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(stats.last_timestamp_ms.load(Ordering::SeqCst), clock);
+        }
+        assert_eq!(stats.first_timestamp_ms.load(Ordering::SeqCst), 1_000);
     }
 
     /// Saving one group can take seconds while an export writes to the same disk. Nothing that arrives

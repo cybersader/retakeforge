@@ -196,12 +196,14 @@ function Shell(props: { onHome?: () => void }) {
   const [showUndoReason, setShowUndoReason] = createSignal(false);
   let undoTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(undoTimer));
-  const attemptUndo = () => {
-    if (!undoBlocked()) return proj.actions.undo();
+  const attempt = (step: () => void) => () => {
+    if (!undoBlocked()) return step();
     clearTimeout(undoTimer);
     setShowUndoReason(true);
     undoTimer = setTimeout(() => setShowUndoReason(false), 4500);
   };
+  const attemptUndo = attempt(() => proj.actions.undo());
+  const attemptRedo = attempt(() => proj.actions.redo());
 
   // Global commands — registered in the registry (→ shown in `?` help) + bound.
   // mod+digit (not bare digit) so per-mode bare-digit keys don't collide.
@@ -226,7 +228,7 @@ function Shell(props: { onHome?: () => void }) {
     // Undo/redo: backend snapshot stacks over every user verb. Benign no-ops while
     // recording or when the stack is empty.
     { id: "app.undo", title: "Undo", group: "Global", keys: ["mod+z"], run: attemptUndo },
-    { id: "app.redo", title: "Redo", group: "Global", keys: ["mod+shift+z"], run: () => { if (!recording()) proj.actions.redo(); } },
+    { id: "app.redo", title: "Redo", group: "Global", keys: ["mod+shift+z"], run: attemptRedo },
     // Monitor follow starts off on every app launch. Both commands are assignable as
     // global hotkeys in Settings > Hotkeys without taking ActionBar space; resume clears
     // manual-override or actuation holds without opening the popover.
@@ -334,10 +336,11 @@ function Shell(props: { onHome?: () => void }) {
         </button>
         <button
           data-rf-name="Redo"
-          title={recording() ? "Redo is unavailable while recording" : "Redo (Ctrl+Shift+Z)"}
-          disabled={recording()}
-          onClick={() => proj.actions.redo()}
-          class="hidden h-6 w-6 items-center justify-center rounded border border-border text-text-secondary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-text-secondary compact:flex"
+          aria-label="Redo"
+          title={undoBlocked() ? undoReason : "Redo (Ctrl+Shift+Z)"}
+          aria-disabled={undoBlocked()}
+          onClick={attemptRedo}
+          class="hidden h-6 w-6 items-center justify-center rounded border border-border text-text-secondary hover:text-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:text-text-secondary compact:flex"
         >
           <Icon name="redo" size={13} />
         </button>
