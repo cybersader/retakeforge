@@ -30,6 +30,8 @@ export function createHints(settings?: StartSettings, visible = () => true) {
   }
   return {
     learned(name: HintName) {
+      // Pressing Play is all its hint asks for, so the words go at once.
+      if (name === "play") return retire(name);
       // A press that only revealed the directions does not prove anyone read them. A drag hides
       // its prompt on pointer down, before the edge has moved far enough to count.
       const from = reading.get(name);
