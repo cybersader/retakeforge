@@ -17,7 +17,8 @@ use std::collections::{BTreeSet, HashSet};
 #[derive(Clone)]
 pub struct Step {
     pub project: Project,
-    /// Every Take that had existed when this project was the current one, also the deleted ones.
+    /// Every Take with footage up to this project, also the deleted ones. An empty one that is gone was
+    /// not deleted, and can have got footage since.
     known: HashSet<String>,
 }
 
@@ -41,10 +42,14 @@ fn number_of(project: &Project, take: &Take) -> Option<u64> {
 impl Step {
     /// `project` as it is, or was, after `earlier`.
     pub fn after(project: Project, earlier: Option<&Step>) -> Self {
-        let mut known: HashSet<String> = takes(&project).map(key).collect();
+        let with_footage = |project: &Project| -> Vec<String> {
+            let takes = takes(project).filter(|t| t.duration_ms > 0);
+            takes.map(key).collect()
+        };
+        let mut known: HashSet<String> = with_footage(&project).into_iter().collect();
         if let Some(step) = earlier {
             known.extend(step.known.iter().cloned());
-            known.extend(takes(&step.project).map(key));
+            known.extend(with_footage(&step.project));
         }
         Self { project, known }
     }
@@ -58,21 +63,26 @@ impl Step {
     ) -> Result<Project, String> {
         let mut target = self.project.clone();
         // A later press can have moved the end of the part that is left out, without a step of its own.
-        let parts = |project: &Project| project.rewound.as_ref().map(|r| (r.rest, r.going_on));
-        if parts(live) == parts(&target) {
-            target.rewound = live.rewound.clone();
+        if let (Some(old), Some(now)) = (&mut target.rewound, &live.rewound) {
+            if old.made == now.made {
+                old.open = now.open;
+                old.first_open = old.first_open.or(now.first_open);
+                old.pressed_ms = now.pressed_ms;
+                old.wall_ms = now.wall_ms;
+                old.paused = now.paused;
+            }
         }
         // A number can belong to another Take by now, so the running Take is found by its key.
         let running = live
             .recording_take_id
             .filter(|_| recording)
             .and_then(|id| takes(live).find(|t| t.id == id));
+        // Without the Take that Rewind has just begun, the one before the press goes on.
+        let from_rewind = running.is_some_and(|running| {
+            let last = live.rewound.as_ref();
+            last.is_some_and(|last| last.going_on == running.id)
+        });
         if let Some(running) = running {
-            // Without the Take that Rewind has just begun, the one before the press goes on.
-            let from_rewind = live
-                .rewound
-                .as_ref()
-                .is_some_and(|last| last.going_on == running.id);
             if running.duration_ms == 0 && number_of(&target, running).is_none() && !from_rewind {
                 return Err("Can't undo/redo while recording: it would remove the take \
                             currently in progress. Stop recording first."
@@ -83,10 +93,32 @@ impl Step {
         // Groups that change hands are put back in the order they were recorded, and those of the
         // running Take with them. Its later ones must not come first.
         let step_ran = self.project.recording_take_id;
+        // Does a Take hold a group that was open at the press on Rewind, and so belongs to the rest?
+        let rewound = target.rewound.clone();
+        let holds_late_group = |take: &Take| {
+            let Some(last) = &rewound else {
+                return false;
+            };
+            let (Some(from), Some(open)) = (last.first_open, last.open) else {
+                return false;
+            };
+            let mut all = takes(&self.project);
+            if all.any(|t| t.id == last.rest && key(t) == key(take)) {
+                return false;
+            }
+            (from..=open).any(|seq| {
+                let group = groups.get(seq);
+                holds(take, seq)
+                    && group.is_some_and(|group| last.claims(seq, group.pts_ms))
+                    && !takes(&self.project).any(|t| holds(t, seq))
+            })
+        };
         let changes_hands = takes(live).any(|take| {
             let known = takes(&self.project).find(|t| key(t) == key(take));
             take.duration_ms > 0
-                && (self.left_out(take) || self.belongs_elsewhere(take, known, groups))
+                && (self.left_out(take)
+                    || holds_late_group(take)
+                    || self.belongs_elsewhere(take, known, groups))
         });
         let mut unplaced = BTreeSet::new();
         let mut newer = Vec::new();
@@ -105,6 +137,7 @@ impl Step {
                 let ran = known.as_ref().is_some_and(|old| Some(old.id) == step_ran);
                 // With no Take to go back into, what was left out comes back as a Take of its own.
                 if (self.left_out(take) && step_ran.is_some())
+                    || holds_late_group(take)
                     || self.belongs_elsewhere(take, known.as_deref(), groups)
                     || (changes_hands && ran && take.media_source_id.is_some())
                 {
@@ -121,14 +154,16 @@ impl Step {
                 }
             }
         }
-        // The rest was deleted before its open group arrived. The group comes back together with it.
+        // The rest was deleted before its last groups arrived. They come back together with it.
         if let Some(last) = &target.rewound {
-            let late = last.open.and_then(|open| groups.get(open));
-            unplaced.extend(late.map(|group| group.seq).filter(|seq| {
-                late.is_some_and(|group| last.claims(group.seq, group.pts_ms))
-                    && takes(&target).any(|t| t.id == last.rest)
-                    && !takes(live).chain(takes(&target)).any(|t| holds(t, *seq))
-            }));
+            let is_back = takes(&target).any(|t| t.id == last.rest);
+            if let (Some(from), Some(open), true) = (last.first_open, last.open, is_back) {
+                unplaced.extend((from..=open).filter(|seq| {
+                    let group = groups.get(*seq);
+                    group.is_some_and(|group| last.claims(*seq, group.pts_ms))
+                        && !takes(live).chain(takes(&target)).any(|t| holds(t, *seq))
+                }));
+            }
         }
         for seq in unplaced {
             recorded_since = true;
@@ -159,34 +194,51 @@ impl Step {
             number_of(&target, take)
         };
         // The running Take can only go on if it still ends with the newest group.
+        // If the step knows it and recorded into another one, it had ended by then.
+        let same_run = live.recording_run == self.project.recording_run
+            && matches!(self.project.status, ProjectStatus::Recording);
         let goes_on = running.and_then(|running| {
             let id = number_of(&target, running)?;
+            if same_run && step_ran != Some(id) && number_of(&self.project, running).is_some() {
+                return None;
+            }
             let end = |take: &Take| take.buffer_range.last_gop_index;
             takes(&target)
                 .find(|t| t.id == id && (running.duration_ms == 0 || end(t) == end(running)))
                 .map(|t| t.id)
         });
-        // New Segment is undone before its first group: the Take before it goes on, if it is the newest.
-        let place_is_gone = recording
-            && running.is_none()
-            && live
-                .recording_segment_id
-                .is_some_and(|id| target.segments.iter().all(|s| s.id != id));
-        let newest = takes(&target)
-            .filter(|t| t.duration_ms > 0)
-            .map(|t| t.buffer_range.last_gop_index)
-            .max();
+        // The press that ended the running Take is undone before the next group: that Take goes on.
+        let end_is_undone = recording && running.is_none() && same_run;
+        // A Take is one piece, so it cannot go on behind a group that it does not have.
+        let newest = groups.newest();
         let step_can_go_on = takes(&target).any(|t| {
             Some(t.id) == target.recording_take_id
                 && (t.duration_ms == 0 || Some(t.buffer_range.last_gop_index) == newest)
         });
         let as_in_step =
-            (running.is_some() && goes_on.is_none()) || (place_is_gone && step_can_go_on);
+            (running.is_some() && goes_on.is_none()) || (end_is_undone && step_can_go_on);
         let after = live.recording_insert_after.and_then(moved);
         if !as_in_step {
             target.recording_take_id = goes_on;
+        } else if target.recording_take_id.is_none() && from_rewind {
+            // Rewind was the first press of the recording. What it left out is the Take that goes on.
+            let rest = live.rewound.as_ref().map(|last| last.rest);
+            let rest = rest.and_then(|id| takes(live).find(|t| t.id == id));
+            let back = rest.and_then(|rest| number_of(&target, rest));
+            let is_newest = |t: &&Take| {
+                t.duration_ms > 0
+                    && t.state == TakeState::Active
+                    && Some(t.id) == back
+                    && Some(t.buffer_range.last_gop_index) == newest
+            };
+            let goes_on = takes(&target).find(is_newest).map(|t| t.id);
+            target.recording_take_id = goes_on;
         }
-        target.pending_press_started_ms = live.pending_press_started_ms.filter(|_| recording);
+        // The press that the next Take begins with. If an undone press had used it up, it waits again.
+        let waits = target.recording_take_id.is_none() && same_run;
+        let pending = self.project.pending_press_started_ms.filter(|_| waits);
+        let pending = live.pending_press_started_ms.or(pending);
+        target.pending_press_started_ms = pending.filter(|_| recording);
         // The place for the next Take belonged to a recording that is over. Without one since, it is a
         // choice of the person, and part of the step.
         if (recording || recorded_since) && !as_in_step {
@@ -201,6 +253,7 @@ impl Step {
         if let Some(take) = all.find(|t| Some(t.id) == going_on) {
             take.press_ended_ms = None;
         }
+        target.recording_run = live.recording_run;
         if recording {
             target.status = live.status.clone();
         } else {
@@ -216,13 +269,16 @@ impl Step {
                 .takes
                 .retain(|t| t.duration_ms > 0 || waiting.contains(&Some(t.id)));
         }
-        end_of_discards(&mut target, live);
+        let ended_with = groups.newest().filter(|_| !recording);
+        end_of_discards(&mut target, live, &self.project, ended_with);
         Ok(target)
     }
 
     /// A new Take that is abandoned holds what Rewind left out, and this step comes before that.
     fn left_out(&self, take: &Take) -> bool {
-        take.state == TakeState::Abandoned && !self.known.contains(&key(take))
+        take.state == TakeState::Abandoned
+            && !self.known.contains(&key(take))
+            && number_of(&self.project, take).is_none()
     }
 
     /// Do groups of this Take belong to another one in this step?
@@ -269,18 +325,30 @@ fn let_rest_wait(project: &Project, recording: bool) -> Option<u64> {
 }
 
 /// The end of a mistake follows its Discard: it is out as long as the Discard is.
-fn end_of_discards(target: &mut Project, live: &Project) {
+fn end_of_discards(target: &mut Project, live: &Project, step: &Project, ended_with: Option<u64>) {
     let mut changes = Vec::new();
+    let is_last = |take: &Take| Some(take.buffer_range.last_gop_index) == ended_with;
     for take in takes(target).filter(|t| Some(t.id) != target.recording_take_id) {
         let Some(now) = takes(live).find(|t| key(t) == key(take)) else {
             continue;
         };
-        if now.state != TakeState::Discarded || !is_end_of_a_discard(live, now) {
+        // The end of the recording left it out, or would have done so without a Rewind.
+        let was_out = match now.state {
+            TakeState::Abandoned => is_last(now),
+            TakeState::Discarded => is_end_of_a_discard(live, now),
+            _ => false,
+        };
+        if !was_out {
             continue;
         }
         match (take.state, is_end_of_a_discard(target, take)) {
-            (TakeState::Active, true) => changes.push((take.id, TakeState::Discarded)),
-            (TakeState::Discarded, false) => changes.push((take.id, TakeState::Active)),
+            (TakeState::Active, true) if is_last(take) => {
+                changes.push((take.id, TakeState::Discarded));
+            }
+            // The step knows the state of its own Takes.
+            (TakeState::Discarded, false) if number_of(step, take).is_none() => {
+                changes.push((take.id, TakeState::Active));
+            }
             _ => {}
         }
     }

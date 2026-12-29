@@ -189,6 +189,9 @@ pub struct Project {
     /// The last press on Rewind during this recording. Runtime only.
     #[serde(skip)]
     pub rewound: Option<Rewound>,
+    /// Which recording since launch this is. Runtime only.
+    #[serde(skip)]
+    pub recording_run: u64,
 }
 
 /// What a press on Rewind leaves behind for the groups and presses after it.
@@ -198,10 +201,14 @@ pub struct Rewound {
     pub rest: TakeId,
     /// The group that was open at the press. It goes into `rest`.
     pub open: Option<u64>,
+    /// The first group that goes into `rest` late. With more presses, more of them do.
+    pub first_open: Option<u64>,
     /// On the clock of the stream.
     pub pressed_ms: u64,
     /// The same moment on a clock that never stands still.
     pub wall_ms: u64,
+    /// The press that made this step for Undo. Later ones can move the end of the open part.
+    pub made: u64,
     pub paused: bool,
     /// The good part before the cut, if one is left.
     pub before: Option<TakeId>,

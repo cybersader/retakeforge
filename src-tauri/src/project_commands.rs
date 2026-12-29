@@ -112,6 +112,7 @@ pub fn empty_project() -> Project {
         recording_insert_after: None,
         pending_press_started_ms: None,
         rewound: None,
+        recording_run: 0,
     }
 }
 
@@ -127,6 +128,10 @@ pub fn remove_empty_recording_take(project: &mut Project) {
             {
                 seg.takes.remove(i);
                 project.recording_take_id = None;
+                // The next Take gets this number, and it is not the one that Rewind began.
+                if let Some(last) = project.rewound.as_mut().filter(|r| r.going_on == tid) {
+                    last.going_on = crate::rewind::DELETED;
+                }
                 return;
             }
         }
@@ -185,10 +190,10 @@ pub fn live_end_recording(
         .map(|s| s.id)
         .or(project.recording_segment_id);
     // A placeholder without footage must not stay as a 00:00 row.
+    let rewound = project.rewound.clone();
     remove_empty_recording_take(project);
     leave_out_the_rest(project, project.recording_take_id, now);
     let mut ended = None;
-    let rewound = project.rewound.clone();
     // `rewound` stays until the next recording. A step of Undo from before can need it.
     crate::rewind::drop_empty_rest(project);
     // Right after Rewind, the newest footage is in the parts around the cut.
@@ -377,6 +382,8 @@ pub fn live_start_segment(project: &mut Project, new_segment: bool, now: &str) {
     // TAKE-level anchor (set_anchor_take) survives into the session: the first GOP inserts there.
     project.recording_take_id = None;
     project.rewound = None;
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    project.recording_run = RUNS.fetch_add(1, Ordering::SeqCst) + 1;
     project.status = ProjectStatus::Recording;
     project.modified_at = now.to_string();
 }
@@ -1263,6 +1270,16 @@ pub fn delete_take_impl(
     // recording into a take that no longer exists.
     if p.recording_insert_after == Some(take_id) {
         p.recording_insert_after = None;
+    }
+    // The next Take can get this number while the last group of the rest is still on its way.
+    if let Some(last) = &mut p.rewound {
+        if last.rest == take_id {
+            last.rest = crate::rewind::DELETED;
+        }
+        if last.going_on == take_id {
+            last.going_on = crate::rewind::DELETED;
+        }
+        last.before = last.before.filter(|before| *before != take_id);
     }
     p.modified_at = now();
     Ok(p.clone())

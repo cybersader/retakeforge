@@ -4443,6 +4443,7 @@ mod tests {
             recording_insert_after: None,
             pending_press_started_ms: None,
             rewound: None,
+            recording_run: 0,
         }
     }
 

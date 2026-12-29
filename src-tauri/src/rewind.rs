@@ -20,6 +20,9 @@ use crate::types::{Marker, Project, Rewound, Take, TakeState};
 use crate::AppState;
 use std::sync::atomic::Ordering::SeqCst;
 
+/// The number of a rest that the person deleted. No Take has it.
+pub const DELETED: u64 = u64::MAX;
+
 /// Two presses within this time are one wish to go further back.
 const IN_A_ROW_MS: u64 = 2_000;
 
@@ -48,6 +51,10 @@ impl SavedGroups {
     pub fn push(&mut self, group: SavedGroup) {
         debug_assert!(self.0.last().is_none_or(|last| last.seq < group.seq));
         self.0.push(group);
+    }
+
+    pub fn newest(&self) -> Option<u64> {
+        self.0.last().map(|group| group.seq)
     }
 
     pub fn get(&self, seq: u64) -> Option<&SavedGroup> {
@@ -261,8 +268,11 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
     let mut used_up = true;
     let mut changed = true;
     // The Take that gets the open group.
+    let has_rest = last
+        .as_ref()
+        .is_some_and(|last| find(project, last.rest).is_some());
     let rest = if empty {
-        match &last {
+        match last.as_ref().filter(|_| has_rest) {
             Some(last) => {
                 changed = press.open.is_some();
                 last.rest
@@ -333,7 +343,7 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
         return false;
     }
 
-    let going_on = if empty && last.is_some() {
+    let going_on = if empty && has_rest {
         running
     } else {
         let Some(new) = add_behind(project, rest, TakeState::Active, now) else {
@@ -345,11 +355,17 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
         project.recording_insert_after = Some(going_on);
     }
     project.recording_take_id = Some(going_on);
+    static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     project.rewound = Some(Rewound {
         rest,
         open: press.open,
+        first_open: last
+            .filter(|last| last.rest == rest)
+            .and_then(|last| last.first_open)
+            .or(press.open),
         pressed_ms: press.at_ms,
         wall_ms: press.wall_ms,
+        made: NUMBER.fetch_add(1, SeqCst),
         paused: press.open.is_none(),
         before,
         at_pause,
@@ -374,7 +390,9 @@ fn stamp(project: &mut Project, at_ms: u64) {
 
 /// The rest got no group, because Pause or the end of the stream dropped the open one.
 pub fn drop_empty_rest(project: &mut Project) {
-    let Some(rest) = project.rewound.as_ref().map(|last| last.rest) else {
+    let running = project.recording_take_id;
+    let rest = project.rewound.as_ref().map(|last| last.rest);
+    let Some(rest) = rest.filter(|rest| Some(*rest) != running) else {
         return;
     };
     for segment in &mut project.segments {
@@ -442,7 +460,14 @@ pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, Strin
             let takes = project.segments.iter().flat_map(|s| &s.takes);
             takes.map(|t| (t.id, t.duration_ms, t.state)).collect()
         };
-        (shown(&before) != shown(&project)).then_some(before)
+        if shown(&before) == shown(&project) {
+            if let (Some(now), Some(made)) = (&mut project.rewound, &before.rewound) {
+                now.made = made.made;
+            }
+            None
+        } else {
+            Some(before)
+        }
     };
     let Some(before) = before else {
         return commands::autosaved(app, commands::get_impl(&app.project));

@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Takes that Rewind left out are called "Left out" instead of "Abandoned".
 
 ### Fixed
+- **One press of a key is one action:** A key that was held down on the recording page ran its action again and again, so one long press on Retry or New Take could do more than you wanted.
+- **A transcript belongs to its footage:** If Rewind or Undo changes the length of a Take, RetakeForge says that the transcript is from before, and no longer shows the old words as ready.
+- **Undo keeps every recorded second in its place:** Undo and Redo around New Segment, New Take, Discard and deleted Takes could leave out a second that was recorded meanwhile, or go on in the wrong Take.
 - **A click on the action bar always counts:** While you recorded, the buttons were built anew about every second. If that happened between pressing and releasing the mouse, the click was lost.
 - **Good and Discard act on the Take you see:** If you pressed X while the third part was recording, the second part left the video. Good, Discard, Marker and Chapter now act on the Take that you opened, or else on the one that is recording. If there is none, a short sentence says so. Discard while recording takes out the current Take so far, and recording goes on in a new one.
 - **Markers and chapters sit on the right picture:** While you record, a marker now belongs to the picture that arrives when you press the key. In an opened Take it is the place of its player. Before, it could land in another Take, at 35 percent of its length.
