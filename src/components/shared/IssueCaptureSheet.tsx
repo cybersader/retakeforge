@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { ChevronRight } from "../library/LibraryIcons";
 import {
   diagPortLive,
   hasTauriDiagHost,
@@ -357,7 +358,7 @@ export function IssueCaptureSheet(props: IssueCaptureSheetProps) {
             </div>
 
             <details
-              class="border-t border-[var(--token-hairline)] pt-4"
+              class="group border-t border-[var(--token-hairline)] pt-4"
               data-rf-issue-inspect="true"
               open={inspectOpen()}
             >
@@ -366,9 +367,10 @@ export function IssueCaptureSheet(props: IssueCaptureSheetProps) {
                   e.preventDefault();
                   setInspectOpen(open => !open);
                 }}
-                class="cursor-pointer select-none text-xs font-medium text-[var(--token-text-secondary)] hover:text-[var(--token-text-primary)]"
+                class="flex cursor-pointer list-none select-none items-center gap-1.5 text-xs font-medium text-[var(--token-text-secondary)] hover:text-[var(--token-text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--token-accent)] [&::-webkit-details-marker]:hidden [&::marker]:hidden"
               >
-                Inspect raw contents (6 files, zero raw logs, zero pixels)
+                <ChevronRight class="h-3.5 w-3.5 shrink-0 transition-transform motion-reduce:transition-none group-open:rotate-90" />
+                <span>Inspect raw contents (6 files, zero raw logs, zero pixels)</span>
               </summary>
               <div class="mt-3 space-y-2.5">
                 <div class="flex flex-wrap gap-1.5" role="tablist" aria-label="Bundle files">
