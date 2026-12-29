@@ -75,7 +75,41 @@ interface MarkerRow {
   behavior?: MarkerBehaviorKind;
 }
 
+/** The note of one Take. It is saved while the person types, and when the field or the Take goes away. */
+function TakeNote(props: { body: string; save: (text: string) => void }) {
+  let field!: HTMLTextAreaElement;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let saved = "";
+  const save = () => {
+    clearTimeout(timer);
+    const text = field.value.trim();
+    if (text === saved) return;
+    saved = text;
+    props.save(text);
+  };
+  createEffect(() => {
+    // New data comes every second. It must not write over what is being typed.
+    const body = props.body;
+    if (document.activeElement !== field) saved = field.value = body;
+  });
+  onCleanup(save);
+  return (
+    <textarea
+      ref={field}
+      aria-label="Take note"
+      onInput={() => { clearTimeout(timer); timer = setTimeout(save, 1000); }}
+      onBlur={save}
+      class="min-h-12 w-full resize-y rounded border border-border bg-surface-inset p-2 text-[11px] text-text-primary outline-none placeholder:italic placeholder:text-text-secondary focus:border-accent"
+      placeholder="Add a note for this take (e.g., 'best hook delivery, save')…"
+    />
+  );
+}
+
 function TakeInspector(props: {
+  /** The Take that the note belongs to. */
+  noteOf: string | undefined;
+  note: string;
+  onNote: (takeKey: string, text: string) => void;
   live: boolean;
   segName: string;
   take: TakeTileData | undefined;
@@ -120,11 +154,13 @@ function TakeInspector(props: {
           Note
           <span class="ml-auto normal-case tracking-normal text-text-secondary opacity-70">curator-only</span>
         </div>
-        <textarea
-          aria-label="Take note"
-          class="min-h-12 w-full resize-y rounded border border-border bg-surface-inset p-2 text-[11px] text-text-primary outline-none placeholder:italic placeholder:text-text-secondary focus:border-accent"
-          placeholder="Add a note for this take (e.g., 'best hook delivery, save')…"
-        />
+        <Show
+          keyed
+          when={props.noteOf}
+          fallback={<div class="min-h-12 rounded border border-border bg-surface-inset p-2 text-[11px] text-text-secondary">Open a Take to write a note.</div>}
+        >
+          {(take) => <TakeNote body={props.note} save={(text) => props.onNote(take, text)} />}
+        </Show>
         {/* Keep publishing toggles (such as YouTube description inclusion) in Export-Prep
             rather than Capture-Edit; capture notes stay curator-only. */}
       </div>
@@ -1453,6 +1489,13 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           <TakeInspector
             live={recView()}
             segName={contextSegName()}
+            noteOf={previewTake()?.key}
+            note={takeOnPageData()?.notes[0]?.body ?? ""}
+            onNote={(key, text) => {
+              const id = numberOf(proj.project, key);
+              const segment = proj.project.segments.find((s) => s.takes.some((t) => t.id === id));
+              if (segment) proj.actions.setTakeNote(segment.id, id, text);
+            }}
             take={previewTake()}
             transcriptSelection={transcriptSelection()}
             transcriptDesktopAvailable={hasTauri()}

@@ -1635,6 +1635,7 @@ fn main() {
             project_commands::project_abandon_active,
             project_commands::project_toggle_promote,
             project_commands::project_set_marker_label,
+            project_commands::project_set_take_note,
             project_commands::project_move_take_to,
             project_commands::project_delete_take,
             project_commands::project_delete_segment,

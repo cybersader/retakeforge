@@ -19,6 +19,8 @@ export const projectIpc = {
     invoke<Project>("project_toggle_promote", { segmentId, takeId, markerId }),
   setMarkerLabel: (segmentId: number, takeId: number, markerId: number, label: string) =>
     invoke<Project>("project_set_marker_label", { segmentId, takeId, markerId, label }),
+  setTakeNote: (segmentId: number, takeId: number, text: string) =>
+    invoke<Project>("project_set_take_note", { segmentId, takeId, text }),
   moveSegment: (segmentId: number, delta: number) =>
     invoke<Project>("project_move_segment", { segmentId, delta }),
   moveSegmentTo: (segmentId: number, toIndex: number) =>

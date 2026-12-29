@@ -34,6 +34,8 @@ export interface ProjectActions {
   moveSegmentTo: (segmentId: number, toIndex: number) => void;
   /** Rename a marker. Optimistic-only for now (no backend command yet). */
   setMarkerLabel: (segmentId: number, takeId: number, markerId: number, label: string) => void;
+  /** Write the note of a Take. An empty text removes it. */
+  setTakeNote: (segmentId: number, takeId: number, text: string) => void;
   /** Rename the project / a segment. Optimistic-only for now (CRUD backend is the next chunk). */
   renameProject: (name: string) => void;
   renameSegment: (segmentId: number, name: string) => void;
@@ -81,6 +83,7 @@ export interface ProjectSource {
   abandonActive: (segmentId: number) => Promise<Project>;
   togglePromote: (segmentId: number, takeId: number, markerId: number) => Promise<Project>;
   /** Persist a marker's label (Export-Prep chapter editing). Optimistic-only without it. */
+  setTakeNote?: (segmentId: number, takeId: number, text: string) => Promise<Project>;
   setMarkerLabel?: (segmentId: number, takeId: number, markerId: number, label: string) => Promise<Project>;
   moveSegment: (segmentId: number, delta: number) => Promise<Project>;
   /** Drag-to-move a segment to an explicit index. */
@@ -226,6 +229,11 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     // Persist (Export-Prep chapter editing) — optimistic-only edits were reverted by the
     // next backend push.
     sync(source?.setMarkerLabel?.(segmentId, takeId, markerId, label));
+  };
+
+  const setTakeNote: ProjectActions["setTakeNote"] = (segmentId, takeId, text) => {
+    log.info("action", `note segment=${segmentId} take=${takeId}`);
+    sync(source?.setTakeNote?.(segmentId, takeId, text));
   };
 
   // Take drag-to-move: optimistic re-sequence followed by backend reconciliation.
@@ -504,7 +512,7 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     project,
     sourceStatus,
     sourceError,
-    actions: { setTakeState, abandonActive, togglePromote, moveSegment, setMarkerLabel, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, markRecording, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
+    actions: { setTakeState, abandonActive, togglePromote, moveSegment, setMarkerLabel, setTakeNote, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, markRecording, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
     segmentRows: () => segmentRows(project),
     takeTiles: (segmentId) => takeTiles(project, segmentId),
     cullGroups: () => cullGroups(project),

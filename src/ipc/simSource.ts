@@ -287,6 +287,14 @@ export function makeSimSource(tickMs = 1000): SimProjectSource {
       emit();
       return ret();
     },
+    setTakeNote: (segment, take, text) => {
+      editTake(segment, take, (t) => {
+        const target = { kind: "take" as const, ref: { project: project.id, segment, take } };
+        t.notes = text ? [{ id: 1, target, body: text, includeInOutput: false, createdAt: now(), modifiedAt: now() }] : [];
+      });
+      emit();
+      return ret();
+    },
     setMarkerLabel: (segId, takeId, markerId, label) => {
       editTake(segId, takeId, (t) => {
         const m = t.markers.find((mk) => mk.id === markerId);

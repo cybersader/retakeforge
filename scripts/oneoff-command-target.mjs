@@ -97,6 +97,25 @@ export async function commandTargetTest(page, base) {
     return { PASS: named.includes("Segment 3") && button === "Play take" && after[0].state === "active", named, button, after };
   });
 
+  await run("aNoteStaysWithItsTake", async () => {
+    const field = 'textarea[aria-label="Take note"]', first = '[data-seg-id="1"] [data-rf-name="Play take"]';
+    const note = () => page.evaluate(s => document.querySelector(s)?.value, field);
+    await page.click(first);
+    await waitFor(page, () => document.querySelector('[data-rf-name="Viewport status"]').innerText.includes("Segment 1"), 5_000);
+    await page.type(field, "best opening ", { delay: 120 });
+    // New data came meanwhile, and the text goes on where it was.
+    await page.type(field, "of all", { delay: 120 });
+    const typed = await note();
+    await page.evaluate(() => document.activeElement.blur());
+    await page.keyboard.press("Escape");
+    await waitFor(page, () => document.querySelector('[data-rf-name="Viewport status"]').innerText.includes("Segment 3"), 5_000);
+    const running = await note();
+    await page.click(first);
+    await waitFor(page, s => document.querySelector(s)?.value === "best opening of all", 5_000, field);
+    await page.keyboard.press("Escape");
+    return { PASS: typed === "best opening of all" && running === "", typed, running };
+  });
+
   await run("theQuestionAndTheFocusStayInTheirRow", async () => {
     // The page gets new data every second here. The rows must not be made anew.
     const row = '[data-seg-id="2"] [data-rf-name="Take row"]', trash = `${row} [data-rf-name="Delete take"]`;

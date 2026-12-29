@@ -10,8 +10,8 @@
 use crate::history::Step;
 use crate::project_ops;
 use crate::types::{
-    BufferRange, InsertAt, Marker, MarkerBehavior, MarkerType, Project, ProjectStatus,
-    ScopedSettings, Segment, Take, TakeOwnershipId, TakeState,
+    BufferRange, InsertAt, Marker, MarkerBehavior, MarkerType, Note, NoteTarget, Project,
+    ProjectStatus, ScopedSettings, Segment, Take, TakeOwnershipId, TakeRef, TakeState,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
@@ -1528,6 +1528,49 @@ pub fn set_marker_label_impl(
     Ok(p.clone())
 }
 
+/// Set the note of a Take. An empty text removes it. Returns `None` if nothing changes.
+pub fn set_take_note_impl(
+    project: &RwLock<Project>,
+    segment_id: u64,
+    take_id: u64,
+    text: &str,
+) -> Result<Option<Project>, String> {
+    let mut p = project.write().map_err(|e| e.to_string())?;
+    let now = now();
+    let text = text.trim();
+    let takes = p.segments.iter().flat_map(|s| &s.takes);
+    let id = takes.flat_map(|t| &t.notes).map(|n| n.id).max();
+    let reference = TakeRef {
+        project: p.id,
+        segment: segment_id,
+        take: take_id,
+    };
+    let seg = find_seg(&mut p, segment_id).ok_or("segment not found")?;
+    let take = seg.takes.iter_mut().find(|t| t.id == take_id);
+    let take = take.ok_or("take not found")?;
+    if take.notes.first().map_or("", |note| note.body.as_str()) == text {
+        return Ok(None);
+    }
+    if text.is_empty() {
+        take.notes.remove(0);
+    } else if let Some(note) = take.notes.first_mut() {
+        note.body = text.to_string();
+        note.modified_at = now.clone();
+    } else {
+        take.notes.push(Note {
+            id: id.unwrap_or(0) + 1,
+            target: NoteTarget::Take { reference },
+            body: text.to_string(),
+            include_in_output: false,
+            created_at: now.clone(),
+            modified_at: now.clone(),
+        });
+    }
+    take.modified_at = now.clone();
+    p.modified_at = now;
+    Ok(Some(p.clone()))
+}
+
 /// Unified marker execution: dispatch a canonical `types::MarkerBehavior` against the Project
 /// model by routing to the same pure `_impl` mutations every other verb already uses, letting
 /// markers, action-bar buttons, and take-states share one execution path.
@@ -2427,6 +2470,20 @@ pub async fn project_set_marker_label(
         before,
         set_marker_label_impl(&app.project, segment_id, take_id, marker_id, &label),
     )
+}
+
+#[tauri::command]
+pub async fn project_set_take_note(
+    segment_id: u64,
+    take_id: u64,
+    text: String,
+    app: State<'_, crate::AppState>,
+) -> Result<Project, String> {
+    let before = app.project.read().map_err(|e| e.to_string())?.clone();
+    match set_take_note_impl(&app.project, segment_id, take_id, &text)? {
+        Some(project) => mutated(app.inner(), before, Ok(project)),
+        None => Ok(before),
+    }
 }
 
 /// Unified marker execution entry point: fire a canonical `MarkerBehavior` against the Project
@@ -4262,6 +4319,42 @@ mod tests {
             (p.segments[0].id, p.recording_take_id.unwrap())
         };
         assert!(move_take_to_impl(&lock, seg, rec, seg, 0).is_err());
+    }
+
+    #[test]
+    fn a_note_is_kept_with_its_take_and_undo_takes_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        *app.project.write().unwrap() = project_with(vec![
+            take(1, TakeState::Active, vec![]),
+            take(2, TakeState::Active, vec![]),
+        ])
+        .into_inner()
+        .unwrap();
+        let write = |text: &str| {
+            let before = app.project.read().unwrap().clone();
+            let done = set_take_note_impl(&app.project, 1, 2, text).unwrap();
+            if let Some(done) = done {
+                mutated(&app, before, Ok(done)).unwrap();
+            }
+        };
+        let notes = |p: &Project| -> Vec<Vec<String>> {
+            let takes = p.segments[0].takes.iter();
+            takes
+                .map(|t| t.notes.iter().map(|n| n.body.clone()).collect())
+                .collect()
+        };
+        write("  best opening ");
+        write("best opening");
+        write("best opening, save it");
+        assert_eq!(app.undo_stack.lock().unwrap().len(), 2);
+        let json = serde_json::to_string(&*app.project.read().unwrap()).unwrap();
+        let saved: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(notes(&saved), [vec![], vec!["best opening, save it"]]);
+        let undone = undo_impl(&app).unwrap();
+        assert_eq!(notes(&undone), [vec![], vec!["best opening"]]);
+        write("");
+        assert!(notes(&app.project.read().unwrap()).concat().is_empty());
     }
 
     #[test]
