@@ -675,8 +675,7 @@ fn read_sidecar(path: &Path) -> io::Result<Option<CodecSidecarV2>> {
 }
 
 /// Distinguish proven native-v2 coverage, genuine legacy/absence, and evidence read errors.
-/// Scanning payload bounds requires walking every variable-length record, so retention does that only
-/// for a file that it is about to delete (`holds_any`).
+/// Scanning payload bounds requires walking every variable-length record, so retention does not do it.
 fn read_seq_coverage_evidence(path: &Path) -> io::Result<SeqCoverageEvidence> {
     let bytes = match fs::read(sidecar_path(path)) {
         Ok(bytes) => bytes,
@@ -719,22 +718,24 @@ fn read_seq_coverage_evidence(path: &Path) -> io::Result<SeqCoverageEvidence> {
     Ok(SeqCoverageEvidence::NativeV2(coverage))
 }
 
-/// Whether a footage file has a group in one of the ranges. If it cannot be opened, it is kept.
-fn holds_any(path: &Path, wanted: impl Fn(SeqRange) -> bool) -> bool {
-    let look = || -> io::Result<bool> {
-        let file = File::open(path)?;
-        let len = file.metadata()?.len();
-        let (mut reader, mut offset) = (BufReader::new(file), 0);
-        while offset < len {
-            match skip_record(&mut reader) {
-                Ok((seq, _)) if SeqRange::new(seq, seq).is_some_and(&wanted) => return Ok(true),
-                Ok((_, size)) => offset += size,
-                Err(_) => return Ok(false),
+/// The parts of `wanted` that no range of `known` covers.
+fn not_covered(wanted: &[SeqRange], mut known: Vec<SeqRange>) -> Vec<SeqRange> {
+    known.sort_by_key(|range| range.first_seq);
+    let mut open = Vec::new();
+    for range in wanted {
+        let mut from = range.first_seq;
+        for have in &known {
+            if have.last_seq < from || have.first_seq > range.last_seq {
+                continue;
             }
+            if have.first_seq > from {
+                open.extend(SeqRange::new(from, have.first_seq - 1));
+            }
+            from = have.last_seq.saturating_add(1);
         }
-        Ok(false)
-    };
-    look().unwrap_or(true)
+        open.extend(SeqRange::new(from, range.last_seq));
+    }
+    open
 }
 
 /// A group number this high is damage. It must not hide the true highest number beside it.
@@ -1791,6 +1792,43 @@ impl GopSpool {
         files
     }
 
+    /// Files that can hold footage of a project although their index does not say so. After a crash an
+    /// index ends before its footage does. Group numbers go up from file to file, so what no index
+    /// names can only be in the file whose index ends before it. This reads the indexes and never the
+    /// footage: it runs before the first window opens. A file in doubt stays.
+    fn files_in_doubt(data_dir: &Path, files: &[PathBuf], pinned: &[SeqRange]) -> Vec<PathBuf> {
+        let coverage: Vec<_> = files
+            .iter()
+            .map(|path| match read_seq_coverage_evidence(path) {
+                Ok(SeqCoverageEvidence::NativeV2(ranges)) => Some(ranges),
+                _ => None,
+            })
+            .collect();
+        let deleted = read_sweep_tombstones(data_dir).unwrap_or_default();
+        let deleted = deleted.into_iter().filter_map(|t| t.known_seq_coverage);
+        let known = coverage.iter().flatten().cloned().chain(deleted).flatten();
+        let missing = not_covered(pinned, known.collect());
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        let mut in_doubt = Vec::new();
+        let mut from = 0;
+        for (place, path) in files.iter().enumerate() {
+            let Some(ranges) = &coverage[place] else {
+                continue;
+            };
+            from = ranges.last().map_or(from, |last| last.last_seq + 1);
+            let next = coverage[place + 1..].iter().flatten().flatten().next();
+            let to = next.map_or(u64::MAX, |range| range.first_seq.saturating_sub(1));
+            // Numbers that do not go up are no order to rely on.
+            let place = SeqRange::new(from, to).or(SeqRange::new(from, u64::MAX));
+            if place.is_some_and(|place| missing.iter().any(|range| range.intersects(place))) {
+                in_doubt.push(path.clone());
+            }
+        }
+        in_doubt
+    }
+
     /// Apply the newest-N policy while retaining old v2 spools whose proven coverage intersects a
     /// non-archived project's take ranges. Unknown legacy coverage follows the original policy.
     pub fn sweep_keep_newest_pinned(
@@ -1799,14 +1837,13 @@ impl GopSpool {
         pinned_ranges: &[SeqRange],
     ) -> Vec<PathBuf> {
         let mut files = Self::existing_paths(data_dir);
+        let in_doubt = Self::files_in_doubt(data_dir, &files, pinned_ranges);
 
         let candidate_count = files.len().saturating_sub(keep);
         let newest = files.split_off(candidate_count);
         let mut retained = Vec::with_capacity(files.len() + newest.len());
         for victim in files {
-            let evidence = read_seq_coverage_evidence(&victim);
-            let has_ranges = matches!(evidence, Ok(SeqCoverageEvidence::NativeV2(_)));
-            let known_coverage = match evidence {
+            let known_coverage = match read_seq_coverage_evidence(&victim) {
                 Ok(SeqCoverageEvidence::NativeV2(coverage)) if !coverage.is_empty() => {
                     Some(coverage)
                 }
@@ -1825,12 +1862,10 @@ impl GopSpool {
                 let mut pinned = pinned_ranges.iter();
                 pinned.any(|project_range| range.intersects(*project_range))
             };
-            // After a crash the ranges can end before the footage does. Before a file of this version is
-            // deleted, its groups themselves are asked.
             let pins_project_media = known_coverage
                 .as_ref()
                 .is_some_and(|coverage| coverage.iter().any(|range| is_pinned(*range)))
-                || (has_ranges && holds_any(&victim, is_pinned));
+                || in_doubt.contains(&victim);
             if pins_project_media {
                 tracing::info!(
                     "Spool retention: pinned {:?} because its seq coverage is project-referenced",
@@ -3262,6 +3297,46 @@ mod tests {
             Some("session-200.gopspool")
         );
         let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    /// The first recording was killed, and its index names one of its groups. The second file is whole.
+    #[test]
+    fn a_file_whose_index_ends_too_early_is_kept_without_reading_its_footage() {
+        for (pinned, kept) in [
+            // Named by an index: only that file is kept.
+            ((40, 41), vec![200, 300]),
+            // Named by none, and it can only be the end of the first file.
+            ((12, 13), vec![100, 300]),
+            // Behind everything: only the last file can hold it.
+            ((60, 61), vec![300]),
+        ] {
+            let data_dir = std::env::temp_dir().join(format!("rf-doubt-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&data_dir);
+            let dir = data_dir.join("spool");
+            fs::create_dir_all(&dir).unwrap();
+            let epoch = CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+            for (name, groups) in [(100, 10..11), (200, 40..42), (300, 50..52)] {
+                let path = dir.join(format!("session-{name}.gopspool"));
+                let mut spool = GopSpool::create(&path).unwrap();
+                for seq in groups {
+                    let gop = gop(seq * 1_000, &[1]);
+                    spool.append_evidenced(seq, 0, &gop, &epoch).unwrap();
+                }
+                spool.flush_codec_sidecar().unwrap();
+                drop(spool);
+                // Whoever wanted to look at the footage would find nothing.
+                fs::write(&path, b"").unwrap();
+            }
+            let pins = [SeqRange::new(pinned.0, pinned.1).unwrap()];
+            let files = GopSpool::sweep_keep_newest_pinned(&data_dir, 1, &pins);
+            let names: Vec<_> = files
+                .iter()
+                .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+                .collect();
+            let expected: Vec<_> = kept.iter().map(|n| format!("session-{n}")).collect();
+            assert_eq!(names, expected, "{pinned:?}");
+            fs::remove_dir_all(&data_dir).unwrap();
+        }
     }
 
     #[test]
