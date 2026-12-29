@@ -1009,9 +1009,9 @@ mod tests {
         let mut r = Recorder::new();
         r.saves_itself = false;
         r.press_start().unwrap();
-        r.app.slow_save_ms.store(400, SeqCst);
+        r.app.slow_save_ms.store(1_200, SeqCst);
         let longest = |r: &mut Recorder, after: &dyn Fn(&AppState)| {
-            (0..5)
+            (0..3)
                 .map(|_| {
                     let began = Instant::now();
                     r.second();
@@ -1024,8 +1024,8 @@ mod tests {
         let before = longest(&mut r, &|app| project_commands::autosave_project(app));
         let after = longest(&mut r, &|app| app.saver.ask());
         println!("longest delay of a group: {before:?} with the save, {after:?} without");
-        assert!(before >= Duration::from_millis(400));
-        // A busy machine has slow moments itself. Whoever waits for the save needs at least this long.
+        assert!(before >= Duration::from_millis(1_200));
+        // A busy machine has slow moments itself, but they are far from a whole save.
         assert!(after < Duration::from_millis(400));
     }
 
