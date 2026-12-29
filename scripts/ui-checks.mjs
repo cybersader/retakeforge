@@ -60,16 +60,24 @@ export async function uiChecks(p, base) {
   await section("exportMenuKeys", async () => {
     await p.focus(toggle);
     await p.keyboard.press("Enter");
-    const focused = text => document.activeElement.textContent.includes(text);
+    const focused = text => {
+      const item = document.activeElement;
+      return item.textContent.includes(text) && getComputedStyle(item).outlineStyle !== "none";
+    };
     const first = await p.evaluate(focused, "Review in Export-Prep");
     await p.keyboard.press("ArrowDown");
     const second = await p.evaluate(focused, "Quick export to MP4");
     await p.keyboard.press("Escape");
     const restored = !await p.$(menu) && await p.$eval(toggle, el => el === document.activeElement);
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("Tab");
+    const tab = await p.evaluate(focused, "Quick export to MP4");
+    await p.keyboard.press("Enter");
+    const activated = !await p.$(menu) && await p.$eval(toggle, el => el === document.activeElement);
     await p.click(toggle);
     await p.mouse.click(2, 100);
     const outside = !await p.$(menu);
-    return { first, second, restored, outside, PASS: first && second && restored && outside };
+    return { first, second, restored, tab, activated, outside, PASS: first && second && restored && tab && activated && outside };
   });
   await section("emptyExport", async () => {
     await clickText(p, /^Export-Prep/i, "button", "title");

@@ -354,7 +354,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
             <button
               role="menuitem"
               onClick={() => { closeMenu(); props.onExport?.(); }}
-              class="flex w-full items-start gap-2 px-3 py-1.5 text-left text-[11px] hover:bg-surface-inset focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+              class="flex w-full items-start gap-2 px-3 py-1.5 text-left text-[11px] hover:bg-surface-inset focus:bg-surface-inset focus:outline-2 focus:-outline-offset-2 focus:outline-accent"
             >
               <Icon name="export" size={13} class="mt-px shrink-0 text-text-secondary" />
               <span><span class="font-medium text-text-primary">Review in Export-Prep</span><br /><span class="text-[10px] text-text-secondary">Arrange chapters and the cut, then export</span></span>
@@ -362,7 +362,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
             <button
               role="menuitem"
               onClick={() => { closeMenu(); props.onQuickExport?.(); }}
-              class="flex w-full items-start gap-2 px-3 py-1.5 text-left text-[11px] hover:bg-surface-inset focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+              class="flex w-full items-start gap-2 px-3 py-1.5 text-left text-[11px] hover:bg-surface-inset focus:bg-surface-inset focus:outline-2 focus:-outline-offset-2 focus:outline-accent"
             >
               <Icon name="download" size={13} class="mt-px shrink-0 text-text-secondary" />
               <span><span class="font-medium text-text-primary">Quick export to MP4…</span><br /><span class="text-[10px] text-text-secondary">Export every Good take now · pick a file</span></span>
