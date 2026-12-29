@@ -19,7 +19,7 @@ import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
 import { recordingSegmentId } from "../../lib/captureCommands";
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
-import { numberOf, resolveTakeOnPage } from "../../lib/captureTarget";
+import { numberOf, resolveTakeOnPage, shownPosition } from "../../lib/captureTarget";
 import { takeKey } from "../../demo/sampleProject";
 import { setAllSegsCollapsed } from "../../lib/segmentCollapse";
 import { createProjectExport } from "../../lib/projectExport";
@@ -1288,7 +1288,10 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       durationMs={r.dur}
                       takeName={r.name}
                       onState={(state) => { if (session() === r && proj.project.id === r.projectId) setPreviewState(state); }}
-                      onTime={(ms) => { if (session() === r && proj.project.id === r.projectId) setPlayheadMs(Math.round(ms)); }}
+                      onTime={(ms) => {
+                        if (session() !== r || proj.project.id !== r.projectId) return;
+                        setPlayheadMs((before) => Math.round(shownPosition(before, ms, previewRealDurMs() ?? r.dur)));
+                      }}
                       onBuffered={(snapshot) => { if (session() === r && proj.project.id === r.projectId) setBuffered(snapshot); }}
                       onStatus={(status, canRetry) => {
                         if (session() !== r || proj.project.id !== r.projectId) return;
