@@ -1564,14 +1564,14 @@ pub fn autosave_project(app: &crate::AppState) {
     use std::sync::atomic::Ordering::SeqCst;
     // The project and its folder are read together when it is this save's turn, so a save that
     // waited never puts an older project over a newer one, or into another folder.
-    let saved = crate::storage::save_newest(|| {
+    let read = || {
         let project = app.project.read().ok()?;
         let dir = app.current_project_dir.lock().ok()?.clone();
         // The legacy single `autosave/` slot remains the fallback until a project is opened.
         let dir = dir.unwrap_or_else(|| app.data_dir.join("autosave"));
         Some((dir, project.clone()))
-    });
-    match saved {
+    };
+    let _ = crate::storage::save_newest(read, |saved| match saved {
         Ok(()) => {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1581,7 +1581,7 @@ pub fn autosave_project(app: &crate::AppState) {
             app.autosave_failed.store(false, SeqCst);
         }
         Err(e) => {
-            // It is tried again with every group while the disk is full. One line is enough.
+            // It is tried again while the disk is full. One line is enough.
             if !app.autosave_failed.swap(true, SeqCst) {
                 tracing::warn!(
                     target: "retakeforge::project",
@@ -1589,7 +1589,7 @@ pub fn autosave_project(app: &crate::AppState) {
                 );
             }
         }
-    }
+    });
 }
 
 /// Verb press log: record the exact press time of every structural verb (wall clock, stream time
