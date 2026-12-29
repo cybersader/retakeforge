@@ -69,5 +69,5 @@ If Replay shows "Live Delay cannot use this video format", stop the stream, corr
 You can record without a WebSocket password. These steps let you control OBS from RetakeForge:
 
 1. In OBS, open **Tools > WebSocket Server Settings**. Enable the server and leave authentication on. The default port is `4455`.
-2. Choose **Show Connect Info** to find the server password.
-3. In a RetakeForge project, open **OBS**, expand **password needed** and enter the **WebSocket password**. Wait for **OBS connected**.
+2. Choose **Show Connect Info** and copy the server password. Close the connection info window and click **OK** in **WebSocket Server Settings** to apply the change.
+3. In a RetakeForge project, click **OBS** at the top right. Expand the **OBS** row that says **password needed** and enter the **WebSocket password**. Wait for **OBS connected**.
