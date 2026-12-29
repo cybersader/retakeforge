@@ -395,20 +395,62 @@ impl StagedExport {
             // Never unlink the existing video first, even on Windows.
             std::fs::rename(&self.path, output)?;
         } else {
-            // The name started free or the old video was moved. Claim the name
-            // without replacing anything created since our last check.
-            tempfile::TempPath::from_path(&self.path)
-                .persist_noclobber(output)
-                .map_err(|failure| {
-                    if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
-                        anyhow::Error::from(DestinationAppeared)
-                    } else {
-                        failure.error.into()
-                    }
-                })?;
+            // Keep cleanup with StagedExport, including when the first move fails.
+            let mut stage = tempfile::TempPath::from_path(&self.path);
+            stage.disable_cleanup(true);
+            if let Err(failure) = stage.persist_noclobber(output) {
+                retry_new_name(&self.path, output, failure.error)?;
+            }
         }
         self.published = true;
         Ok(())
+    }
+}
+
+// Some volumes support ordinary rename but neither an exclusive rename nor
+// tempfile's hard-link fallback. Never retry a collision or a normal I/O failure.
+fn retry_new_name(stage: &Path, output: &Path, error: std::io::Error) -> anyhow::Result<()> {
+    use std::io::ErrorKind;
+    if error.kind() == ErrorKind::AlreadyExists {
+        anyhow::bail!(DestinationAppeared);
+    }
+    #[cfg(unix)]
+    let unsupported = error.raw_os_error().is_some_and(|code| {
+        // macOS distinguishes ENOTSUP from EOPNOTSUPP; Linux aliases them.
+        [
+            libc::EINVAL,
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+            libc::EPERM,
+            libc::ENOSYS,
+        ]
+        .contains(&code)
+    });
+    #[cfg(windows)]
+    let unsupported = {
+        use windows_sys::Win32::Foundation::{
+            ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
+        };
+        matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(
+                ERROR_CALL_NOT_IMPLEMENTED
+                    | ERROR_INVALID_FUNCTION
+                    | ERROR_INVALID_PARAMETER
+                    | ERROR_NOT_SUPPORTED
+            )
+        )
+    };
+    if !unsupported && error.kind() != ErrorKind::Unsupported {
+        return Err(error.into());
+    }
+    // This fallback cannot be atomic against a new arrival. Check immediately
+    // before renaming and count even a dangling link as an occupied name.
+    match std::fs::symlink_metadata(output) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(std::fs::rename(stage, output)?),
+        Err(e) => Err(e.into()),
+        Ok(_) => anyhow::bail!(DestinationAppeared),
     }
 }
 

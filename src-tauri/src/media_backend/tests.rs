@@ -178,6 +178,61 @@ fn cli_does_not_overwrite_a_file_that_appeared_during_export() {
     }
 }
 
+#[test]
+fn unsupported_exclusive_move_retries_only_for_a_free_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage.mp4");
+    let output = dir.path().join("video.mp4");
+    #[cfg(unix)]
+    let codes = [
+        libc::EINVAL,
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+        libc::EPERM,
+        libc::ENOSYS,
+    ];
+    #[cfg(windows)]
+    let codes = [1, 50, 87, 120];
+    for code in codes {
+        let retry = || retry_new_name(&stage, &output, std::io::Error::from_raw_os_error(code));
+        std::fs::write(&stage, b"finished").unwrap();
+        std::fs::write(&output, b"other").unwrap();
+        assert!(retry().unwrap_err().is::<DestinationAppeared>());
+        assert_eq!(std::fs::read(&output).unwrap(), b"other");
+        std::fs::remove_file(&output).unwrap();
+        retry().unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"finished");
+        assert!(!stage.exists());
+    }
+}
+
+#[test]
+fn exclusive_move_never_retries_a_collision_or_write_failure() {
+    use std::io::ErrorKind;
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage.mp4");
+    let output = dir.path().join("video.mp4");
+    std::fs::write(&stage, b"finished").unwrap();
+    for kind in [
+        ErrorKind::AlreadyExists,
+        ErrorKind::PermissionDenied,
+        ErrorKind::StorageFull,
+    ] {
+        assert!(retry_new_name(&stage, &output, kind.into()).is_err());
+        assert!(!output.exists());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("absent", &output).unwrap();
+        assert!(
+            retry_new_name(&stage, &output, ErrorKind::Unsupported.into())
+                .unwrap_err()
+                .is::<DestinationAppeared>()
+        );
+        assert!(output.is_symlink());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn cli_follows_a_relative_link_and_stages_beside_the_real_video() {
