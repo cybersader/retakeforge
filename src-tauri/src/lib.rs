@@ -112,6 +112,16 @@ impl StreamStats {
         }
     }
 
+    /// A new stream counts its bytes and its time from the beginning. With the bytes of an earlier one
+    /// over the first seconds of this one, the bitrate would be many times too high.
+    pub fn begin_stream(&self) {
+        self.bytes_received.store(0, Ordering::SeqCst);
+        self.video_frames.store(0, Ordering::SeqCst);
+        self.audio_frames.store(0, Ordering::SeqCst);
+        self.last_timestamp_ms.store(0, Ordering::SeqCst);
+        self.first_timestamp_ms.store(u64::MAX, Ordering::SeqCst);
+    }
+
     pub fn reset(&self) {
         self.bytes_received.store(0, Ordering::SeqCst);
         self.video_frames.store(0, Ordering::SeqCst);

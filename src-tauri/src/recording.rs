@@ -993,6 +993,24 @@ mod tests {
     }
 
     #[test]
+    fn a_second_stream_has_its_own_bitrate() {
+        let mut r = Recorder::new();
+        let stats = r.app.stats.clone();
+        // An hour at one million bytes a second, then a new stream with the same bitrate.
+        stats.bytes_received.store(3_600_000_000, SeqCst);
+        stats.first_timestamp_ms.store(0, SeqCst);
+        stats.last_timestamp_ms.store(3_600_000, SeqCst);
+        stats.begin_stream();
+        stats.bytes_received.fetch_add(2_000_000, SeqCst);
+        stats.first_timestamp_ms.store(0, SeqCst);
+        stats.last_timestamp_ms.store(2_000, SeqCst);
+        r.app.free_space = |_| Some(KEEP_FREE + 50_000_000_000);
+        r.press_start().unwrap();
+        r.second();
+        assert_eq!(r.app.recording_space_left_s.load(SeqCst), 50_000);
+    }
+
+    #[test]
     fn the_system_reports_free_space() {
         let dir = tempfile::tempdir().unwrap();
         assert!(free_space(dir.path()).unwrap() > 0);

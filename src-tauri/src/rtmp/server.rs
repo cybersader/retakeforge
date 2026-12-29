@@ -948,6 +948,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
             if publisher_lease.feed.is_some() {
                 return Ok(());
             }
+            stats.begin_stream();
             let _ = event_tx.send(RtmpEvent::StreamStarted {
                 stream_key: stream_key.clone(),
             });
