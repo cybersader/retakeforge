@@ -1565,6 +1565,12 @@ pub fn autosave_project(app: &crate::AppState) {
     // The project and its folder are read together when it is this save's turn, so a save that
     // waited never puts an older project over a newer one, or into another folder.
     let read = || {
+        #[cfg(test)]
+        {
+            app.saves.fetch_add(1, SeqCst);
+            let slow = app.slow_save_ms.load(SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(slow));
+        }
         let project = app.project.read().ok()?;
         let dir = app.current_project_dir.lock().ok()?.clone();
         // The legacy single `autosave/` slot remains the fallback until a project is opened.

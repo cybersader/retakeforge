@@ -543,24 +543,17 @@ fn started(app: &AppState) {
     tracing::info!(name: "rf.recording_start", next_group, "Recording started");
 }
 
-/// After a failure the index of the footage or the project file may only exist in memory. Write them
-/// as soon as there is room.
+/// After a failure the index of the footage may only exist in memory. Write it as soon as there is room.
 pub fn settle(app: &AppState) {
     // A file that was replaced after a failure can still owe a part of its index. Without it, the last
     // groups in it could not be used after the next launch.
     if let Ok(mut archived) = app.archived_spools.lock() {
         archived.iter_mut().for_each(write_index);
     }
-    if app.assignment_started.load(SeqCst) {
-        return;
-    }
-    if app.recording_integrity_error.load(SeqCst) {
+    if !app.assignment_started.load(SeqCst) && app.recording_integrity_error.load(SeqCst) {
         if let Ok(mut slot) = app.spool.lock() {
             slot.iter_mut().for_each(write_index);
         }
-    }
-    if app.autosave_failed.load(SeqCst) {
-        project_commands::autosave_project(app);
     }
 }
 
@@ -647,6 +640,7 @@ mod tests {
         app: AppState,
         dir: tempfile::TempDir,
         pts_ms: u64,
+        saves_itself: bool,
     }
 
     impl Recorder {
@@ -661,6 +655,7 @@ mod tests {
                 app,
                 dir,
                 pts_ms: 0,
+                saves_itself: true,
             }
         }
 
@@ -704,7 +699,7 @@ mod tests {
                     gop: &gop,
                 },
             );
-            if committed.project.is_some() {
+            if self.saves_itself && committed.project.is_some() {
                 project_commands::autosave_project(&self.app);
             }
             self.pts_ms += 1000;
@@ -859,6 +854,31 @@ mod tests {
             takes_on_disk(r.dir.path(), &project),
             [vec![0, 1, 2, 3], vec![5, 6]]
         );
+    }
+
+    /// Prints the numbers for the pull request: `--nocapture`.
+    #[test]
+    fn a_slow_project_disk_does_not_hold_up_the_groups() {
+        let mut r = Recorder::new();
+        r.saves_itself = false;
+        r.press_start().unwrap();
+        r.app.slow_save_ms.store(400, SeqCst);
+        let longest = |r: &mut Recorder, after: &dyn Fn(&AppState)| {
+            (0..5)
+                .map(|_| {
+                    let began = Instant::now();
+                    r.second();
+                    after(&r.app);
+                    began.elapsed()
+                })
+                .max()
+                .unwrap()
+        };
+        let before = longest(&mut r, &|app| project_commands::autosave_project(app));
+        let after = longest(&mut r, &|app| app.saver.ask());
+        println!("longest delay of a group: {before:?} with the save, {after:?} without");
+        assert!(before >= Duration::from_millis(400));
+        assert!(after < Duration::from_millis(200));
     }
 
     #[test]

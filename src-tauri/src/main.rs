@@ -24,6 +24,7 @@ mod project_ops;
 mod protocol;
 mod recording;
 mod remote_share_ipc;
+mod saver;
 mod settings_scope;
 mod spool;
 mod storage;
@@ -118,6 +119,13 @@ pub struct AppState {
     pub last_autosave_epoch_ms: AtomicU64,
     /// The last autosave failed, so the file on disk is older than the project in memory.
     pub autosave_failed: AtomicBool,
+    /// Writes the project while recording goes on, away from the task that receives the groups.
+    pub saver: saver::Saver,
+    /// Tests: how long a save takes on a slow disk, and how many there were.
+    #[cfg(test)]
+    pub slow_save_ms: AtomicU64,
+    #[cfg(test)]
+    pub saves: AtomicU64,
     /// Pre-mutation snapshots of `Project` for undo/redo, pushed on user verbs (not per-GOP
     /// growth) and bounded in size.
     pub undo_stack: std::sync::Mutex<Vec<history::Step>>,
@@ -464,6 +472,11 @@ impl AppState {
             archived_spools: std::sync::Mutex::new(archived),
             last_autosave_epoch_ms: AtomicU64::new(0),
             autosave_failed: AtomicBool::new(false),
+            saver: Default::default(),
+            #[cfg(test)]
+            slow_save_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            saves: AtomicU64::new(0),
             undo_stack: std::sync::Mutex::new(Vec::new()),
             redo_stack: std::sync::Mutex::new(Vec::new()),
             current_project_dir: std::sync::Mutex::new(current_dir),
@@ -1220,6 +1233,11 @@ fn main() {
             });
             let rtmp_server = Arc::clone(&state.rtmp_server);
 
+            let saving = app.handle().clone();
+            std::thread::Builder::new()
+                .name("rf-project-saver".into())
+                .spawn(move || saver::run(&saving.state::<AppState>()))?;
+
             // Subscribe to RTMP events. Live capture writes into both the legacy `session`
             // metadata and the `Project` model rendered by the UI, emitting "project-updated"
             // so `projectIpcLive.subscribe` reconciles changes into the store.
@@ -1310,9 +1328,8 @@ fn main() {
                                 }
                             }
                             if let Some(p) = committed.project {
-                                // Autosave per assigned GOP (~1/s) so a crash mid-recording
-                                // preserves curation up to the latest GOP.
-                                project_commands::autosave_project(&st);
+                                // A crash mid-recording keeps the project up to about the last second.
+                                st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                         }
@@ -1339,7 +1356,7 @@ fn main() {
                                 tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
                             }
                             if let Some(p) = snap {
-                                project_commands::autosave_project(&st);
+                                st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                             tracing::info!(target: "retakeforge::project", "Live: stream stopped");
@@ -1362,7 +1379,7 @@ fn main() {
                                 }
                             }
                             if let Some(p) = snap {
-                                project_commands::autosave_project(&st);
+                                st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                         }
