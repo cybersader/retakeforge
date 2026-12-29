@@ -19,11 +19,10 @@ def play_recovered_take(label):
 
 
 def main():
-    lib.say("OBS connected and streaming", lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800))
-
     # A. Close window cleanly during recording
     reset_home()
     lib.start_app()
+    lib.say("OBS connected and streaming", lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800))
     lib.say("A: created project", lib.create_project("close-rec"))
     lib.say("A: started recording", lib.start_recording("close-rec"))
     time.sleep(9)
@@ -48,9 +47,9 @@ def main():
         lib.say(f"A: export decoded cleanly (frames={a['frame_count']})", a["frame_count"] >= 210 and a["seeks_ok"] == a["seeks_total"])
 
     # B. Close window cleanly during pause
-    lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
     reset_home()
     lib.start_app()
+    lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
     lib.say("B: created project", lib.create_project("close-pause"))
     lib.say("B: started recording", lib.start_recording("close-pause"))
     time.sleep(9)
@@ -98,9 +97,9 @@ def main():
     lib.say(f"C: no temporary export files left beside target ({leftovers!r})", leftovers == "")
 
     # D. Force-kill (SIGKILL) after 9 s of recording
-    lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
     reset_home()
     lib.start_app()
+    lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
     lib.say("D: created project", lib.create_project("kill9"))
     lib.say("D: started recording", lib.start_recording("kill9"))
     time.sleep(9.5)

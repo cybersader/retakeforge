@@ -102,29 +102,53 @@ def grab_rgb(w, h, x, y, scale=None):
     return tools(*cmd, capture=True).stdout
 
 
-def words(raw=None):
+def _ocr_pass(raw, flags):
+    big = tools("nice", "-n", "19", "convert", "-", *flags, "png:-", capture=True, input_bytes=raw).stdout
+    if not big:
+        return []
+    t = tools(
+        "nice", "-n", "19", "tesseract", "-", "-", "--psm", "11", "tsv",
+        capture=True, input_bytes=big, env={"OMP_THREAD_LIMIT": "1"},
+    ).stdout.decode("utf8", "replace")
+    out = []
+    for r in csv.DictReader(io.StringIO(t), delimiter="\t", quoting=csv.QUOTE_NONE):
+        txt = (r.get("text") or "").strip()
+        if txt:
+            out.append((txt, int(r["left"]) / 2, int(r["top"]) / 2, int(r["width"]) / 2, int(r["height"]) / 2))
+    out.append(("|", 0, 0, 0, 0))
+    return out
+
+
+_OCR_PASSES = (
+    ["-colorspace", "Gray", "-resize", "200%", "-negate"],
+    ["-channel", "B", "-separate", "+channel", "-resize", "200%", "-negate"],
+    ["-channel", "R", "-separate", "+channel", "-resize", "200%", "-negate"],
+    ["-colorspace", "Gray", "-resize", "200%"],
+)
+
+
+def words(raw=None, fast=False):
     if raw is None:
         raw = picture()
     out = []
-    # Gray + negated Gray handle light/dark UI text; negated Blue channel turns orange buttons black
-    # ("Create my first project", "Export MP4"), and negated Red channel makes red text ("Start Recording", "REC") sharp.
-    passes = (
-        ["-colorspace", "Gray", "-resize", "200%"],
-        ["-colorspace", "Gray", "-resize", "200%", "-negate"],
-        ["-channel", "B", "-separate", "+channel", "-resize", "200%", "-negate"],
-        ["-channel", "R", "-separate", "+channel", "-resize", "200%", "-negate"],
-    )
-    for flags in passes:
-        big = tools("convert", "-", *flags, "png:-", capture=True, input_bytes=raw).stdout
-        if not big:
-            continue
-        t = tools("tesseract", "-", "-", "--psm", "11", "tsv", capture=True, input_bytes=big).stdout.decode("utf8", "replace")
-        for r in csv.DictReader(io.StringIO(t), delimiter="\t", quoting=csv.QUOTE_NONE):
-            txt = (r.get("text") or "").strip()
-            if txt:
-                out.append((txt, int(r["left"]) / 2, int(r["top"]) / 2, int(r["width"]) / 2, int(r["height"]) / 2))
-        out.append(("|", 0, 0, 0, 0))
+    for flags in (_OCR_PASSES[:1] if fast else _OCR_PASSES):
+        out.extend(_ocr_pass(raw, flags))
     return out
+
+
+def find_in_image(raw, phrases, region=None):
+    """Run OCR passes lazily (stops as soon as a phrase matches) so OBS never loses CPU."""
+    if isinstance(phrases, str):
+        phrases = [phrases]
+    all_w = []
+    for flags in _OCR_PASSES:
+        part = _ocr_pass(raw, flags)
+        all_w.extend(part)
+        for p in phrases:
+            pos = find_phrase(part, p, region=region)
+            if pos:
+                return p, pos, all_w
+    return None, None, all_w
 
 
 def find_orange_button(raw, region=(0, 0, 1440, 900)):
@@ -179,13 +203,11 @@ def wait_text(phrases, limit=30, name=None, region=None):
     last_w = []
     while time.time() < end:
         raw = picture()
-        last_w = words(raw)
-        for p in phrases:
-            pos = find_phrase(last_w, p, region=region)
-            if pos:
-                if name:
-                    picture(name)
-                return p, pos, last_w
+        found, pos, last_w = find_in_image(raw, phrases, region=region)
+        if pos:
+            if name:
+                picture(name)
+            return found, pos, last_w
         time.sleep(0.8)
     if name:
         picture("missing-" + name)
@@ -566,10 +588,14 @@ def install_pkg_in_app(local_pkg_path, system):
     base = os.path.basename(local_pkg_path)
     subprocess.run(["docker", "cp", local_pkg_path, f"{APP}:/tmp/{base}"], check=True)
     if system == "fedora":
-        out = app_sh(f"dnf -y --setopt=retries=10 --setopt=install_weak_deps=False install /tmp/{base}", user="0:0")
+        # Always replace even if the new build carries the same RPM version string as alpha.18.
+        out = app_sh(
+            f"rpm -Uvh --replacepkgs --replacefiles /tmp/{base} || dnf -y --setopt=retries=10 --setopt=install_weak_deps=False install /tmp/{base}",
+            user="0:0",
+        )
     else:
         out = app_sh(
-            f"DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y -qq --allow-downgrades /tmp/{base}",
+            f"dpkg -i /tmp/{base} || (DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 -f install -y -qq && dpkg -i /tmp/{base})",
             user="0:0",
         )
     return out
@@ -606,18 +632,45 @@ def total_spool_bytes(xdg_data_home=None):
     return sum(sz for _, sz, _ in spool_files(xdg_data_home))
 
 
+def read_screen_timer():
+    """Read the live recording timer (MM:SS or HH:MM:SS) directly from the REC strip below the preview."""
+    raw = tools(
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "x11grab", "-draw_mouse", "0",
+        "-video_size", "115x30", "-i", ":99+1105,502", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-",
+        capture=True,
+    ).stdout
+    if not raw:
+        return None
+    big = tools(
+        "nice", "-n", "19", "convert", "-", "-colorspace", "Gray", "-resize", "300%", "-negate", "png:-",
+        capture=True, input_bytes=raw,
+    ).stdout
+    if not big:
+        return None
+    txt = tools(
+        "nice", "-n", "19", "tesseract", "-", "-", "--psm", "7",
+        capture=True, input_bytes=big, env={"OMP_THREAD_LIMIT": "1"},
+    ).stdout.decode("utf8", "replace")
+    m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", txt)
+    if not m:
+        return None
+    if m.group(3) is not None:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
 def create_project(name="project"):
     """Click Create my first project (or New project) so Capture-Edit opens."""
     end = time.time() + 30
     clicked = False
     while time.time() < end:
         raw = picture()
-        w = words(raw)
-        if find_phrase(w, "SEGMENTS", region=(0, 50, 1040, 160)):
+        hit, _, w = find_in_image(raw, ["SEGMENTS"], region=(0, 50, 1040, 160))
+        if hit:
             picture(f"opened-{name}")
             return True
         pos = find_phrase(w, "Create my first project") or find_phrase(w, "New project", region=(200, 100, 1200, 860))
-        if not pos and find_phrase(w, "Welcome to RetakeForge"):
+        if not pos:
             pos = find_orange_button(raw, region=(680, 740, 1080, 890))
         if pos:
             picture(f"welcome-{name}")
@@ -637,8 +690,8 @@ def open_existing_project(name="reopen", limit=25):
     end = time.time() + limit
     while time.time() < end:
         raw = picture()
-        w = words(raw)
-        if find_phrase(w, "SEGMENTS", region=(0, 50, 1040, 160)):
+        hit, _, w = find_in_image(raw, ["SEGMENTS"], region=(0, 50, 1040, 160))
+        if hit:
             picture(f"reopened-{name}")
             return True
         pos = (
@@ -661,10 +714,7 @@ def start_recording(name="rec", limit=25):
     clicked = False
     while time.time() < end:
         raw = picture()
-        w = words(raw)
-        pos = find_phrase(w, "Start Recording", region=(1030, 420, 1440, 620)) or find_phrase(
-            w, "Recording", region=(1030, 460, 1260, 560)
-        )
+        _, pos, w = find_in_image(raw, ["Start Recording", "Recording"], region=(1030, 420, 1440, 620))
         if not pos and find_phrase(w, "Click a take", region=(1180, 440, 1440, 580)):
             pos = (1135, 512)
         if pos:
@@ -680,31 +730,84 @@ def start_recording(name="rec", limit=25):
     return p is not None
 
 
+def find_play_icons(raw, x0=64, x1=90, y0=150, y1=560):
+    """Locate the (cx, cy) centers of Take Play icons in the left-side Take list."""
+    rgb = tools("convert", "-", "-depth", "8", "rgb:-", capture=True, input_bytes=raw).stdout
+    if len(rgb) < 1440 * 900 * 3:
+        return []
+    ys = []
+    for y in range(y0, y1):
+        row_off = y * 1440 * 3
+        hits = []
+        for x in range(x0, x1):
+            o = row_off + x * 3
+            if rgb[o] > 140 and rgb[o + 1] > 55 and rgb[o + 2] < 65:
+                hits.append(x)
+        if hits:
+            ys.append((y, sum(hits) // len(hits)))
+    clusters = []
+    for y, cx in ys:
+        if not clusters or y - clusters[-1][-1][0] > 14:
+            clusters.append([(y, cx)])
+        else:
+            clusters[-1].append((y, cx))
+    out = []
+    for cl in clusters:
+        if len(cl) >= 3:
+            cy = sum(p[0] for p in cl) // len(cl)
+            cx = sum(p[1] for p in cl) // len(cl)
+            out.append((cx, cy))
+    return out
+
+
 def play_take(row=0, label="play"):
-    """Click the Play icon on a Take row in Segment 1, then verify the preview moves with no error."""
-    _, pos, _ = wait_text(["Segment 1"], limit=20, name=f"{label}-list", region=(0, 60, 600, 400))
-    seg_y = pos[1] if pos else 118
-    click_xy(76, seg_y + 38 + row * 30, wait=2.5)
-    raw = picture(f"{label}-playing")
-    txt = ocr_text(words(raw)).lower()
-    refused = ("does not say which video" in txt) or ("preview unavailable" in txt) or ("could not play" in txt)
+    """Click the Play icon on a Take row in Segment 1, then verify the preview moves before OCR."""
+    _, pos, _ = wait_text(["Segment 1"], limit=15, name=f"{label}-list", region=(0, 60, 600, 400))
+    raw = picture()
+    icons = find_play_icons(raw)
+    if len(icons) > row:
+        tx, ty = icons[row]
+    else:
+        seg_y = pos[1] if pos else 138
+        tx, ty = 77, seg_y + 36 + row * 34
+    click_xy(tx, ty, wait=1.5)
+    # Sample motion right away while the Take is still playing (before OCR runs).
     bright, moving, luma, diff = preview_check()
+    if not (bright and moving):
+        time.sleep(1.0)
+        bright, moving, luma, diff = preview_check()
+    raw = picture(f"{label}-playing")
+    txt = ocr_text(words(raw, fast=True)).lower()
+    refused = ("does not say which video" in txt) or ("preview unavailable" in txt) or ("could not play" in txt)
     return (not refused) and bright and moving, luma, diff, refused
 
 
 def export_mp4(dest_path, name="export", timeout_s=120, close_during=False):
     """Switch to Export-Prep, open Save dialog, type dest_path, and wait for export completion."""
+    existed_before = app_sh(f"test -e '{dest_path}' && echo yes || true").strip() == "yes"
     focus_retakeforge()
     key("ctrl+4", wait=1.2)
-    wait_text(["SEGMENTS & CHAPTERS", "OUTPUT", "Export MP4"], limit=15, name=f"{name}-prep")
-    found = click_text(["Export MP4"], limit=8, name=f"{name}-btn", region=(0, 800, 320, 900), wait=1.2)
-    if not found:
+    tools("xdotool", "mousemove", "1430", "890")
+    # Check orange Export MP4 button quickly before falling back to OCR
+    btn = None
+    end_btn = time.time() + 12
+    while time.time() < end_btn:
         raw = picture()
-        btn = find_orange_button(raw, region=(0, 800, 320, 900))
+        btn = find_orange_button(raw, region=(0, 820, 260, 895))
         if btn:
-            click_xy(btn[0], btn[1], wait=1.2)
-        else:
-            key("e", wait=1.2)
+            picture(f"{name}-prep")
+            break
+        time.sleep(0.6)
+    if btn:
+        click_xy(btn[0], btn[1], wait=1.2)
+    else:
+        on_prep, _, _ = wait_text(["SEGMENTS & CHAPTERS", "OUTPUT", "Export MP4"], limit=10, name=f"{name}-prep")
+        found = click_text(["Export MP4"], limit=5, name=f"{name}-btn", region=(0, 800, 320, 900), wait=1.2)
+        if not found:
+            if on_prep:
+                click_xy(78, 865, wait=1.2)
+            else:
+                key("e", wait=1.2)
     # Wait for GTK Save dialog window
     end = time.time() + 15
     dlg_wid = None
@@ -724,11 +827,16 @@ def export_mp4(dest_path, name="export", timeout_s=120, close_during=False):
     key("BackSpace", wait=0.2)
     type_text(dest_path, delay_ms=15)
     key("Return", wait=0.9)
-    # If file already exists, GTK shows a Replace confirmation dialog
-    raw = picture()
-    w = words(raw)
-    if find_phrase(w, "Replace"):
-        click_text(["Replace"], limit=5, name=f"{name}-replace", wait=0.4)
+    # If destination already existed, GTK shows a Replace confirmation dialog where Replace is the default button
+    if existed_before:
+        time.sleep(0.4)
+        picture(f"{name}-replace")
+        key("Return", wait=0.4)
+        # If the Replace dialog is still visible, click the Replace button explicitly (bottom-right of dialog)
+        raw2 = picture()
+        _, rpos, _ = find_in_image(raw2, ["Replace"], region=(480, 510, 1020, 620))
+        if rpos:
+            click_xy(rpos[0], rpos[1], wait=0.4)
     if close_during:
         # Wait until ffmpeg is running inside app container, then close window
         end = time.time() + 20
@@ -782,7 +890,7 @@ def analyze_mp4(local_mp4):
     # Run analysis inside tools container where ffmpeg/ffprobe/python3 are guaranteed present.
     subprocess.run(["docker", "cp", local_mp4, f"{TOOLS}:/rf/check.mp4"], check=True)
     analyzer = r'''
-import array, json, math, statistics, subprocess, sys
+import array, bisect, json, math, subprocess, sys
 
 mp4 = "/rf/check.mp4"
 probe = json.loads(subprocess.check_output([
@@ -798,30 +906,30 @@ chapters = [
     for c in probe.get("chapters", [])
 ]
 
-# Read exact video frame PTS values
+# Read video packet PTS values (no decode pass) and sort to display order
 pts_lines = subprocess.check_output([
     "ffprobe", "-v", "error", "-select_streams", "v:0",
-    "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0", mp4
+    "-show_entries", "packet=pts_time", "-of", "csv=p=0", mp4
 ], text=True).strip().splitlines()
-pts_list = [float(x) for x in pts_lines if x.strip() and x.strip() != "N/A"]
+pts_list = sorted(float(x) for x in pts_lines if x.strip() and x.strip() != "N/A")
 
-# Decode frames scaled to 320x180 rgb24 (half of 640x360: each 24px bit cell becomes 12px)
-W, H = 320, 180
-frame_bytes = W * H * 3
+# Decode top half (barcode y=4..30 + flash box y=40..88) scaled to 320x90 gray8
+W, H = 320, 90
+frame_bytes = W * H
 proc = subprocess.Popen([
     "ffmpeg", "-nostdin", "-v", "error", "-i", mp4,
-    "-vf", f"scale={W}:{H}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"
+    "-vf", f"crop=iw:ih/2:0:0,scale={W}:{H}:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "-"
 ], stdout=subprocess.PIPE)
 
 def cell_luma(buf, x0, y0, w, h):
     s = 0; c = 0
-    step = 3 if w >= 24 else 2
+    step = 4 if w >= 24 else 2
+    x1 = x0 + w - 2
     for yy in range(y0 + 2, y0 + h - 2, step):
-        row = yy * W * 3
-        for xx in range(x0 + 2, x0 + w - 2, step):
-            off = row + xx * 3
-            s += (buf[off] + buf[off+1] + buf[off+2]) // 3
-            c += 1
+        row = yy * W
+        sl = buf[row + x0 + 2 : row + x1 : step]
+        s += sum(sl)
+        c += len(sl)
     return s / max(1, c)
 
 counters = []
@@ -849,8 +957,7 @@ while True:
     else:
         bad_frames += 1
         counters.append(-1)
-    fl = cell_luma(buf, 8, 40, 48, 48)
-    if fl > 170:
+    if cell_luma(buf, 8, 40, 48, 48) > 170:
         flashes.append(idx)
     idx += 1
 proc.wait()
@@ -867,52 +974,75 @@ for i, c in enumerate(counters):
         if d == 0:
             dups.append({"idx": i, "counter": c})
         elif d != 1:
-            # Distinguish wrap-safe forward cut vs tiny backward jump
             signed = d if d < WRAP // 2 else d - WRAP
             cuts.append({"idx": i, "from": prev, "to": c, "delta": signed, "pts": pts_list[i] if i < len(pts_list) else None})
     prev = c
 
-# Audio beep onset vs video flash PTS
+# Audio beep onset vs video flash PTS (8 kHz mono = 8 samples/ms, constant RAM streaming)
 offsets_ms = []
 if astream and flashes:
     a_start = float(astream.get("start_time", 0.0))
-    pcm_raw = subprocess.check_output([
+    aproc = subprocess.Popen([
         "ffmpeg", "-nostdin", "-v", "error", "-i", mp4,
-        "-ac", "1", "-ar", "48000", "-f", "s16le", "-"
-    ])
-    samples = array.array("h")
-    samples.frombytes(pcm_raw)
-    # 1ms window RMS (48 samples)
-    step = 48
+        "-ac", "1", "-ar", "8000", "-f", "s16le", "-"
+    ], stdout=subprocess.PIPE)
+    step = 8  # 1 ms at 8 kHz
+    chunk_bytes = step * 1000 * 2  # 1 second
     beeps = []
     in_beep = False
     quiet = 1000
-    for ms in range(0, len(samples) // step):
-        seg = samples[ms * step:(ms + 1) * step]
-        rms = math.sqrt(sum(v * v for v in seg) / len(seg))
-        if rms > 2500:
-            if not in_beep and quiet >= 200:
-                beeps.append(a_start + ms / 1000.0)
-                in_beep = True
-            quiet = 0
-        else:
-            quiet += 1
-            if quiet >= 30:
-                in_beep = False
-    for fi in flashes:
-        if fi < len(pts_list) and beeps:
-            ft = pts_list[fi]
-            nearest = min(beeps, key=lambda bt: abs(bt - ft))
-            diff_ms = (nearest - ft) * 1000.0
-            if abs(diff_ms) < 250:
-                offsets_ms.append(round(diff_ms, 2))
+    ms_base = 0
+    thresh_sq = 2500 * 2500 * step
+    while True:
+        raw = aproc.stdout.read(chunk_bytes)
+        if not raw:
+            break
+        usable = (len(raw) // (step * 2)) * (step * 2)
+        if usable == 0:
+            break
+        samples = array.array("h")
+        samples.frombytes(raw[:usable])
+        n_ms = len(samples) // step
+        for m in range(n_ms):
+            o = m * step
+            sq = 0
+            for k in range(o, o + step):
+                v = samples[k]
+                sq += v * v
+            if sq > thresh_sq:
+                if not in_beep and quiet >= 200:
+                    beeps.append(a_start + (ms_base + m) / 1000.0)
+                    in_beep = True
+                quiet = 0
+            else:
+                quiet += 1
+                if quiet >= 30:
+                    in_beep = False
+        ms_base += n_ms
+    aproc.wait()
+    if beeps:
+        for fi in flashes:
+            if fi < len(pts_list):
+                ft = pts_list[fi]
+                pos = bisect.bisect_left(beeps, ft)
+                best = None
+                for j in (pos - 1, pos):
+                    if 0 <= j < len(beeps):
+                        if best is None or abs(beeps[j] - ft) < abs(best - ft):
+                            best = beeps[j]
+                if best is not None:
+                    diff_ms = (best - ft) * 1000.0
+                    if abs(diff_ms) < 250:
+                        offsets_ms.append(round(diff_ms, 2))
 
 # Check chapter starts against nearest frame PTS
 chapter_checks = []
 for ch in chapters:
     st = ch["start"]
     if pts_list:
-        nearest_idx = min(range(len(pts_list)), key=lambda i: abs(pts_list[i] - st))
+        pos = bisect.bisect_left(pts_list, st)
+        cands = [j for j in (pos - 1, pos) if 0 <= j < len(pts_list)]
+        nearest_idx = min(cands, key=lambda i: abs(pts_list[i] - st))
         err_ms = round((st - pts_list[nearest_idx]) * 1000.0, 1)
         chapter_checks.append({
             "title": ch["title"], "start": st, "nearest_idx": nearest_idx,
