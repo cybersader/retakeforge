@@ -74,6 +74,8 @@ describe("Rewind", () => {
       // The new part is shorter than ten seconds, so it begins again, and the part before stays.
       noteRewindSeconds({ default_rewind_seconds: 10 });
       project = await short.rewind();
+      const waiting = takeTiles(project, id).at(-1)!;
+      expect([waiting.dur, waiting.firstSeq, waiting.lastSeq]).toEqual(["00:00", undefined, undefined]);
       expect(project.segments[0].takes.map((t) => t.state)).toEqual(["active", "abandoned", "abandoned", "active"]);
       expect(project.segments[0].takes[0].durationMs).toBe(14_000);
     } finally {

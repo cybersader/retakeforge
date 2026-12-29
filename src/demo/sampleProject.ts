@@ -141,8 +141,9 @@ export const takeTiles = (p: Project, segmentId: number): TakeTileData[] => {
     lastViewed: t.state === "superseded" && i === 0,
     segmentId: seg.id, takeId: t.id,
     // GOP seq range for the filmstrip's keyframe thumbnails (one keyframe per GOP).
-    firstSeq: t.bufferRange?.firstGopIndex,
-    lastSeq: t.bufferRange?.lastGopIndex,
+    // A row without footage has none, and its range still says 0.
+    firstSeq: t.durationMs > 0 ? t.bufferRange?.firstGopIndex : undefined,
+    lastSeq: t.durationMs > 0 ? t.bufferRange?.lastGopIndex : undefined,
   }));
 };
 
