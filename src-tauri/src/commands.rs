@@ -801,11 +801,20 @@ fn export_project_core_with(
     let (avc_header, aac_header) = match (headers.avc, headers.aac) {
         (Some(avc), Some(aac)) => (Some(avc), Some(aac)),
         (avc, aac) => {
+            let own = headers
+                .unsure
+                .as_ref()
+                .and_then(|epoch| epoch.header_bytes());
+            let (own_avc, own_aac) = own.unwrap_or_default();
             let other = export_sequence_headers(state);
-            (avc.or(other.0), aac.or(other.1))
+            (avc.or(own_avc).or(other.0), aac.or(own_aac).or(other.1))
         }
     };
-    let mixed = headers.mixed.then_some(MIXED_SETTINGS);
+    let doubt = if headers.mixed {
+        Some(MIXED_SETTINGS)
+    } else {
+        headers.unsure.as_ref().map(|_| UNSURE_SETTINGS)
+    };
     let gop_count = groups.len();
     let bytes = groups.iter().map(|g| g.place.bytes(g.seq)).sum();
     if let Some(error) = check_export_space(state, std::path::Path::new(&output_path), bytes) {
@@ -836,7 +845,7 @@ fn export_project_core_with(
             output_path: Some(final_path.path.to_string_lossy().to_string()),
             error: None,
             gops_exported: gop_count,
-            warning: mixed.or(final_path.warning).map(str::to_owned),
+            warning: doubt.or(final_path.warning).map(str::to_owned),
         }),
         Err(e) => {
             tracing::error!("Project export failed: {}", e);
@@ -853,6 +862,9 @@ fn export_project_core_with(
 
 const MIXED_SETTINGS: &str = "These Takes were recorded with different OBS settings. Parts of the video may not play. Check it before you share it.";
 
+/// After a crash of an earlier version, nothing says which settings the last groups had.
+const UNSURE_SETTINGS: &str = "The OBS settings of a part of this video are not known, probably after a crash. That part may not play. Check it before you share it.";
+
 /// The codec headers of the exported footage. A file has room for one of each kind, and the first
 /// exported group that knows its headers decides.
 #[derive(Default)]
@@ -861,6 +873,8 @@ struct ExportHeaders {
     aac: Option<Vec<u8>>,
     /// Two groups have provably different headers.
     mixed: bool,
+    /// A group does not know its headers after a crash. These are the newest ones its file names.
+    unsure: Option<crate::buffer::CodecEpoch>,
     last: Option<String>,
 }
 
@@ -908,6 +922,7 @@ impl ExportHeaders {
                 }
             }
         }
+        let mut unsure = None;
         let mut look = |place: usize, spool: &crate::spool::GopSpool| {
             let recorded_in = spool
                 .source_id()
@@ -918,6 +933,8 @@ impl ExportHeaders {
                     let epoch = snapshot.epoch_id_for_seq(seq).flatten();
                     if let Some(epoch) = epoch.and_then(|id| snapshot.codec_epoch(id)) {
                         epochs.insert(seq, epoch.clone());
+                    } else {
+                        unsure = unsure.take().or_else(|| spool.newest_codec_epoch());
                     }
                 }
             }
@@ -930,6 +947,7 @@ impl ExportHeaders {
                 look(place + 1, spool);
             }
         }
+        self.unsure = self.unsure.take().or(unsure);
         epochs.values().for_each(|epoch| self.note(epoch));
     }
 }
@@ -4775,6 +4793,38 @@ mod tests {
         assert!(result.success);
     }
 
+    /// The player stands at the end of the sound, and that is a little longer than the Take.
+    #[test]
+    fn a_chapter_set_at_the_very_end_of_a_take_is_in_the_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let seqs: Vec<u64> = footage(0, 5, None)
+            .into_iter()
+            .map(|gop| app.buffer.push_next(gop).seq)
+            .collect();
+        let take = take_with_press(1, 5000, seqs[0], seqs[4], None, None);
+        *app.project.write().unwrap() = one_take_project(take);
+        crate::project_commands::add_marker_impl(
+            &app.project,
+            1,
+            1,
+            5023,
+            "end".into(),
+            Some(crate::types::MarkerBehavior::PromoteToChapter),
+        )
+        .unwrap();
+        let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+        export_project_core_with(job, &app, |_, _, _, _, chapters, path, _| {
+            let titles: Vec<_> = chapters.iter().map(|c| &c.title[..]).collect();
+            assert_eq!(titles, ["Intro", "end"]);
+            Ok(crate::stitcher::remux::ExportedFile {
+                path: path.into(),
+                warning: None,
+            })
+        })
+        .unwrap();
+    }
+
     /// A project with one Take of ten groups that are only on the disk, as after a restart.
     fn saved_take(dir: &std::path::Path) -> crate::types::Take {
         let spool_dir = dir.join("spool");
@@ -4887,6 +4937,15 @@ mod tests {
                 None => spool.append(n, gop).unwrap(),
             }
         }
+        // The end of a recording that was killed: its file names settings, but not for this group.
+        let mut killed =
+            crate::spool::GopSpool::create(&spool_dir.join("session-5.gopspool")).unwrap();
+        let epoch =
+            crate::buffer::CodecEpoch::from_headers(0, Some(&[0x17, 0, 55]), Some(&[0xAF, 0, 5]));
+        killed.append(5, &footage(50, 1, None)[0]).unwrap();
+        killed.merge_codec_sidecar(&[epoch]).unwrap();
+        killed.flush_codec_sidecar().unwrap();
+        drop(killed);
         let app = crate::AppState::new(dir.path().to_path_buf());
         app.buffer.set_avc_sequence_header(vec![0x17, 0, 99]);
         app.buffer.set_aac_sequence_header(vec![0xAF, 0, 99]);
@@ -4896,6 +4955,7 @@ mod tests {
             (vec![1, 4], 11, false),
             (vec![2, 3], 22, false),
             (vec![3], 99, false),
+            (vec![5], 55, true),
         ] {
             let mut project = one_take_project(take_with_press(1, 1000, 1, 1, None, None));
             project.segments[0].takes = takes
