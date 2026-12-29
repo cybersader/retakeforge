@@ -48,12 +48,7 @@ def main():
     old_proj = lib.read_project()
     old_spools = lib.spool_files()
     old_sig = take_signature(old_proj) if old_proj else []
-    old_local = os.path.join(lib.OUT, "old-a18.mp4")
-    if ok_old:
-        lib.copy_from_app(old_exp, old_local)
-        old_a = lib.analyze_mp4(old_local)
-    else:
-        old_a = None
+    old_a = lib.analyze_app_mp4(old_exp) if ok_old else None
 
     lib.stop_app()
     time.sleep(2)
@@ -80,9 +75,7 @@ def main():
     lib.say("Segments and Takes stayed identical", old_sig == new_sig and len(old_sig) >= 2)
 
     if ok_old and ok_new and old_a is not None:
-        new_local = os.path.join(lib.OUT, "new-a19.mp4")
-        lib.copy_from_app(new_exp, new_local)
-        new_a = lib.analyze_mp4(new_local)
+        new_a = lib.analyze_app_mp4(new_exp)
         same_frames = new_a["frame_count"] == old_a["frame_count"] and new_a["counters"] == old_a["counters"]
         lib.say(
             f"exported pictures identical ({new_a['frame_count']} vs {old_a['frame_count']}, seeks {new_a['seeks_ok']}/{new_a['seeks_total']})",

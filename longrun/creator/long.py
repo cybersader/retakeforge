@@ -83,7 +83,9 @@ def main():
             mid_exported = lib.export_mp4(mid_dest, name="long-mid-export", timeout_s=300)
             lib.key("ctrl+1", wait=1.5)
             after_mid_sp = lib.total_spool_bytes()
-            lib.say(f"mid-run export succeeded at minute {m} while recording kept growing ({before_mid_sp} -> {after_mid_sp})", mid_exported and after_mid_sp > before_mid_sp)
+            mid_sz = int(lib.app_sh(f"stat -c %s '{mid_dest}' 2>/dev/null || echo 0").strip() or "0")
+            lib.app_sh(f"rm -f '{mid_dest}'")
+            lib.say(f"mid-run export succeeded at minute {m} ({mid_sz/1e6:.1f}MB) while recording kept growing ({before_mid_sp} -> {after_mid_sp})", mid_exported and mid_sz > 100_000 and after_mid_sp > before_mid_sp)
 
     lib.say(f"app stayed alive for all {minutes} minutes", lib.app_running())
     lib.say(f"timer stayed aligned with wall clock (max_drift={max_drift:.1f}s)", max_drift <= max(8.0, minutes * 0.15))
@@ -98,9 +100,8 @@ def main():
     if not exported:
         lib.finish("long")
 
-    local_mp4 = os.path.join(lib.OUT, "long-full.mp4")
-    lib.copy_from_app(full_dest, local_mp4)
-    a = lib.analyze_mp4(local_mp4)
+    a = lib.analyze_app_mp4(full_dest)
+    lib.app_sh(f"rm -f '{full_dest}'")
     with open(os.path.join(lib.OUT, "long-analysis.json"), "w") as f:
         json.dump(a, f, indent=2)
 

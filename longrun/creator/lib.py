@@ -766,6 +766,17 @@ def copy_from_app(app_path, local_path):
     subprocess.run(["docker", "cp", f"{APP}:{app_path}", local_path], check=True)
 
 
+def analyze_app_mp4(app_path):
+    """Copy an exported MP4 from app to /tmp, run analyze_mp4, and remove the temporary copy."""
+    tmp = f"/tmp/{ID}-{os.path.basename(app_path)}"
+    try:
+        copy_from_app(app_path, tmp)
+        return analyze_mp4(tmp)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def analyze_mp4(local_mp4):
     """Decode an exported MP4 on the host (or tools) and verify frames, cuts, chapters, flash-beep sync, seeks."""
     # Run analysis inside tools container where ffmpeg/ffprobe/python3 are guaranteed present.
@@ -947,6 +958,7 @@ out = {
 print(json.dumps(out))
 '''
     r = tools("python3", "-c", analyzer, capture=True)
+    tools_sh("rm -f /rf/check.mp4")
     if r.returncode != 0:
         raise RuntimeError(f"analyze_mp4 failed: {r.stderr.decode('utf8', 'replace')}")
     return json.loads(r.stdout.decode("utf8"))

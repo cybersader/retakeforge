@@ -38,9 +38,7 @@ def export_and_analyze(label):
     ok = lib.export_mp4(dest, name=f"rewind-{label}")
     if not ok:
         return None
-    local = os.path.join(lib.OUT, f"rewind-{label}.mp4")
-    lib.copy_from_app(dest, local)
-    return lib.analyze_mp4(local)
+    return lib.analyze_app_mp4(dest)
 
 
 def main():

@@ -44,9 +44,7 @@ def main():
     ok_exp = lib.export_mp4("/rf/exports/close-rec.mp4", name="close-rec-export")
     lib.say("A: exported after close-during-recording", ok_exp)
     if ok_exp:
-        local = os.path.join(lib.OUT, "close-rec.mp4")
-        lib.copy_from_app("/rf/exports/close-rec.mp4", local)
-        a = lib.analyze_mp4(local)
+        a = lib.analyze_app_mp4("/rf/exports/close-rec.mp4")
         lib.say(f"A: export decoded cleanly (frames={a['frame_count']})", a["frame_count"] >= 210 and a["seeks_ok"] == a["seeks_total"])
 
     # B. Close window cleanly during pause
@@ -74,9 +72,7 @@ def main():
     ok_exp = lib.export_mp4("/rf/exports/close-pause.mp4", name="close-pause-export")
     lib.say("B: exported after close-during-pause", ok_exp)
     if ok_exp:
-        local = os.path.join(lib.OUT, "close-pause.mp4")
-        lib.copy_from_app("/rf/exports/close-pause.mp4", local)
-        a = lib.analyze_mp4(local)
+        a = lib.analyze_app_mp4("/rf/exports/close-pause.mp4")
         lib.say(f"B: export decoded cleanly (frames={a['frame_count']})", a["frame_count"] >= 210 and a["seeks_ok"] == a["seeks_total"])
 
     # C. Close window during an export overwriting an existing file (using the 9s Take already open from B)
@@ -118,9 +114,7 @@ def main():
     ok_exp = lib.export_mp4("/rf/exports/close-kill.mp4", name="kill9-export")
     lib.say("D: exported SIGKILL-recovered Take", ok_exp)
     if ok_exp:
-        local = os.path.join(lib.OUT, "close-kill.mp4")
-        lib.copy_from_app("/rf/exports/close-kill.mp4", local)
-        a = lib.analyze_mp4(local)
+        a = lib.analyze_app_mp4("/rf/exports/close-kill.mp4")
         lib.say(f"D: export decoded cleanly (frames={a['frame_count']})", a["frame_count"] >= 210 and a["seeks_ok"] == a["seeks_total"])
 
     lib.finish("close")

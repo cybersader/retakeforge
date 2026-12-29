@@ -107,9 +107,7 @@ def main():
     if not exported:
         lib.finish("walk")
 
-    local_mp4 = os.path.join(lib.OUT, "walk.mp4")
-    lib.copy_from_app(dest, local_mp4)
-    a = lib.analyze_mp4(local_mp4)
+    a = lib.analyze_app_mp4(dest)
     with open(os.path.join(lib.OUT, "walk-analysis.json"), "w") as f:
         json.dump(a, f, indent=2)
 
