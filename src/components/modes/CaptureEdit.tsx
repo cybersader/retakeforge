@@ -6,6 +6,7 @@ import { FocusIndicator } from "../shared/FocusIndicator";
 import { ModuleName } from "../shared/ModuleName";
 import { TAKE_STATE } from "../shared/takeState";
 import { stateLabel } from "../../lib/takeStates";
+import { followRange } from "../../lib/previewRange";
 import { keepUnchanged, visibleActionDefs } from "../../lib/actions";
 import { loadRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../../lib/rewindSeconds";
 import { ACTION_CATALOG, keysForEntry } from "../../lib/actionCatalog";
@@ -422,18 +423,18 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     }
   });
   // The previewed take's GOP range — only in the REAL app (sim/demo have no fMP4 IPC).
-  // `equals` by take id: the object identity is the <Show keyed> remount key, so it must
-  // stay STABLE across project polls (a growing `last` must not remount the session).
-  const previewRange = createMemo(
-    () => {
+  // The object identity is the <Show keyed> remount key, so it stays the same while a Take grows.
+  const follow = followRange<{ take: string; projectId: number; first: number; last: number; growing: boolean; dur: number; name: string }>();
+  const openedRange = () => {
       const id = previewTakeId();
       if (id == null || !hasTauri() || targetContextProjectId() !== proj.project.id) return undefined;
       for (const s of proj.project.segments) {
         const t = s.takes.find((tk) => tk.id === id);
         if (t && t.durationMs > 0) {
           return {
-            key: `${proj.project.id}:${id}:${t.takeOwnershipId ?? "legacy"}`,
+            take: `${proj.project.id}:${id}:${t.takeOwnershipId ?? "legacy"}`,
             projectId: proj.project.id,
+            growing: proj.project.recordingTakeId === id,
             first: t.bufferRange.firstGopIndex,
             last: t.bufferRange.lastGopIndex,
             dur: t.durationMs,
@@ -442,10 +443,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         }
       }
       return undefined;
-    },
-    undefined,
-    { equals: (a, b) => a?.key === b?.key },
-  );
+  };
+  const previewRange = createMemo<ReturnType<typeof follow>>((mounted) => follow(mounted, openedRange()));
   // Decoupled preview state: whether a take is loaded in the viewport (previewActive) is
   // separate from whether playback is running (playWanted). In the 'select' take-click
   // variant, clicking a take loads it paused at the first frame so play/Space starts

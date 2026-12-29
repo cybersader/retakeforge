@@ -7,6 +7,7 @@ import { ACTION_CATALOG } from "../src/lib/actionCatalog";
 import { ACTION_DEFS, keepUnchanged } from "../src/lib/actions";
 import { CaptureCommandController } from "../src/lib/captureCommands";
 import { noteRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../src/lib/rewindSeconds";
+import { followRange } from "../src/lib/previewRange";
 import { isHeldKey, pressAge } from "../src/lib/commands";
 import { stateLabel, stateMeta, shipsToOutput } from "../src/lib/takeStates";
 import { makeProjectStore } from "../src/state/projectStore";
@@ -140,6 +141,27 @@ describe("Rewind", () => {
     });
     await controller.run("capture.rewind", { source: "local", ageMs: 3_000 });
     expect(ages).toEqual([3_000]);
+  });
+
+  test("an opened take gets a new player when its footage changes, and not because it grows", () => {
+    const follow = followRange<{ take: string; first: number; last: number; growing: boolean }>();
+    const at = (first: number, last: number, growing = false, take = "a") => ({ take, first, last, growing });
+    const opened = follow(undefined, at(0, 3, true));
+    expect(follow(opened, at(0, 4, true))).toBe(opened);
+    expect(follow(opened, at(0, 18, true))).toBe(opened);
+    // Its last group arrives together with the end of the recording.
+    expect(follow(opened, at(0, 19))).toBe(opened);
+    expect(follow(opened, at(0, 19))).toBe(opened);
+    const rewound = follow(opened, at(0, 13));
+    expect(rewound).not.toBe(opened);
+    expect(rewound!.key).not.toBe(opened!.key);
+    const undone = follow(rewound, at(0, 19));
+    expect(undone!.last).toBe(19);
+    // The part that was left out grows to the front.
+    expect(follow(undone, at(9, 19))).not.toBe(undone);
+    const other = follow(undone, at(0, 19, false, "b"));
+    expect(other).not.toBe(undone);
+    expect(follow(other, undefined)).toBeUndefined();
   });
 
   test("a row that Rewind made says so and does not ship", () => {
