@@ -38,7 +38,7 @@ function standIn() {
     static isTypeSupported() { return true; }
     readyState = "closed";
     addSourceBuffer() { this.buffer = new FakeBuffer(); this.buffer.player = this.player; return this.buffer; }
-    endOfStream() {}
+    endOfStream() { this.over = true; }
   };
   const url = URL.createObjectURL;
   URL.createObjectURL = thing => {
@@ -55,19 +55,38 @@ function standIn() {
     setup.players++;
     setTimeout(() => { source.readyState = "open"; source.dispatchEvent(new Event("sourceopen")); }, 10);
   });
+  // The clock of a video outside the visible part of the page stands still. WebKit rounds the edges of that part to
+  // whole pixels, as measured with heights of 192.28 (stands) and 213.75 (plays).
+  const inView = video => {
+    const v = video.getBoundingClientRect();
+    if (!v.width) return false;
+    for (let up = video.parentElement; up; up = up.parentElement) {
+      const style = getComputedStyle(up);
+      if (style.position === "fixed") return true; // Nothing around it cuts it off.
+      if (style.overflow === "visible") continue;
+      const b = up.getBoundingClientRect();
+      if (v.y >= Math.round(b.bottom) || v.bottom <= Math.round(b.y) || v.x >= Math.round(b.right) || v.right <= Math.round(b.x)) return false;
+    }
+    return true;
+  };
   const edge = p => p?.source?.buffer?.list.at(-1);
   const play = p => {
     const range = edge(p);
     if (!p || p.paused || p.seeking || p.broken || !range) return p?.time ?? 0;
     const now = performance.now();
     p.clock ??= now;
-    if (p.shown) p.time = Math.min(range[1], p.time + (now - p.clock) / 1000);
+    if (p.shown && inView(p.video)) p.time = Math.min(range[1], p.time + (now - p.clock) / 1000);
     p.clock = now;
+    if (p.source.over && p.time >= range[1] && !p.ended) {
+      p.ended = p.paused = true;
+      // As in WebKitGTK, the clock is back at 0 before the page hears of the end.
+      setTimeout(() => { p.time = 0; p.video.dispatchEvent(new Event("ended")); }, 5);
+    }
     return p.time;
   };
   define(proto, "currentTime", function () { return play(of.get(this)); }, function (to) {
     const p = of.get(this); if (!p) return;
-    setup.jumps++; p.time = to; p.clock = undefined;
+    setup.jumps++; p.time = to; p.clock = undefined; p.ended = false;
     if (!p.shown) { p.seeking = true; return; } // This is the fault.
     setTimeout(() => this.dispatchEvent(new Event("seeked")), 5);
   });
@@ -88,7 +107,7 @@ function standIn() {
   CanvasRenderingContext2D.prototype.drawImage = function (from, ...rest) {
     if (!(from instanceof HTMLVideoElement)) return drawImage.call(this, from, ...rest);
     setup.drawn++;
-    if (!of.get(from)?.shown) return; // A video without a picture draws nothing.
+    if (!of.get(from)?.shown || !inView(from)) return; // A video without a picture draws nothing.
     this.fillStyle = "rgb(40, 92, 132)"; this.fillRect(...rest);
   };
   const base64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
@@ -187,6 +206,57 @@ export async function livePreviewTest(page, base) {
   });
 
   const gone = () => waitFor(page, () => !document.querySelector('[data-rf-name="Take player"]'), 2_000);
+  await run("everyNewSizeKeepsThePicture", async () => {
+    await begin(0);
+    await pause(3_000);
+    // Looks at every frame: the middle of the picture, and how long it was dark.
+    await page.evaluate(() => {
+      const canvas = [...document.querySelectorAll("canvas")].find(c => c.clientWidth > 200), small = document.createElement("canvas");
+      small.width = small.height = 1;
+      const ctx = small.getContext("2d", { willReadFrequently: true });
+      window.__dark = [];
+      const look = () => {
+        if (canvas.width) {
+          ctx.clearRect(0, 0, 1, 1);
+          ctx.drawImage(canvas, canvas.width / 2, canvas.height / 2, 1, 1, 0, 0, 1, 1);
+          if (ctx.getImageData(0, 0, 1, 1).data[2] < 60) window.__dark.push(`${innerWidth}x${innerHeight} at ${devicePixelRatio}`);
+        }
+        requestAnimationFrame(look);
+      };
+      look();
+    });
+    const at = {};
+    const check = async (name, ms = 700) => {
+      const before = await drawn();
+      await pause(ms);
+      const { dark, size } = await page.evaluate(() => {
+        const canvas = [...document.querySelectorAll("canvas")].find(c => c.clientWidth > 200), dark = [...new Set(window.__dark)];
+        window.__dark = [];
+        return { dark, size: `${canvas.width}x${canvas.height} in ${canvas.clientWidth}x${canvas.clientHeight}` };
+      });
+      at[name] = { ok: !dark.length && await drawn() - before > ms / 200, dark, size };
+    };
+    for (const deviceScaleFactor of [1, 1.25, 2]) {
+      const size = (width, height) => page.setViewport({ width, height, deviceScaleFactor });
+      await size(800, 500); await check(`small ${deviceScaleFactor}`);
+      await size(1440, 900); await check(`large ${deviceScaleFactor}`);
+      for (let i = 0; i < 12; i++) await size(800 + 53 * (i * 5 % 12), 500 + 33 * (i * 7 % 12)); // Quickly.
+      await check(`quick ${deviceScaleFactor}`);
+      for (let height = 500; height <= 530; height += 5) { await size(800, height); await pause(120); } // Slowly.
+      await check(`slow ${deviceScaleFactor}`);
+    }
+    await page.setViewport({ width: 800, height: 500 });
+    await page.click('[title="Fullscreen (F)"]');
+    await check("theater");
+    await page.keyboard.press("Escape");
+    await check("back from theater");
+    await page.click('[data-rf-name="Collapse all segments"]');
+    await check("collapsed");
+    const media = await page.evaluate(() => ({ ...window.__media }));
+    await page.setViewport({ width: 1440, height: 900 });
+    return { PASS: Object.values(at).every(a => a.ok) && media.players === 1 && media.jumps === 0 && !(await said()), at, media };
+  });
+
   const loading = '[data-rf-name="Preview loading"]';
   /** Records a Take and plays it while the recording goes on. */
   async function playTake(broken) {
@@ -205,6 +275,19 @@ export async function livePreviewTest(page, base) {
     return { PASS: !error, error };
   });
 
+  await run("theNormalEndOfATakeIsNoFault", async () => {
+    await playTake(0);
+    await waitFor(page, () => document.querySelector('[data-rf-name="Play take"]')?.dataset.rfPlaystate === "ended" ||
+      document.querySelector('[data-rf-name="Preview error"]'), 9_000);
+    const error = await page.evaluate(() => document.querySelector('[data-rf-name="Preview error"]')?.innerText);
+    // And it plays again.
+    if (!error) {
+      await page.click('[data-rf-name="Play take"]');
+      await waitFor(page, () => document.querySelector('[data-rf-name="Play take"]').dataset.rfPlaystate === "playing", 3_000);
+    }
+    return { PASS: !error, error };
+  });
+
   await run("aTakeWithoutAPictureEndsWithASentence", async () => {
     await playTake(2);
     // Escape works while it loads.
@@ -220,6 +303,58 @@ export async function livePreviewTest(page, base) {
     await page.keyboard.press("Escape");
     await gone();
     return { PASS: true };
+  });
+
+  /** What leads back to live, and where it stands. */
+  const waysBack = () => page.evaluate(() => [...document.querySelectorAll('[data-rf-name="Back to live"], [data-rf-name="Preview loading"] button')].map(b => {
+    const { x, y, width, height } = b.getBoundingClientRect();
+    return { name: b.dataset.rfName ?? b.textContent.trim(), x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+  }));
+
+  await run("theWayBackStaysAtItsPlace", async () => {
+    await playTake(1);
+    await page.waitForSelector(loading);
+    const loadingWays = await waysBack();
+    await page.keyboard.press("Escape");
+    await gone();
+    await page.click('[data-rf-name="Play take"]');
+    await waitFor(page, s => document.querySelector('[data-rf-name="Take player"]') && !document.querySelector(s), 5_000, loading);
+    const playingWays = await waysBack();
+    await page.keyboard.press("Escape");
+    await gone();
+    // A click leads back at every moment around the change.
+    const closed = {};
+    for (const ms of [0, 40, 60, 80, 100, 300, 600, 1000]) {
+      await page.click('[data-rf-name="Play take"]');
+      await pause(ms);
+      await page.mouse.click(playingWays[0].x, playingWays[0].y);
+      await pause(400);
+      closed[ms] = await page.evaluate(() => !document.querySelector('[data-rf-name="Take player"]'));
+    }
+    return { PASS: loadingWays.length === 1 && JSON.stringify(loadingWays) === JSON.stringify(playingWays) && Object.values(closed).every(Boolean), loadingWays, playingWays, closed };
+  });
+
+  await run("aLatePressDoesNotCloseTheNextTake", async () => {
+    await playTake(0);
+    await page.keyboard.press("Escape");
+    await gone();
+    await page.keyboard.press("r");
+    await waitFor(page, () => document.querySelectorAll('[data-rf-name="Play take"]').length === 2, 3_000);
+    await pause(2_500);
+    const play = index => page.evaluate(i => document.querySelectorAll('[data-rf-name="Play take"]')[i].click(), index);
+    await play(0);
+    await page.waitForSelector('[data-rf-name="Back to live"]');
+    const [back] = (await waysBack()).filter(w => w.name === "Back to live");
+    await page.mouse.move(back.x, back.y);
+    await page.mouse.down();
+    await play(1);
+    await pause(200);
+    await page.mouse.up();
+    await pause(300);
+    const open = await page.evaluate(() => !!document.querySelector('[data-rf-name="Take player"]'));
+    await page.mouse.click(back.x, back.y);
+    await gone();
+    return { PASS: open, open };
   });
 
   await run("leavingThePageEndsATake", async () => {

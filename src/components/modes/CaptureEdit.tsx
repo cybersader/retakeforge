@@ -1039,6 +1039,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // reads as a near-square instead of a true portrait. 9:16 is the only tall preset.
   const aspectFit = () =>
     vp.forceAspect === "9-16" ? "h-full max-w-full" : "w-full max-h-full";
+  /** The Take that was open when the press on "Back to live" began. */
+  let pressedFor: number | undefined;
   // Theater mode expands the viewport band in place with position:fixed so the MSE player
   // is never reparented or unmounted. Esc or the close button exits.
   const [theater, setTheater] = createSignal(false);
@@ -1303,6 +1305,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       onDuration={(ms) => { if (session() === r && proj.project.id === r.projectId) setPreviewRealDurMs(ms); }}
                       onLevel={(level) => { if (session() === r && proj.project.id === r.projectId) setPreviewLevel(level); }}
                       onCancel={() => { if (session() === r && proj.project.id === r.projectId) setPreviewTakeId(undefined); }}
+                      hasWayBack
                       ready={(api) => { if (session() === r && proj.project.id === r.projectId) setPlayerApi(() => api); }}
                       startPaused={!playWanted()}
                     />
@@ -1390,7 +1393,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                   fallback={
                     <button
                       data-rf-name="Back to live"
-                      onClick={() => setPreviewTakeId(undefined)}
+                      onPointerDown={() => { pressedFor = previewTakeId(); }}
+                      onClick={(e) => {
+                        // A press that began on another Take does not close this one. Keys have no such beginning.
+                        if (e.detail === 0 || pressedFor === previewTakeId()) setPreviewTakeId(undefined);
+                      }}
                       title="Back to live (Esc)"
                       class="flex items-center gap-1 font-medium text-text-secondary hover:text-white"
                     >

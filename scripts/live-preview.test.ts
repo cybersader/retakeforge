@@ -71,7 +71,7 @@ function bench() {
     notes.push(data?.cause ? `${event}:${data.cause}` : event);
     if (event === "restart") pauses.push(data!.pause_ms as number);
   });
-  let arrived = { total: 0, session: 1 };
+  let arrived = { total: 0, session: 1 }, watched: Video | undefined, drawn = 0;
   /** One group every `length` seconds. The picture moves as long as the player has video. */
   async function run(seconds: number, how: { groups?: boolean; hidden?: boolean; still?: boolean } = {}) {
     for (let tenth = 1; tenth <= Math.round(seconds * 10); tenth++) {
@@ -83,6 +83,9 @@ function bench() {
       if (shown && range && !shown.paused && !opts.stuck && now - since >= opts.slow * 1000 && !how.still && shown.time >= range[0] - 0.001 && shown.time + 0.1 <= range[1] + 0.001) {
         shown.time += 0.1; shown.readyState = 3; if (!how.hidden) preview.drew();
       }
+      // A jump of the preview itself is drawn too, although the clock stands.
+      if (shown !== watched) { watched = shown; drawn = shown?.time ?? 0; }
+      if (shown && shown.time !== drawn) { drawn = shown.time; if (how.still && !how.hidden) preview.drew(); }
       if (!how.hidden && tenth % 10 === 0) preview.check();
     }
   }
@@ -236,6 +239,12 @@ describe("the live preview", () => {
   test("a picture that was covered for a moment goes on in the same player", async () => {
     const b = bench(); await b.run(5); await b.run(5, { hidden: true }); b.preview.check(true); await b.run(5);
     expect(b.players()).toBe(1); expect(b.jumps).toEqual([]); expect(b.notes).toEqual(["start", "picture"]);
+  });
+
+  test("a jump alone is no picture, so a clock that stands is noticed", async () => {
+    const b = bench(); await b.run(5);
+    await b.run(30, { still: true });
+    expect(b.players()).toBeGreaterThan(1); expect(b.notes).toContain("stall:standing"); expect(b.states.at(-1)).toBe("failed");
   });
 
   test("after stop nothing is left", async () => {

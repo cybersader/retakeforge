@@ -53,6 +53,9 @@ export function TakePlayer(props: {
   onCancel?: () => void;
   /** Where `onCancel` leads. */
   cancelLabel?: string;
+  /** The page has its own way back, which stays at its place while the Take loads and plays. A second button that goes
+   *  away as playing begins would lose clicks. */
+  hasWayBack?: boolean;
   /** Live-read play intent during initial loading (select-to-view). */
   startPaused?: boolean;
   playbackRate?: number;
@@ -362,8 +365,10 @@ export function TakePlayer(props: {
       // Stale-session guard: a plan built from media deleted mid-playback appends only
       // surviving fragments, seals early, and ends near 0 of a long planned duration.
       // Surface the stale state instead of reporting a clean finish; closing rebuilds.
-      if (el.currentTime < 0.5 && session.durationMs > 1000) {
-        log.warn("preview", `ended at ${el.currentTime.toFixed(3)}s of ${session.durationMs}ms planned — media changed under the preview; it is stale`);
+      // WebKitGTK has already set the clock back to 0 here, so the video in the player says how far it went.
+      const reachedMs = Math.max(positionMs(), session.ranges.at(-1)?.endMs ?? 0);
+      if (reachedMs < 500 && session.durationMs > 1000) {
+        log.warn("preview", `ended at ${(reachedMs / 1000).toFixed(3)}s of ${session.durationMs}ms planned — media changed under the preview; it is stale`);
         setErrMsg("Preview is stale. The recording changed while it was open — reopen it to see the current cut.");
         setRetryable(false);
         setStale(true);
@@ -375,7 +380,7 @@ export function TakePlayer(props: {
       // Lifecycle: the playhead reached the take end — distinguishes a clean finish
       // from the mid-take stall family (a stall leaves `wanted` set and state
       // buffering, so the two are unambiguous in the log).
-      log.info("preview", `ended at ${el.currentTime.toFixed(3)}s of ${session.durationMs}ms planned`);
+      log.info("preview", `ended at ${(reachedMs / 1000).toFixed(3)}s of ${session.durationMs}ms planned`);
       props.onTime?.(session.durationMs); props.onLevel?.(0);
     });
     listen(el, "error", () => session.fail(el.error?.message || "Playback failed. Retry to load again."));
@@ -487,7 +492,7 @@ export function TakePlayer(props: {
         <div data-rf-name="Preview loading" class="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/70">
           <span class="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
           <span class="text-xs text-gray-300">Loading {props.takeName}…</span>
-          <Show when={props.onCancel}>
+          <Show when={props.onCancel && !props.hasWayBack}>
             <button onClick={() => props.onCancel?.()} class="rounded border border-border px-2 py-0.5 text-[11px] text-gray-300 hover:border-accent-border hover:text-white" title={`${props.cancelLabel ?? "Back to live"} (Esc)`}>Cancel</button>
           </Show>
         </div>

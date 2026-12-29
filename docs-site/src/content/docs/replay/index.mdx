@@ -41,14 +41,14 @@ Press **Start the delay**, wait as long as the picture should be late, and press
 
 ### Temporary Look-Back
 
-Pick up a remote, waterproof button, or local Phone Remote to pause, step frame-by-frame, or slow down to 0.25x. Watching never saves anything by accident, and the TV returns to Live Delay on its own.
+Use a remote, keyboard, or local Phone Remote to jump back 10 seconds, scrub by 1 or 5 seconds, pause, or slow down to 0.5x or 0.25x. Watching never saves anything by accident, and the TV returns to Live Delay on its own after one minute without input.
 
 </div>
 <div class="rf-feature-card">
 
-### Selective local Save &amp; Room TV privacy
+### Selective local Save and Saved clips
 
-Press **Save** once to keep a Take on your computer without waking menus or breaking the delay loop. Private Library review stays off the public Room TV by default. Saving and reviewing clips work on Linux, Windows and macOS, but nobody has tried it on a physical Windows PC or Mac yet.
+Press **Save** once to keep the last 6 seconds on your computer without waking menus or breaking the delay loop, or drag the edges on the strip to keep up to 12 seconds. **Saved clips** stay off a mirrored screen or a lone TV by default. Saving and reviewing clips work on Linux, Windows, and macOS, though nobody has tried them on a physical Windows PC or Mac yet.
 
 </div>
 </div>
@@ -57,6 +57,32 @@ Press **Save** once to keep a Take on your computer without waking menus or brea
 </div>
 
 <div class="rf-band">
+<div class="rf-band-inner">
+
+<span class="rf-eyebrow">Step by step</span>
+
+## Start, look back, save and find a clip
+
+1. **Open RetakeForge Replay.** On Linux, pick **RetakeForge Replay** from your app menu. On other systems or with the AppImage, start it with `--launcher replay` if only one icon appears. See [Installation](../getting-started/installation/).
+2. **Check the video source.** The bottom right of the start screen shows your camera name or **Video from OBS**. Select it to open the **Camera** window, pick another camera or **Picture quality**, or run **Test the camera** for one minute.
+3. **Start Live Delay.** Select **Start the delay** (or press **OK** on a remote). Wait as long as you want the picture to be late, from 4 to 45 seconds, then select **Play from here** (if you wait 45 seconds, it starts by itself). A small **Live** corner appears for a few seconds and then fades away unless you turn on **Keep the live picture in the corner** under the three dots menu > **Settings**. Next time, **Same as before** starts with the same delay length by itself.
+4. **Look back at an attempt.** Press **-10s** (`J`), **Pause** (`Space` or `Enter`), **Left** or **Right** to scrub by 1 second (hold `Shift` for 5 seconds), or choose **0.5x** or **0.25x** (`V`). Select **Live** (`End`) or press **Back** (`Esc`) to return to Live Delay. Look-Back also returns to Live Delay by itself after 60 seconds without input.
+
+![The Look-Back bar in RetakeForge Replay with the filmstrip, playback buttons, slow motion controls, key hints, and the orange Save button.](../../../assets/replay/look-back-bar.jpg)
+
+5. **Save a clip.** Press **Save** (`S`, `F13`, or the **Save** button on the bar or Phone Remote). Wait for **Saved clip** in the top right corner before counting it as kept. By default Save keeps the last 6 seconds. With the controls open, drag the edges on the strip or press **Up**, **Left** or **Right**, and **OK** to save up to 12 seconds.
+6. **Find and watch your saved clips.** On a private screen, select **Saved clips** at the top right of the start screen or playback screen, or wait past the 10-second **Undo** window during Live Delay, press **Back**, and choose **Saved clips**. If a TV is your only screen, open the three dots menu on the start screen, choose **Settings**, and set **Show saved clips when a TV is the only screen** to **On, the whole room can see them** first. In **Saved clips**, choose a clip with the arrows and press **OK** (or click it) to watch, and press **Back** or **Back to camera** to return.
+
+![The Back menu over Live Delay showing Keep watching, Saved clips, and Stop Live Delay.](../../../assets/replay/back-menu.jpg)
+
+![The Saved clips screen showing a saved clip card, Play all, Back to camera, and the remote hint.](../../../assets/replay/saved-clips.png)
+
+7. **Stop or pair a phone.** During Live Delay, wait past the 10-second **Undo** window, press **Back**, and choose **Stop Live Delay** to return to the start screen. Your saved clips stay saved. To control playback from a phone on the same Wi-Fi, open the three dots menu on the start screen, choose **Use a phone as the remote**, turn on **Phone remote on local Wi-Fi**, and scan the QR code or enter the **Address** and **Fallback code**.
+
+</div>
+</div>
+
+<div class="rf-band rf-band--raised">
 <div class="rf-band-inner">
 
 <span class="rf-eyebrow">Start planning</span>
@@ -81,19 +107,19 @@ Press **Save** once to keep a Take on your computer without waking menus or brea
 </div>
 </div>
 
-<div class="rf-band rf-band--raised">
+<div class="rf-band">
 <div class="rf-band-inner">
 
 <span class="rf-eyebrow">Current pilot status &amp; domain packs</span>
 
 ## Honest readiness today
 
-- **Linux is the first pilot target:** Hardware encoding and private display checks are in place on Linux (x86_64). Testing with a physical wired HDMI TV is still pending.
-- **Windows and macOS software has caught up:** Replay can now check whether a display is mirrored before opening the Private Library, and it can try hardware H.264 encoders on both systems. If it cannot confirm that the display is private, the Private Library stays closed. Both systems remain experimental until we test them on physical hardware.
-- **Saving clips works on all three systems:** On Windows and macOS, Save and Private Review have passed automated tests on GitHub's computers, but nobody has tried it on a physical Windows PC or Mac yet. Exporting a copy and Domain Packs still work on Linux only.
+- **Linux is the first pilot target:** Hardware encoding and private display checks are in place on Linux (x86_64). Nobody has tried Replay with a real TV, a real remote, or a real phone yet.
+- **Windows and macOS software has caught up:** Replay can check whether a display is mirrored before opening **Saved clips**, and it can try hardware H.264 encoders on both systems. If it cannot confirm that the display is private, **Saved clips** stay closed. Both systems remain experimental until we test them on a physical Windows PC and Mac.
+- **Saving clips works on all three systems:** On Windows and macOS, Save and reviewing clips have passed automated tests on GitHub's computers, and nobody has tried them on a physical Windows PC or Mac yet. Exporting a copy and Domain Packs still work on Linux only.
 - **OBS needs matching settings:** Live Delay accepts 30 or 29.97 fps, 1-second keyframes, no B-frames, and 48 kHz stereo audio. See [OBS settings for Live Delay](../getting-started/obs-setup/#replay-live-delay).
-- **A camera works without OBS:** Plug it in and open Replay. If video is already arriving from OBS, Replay uses OBS. If Live Delay last showed the video from OBS, it starts with OBS again and waits for it. Otherwise it uses the camera. The name of the camera at the bottom of the start screen opens the camera choices, and Replay keeps the camera you choose until you close it. A camera needs [FFmpeg 5.1 or later](../getting-started/installation/), and its recording has no sound.
-- **No real camera has been tried in the installed app yet:** We tried it with a virtual camera on Linux only. Windows and macOS have not been tried.
+- **A camera works without OBS:** Plug it in and open Replay. If video is already arriving from OBS, Replay uses OBS. If Live Delay last showed the video from OBS, it starts with OBS again and waits for it. Otherwise it uses the camera. The name of the camera at the bottom of the start screen opens the **Camera** window, and Replay keeps the camera you choose until you close it. A camera needs [FFmpeg 5.1 or later](../getting-started/installation/), and its recording has no sound.
+- **What has not been tried yet:** Nobody has tried Replay with a real TV, a real remote and phone, or a physical Windows PC or Mac. A real USB camera has only been tried for a few minutes on an earlier version; in this installed version we have tried only a virtual camera on Linux.
 - **Windows and macOS decide who may use the camera:** macOS asks when you start or test a camera for the first time. If the camera does not open, check **System Settings > Privacy & Security > Camera** on a Mac, or **Settings > Privacy & security > Camera** on Windows.
 - **Common camera rates work:** Replay accepts 30 fps and 29.97 fps (NTSC) camera modes up to 1920x1080.
 - **HDMI timing still needs measuring:** Our top hardware task is to film a wired TV and confirm the delay before general release.

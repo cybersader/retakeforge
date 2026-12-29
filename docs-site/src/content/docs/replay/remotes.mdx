@@ -25,11 +25,11 @@ Connect your receiver to the **computer**, or pair your Bluetooth remote. Try a 
 | Flirc USB and an infrared (IR) remote | Teach an inexpensive TV remote the keys below. Keep a clear line of sight to Flirc. No TV software needed. |
 | TV remote over HDMI-CEC | **Stage 2 proposal.** An HDMI picture does not mean the TV forwards buttons to Replay. Don't buy a CEC adapter for the pilot. |
 
-**Day 1 in Stage 1 (Linux is the first pilot target):** the first three paths work on Windows, macOS and Linux if they send mapped keys while Room TV is focused. Even with the on-screen controls hidden, one press can request Save. Wait for **Saved clip** before counting it as kept. Room TV controls don't open the Private Library or share a Take.
+**Day 1 in Stage 1 (Linux is the first pilot target):** the first three paths work on Windows, macOS and Linux if they send mapped keys while Room TV is focused. Even with the on-screen controls hidden, one press can request Save. Wait for **Saved clip** before counting it as kept. Playback hotkeys never share a clip. On a mirrored screen or a lone TV, **Saved clips** stay closed until you allow them on a lone TV in **Settings**. On a private screen, the **Back** menu can open **Saved clips**. Nobody has tried these controls with a real TV and a real remote or phone yet.
 
 **Unfocused control on dual-screen setups (Stage 2A-1):** in Stage 1, keys go to whichever window has focus, so select Room TV again after using another app. Stage 2A-1 adds opt-in focus-independent routing for dedicated media keys and `F13` to `F16` using each OS's native global shortcut API directly: Windows (`RegisterHotKey`) and macOS (Carbon/Cocoa) need no Wayland portal or desktop-file setup. Linux desktop specifics (Wayland portals, `.desktop` files, `udev` rules and optional `evdev` grabs) stay strictly quarantined to Linux builds, as described in [Maintenance Surface](../development/maintenance-surface.mdx). Physical HDMI timing still needs qualification on real equipment.
 
-You can also pair **Phone Remote**, the local web app, privately over Wi-Fi. Use it alongside physical buttons for playback and Save confirmations. Local playback and physical controls need neither a phone nor internet.
+You can also pair a phone on your local Wi-Fi. On the start screen, open the three dots menu at the top right, choose **Use a phone as the remote**, and turn on **Phone remote on local Wi-Fi**. Scan the QR code with your phone, or open the **Address** shown and enter the 6-character **Fallback code**. The phone page shows `-10s`, `Pause` (or `Play`), `Live`, `1x`, `0.5x`, `0.25x`, and `Save`, and it syncs with physical buttons. Local playback and physical controls work without a phone or internet.
 
 ## Room TV key reference
 
@@ -51,25 +51,26 @@ You can also pair **Phone Remote**, the local web app, privately over Wi-Fi. Use
 
 One button is always selected and has a thick ring. **OK** presses it.
 
-- **Start screen:** OK holds this moment. **Right** goes to **Same as before**, if there was a delay before, and then to the name of the camera, where OK opens the camera choices. **Up** goes to the saved clips and to the menu with three dots, when this screen may show them.
+- **Start screen:** OK holds this moment. **Right** goes to **Same as before**, if there was a delay before, and then to the name of the camera (or **Video from OBS**), where OK opens the **Camera** window. **Up** goes to **Saved clips**, **Fullscreen**, and the menu with three dots, when this screen may show them.
 - **Undo:** For about 10 seconds after a press, **Back** takes it back, and **Undo** at the bottom right shows that. This works after Start, Play, Same as before, Stop and the way from Look-Back to Live. After that, Back means what is written below.
 - **While a moment is held:** OK plays from it, and the time you waited is the delay. **Right** goes to **Stop**, which returns to the start screen.
 - **While Live Delay starts again by itself:** Stop is selected. Back does nothing.
-- **During Live Delay:** **Back** opens a small menu with **Keep watching**, **Saved clips** and **Stop Live Delay**. If you keep the live picture in the corner, the menu can also hide it and show it again. The delayed video goes on behind it. Back closes the menu, and it closes by itself after 20 seconds. If a key brought up the controls, Back hides them first.
+- **During Live Delay:** **Back** opens a small menu with **Keep watching**, **Saved clips** and **Stop Live Delay**. If you turn on **Keep the live picture in the corner** in **Settings**, the menu also shows **Hide the live picture** (or **Show the live picture**). The delayed video goes on behind it. Back closes the menu, and it closes by itself after 20 seconds. If a key brought up the controls, Back hides them first.
 - **In Look-Back:** Back returns to Live Delay.
+- **In Saved clips:** The arrows choose a clip, and **OK** plays it full screen. While a clip plays full screen, **OK** pauses or plays, **Left** or **Right** changes the clip, **Down** goes to the buttons (**Pause**, **1x**, **0.5x**, **0.25x**, **Next clip plays by itself**, **Show the page**), and **Back** returns to all clips. Pressing **Back** again returns to the camera.
 - **In a window, such as Camera, Settings or Updates:** the arrows and OK work in the same way, and Back closes the window. On a list, OK goes on to the next choice.
 
 A second OK within one second after the screen changes does nothing, so a double press never stops what you just started.
 
 ### Choose a clip with arrows and OK
 
-When Save is available, a strip comes up with the controls and marks the part Save will keep. The screen always says what the next press does.
+When Save is available and **Saving a clip on the TV** is set to **People can choose which part to save** (the default in **Settings**), a strip comes up with the controls and marks the part Save will keep. The screen always says what the next press does.
 
 1. Press **Up** to pick the start of the clip, then **Left** or **Right** to move it.
 2. Press **OK** to go to the end, and move that if you need to.
 3. Press **Down** or **OK** to go to Save, then **OK** to save.
 
-To keep the clip as shown, press **Down**, then **OK**. **Back** returns to Live Delay without saving. If adjusting is turned off for the TV, Up opens Frames instead.
+To keep the clip as shown, press **Down**, then **OK**. **Back** returns to Live Delay without saving. If you change **Saving a clip on the TV** to **Save always keeps the last 6 seconds**, **Up** and **Down** open and close **Frames** instead.
 
 
 ### Opt-in unfocused global shortcuts (Stage 2A-1)
@@ -98,8 +99,8 @@ When you turn on **Use the remote while another window is in front** in the sett
 <a href={`${import.meta.env.BASE_URL}presets/retakeforge-replay-flirc.txt`} download>Download the Flirc mapping sheet (plain text)</a>. It's a teaching guide, not a configuration file to import.
 
 1. Plug Flirc into the Replay computer. In the Flirc desktop app, select the full keyboard layout.
-2. Choose `Space` (or `F14` for unfocused Stage 2A-1), point the remote at Flirc and press Play. Repeat with `J` (or `F15`) for rewind 10 seconds, `V` (or `F16`) for cycle speed, `Esc` for Return to Live Delay (focused Room TV), and `S` (or `F13`) for a distinct Save button.
+2. Choose `Space` (or `F14` for unfocused Stage 2A-1), point the remote at Flirc and press Play. Repeat with `J` (or `F15`) for rewind 10 seconds, `V` (or `F16`) for cycle speed, `Esc` for Back (leaves Look-Back, hides controls, or opens the menu; teach `End` if you want a separate Return to Live Delay key), and `S` (or `F13`) for a distinct Save button.
 3. [Test each button](#remote-key-tester). If a key is wrong, erase that binding in Flirc and teach it again.
-4. Stop listening. Focus Room TV in Replay and try a practice clip. Let the controls hide, press Save once and check for the receipt.
+4. Stop listening. Focus Room TV in Replay and try a practice clip. Let the controls hide, press Save once and wait for **Saved clip**.
 
 [Plan your Replay setup](./setup.mdx) to compare equipment costs.
