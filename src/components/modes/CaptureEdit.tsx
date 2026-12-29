@@ -446,13 +446,12 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     undefined,
     { equals: (a, b) => a?.key === b?.key },
   );
-  // Decoupled preview state: whether a take is loaded in the viewport (previewActive) is
+  // Whether a Take is open (previewActive) is
   // separate from whether playback is running (playWanted). In the 'select' take-click
   // variant, clicking a take loads it paused at the first frame so play/Space starts
   // playback and Esc exits; in the default 'play' variant, clicking both loads and plays.
   const [playWanted, setPlayWanted] = createSignal(false);
-  const selectToView = () => variant("take-click") === "select";
-  const previewActive = () => previewTakeId() != null && (playWanted() || selectToView());
+  const previewActive = () => previewTakeId() != null;
   const session = createMemo(
     // On another page nothing loads or plays.
     () => (previewActive() && modeActive() ? previewRange() : undefined),
@@ -460,8 +459,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     { equals: (a, b) => a?.key === b?.key },
   );
   createEffect(on(previewTakeId, (id) => { if (id == null) setPlayWanted(false); }));
-  // Whoever comes back does not hear a Take start by itself.
-  createEffect(on(modeActive, (here) => { if (!here) setPlayWanted(false); }));
+  // An opened Take is over when its player is gone, and no other page keeps the player.
+  createEffect(on(modeActive, (here) => { if (!here) setPreviewTakeId(undefined); }));
   // Resident ranges and phase belong to the active player, never to fetch progress.
   const [buffered, setBuffered] = createSignal<BufferedSnapshot | undefined>();
   const [playbackStatus, setPlaybackStatus] = createSignal<PlaybackStatus | undefined>();
@@ -548,17 +547,14 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const isPaused = () => effectivePaused(stream().is_paused);
 
   // The Take that this page shows. Everything that names a Take and every command reads it from here,
-  // so that they cannot mean different ones. While a Take is recorded, an opened one counts only as
-  // long as the viewer shows it.
-  const takeOnPage = () => {
-    const opened = modeActive() && (previewActive() || !isRecording()) ? previewTakeId() : undefined;
-    return resolveTakeOnPage({
+  // so that they cannot mean different ones.
+  const takeOnPage = () =>
+    resolveTakeOnPage({
       project: proj.project,
-      openedTakeId: opened,
+      openedTakeId: previewTakeId(),
       openedProjectId: targetContextProjectId(),
       recording: isRecording(),
     });
-  };
   const takeOnPageData = () => {
     const on = takeOnPage();
     if (on.kind !== "opened" && on.kind !== "recording") return undefined;
@@ -573,18 +569,12 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // explicitly selected take creates a command target. The immutable owner travels with every
   // request, and changing it resets the child controller even if project/take numbers are reused.
   const transcriptSelection = (): TranscriptSelection | undefined => {
-    const takeId = previewTakeId();
-    if (takeId == null) return undefined;
-    const segment = proj.project.segments.find((candidate) => candidate.takes.some((t) => t.id === takeId));
-    const take = segment?.takes.find((candidate) => candidate.id === takeId);
-    if (!segment || !take) return undefined;
-    const recordingTake =
-      proj.project.recordingTakeId === take.id &&
-      (proj.project.recordingSegmentId == null || proj.project.recordingSegmentId === segment.id);
+    const on = takeOnPage();
+    if (on.kind !== "opened") return undefined;
     return {
-      takeRef: { project: proj.project.id, segment: segment.id, take: take.id },
-      takeOwnershipId: take.takeOwnershipId,
-      recordingTake,
+      takeRef: { project: proj.project.id, segment: on.segmentId, take: on.takeId },
+      takeOwnershipId: takeOnPageData()?.takeOwnershipId,
+      recordingTake: proj.project.recordingTakeId === on.takeId,
     };
   };
   // marker ticks for the previewed take's scrubber (positionMs → % of take length).
@@ -1436,11 +1426,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
               }
               playing={previewState() === "playing"}
               ended={previewState() === "ended"}
-              onPlayPause={() => {
-                // After a visit to another page the Take is still open, but nothing plays.
-                if (takeOnPage().kind === "opened" && !session()) setPlayWanted(true);
-                else playerApi()?.toggle();
-              }}
+              onPlayPause={() => playerApi()?.toggle()}
               onSeek={(ms) => {
                 setPlayheadMs(ms);
                 playerApi()?.seekMs(ms);

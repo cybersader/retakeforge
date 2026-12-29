@@ -81,6 +81,22 @@ export async function commandTargetTest(page, base) {
     return { PASS: stillRecording.includes("Segment 3") && opened[0].state === "discarded" && opened[1].state === "active", stillRecording, opened };
   });
 
+  await run("anOpenedTakeIsOverAfterAVisitToAnotherPage", async () => {
+    const tab = label => page.evaluate(text => [...document.querySelectorAll('[data-fr="studio-topbar"] nav button')].find(b => b.innerText.startsWith(text)).click(), label);
+    await page.click('[data-seg-id="1"] [data-rf-name="Play take"]');
+    await waitFor(page, () => document.querySelector('[data-rf-name="Viewport status"]').innerText.includes("Segment 1"), 5_000);
+    await tab("Export");
+    await waitFor(page, () => !document.querySelector('[data-rf-name="Viewport status"]')?.offsetParent, 5_000);
+    await tab("Capture");
+    await waitFor(page, () => document.querySelector('[data-rf-name="Viewport status"]')?.offsetParent, 5_000);
+    const named = await viewer();
+    const button = await page.evaluate(() => document.querySelector('[data-seg-id="1"] [data-rf-name="Play take"]').title);
+    await page.keyboard.press("x");
+    await waitFor(page, () => document.querySelectorAll('[data-seg-id="3"] [data-take-state="discarded"]').length === 2, 5_000);
+    const after = await rows();
+    return { PASS: named.includes("Segment 3") && button === "Play take" && after[0].state === "active", named, button, after };
+  });
+
   await run("theQuestionAndTheFocusStayInTheirRow", async () => {
     // The page gets new data every second here. The rows must not be made anew.
     const row = '[data-seg-id="2"] [data-rf-name="Take row"]', trash = `${row} [data-rf-name="Delete take"]`;
