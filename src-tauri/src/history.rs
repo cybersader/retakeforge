@@ -97,7 +97,8 @@ impl Step {
                     .find(|t| self::key(t) == key);
                 let is_new = known.is_none() && !self.known.contains(&key);
                 let ran = known.as_ref().is_some_and(|old| Some(old.id) == step_ran);
-                if self.left_out(take)
+                // With no Take to go back into, what was left out comes back as a Take of its own.
+                if (self.left_out(take) && step_ran.is_some())
                     || self.moved_by_rewind(take, known.as_deref())
                     || (changes_hands && ran && take.media_source_id.is_some())
                 {
@@ -261,6 +262,9 @@ fn keep_longer(old: &mut Take, live: &Take) -> bool {
 fn carry_over(target: &mut Project, live: &Project, place: usize, row: usize) {
     let from = &live.segments[place];
     let mut take = from.takes[row].clone();
+    if take.state == TakeState::Abandoned {
+        take.state = TakeState::Active;
+    }
     if takes(target).any(|t| t.id == take.id) {
         take.id = takes(target).map(|t| t.id).max().unwrap_or(0) + 1;
         for marker in &mut take.markers {
@@ -268,7 +272,16 @@ fn carry_over(target: &mut Project, live: &Project, place: usize, row: usize) {
         }
     }
     if let Some(segment) = target.segments.iter_mut().find(|s| s.id == from.id) {
-        let row = row.min(segment.takes.len());
+        // Behind the same neighbour as now. Row numbers differ if the step has an empty row.
+        let place_of = |other: &Take| {
+            let other = key(other);
+            segment.takes.iter().position(|t| key(t) == other)
+        };
+        let (earlier, later) = (&from.takes[..row], &from.takes[row + 1..]);
+        let behind = earlier.iter().rev().find_map(place_of).map(|at| at + 1);
+        let row = behind
+            .or_else(|| later.iter().find_map(place_of))
+            .unwrap_or(segment.takes.len());
         segment.takes.insert(row, take);
     } else {
         // Its Segment is newer than the step as well.

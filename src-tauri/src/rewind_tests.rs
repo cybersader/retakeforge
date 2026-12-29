@@ -735,6 +735,24 @@ fn undo_after_two_quick_presses_puts_a_late_group_in_its_place() {
     }
 }
 
+/// The rest of the first press never got a group, because Pause dropped it.
+#[test]
+fn a_newer_take_does_not_come_back_in_front_of_an_older_one() {
+    let mut d = Desk::new(3.0, 1000);
+    d.say(500);
+    d.rewind();
+    d.pause();
+    d.resume();
+    d.say(7_300);
+    d.rewind();
+    d.say(2_000);
+    let after = rows(&d.stop());
+    assert_eq!(video(&d.undo()), span(&[0..=9]));
+    assert_eq!(video(&d.undo()), span(&[0..=9]));
+    d.redo();
+    assert_eq!(rows(&d.redo()), after);
+}
+
 /// Whatever is pressed in whatever order: every saved group has one place, and they stay in order.
 #[test]
 fn no_order_of_presses_loses_doubles_or_mixes_groups() {
