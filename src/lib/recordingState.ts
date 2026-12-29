@@ -39,6 +39,10 @@ export function stopMessage(stop: RecordingStop): string {
     : `Nothing is being recorded because ${reason}. ${next}`;
 }
 
+export function missingMessage(takes: number): string {
+  return `Footage of ${takes} ${takes === 1 ? "Take" : "Takes"} in this project is missing or damaged on the disk.`;
+}
+
 export function spaceMessage(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 1) return "The disk has room for less than a minute of recording.";

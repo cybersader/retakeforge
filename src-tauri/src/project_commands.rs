@@ -2505,6 +2505,8 @@ fn install_detached_project(app: &crate::AppState, project: &Project) -> Result<
     *project_slot = project.clone();
     *directory_slot = None;
     crate::recording::forget_stop(app);
+    app.takes_missing_footage
+        .store(0, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
@@ -2522,6 +2524,7 @@ fn install_open_project(
         *directory_slot = Some(dir);
     }
     crate::recording::forget_stop(app);
+    crate::recording::check_footage(app);
     write_last_project_id(&app.data_dir, project.id);
     if let Ok(mut u) = app.undo_stack.lock() {
         u.clear();

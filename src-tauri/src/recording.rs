@@ -8,7 +8,7 @@
 use crate::buffer::SourceId;
 use crate::project_commands::{self, EndedTake};
 use crate::spool::GopSpool;
-use crate::types::{Project, ProjectStatus};
+use crate::types::{Project, ProjectStatus, TakeState};
 use crate::video::Gop;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
@@ -512,6 +512,46 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+/// Count the Takes of the open project that lost footage. The first and the last group tell: a Take is
+/// one piece of one file, and damage hides everything behind it.
+pub fn check_footage(app: &AppState) {
+    let takes: Vec<_> = match app.project.read() {
+        Ok(project) => project
+            .segments
+            .iter()
+            .flat_map(|segment| &segment.takes)
+            .filter(|take| {
+                take.duration_ms > 0
+                    && take.media_source_id.is_some()
+                    && !matches!(take.state, TakeState::Discarded | TakeState::Abandoned)
+            })
+            .map(|take| (take.media_source_id.clone(), take.buffer_range.clone()))
+            .collect(),
+        Err(_) => return,
+    };
+    let active = app.spool.lock();
+    let archived = app.archived_spools.lock();
+    let (Ok(active), Ok(archived)) = (active, archived) else {
+        return;
+    };
+    let holds = |source: &Option<String>, seq: u64| {
+        active
+            .iter()
+            .chain(archived.iter())
+            .any(|spool| spool.source_id().map(|id| id.to_hex()) == *source && spool.holds(seq))
+    };
+    let missing = takes
+        .iter()
+        .filter(|(source, range)| {
+            !holds(source, range.first_gop_index) || !holds(source, range.last_gop_index)
+        })
+        .count() as u32;
+    if missing > 0 {
+        tracing::warn!(name: "rf.footage_missing", takes = missing, "Footage of the open project is missing");
+    }
+    app.takes_missing_footage.store(missing, SeqCst);
+}
+
 /// The person has read why recording stopped.
 #[tauri::command]
 pub async fn recording_stop_dismiss(app: tauri::State<'_, AppState>) -> Result<(), String> {
@@ -735,6 +775,40 @@ mod tests {
                 "{torn}"
             );
             assert!(!GopSpool::open(&path).unwrap().can_append(), "{torn}");
+        }
+    }
+
+    #[test]
+    fn numbers_behind_a_damaged_place_are_not_given_out_again() {
+        // Once the index knows the last groups, once only the project does.
+        for index_is_old in [false, true] {
+            let mut r = Recorder::new();
+            project_commands::create_project_impl(&r.app, "Damaged").unwrap();
+            r.press_start().unwrap();
+            for _ in 0..3 {
+                r.second();
+            }
+            let first = r.footage_file();
+            let index = crate::spool::sidecar_path(&first);
+            let early = std::fs::read(&index).unwrap();
+            let third = std::fs::metadata(&first).unwrap().len() / 3 * 2;
+            for _ in 0..3 {
+                r.second();
+            }
+            stream_stopped(&r.app, r.pts_ms);
+            project_commands::autosave_project(&r.app, &r.project());
+            let dir = r.dir;
+            drop(r.app);
+            if index_is_old {
+                std::fs::write(&index, early).unwrap();
+            }
+            let mut bytes = std::fs::read(&first).unwrap();
+            bytes[third as usize + 41..][..4].copy_from_slice(&[0xff; 4]);
+            std::fs::write(&first, bytes).unwrap();
+
+            let app = AppState::new(dir.path().to_path_buf());
+            assert_eq!(app.buffer.next_seq(), 6, "index is old: {index_is_old}");
+            assert_eq!(app.takes_missing_footage.load(SeqCst), 1);
         }
     }
 

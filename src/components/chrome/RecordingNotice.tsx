@@ -1,7 +1,8 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { hasTauri } from "../../lib/globalKeymap";
-import { LOW_SPACE_SECONDS, saveFailed, spaceMessage, stopMessage } from "../../lib/recordingState";
+import { LOW_SPACE_SECONDS, missingMessage, saveFailed, spaceMessage, stopMessage } from "../../lib/recordingState";
 import { useStreamStats } from "../../lib/useStreamStats";
+import { useProject } from "../../state/projectStore";
 import { log } from "../../logger";
 
 /** How long the hint about the space stays. It comes once per recording. */
@@ -50,6 +51,14 @@ export function RecordingNotice() {
   });
   onCleanup(() => clearTimeout(timer));
 
+  // Once per project, until the person has read it.
+  const project = useProject();
+  const [read, setRead] = createSignal<number>();
+  const missing = () => {
+    const takes = stats().takes_missing_footage ?? 0;
+    return takes > 0 && read() !== project.project.id ? missingMessage(takes) : undefined;
+  };
+
   return (
     <>
       <Show when={failed() !== closed() && failed()}>
@@ -58,6 +67,20 @@ export function RecordingNotice() {
           <span class="min-w-0 flex-1 text-text-primary">{failed()}</span>
           <button
             onClick={() => void close()}
+            title="Dismiss"
+            aria-label="Dismiss"
+            class="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+          >
+            ✕
+          </button>
+        </div>
+      </Show>
+      <Show when={missing()}>
+        <div data-rf-name="Missing footage" role="status" class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
+          <span class="shrink-0 text-warn">⚠</span>
+          <span class="min-w-0 flex-1 text-text-primary">{missing()}</span>
+          <button
+            onClick={() => setRead(project.project.id)}
             title="Dismiss"
             aria-label="Dismiss"
             class="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-text-secondary hover:bg-surface-inset hover:text-text-primary"

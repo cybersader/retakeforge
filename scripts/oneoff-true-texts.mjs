@@ -102,6 +102,16 @@ export async function trueTextsTest(page, base) {
     return { PASS: !(await shown('[data-rf-name="Low disk space"]')) };
   });
 
+  await run("missingFootageIsSaid", async () => {
+    await again();
+    const note = '[data-rf-name="Missing footage"]';
+    await stats({ takes_missing_footage: 2 });
+    await until(note, "Footage of 2 Takes in this project is missing or damaged on the disk.");
+    await page.click(`${note} [aria-label="Dismiss"]`);
+    await waitFor(page, s => !document.querySelector(s), 5_000, note);
+    return { PASS: true };
+  });
+
   await run("nothingIsLiveWithoutVideo", async () => {
     await again();
     await stats({});

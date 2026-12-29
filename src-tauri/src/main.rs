@@ -77,6 +77,8 @@ pub struct AppState {
     pub recording_space_left_s: AtomicU64,
     /// Asks the system for the free bytes on the disk of a path. A field so that tests can fill it.
     pub free_space: fn(&std::path::Path) -> Option<u64>,
+    /// Takes of the open project whose footage is not on the disk as a whole.
+    pub takes_missing_footage: std::sync::atomic::AtomicU32,
     /// Counts the streams since launch. Group numbers go on across a reconnect, so this is what
     /// tells the page that a new stream began.
     pub stream_session: AtomicU64,
@@ -434,7 +436,7 @@ impl AppState {
         let diag = retakeforge::diag::DiagRecorder::start(launcher);
         tracing::info!(name: "rf.clock_sync", node_us=diag.now_us());
         retakeforge::diag::panic::attach_recorder(&diag);
-        Self {
+        let app = Self {
             buffer,
             rtmp_server,
             stats,
@@ -444,6 +446,7 @@ impl AppState {
             recording_stop: std::sync::Mutex::new(None),
             recording_space_left_s: AtomicU64::new(recording::SPACE_UNKNOWN),
             free_space: recording::free_space,
+            takes_missing_footage: std::sync::atomic::AtomicU32::new(0),
             stream_session: AtomicU64::new(0),
             resume_pending: Arc::new(AtomicBool::new(false)),
             markers: std::sync::RwLock::new(Vec::new()),
@@ -495,7 +498,9 @@ impl AppState {
                 retakeforge::updater::interlock::InterlockSnapshot::default(),
             )
             .0,
-        }
+        };
+        recording::check_footage(&app);
+        app
     }
 
     fn restore_creator(
@@ -506,7 +511,8 @@ impl AppState {
         // Retention-sweep previous runs' spools, open survivors read-only, and continue global
         // GOP seq numbering from their high-water mark so restored takes stay resolvable across
         // restarts without colliding with new GOPs.
-        let archived: Vec<spool::GopSpool> = storage::sweep_spools_with_project_pins(data_dir, 5)
+        let paths = storage::sweep_spools_with_project_pins(data_dir, 5);
+        let archived: Vec<spool::GopSpool> = paths
             .iter()
             .filter_map(|p| match spool::GopSpool::open(p) {
                 Ok(sp) => Some(sp),
@@ -516,7 +522,20 @@ impl AppState {
                 }
             })
             .collect();
-        let high_water = archived.iter().filter_map(|sp| sp.max_seq()).max();
+        // Behind everything that a file, its index or a project names. Footage can be damaged or gone,
+        // and its numbers must not come back with other pictures. A number this high is damage itself.
+        const PLAUSIBLE: u64 = 1 << 40;
+        let high_water = archived
+            .iter()
+            .filter_map(|sp| sp.highest_known())
+            .chain(
+                paths
+                    .iter()
+                    .filter_map(|path| spool::highest_assigned(path)),
+            )
+            .chain(storage::highest_project_group(data_dir))
+            .filter(|seq| *seq < PLAUSIBLE)
+            .max();
         if let Some(hw) = high_water {
             let next_seq = buffer.reseed_next(hw.saturating_add(1));
             stats.gops_completed.store(next_seq, Ordering::SeqCst);

@@ -231,6 +231,8 @@ pub struct GopSpool {
     /// A write failed part way, or `open` found the rest of such a write. What is in the index stays
     /// readable, and nothing is ever written behind it: recording goes on in a new file.
     append_closed: bool,
+    /// The highest group that the payload or the sidecar names, also behind a damaged place.
+    highest_known: Option<u64>,
     bytes: u64,
     /// Memoized validated sidecar. Per-GOP assignment mutates only its tail range in memory.
     codec_memo: Option<CodecSidecarV2>,
@@ -697,6 +699,14 @@ fn read_seq_coverage_evidence(path: &Path) -> io::Result<SeqCoverageEvidence> {
     Ok(SeqCoverageEvidence::NativeV2(coverage))
 }
 
+/// The highest group that the sidecar of a file names, even if the file itself cannot be opened.
+pub fn highest_assigned(path: &Path) -> Option<u64> {
+    match read_seq_coverage_evidence(path) {
+        Ok(SeqCoverageEvidence::NativeV2(ranges)) => ranges.iter().map(|r| r.last_seq).max(),
+        _ => None,
+    }
+}
+
 fn tombstone_path(data_dir: &Path) -> PathBuf {
     data_dir.join(SWEEP_TOMBSTONE_FILE)
 }
@@ -898,7 +908,12 @@ fn skip_record(reader: &mut BufReader<File>) -> io::Result<(u64, u64)> {
     let frame_count = r_u32(reader)?;
     let mut len = 8 * 4 + 4u64;
     for _ in 0..frame_count {
-        let _is_video = r_u8(reader)?;
+        if r_u8(reader)? > 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "spool frame has no valid kind",
+            ));
+        }
         let _timestamp = r_u32(reader)?;
         let frame = r_u32(reader)?;
         reader.seek_relative(i64::from(frame))?;
@@ -1401,6 +1416,7 @@ impl GopSpool {
             index: Vec::new(),
             append_order_valid: true,
             append_closed: false,
+            highest_known: None,
             bytes: 0,
             codec_memo: Some(sidecar),
             sidecar_dirty: false,
@@ -1464,27 +1480,34 @@ impl GopSpool {
     }
 
     /// Open an existing v1 payload, rebuilding the in-memory index without rewriting it.
+    ///
+    /// A full disk or a power cut can leave the start of a group at the end. A damaged length in the
+    /// middle looks the same from here, but then there is footage behind it. Either way the groups
+    /// before that place stay usable and nothing on the disk is changed.
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut index = Vec::new();
         let mut offset = 0u64;
         let mut previous_seq = None;
         let mut append_order_valid = true;
-        let mut append_closed = false;
+        let mut unreadable_end = false;
         {
             let file = File::open(path)?;
             let file_len = file.metadata()?.len();
             let mut reader = BufReader::new(file);
             while offset < file_len {
-                // A full disk or a power cut can leave the start of a group at the end. Everything
-                // before it is whole and stays usable.
                 let (seq, record_len) = match skip_record(&mut reader) {
                     Ok(record) if record.1 <= file_len - offset => record,
                     Ok(_) => {
-                        append_closed = true;
+                        unreadable_end = true;
                         break;
                     }
-                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                        append_closed = true;
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                        ) =>
+                    {
+                        unreadable_end = true;
                         break;
                     }
                     Err(error) => return Err(error),
@@ -1512,6 +1535,7 @@ impl GopSpool {
         }
 
         let payload_max = index.iter().map(|entry| entry.seq).max();
+        let mut highest_known = payload_max;
         // Read the document SHAPE before any conversion: `read_sidecar` normalizes a pre-v2 file
         // into the v2 struct, after which the two are indistinguishable in memory.
         let legacy_epoch_zero_authorized = sidecar_document_is_legacy(path);
@@ -1523,7 +1547,17 @@ impl GopSpool {
             }
         };
         if let Some(sidecar) = codec_memo.as_mut() {
-            if sidecar.prune_to_payload_max(payload_max) {
+            let assigned = sidecar.ranges.iter().map(|range| range.last_seq).max();
+            highest_known = highest_known.max(assigned);
+            if unreadable_end {
+                tracing::warn!(
+                    name: "rf.footage_unreadable",
+                    last_group = payload_max,
+                    known_group = highest_known,
+                    bytes = offset,
+                    "Recorded footage ends in something that cannot be read"
+                );
+            } else if sidecar.prune_to_payload_max(payload_max) {
                 // Payload is authoritative after a sidecar-first crash. Persist the repaired
                 // snapshot so retrying the missing numeric sequence cannot regress assignment.
                 write_sidecar(path, sidecar)?;
@@ -1546,7 +1580,8 @@ impl GopSpool {
             payload,
             index,
             append_order_valid,
-            append_closed,
+            append_closed: unreadable_end,
+            highest_known,
             bytes: offset,
             codec_memo,
             sidecar_dirty: false,
@@ -2208,6 +2243,15 @@ impl GopSpool {
     pub fn last_seq(&self) -> Option<u64> {
         self.index.last().map(|entry| entry.seq)
     }
+    /// No new group may get this number or a lower one.
+    pub fn highest_known(&self) -> Option<u64> {
+        self.highest_known.max(self.max_seq())
+    }
+
+    pub fn holds(&self, seq: u64) -> bool {
+        self.index.iter().any(|entry| entry.seq == seq)
+    }
+
     pub fn max_seq(&self) -> Option<u64> {
         self.index.iter().map(|entry| entry.seq).max()
     }
@@ -2365,6 +2409,39 @@ mod tests {
         assert_eq!(read.len(), 5);
         for (seq, gop) in read {
             assert_eq!(gop.frames[0].data, payload(seq), "group {seq}");
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn damage_in_the_middle_changes_nothing_on_the_disk() {
+        let path = tmp("damaged-middle");
+        cleanup(&path);
+        let epoch = CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+        let mut spool = GopSpool::create(&path).unwrap();
+        for seq in 1..7u64 {
+            spool
+                .append_evidenced(seq, 0, &gop(seq * 1000, &[seq as u8; 100]), &epoch)
+                .unwrap();
+        }
+        spool.flush_codec_sidecar().unwrap();
+        let third = spool.index[2].offset as usize;
+        drop(spool);
+        // The length of the first frame of the third group.
+        let whole = fs::read(&path).unwrap();
+        for damage in [[0xff, 0xff, 0xff, 0x7f], [0, 0, 0, 0]] {
+            let mut bytes = whole.clone();
+            bytes[third + 41..third + 45].copy_from_slice(&damage);
+            fs::write(&path, &bytes).unwrap();
+            let sidecar = fs::read(sidecar_path(&path)).unwrap();
+
+            let mut opened = GopSpool::open(&path).unwrap();
+            assert_eq!(opened.read_range(1, 6).unwrap().len(), 2);
+            assert!(!opened.can_append());
+            assert_eq!(opened.highest_known(), Some(6));
+            assert!(opened.holds(2) && !opened.holds(3));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::read(sidecar_path(&path)).unwrap(), sidecar);
         }
         cleanup(&path);
     }

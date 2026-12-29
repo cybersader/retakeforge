@@ -266,6 +266,27 @@ pub fn non_archived_project_seq_ranges(
     }
 }
 
+/// The highest group that any project names, open, deleted or only in its backup. A group with that
+/// number may be missing on the disk, but no other group may ever get it.
+pub fn highest_project_group(data_dir: &Path) -> Option<u64> {
+    let folders = |root: &str| {
+        fs::read_dir(data_dir.join(root))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    folders("projects")
+        .chain(folders("archived-projects"))
+        .chain([data_dir.join("autosave")])
+        .flat_map(|dir| ["project.json", "project.json.bak"].map(|name| rf_path(&dir, name)))
+        .filter_map(|path| read_json::<Project>(&path).ok())
+        .flat_map(|project| project.segments)
+        .flat_map(|segment| segment.takes)
+        .map(|take| take.buffer_range.last_gop_index)
+        .max()
+}
+
 pub fn sweep_spools_with_project_pins(data_dir: &Path, keep: usize) -> Vec<PathBuf> {
     match non_archived_project_seq_ranges(data_dir) {
         Ok(ranges) => crate::spool::GopSpool::sweep_keep_newest_pinned(data_dir, keep, &ranges),

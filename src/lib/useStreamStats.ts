@@ -27,6 +27,8 @@ export interface StreamStats {
   recording_armed?: boolean;
   /** Seconds of footage that still fit on the disk; only while recording. */
   recording_space_left_s?: number | null;
+  /** Takes of the open project whose footage is not on the disk as a whole. */
+  takes_missing_footage?: number;
   /** The project file on disk is older than what the page shows. */
   autosave_failed?: boolean;
   /** Goes up with every new stream. Group numbers only go on, so they cannot show it. */
