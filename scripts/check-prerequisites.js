@@ -28,7 +28,10 @@ function info(message) { log(COLORS.blue, '→', message); }
 
 function run(command, args = []) {
   try {
-    return execFileSync(command, args, {
+    const isWindowsCmd = process.platform === 'win32' && command === 'npm';
+    const file = isWindowsCmd ? (process.env.ComSpec || 'cmd.exe') : command;
+    const fileArgs = isWindowsCmd ? ['/d', '/s', '/c', command, ...args] : args;
+    return execFileSync(file, fileArgs, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
@@ -128,13 +131,19 @@ if (bunVersion) {
   allGood = false;
 }
 
-if (nodeVersion && npmVersion) {
+if (nodeVersion) {
   success(`Node.js: ${nodeVersion}`);
+} else {
+  error('Node.js 22+: Not found (required for Tauri build hooks and repository scripts)');
+  missing.push('node');
+  allGood = false;
+}
+
+if (npmVersion) {
   success(`npm: ${npmVersion}`);
 } else {
-  if (!nodeVersion) error('Node.js 22+: Not found (required for Tauri build hooks and repository scripts)');
-  if (!npmVersion) error('npm: Not found (required for Tauri build hooks)');
-  missing.push('node');
+  error('npm: Not found (required for Tauri build hooks)');
+  if (!missing.includes('node')) missing.push('node');
   allGood = false;
 }
 
