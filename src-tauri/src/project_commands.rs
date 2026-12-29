@@ -4914,6 +4914,7 @@ mod tests {
             let mut new_take = p.segments[0].takes[0].clone();
             new_take.id = 999;
             new_take.duration_ms = 0;
+            new_take.take_ownership_id = best_effort_take_ownership_id();
             p.segments[0].takes.push(new_take);
             p.recording_take_id = Some(999);
         }
@@ -5019,6 +5020,7 @@ mod tests {
             let mut new_take = p.segments[0].takes[0].clone();
             new_take.id = 999;
             new_take.duration_ms = 0;
+            new_take.take_ownership_id = best_effort_take_ownership_id();
             p.segments[0].takes.push(new_take);
             p.recording_take_id = Some(999);
         }

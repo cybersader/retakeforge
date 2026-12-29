@@ -26,6 +26,12 @@ fn takes(project: &Project) -> impl Iterator<Item = &Take> {
     project.segments.iter().flat_map(|segment| &segment.takes)
 }
 
+/// The number of this Take in another version of the project.
+fn number_of(project: &Project, take: &Take) -> Option<u64> {
+    let key = key(take);
+    takes(project).find(|t| self::key(t) == key).map(|t| t.id)
+}
+
 impl Step {
     /// `project` as it is, or was, after `earlier`.
     pub fn after(project: Project, earlier: Option<&Step>) -> Self {
@@ -40,13 +46,13 @@ impl Step {
     /// The project of this step, with everything that was recorded up to `live`.
     pub fn restore(&self, live: &Project, recording: bool) -> Result<Project, String> {
         let mut target = self.project.clone();
-        if recording {
-            if let Some(id) = live.recording_take_id {
-                if takes(live).any(|t| t.id == id) && !takes(&target).any(|t| t.id == id) {
-                    return Err("Can't undo/redo while recording: it would remove the take \
-                                currently in progress. Stop recording first."
-                        .into());
-                }
+        // A number can belong to another Take by now, so the running Take is found by its key.
+        if let Some(running) = live.recording_take_id.filter(|_| recording) {
+            let running = takes(live).find(|t| t.id == running);
+            if running.is_some_and(|t| t.duration_ms == 0 && number_of(&target, t).is_none()) {
+                return Err("Can't undo/redo while recording: it would remove the take \
+                            currently in progress. Stop recording first."
+                    .into());
             }
         }
         for (place, segment) in live.segments.iter().enumerate() {
@@ -67,15 +73,22 @@ impl Step {
                 }
             }
         }
-        // Where recording goes is a fact of now, never of the step.
-        target.recording_take_id = live.recording_take_id.filter(|_| recording);
+        // Where recording goes is a fact of now, never of the step. A Take that was carried over can
+        // have a new number.
+        let moved = |id: u64| {
+            let take = takes(live).find(|t| t.id == id)?;
+            number_of(&target, take)
+        };
+        let running = live.recording_take_id.filter(|_| recording).and_then(moved);
+        let after = live.recording_insert_after.and_then(moved);
+        target.recording_take_id = running;
         target.pending_press_started_ms = live.pending_press_started_ms.filter(|_| recording);
         if recording {
             target.status = live.status.clone();
             target.recording_segment_id = live
                 .recording_segment_id
                 .filter(|id| target.segments.iter().any(|s| s.id == *id));
-            target.recording_insert_after = live.recording_insert_after;
+            target.recording_insert_after = after;
         } else if matches!(target.status, ProjectStatus::Recording) {
             target.status = ProjectStatus::Draft;
         }
@@ -261,6 +274,38 @@ mod tests {
         assert!(lengths(&redo_impl(&app).unwrap()).is_empty());
         assert_eq!(lengths(&undo_impl(&app).unwrap()), [3]);
         assert_eq!(lengths(&undo_impl(&app).unwrap()), [3]);
+    }
+
+    /// Take 2 is deleted, and the next one gets its number.
+    #[test]
+    fn a_number_that_is_used_again_does_not_mix_two_takes() {
+        let (app, _dir) = app();
+        start(&app);
+        record(&app, 1..4);
+        act(&app, |p| {
+            new_take_impl(p, 1).unwrap();
+        });
+        record(&app, 4..9);
+        recording::stream_stopped(&app, 9_000);
+        act(&app, |p| {
+            delete_take_impl(p, 1, 2).unwrap();
+        });
+        start(&app);
+        record(&app, 20..22);
+        assert_eq!(app.project.read().unwrap().recording_take_id, Some(2));
+
+        let undone = undo_impl(&app).unwrap();
+        record(&app, 22..27);
+        let all = |project: &Project| -> Vec<_> {
+            let takes = project.segments[0].takes.iter();
+            takes
+                .map(|t| (t.id, t.buffer_range.first_gop_index, t.duration_ms / 1000))
+                .collect()
+        };
+        assert_eq!(all(&undone), [(1, 1, 3), (3, 20, 2), (2, 4, 5)]);
+        assert_eq!(undone.recording_take_id, Some(3));
+        let now = app.project.read().unwrap().clone();
+        assert_eq!(all(&now), [(1, 1, 3), (3, 20, 7), (2, 4, 5)]);
     }
 
     /// Start was pressed again, and its first group is not here yet.
