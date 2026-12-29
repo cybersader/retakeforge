@@ -202,7 +202,6 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
   const { chooser: c, player: p, room } = props;
   const saving = () => room.state().kind === "saving" || room.state().kind === "retry";
   const length = () => c.shown() ? ` ${seconds(spanMs(c.shown()!))}s` : "";
-  const dragHint = room.dragHint.during(() => !props.hidden && props.steady && !props.byKeys && !c.span());
   const keys = () => {
     switch (props.focus) {
       case "start": return "Left or right moves the start, OK goes to the end, down goes to Save.";
@@ -213,7 +212,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
       default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes the clip, down goes to Save. ${props.live ? "Back twice opens the menu." : "Back returns to Live."}`;
     }
   };
-  const tip = () => {
+  const message = () => {
     const state = room.state(), missed = saveNews(room)?.hint;
     if (missed) return missed;
     if (state.kind === "retry") return state.hint;
@@ -224,9 +223,13 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";
     if (c.shortened()) return "The oldest video has rolled off, so this clip now starts later.";
     if (c.span() && c.longest() && props.focus !== "save") return "12 seconds is the longest clip you can save.";
-    if (props.byKeys) return keys();
-    return dragHint();
   };
+  const hint = room.hints.during(() => {
+    if (props.hidden || message() !== undefined) return;
+    if (props.byKeys) return props.focus ?? "picture";
+    if (props.steady && !c.span()) return "drag";
+  });
+  const tip = () => message() ?? (hint() === "drag" ? "Drag an edge to change the clip." : hint() ? keys() : "");
   // While a Save runs, the button only looks disabled. A disabled button would drop the outline of a
   // remote, and then the arrows and OK reach nothing.
   return <>

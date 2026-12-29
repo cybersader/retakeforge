@@ -602,7 +602,8 @@ describe("focus-independent Room TV remote", () => {
 
     const stageSrc = await Bun.file(new URL("../src/components/delay/DelayStage.tsx", import.meta.url)).text();
     expect(stageSrc).toContain("canControl={canUsePhysicalInput}");
-    expect(stageSrc).toContain("settingsOpen() || cameraOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || moreMenuOpen()");
+    expect(stageSrc).toContain("const sheetOpen = () => settingsOpen() || cameraOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || shareSheetOpen();");
+    expect(stageSrc).toMatch(/const canUsePhysicalInput = [^;]*sheetOpen\(\) \|\| moreMenuOpen\(\)/);
   });
 
   test("accepts exactly the public wire shapes and rejects private or malformed events", () => {

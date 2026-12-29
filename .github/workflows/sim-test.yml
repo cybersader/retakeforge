@@ -32,6 +32,7 @@ on:
       - "scripts/save-range-test.mjs"
       - "scripts/coach-habits-test.mjs"
       - "scripts/calm-look-back-test.mjs"
+      - "scripts/replay-hints-test.mjs"
       - "scripts/look-back-state-test.mjs"
       - "scripts/remote-control-test.mjs"
       - "scripts/phone-*.mjs"
@@ -146,10 +147,20 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
           RF_UI_CONCURRENCY: "2"
+          HINT_SHOTS_DIR: ${{ runner.temp }}/replay-hints
           RF_UI_REPORT_DIR: ${{ runner.temp }}/rf-ui-report
         run: |
           set -o pipefail
           bun run verify:ui 2>&1 | tee "$RUNNER_TEMP/ui-regression.log"
+
+      - name: Keep the three synthetic Replay hint pictures for review
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: replay-hints
+          retention-days: 3
+          path: ${{ runner.temp }}/replay-hints/*.png
+          if-no-files-found: warn
 
       - name: Run Diving Forge synthetic smoke test
         shell: bash

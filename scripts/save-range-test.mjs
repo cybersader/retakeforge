@@ -406,7 +406,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     const up = await press("ArrowUp"); await snap("10-remote-up-1920x1080");
     const left = await press("ArrowLeft"); await snap("11-remote-left-1920x1080");
     const down = await press("ArrowDown"); await snap("12-remote-save-1920x1080");
-    await page.keyboard.press("Enter"); await savedShown();
+    await sleep(250); await page.keyboard.press("Enter"); await savedShown();
     await sleep(400); const saved = await state(); // Someone reads "Saved" first. A quicker OK is the second half of a double press.
     await page.keyboard.press("Enter"); await live();
     // Two presses keep the clip as shown.
@@ -431,7 +431,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     return {
       PASS: up.focus === "Start of the clip" && !up.hidden && up.badge.includes("Live Delay") && up.tip.includes("moves the start") &&
         left.end - left.start === 7000 && down.focus.startsWith("Save") && down.tip.includes("OK saves this 7s") && !down.commits.length &&
-        saved.commits.length === 1 && keeps(left, saved.commits[0]) && saved.focus === "Live" && saved.tip.includes("OK goes back to Live") && asShown.focus === "Save 6s" && asShown.tip.includes("OK saves this 6s") &&
+        saved.commits.length === 1 && keeps(left, saved.commits[0]) && saved.focus === "Live" && saved.tip.includes("OK goes back to Live") && asShown.focus === "Save 6s" && asShown.tip === "" &&
         fast.focus === "End of the clip" && fast.end - fast.start === 8000 && walked.focus === "Save 7s" &&
         other.focus === "Live" && other.tip.includes("OK presses") && back.badge.includes("Live Delay") && back.commits.length === 2 &&
         lookBack.badge.includes("Look-Back") && lookBack.state === "live",

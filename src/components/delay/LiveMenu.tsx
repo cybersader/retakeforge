@@ -1,4 +1,5 @@
 import { createEffect, onCleanup, onMount, Show } from "solid-js";
+import type { Hints } from "../../lib/hint";
 import { backKey } from "../../lib/backNav";
 
 /** Long enough to read, short enough that a forgotten menu does not cover practice. */
@@ -34,10 +35,13 @@ export function LiveMenu(props: {
   /** The live picture in the corner, if somebody keeps it there. */
   live?: "shown" | "away";
   onLive?: () => void;
+  hints: Hints;
+  reveal: () => void;
   onKeep: () => void;
   onClips: () => void;
   onStop: () => void;
 }) {
+  const hint = props.hints.during(() => "menu");
   let keep!: HTMLButtonElement;
   let timer: ReturnType<typeof setTimeout> | undefined;
   function restart() {
@@ -55,8 +59,8 @@ export function LiveMenu(props: {
   return (
     <div class="rf-live-menu" data-rf-live-menu="true" role="dialog" aria-modal="true" aria-label="Live Delay menu"
       onClick={e => { if (e.target === e.currentTarget) props.onKeep(); }}>
-      <div class="rf-live-menu-list">
-        <button ref={keep} type="button" data-rf-first="true" data-rf-menu-keep="true" onClick={() => props.onKeep()}>Keep watching</button>
+      <div class="rf-live-menu-list" onFocusIn={e => { if (e.target !== keep) props.hints.learned("menu"); }}>
+        <button ref={keep} type="button" data-rf-first="true" data-rf-menu-keep="true" onClick={() => { props.hints.learned("menu"); props.onKeep(); }}>Keep watching</button>
         <Show when={props.clipsNote === undefined} fallback={<p data-rf-menu-note="true">{props.clipsNote}</p>}>
           <button type="button" data-rf-menu-clips="true" onClick={() => props.onClips()}>
             Saved clips
@@ -70,7 +74,8 @@ export function LiveMenu(props: {
           Stop Live Delay
           <small>This goes back to the start screen. Your saved clips stay saved.</small>
         </button>
-        <p class="rf-live-menu-hint">Up or down moves, OK chooses. Back closes this menu.</p>
+        <button type="button" data-rf-hints-again="true" onClick={() => { props.onKeep(); props.hints.again(); props.reveal(); }}>Show the hints again</button>
+        <p class="rf-live-menu-hint" style={{ visibility: hint() ? "visible" : "hidden" }}>Up or down moves, OK chooses. Back closes this menu.</p>
       </div>
     </div>
   );
