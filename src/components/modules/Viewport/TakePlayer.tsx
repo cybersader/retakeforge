@@ -365,8 +365,10 @@ export function TakePlayer(props: {
       // Stale-session guard: a plan built from media deleted mid-playback appends only
       // surviving fragments, seals early, and ends near 0 of a long planned duration.
       // Surface the stale state instead of reporting a clean finish; closing rebuilds.
-      if (el.currentTime < 0.5 && session.durationMs > 1000) {
-        log.warn("preview", `ended at ${el.currentTime.toFixed(3)}s of ${session.durationMs}ms planned — media changed under the preview; it is stale`);
+      // WebKitGTK has already set the clock back to 0 here, so the video in the player says how far it went.
+      const reachedMs = Math.max(positionMs(), session.ranges.at(-1)?.endMs ?? 0);
+      if (reachedMs < 500 && session.durationMs > 1000) {
+        log.warn("preview", `ended at ${(reachedMs / 1000).toFixed(3)}s of ${session.durationMs}ms planned — media changed under the preview; it is stale`);
         setErrMsg("Preview is stale. The recording changed while it was open — reopen it to see the current cut.");
         setRetryable(false);
         setStale(true);
@@ -378,7 +380,7 @@ export function TakePlayer(props: {
       // Lifecycle: the playhead reached the take end — distinguishes a clean finish
       // from the mid-take stall family (a stall leaves `wanted` set and state
       // buffering, so the two are unambiguous in the log).
-      log.info("preview", `ended at ${el.currentTime.toFixed(3)}s of ${session.durationMs}ms planned`);
+      log.info("preview", `ended at ${(reachedMs / 1000).toFixed(3)}s of ${session.durationMs}ms planned`);
       props.onTime?.(session.durationMs); props.onLevel?.(0);
     });
     listen(el, "error", () => session.fail(el.error?.message || "Playback failed. Retry to load again."));

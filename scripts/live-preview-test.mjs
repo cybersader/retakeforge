@@ -38,7 +38,7 @@ function standIn() {
     static isTypeSupported() { return true; }
     readyState = "closed";
     addSourceBuffer() { this.buffer = new FakeBuffer(); this.buffer.player = this.player; return this.buffer; }
-    endOfStream() {}
+    endOfStream() { this.over = true; }
   };
   const url = URL.createObjectURL;
   URL.createObjectURL = thing => {
@@ -77,11 +77,16 @@ function standIn() {
     p.clock ??= now;
     if (p.shown && inView(p.video)) p.time = Math.min(range[1], p.time + (now - p.clock) / 1000);
     p.clock = now;
+    if (p.source.over && p.time >= range[1] && !p.ended) {
+      p.ended = p.paused = true;
+      // As in WebKitGTK, the clock is back at 0 before the page hears of the end.
+      setTimeout(() => { p.time = 0; p.video.dispatchEvent(new Event("ended")); }, 5);
+    }
     return p.time;
   };
   define(proto, "currentTime", function () { return play(of.get(this)); }, function (to) {
     const p = of.get(this); if (!p) return;
-    setup.jumps++; p.time = to; p.clock = undefined;
+    setup.jumps++; p.time = to; p.clock = undefined; p.ended = false;
     if (!p.shown) { p.seeking = true; return; } // This is the fault.
     setTimeout(() => this.dispatchEvent(new Event("seeked")), 5);
   });
@@ -267,6 +272,19 @@ export async function livePreviewTest(page, base) {
     await playTake(0);
     await waitFor(page, s => !document.querySelector(s), 5_000, loading);
     const error = await page.evaluate(() => document.querySelector('[data-rf-name="Preview error"]')?.innerText);
+    return { PASS: !error, error };
+  });
+
+  await run("theNormalEndOfATakeIsNoFault", async () => {
+    await playTake(0);
+    await waitFor(page, () => document.querySelector('[data-rf-name="Play take"]')?.dataset.rfPlaystate === "ended" ||
+      document.querySelector('[data-rf-name="Preview error"]'), 9_000);
+    const error = await page.evaluate(() => document.querySelector('[data-rf-name="Preview error"]')?.innerText);
+    // And it plays again.
+    if (!error) {
+      await page.click('[data-rf-name="Play take"]');
+      await waitFor(page, () => document.querySelector('[data-rf-name="Play take"]').dataset.rfPlaystate === "playing", 3_000);
+    }
     return { PASS: !error, error };
   });
 
