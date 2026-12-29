@@ -162,6 +162,20 @@ jobs:
           test -x "$CHROME"
           echo "PUPPETEER_EXECUTABLE_PATH=$CHROME" >> "$GITHUB_ENV"
 
+      - name: Install FFmpeg for the audio test
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+
+      - name: Run audio fMP4 MSE test
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -o pipefail
+          bun scripts/audio-mse-test.mjs 2>&1 | tee "$RUNNER_TEMP/audio-mse-test.log"
+
       - name: Build frontend
         run: bunx --no-install vite build
 
@@ -192,14 +206,6 @@ jobs:
         run: |
           set -o pipefail
           bun scripts/diving-forge-smoke.mjs 2>&1 | tee "$RUNNER_TEMP/diving-forge-smoke.log"
-
-      - name: Run audio fMP4 MSE test
-        shell: bash
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          set -o pipefail
-          bun scripts/audio-mse-test.mjs 2>&1 | tee "$RUNNER_TEMP/audio-mse-test.log"
 
       - name: Publish UI timing summary
         if: always()
