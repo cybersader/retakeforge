@@ -309,7 +309,7 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
               inputClass="mt-1 text-sm font-semibold w-full"
             />
             <div class="mt-2 flex gap-4 text-xs text-text-secondary">
-              <span><span class="text-base font-semibold text-accent">{ws().projects.length}</span> projects</span>
+              <span><span class="text-base font-semibold text-accent">{ws().projects.length}</span> {ws().projects.length === 1 ? "project" : "projects"}</span>
             </div>
           </div>
           <div>
@@ -369,7 +369,9 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
           <Show when={openError()}>
             <div class="flex items-center justify-between gap-2 border-b border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger">
               <span>Could not open project: {openError()}</span>
-              <button onClick={() => setOpenError(undefined)} class="rounded px-1.5 text-danger/80 hover:bg-danger/20 hover:text-danger" aria-label="Dismiss">✕</button>
+              <button onClick={() => setOpenError(undefined)} class="flex items-center rounded p-1 text-danger/80 hover:bg-danger/20 hover:text-danger" aria-label="Dismiss">
+                <Icon name="x" size={12} />
+              </button>
             </div>
           </Show>
 
@@ -389,8 +391,8 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
                           <div class="text-[10px] text-text-secondary opacity-70">archived · {fmtUpdated(a.modifiedAt)}</div>
                         </div>
                         <div class="flex gap-4 text-xs text-text-secondary opacity-70">
-                          <span><span class="font-semibold">{a.segments}</span> segments</span>
-                          <span><span class="font-semibold">{a.takes}</span> takes</span>
+                          <span><span class="font-semibold">{a.segments}</span> {a.segments === 1 ? "segment" : "segments"}</span>
+                          <span><span class="font-semibold">{a.takes}</span> {a.takes === 1 ? "take" : "takes"}</span>
                         </div>
                         <div class="mt-1 flex items-center gap-2">
                           <button
@@ -469,8 +471,8 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
                       </div>
                     </div>
                     <div class="flex gap-4 text-xs text-text-secondary">
-                      <span><span class="font-semibold text-text-primary">{p.segments}</span> segments</span>
-                      <span><span class="font-semibold text-text-primary">{p.takes}</span> takes</span>
+                      <span><span class="font-semibold text-text-primary">{p.segments}</span> {p.segments === 1 ? "segment" : "segments"}</span>
+                      <span><span class="font-semibold text-text-primary">{p.takes}</span> {p.takes === 1 ? "take" : "takes"}</span>
                     </div>
                     <button
                       onClick={() => void open(p.id)}

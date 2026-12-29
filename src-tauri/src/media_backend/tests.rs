@@ -1170,4 +1170,45 @@ mod fixture {
             );
         }
     }
+
+    #[test]
+    fn export_refuses_silent_overwrite_when_disallowed_and_replaces_when_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("walk.mp4");
+        let unused = dir.path().join("unused.flv");
+        std::fs::write(&output, b"original video").unwrap();
+        let mut called = false;
+        let refused = export_with_overwrite::<anyhow::Error>(
+            MediaBackend::FfmpegCli,
+            &unused,
+            &unused,
+            &[],
+            &output,
+            false,
+            |_| {
+                called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(!called, "exporter must not run when overwrite is disallowed");
+        assert!(refused.is::<DestinationExists>(), "unexpected error: {refused}");
+        assert_eq!(refused.to_string(), "walk.mp4 already exists. Choose another name.");
+        assert_eq!(std::fs::read(&output).unwrap(), b"original video");
+
+        export_with_overwrite::<anyhow::Error>(
+            MediaBackend::FfmpegCli,
+            &unused,
+            &unused,
+            &[],
+            &output,
+            true,
+            |destination| {
+                std::fs::write(destination, b"replaced video")?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"replaced video");
+    }
 }

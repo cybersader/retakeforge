@@ -311,7 +311,7 @@ export function fmtKeysFor(combo: string, isMac: boolean): string {
     if (k === "meta" || k === "super") return isMac ? "⌘" : "Meta";
     if (k === "shift") return isMac ? "⇧" : "Shift";
     if (k === "alt") return isMac ? "⌥" : "Alt";
-    return SYMBOL[k] ?? (k.length === 1 ? k.toUpperCase() : k);
+    return SYMBOL[k] ?? (/^f\d{1,2}$/.test(k) || k.length === 1 ? k.toUpperCase() : k);
   });
   return isMac ? tokens.join("") : tokens.join("+");
 }

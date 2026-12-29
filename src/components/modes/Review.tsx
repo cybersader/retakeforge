@@ -3,6 +3,7 @@ import { createSignal, createMemo, For, Show } from "solid-js";
 import { ViewportControls, type ViewportControlsValue } from "../shared/ViewportControls";
 import { OverflowBar, type OverflowItem } from "../shared/OverflowBar";
 import { TakeTile, type TakeTileData } from "../shared/TakeTile";
+import { Icon } from "../shared/Icon";
 import { Compare } from "./Compare";
 import { useProject } from "../../state/projectStore";
 import { useCommands } from "../../lib/commands";
@@ -156,12 +157,12 @@ export function Review() {
   ]);
 
   const actions = (): OverflowItem[] => [
-    { id: "active", label: "Set active", icon: "★ ", variant: "primary", title: "Set as active take (A)", onClick: () => onFocused("active") },
-    { id: "compare", label: "Compare", icon: "⇆ ", title: "Compare focused take with active (\\)", onClick: openCompare },
-    { id: "split", label: "Split", icon: "✂ ", title: "Split take (S)" },
-    { id: "tag", label: "Tag", icon: "🏷 ", title: "Add tag (T)" },
-    { id: "note", label: "Note", icon: "✎ ", title: "Add note (N)" },
-    { id: "discard", label: "Discard", icon: "🗑 ", title: "Discard take (D)", onClick: () => onFocused("discarded") },
+    { id: "active", label: "Set active", icon: <Icon name="star" size={13} />, variant: "primary", title: "Set as active take (A)", onClick: () => onFocused("active") },
+    { id: "compare", label: "Compare", icon: <Icon name="swap" size={13} />, title: "Compare focused take with active (\\)", onClick: openCompare },
+    { id: "split", label: "Split", icon: <Icon name="cut" size={13} />, title: "Split take (S)" },
+    { id: "tag", label: "Tag", icon: <Icon name="tag" size={13} />, title: "Add tag (T)" },
+    { id: "note", label: "Note", icon: <Icon name="pencil" size={13} />, title: "Add note (N)" },
+    { id: "discard", label: "Discard", icon: <Icon name="trash" size={13} />, title: "Discard take (D)", onClick: () => onFocused("discarded") },
   ];
 
   const [vp, setVp] = createStore<ViewportControlsValue>({
@@ -192,9 +193,9 @@ export function Review() {
           <div class="zone-fill">
             <div class="relative flex flex-1 items-center justify-center bg-black text-5xl text-text-secondary">
               <div class="absolute left-1.5 top-1.5 rounded bg-black/55 px-2 py-0.5 text-xs text-white backdrop-blur-sm">
-                Review · {heading()}
+                Review, {heading()}
               </div>
-              ▶
+              <Icon name="play" size={32} />
               <Show when={vp.statsOverlay}>
                 <div class="absolute bottom-1.5 left-1.5 rounded bg-black/50 px-1.5 py-1 font-mono text-[10px] text-gray-200 backdrop-blur-sm">
                   00:15 / 00:47

@@ -82,6 +82,9 @@ impl StitcherError {
                 if let Some(reason) = error.downcast_ref::<media_backend::DestinationAppeared>() {
                     return reason.to_string();
                 }
+                if let Some(reason) = error.downcast_ref::<media_backend::DestinationExists>() {
+                    return reason.to_string();
+                }
                 let io = error.downcast_ref::<std::io::Error>();
                 #[cfg(windows)]
                 if matches!(io.and_then(std::io::Error::raw_os_error), Some(32 | 33)) {
@@ -225,6 +228,31 @@ pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
     backend: MediaBackend,
     work_dir: &Path,
 ) -> Result<ExportedFile, StitcherError> {
+    export_gops_with_chapters_and_overwrite(
+        groups,
+        clock,
+        avc_sequence_header,
+        aac_sequence_header,
+        chapters,
+        output_path,
+        backend,
+        work_dir,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_gops_with_chapters_and_overwrite<R: GroupReader + ?Sized>(
+    groups: &mut R,
+    clock: &OutputClock,
+    avc_sequence_header: Option<Vec<u8>>,
+    aac_sequence_header: Option<Vec<u8>>,
+    chapters: &[OutputChapter],
+    output_path: &Path,
+    backend: MediaBackend,
+    work_dir: &Path,
+    allow_overwrite: bool,
+) -> Result<ExportedFile, StitcherError> {
     if groups.count() == 0 {
         return Err(StitcherError::NoData);
     }
@@ -256,12 +284,13 @@ pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
     let metadata_path = folder.join(work::CHAPTERS);
     let requested_chapters = write_chapters(chapters, &metadata_path)?;
 
-    let warning = media_backend::export(
+    let warning = media_backend::export_with_overwrite(
         backend,
         &flv_path,
         &metadata_path,
         &requested_chapters,
         &output_path,
+        allow_overwrite,
         |destination| run_ffmpeg_remux(&flv_path, &metadata_path, destination),
     )?;
     tracing::info!("Project export complete: {:?}", output_path);

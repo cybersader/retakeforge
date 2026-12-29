@@ -1,30 +1,26 @@
 import { createSignal, createEffect, onCleanup, For, Show } from "solid-js";
 import { theme, setTheme } from "../../lib/theme";
-import { useModuleLabels, fmtKeys } from "../../lib/commands";
-import { effectiveKeys } from "../../lib/keymap";
+import {
+  dispatchCommandById,
+  fmtKeys,
+  useCommandRegistry,
+  useModuleLabels,
+} from "../../lib/commands";
+import { buildForgeMenus } from "../../lib/creatorUi";
+import { Icon } from "../shared/Icon";
 
-/**
- * ForgeMenuBar provides the File, Edit, View, and Help menus for the app shell.
- * Settings lives under Edit, the module-names overlay and theme live under View,
- * and keyboard shortcuts live under Help.
- *
- * Click a menu to open; while one is open, hovering a sibling switches to it. Click
- * outside or press Esc to close. Items show a checkmark for toggles and platform shortcuts.
- */
-type MenuItem =
-  | { kind: "divider" }
-  | { kind: "item"; label: string; shortcut?: string; run?: () => void; disabled?: boolean; checked?: boolean };
+export { buildForgeMenus, type MenuItem, type MenuSection } from "../../lib/creatorUi";
 
 export function ForgeMenuBar(props: {
-  onSettings: () => void;
-  onShortcuts: () => void;
-  onReportIssue?: () => void;
   onHome?: () => void;
+  undoBlocked?: boolean;
+  undoReason?: string;
+  inExportPrep?: boolean;
 }) {
   const [open, setOpen] = createSignal<string | null>(null);
   const labels = useModuleLabels();
+  const registry = useCommandRegistry();
 
-  // close on outside-click / Esc (only while a menu is open)
   createEffect(() => {
     if (!open()) return;
     const onDoc = () => setOpen(null);
@@ -37,48 +33,23 @@ export function ForgeMenuBar(props: {
     });
   });
 
-  const MENUS = (): Array<{ name: string; items: MenuItem[] }> => [
-    {
-      name: "File",
-      items: [
-        // Return to the project picker from File in addition to clicking the brand mark.
-        { kind: "item", label: "Back to projects", run: () => props.onHome?.() },
-        { kind: "divider" },
-        { kind: "item", label: "New Project", disabled: true },
-        { kind: "item", label: "Export…", disabled: true },
-      ],
-    },
-    {
-      name: "Edit",
-      items: [
-        { kind: "item", label: "Undo", shortcut: "mod+z", disabled: true },
-        { kind: "item", label: "Redo", shortcut: "mod+shift+z", disabled: true },
-        { kind: "divider" },
-        { kind: "item", label: "Settings…", shortcut: "mod+,", run: () => props.onSettings() },
-      ],
-    },
-    {
-      name: "View",
-      items: [
-        { kind: "item", label: "Module names", shortcut: effectiveKeys("view.module-labels.toggle", [])[0], checked: labels.on(), run: () => labels.toggle() },
-        { kind: "divider" },
-        { kind: "item", label: "Theme: Dark", checked: theme() === "dark", run: () => setTheme("dark") },
-        { kind: "item", label: "Theme: Light", checked: theme() === "light", run: () => setTheme("light") },
-        { kind: "item", label: "Theme: System", checked: theme() === "system", run: () => setTheme("system") },
-        { kind: "divider" },
-        { kind: "item", label: "Appearance settings…", run: () => props.onSettings() },
-      ],
-    },
-    {
-      name: "Help",
-      items: [
-        { kind: "item", label: "Keyboard shortcuts", shortcut: effectiveKeys("app.help", ["?", "f1"])[0], run: () => props.onShortcuts() },
-        { kind: "item", label: "Report issue (last 60s)...", shortcut: "mod+shift+i", run: () => props.onReportIssue?.() },
-        { kind: "divider" },
-        { kind: "item", label: "About RetakeForge", disabled: true },
-      ],
-    },
-  ];
+  const dispatch = (id: string) => {
+    void dispatchCommandById(registry?.commands() ?? [], id, { source: "ui" });
+  };
+
+  const MENUS = () =>
+    buildForgeMenus({
+      commands: registry?.commands() ?? [],
+      dispatch,
+      onHome: props.onHome,
+      undoBlocked: props.undoBlocked,
+      undoReason: props.undoReason,
+      inExportPrep: props.inExportPrep,
+      moduleLabelsOn: labels.on(),
+      toggleModuleLabels: () => labels.toggle(),
+      currentTheme: theme(),
+      setTheme,
+    });
 
   return (
     <nav class="flex items-center" onClick={(e) => e.stopPropagation()}>
@@ -106,6 +77,8 @@ export function ForgeMenuBar(props: {
                     ) : (
                       <button
                         disabled={it.disabled}
+                        aria-disabled={it.disabled || it.softDisabled}
+                        title={it.title}
                         onClick={() => {
                           if (it.disabled) return;
                           it.run?.();
@@ -113,10 +86,18 @@ export function ForgeMenuBar(props: {
                         }}
                         class={
                           "flex w-full items-center gap-3 px-3 py-1.5 text-left text-xs " +
-                          (it.disabled ? "cursor-default text-text-secondary/40" : "text-text-primary hover:bg-surface-inset")
+                          (it.disabled
+                            ? "cursor-default text-text-secondary/40"
+                            : it.softDisabled
+                              ? "cursor-not-allowed text-text-secondary/50 hover:bg-surface-inset"
+                              : "text-text-primary hover:bg-surface-inset")
                         }
                       >
-                        <span class="w-3 text-accent">{it.checked ? "✓" : ""}</span>
+                        <span class="inline-flex w-3 items-center justify-center text-accent">
+                          <Show when={it.checked}>
+                            <Icon name="check" size={11} />
+                          </Show>
+                        </span>
                         <span class="flex-1">{it.label}</span>
                         <Show when={it.shortcut}>
                           <span class="font-mono text-[10px] text-text-secondary">{fmtKeys(it.shortcut!)}</span>

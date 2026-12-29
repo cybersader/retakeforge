@@ -59,7 +59,6 @@ Open **Settings > Media backend** (**Ctrl+,** on Windows or Linux, **Cmd+,** on 
 
 The following export options are planned for future releases and are not implemented yet:
 
-- **Output settings dialog:** The **Output settings** button in Export-Prep currently shows "Output settings coming soon".
 - **Editor interchange files:** Exporting project timelines as FCPXML, EDL, AAF, or Premiere XML.
 - **Experimental Boundary Re-encode:** Re-encoding only the frames near each cut boundary for frame-accurate joins when B-frames are enabled.
 

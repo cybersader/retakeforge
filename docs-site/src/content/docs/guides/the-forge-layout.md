@@ -7,7 +7,7 @@ When you open RetakeForge in Creator Mode, you start on the **Choose a project**
 
 ## Top Bar and Four Workflow Modes
 
-The top bar contains the RetakeForge mark (click to return to **Choose a project**), your editable project name, the **File**, **Edit**, **View**, and **Help** menus, the mode tabs, **Library**, and status controls on the right (**Undo**, **Redo**, **Settings**, `saved` autosave indicator, video status pill **LIVE BACKEND** or **NO VIDEO**, and the **OBS** menu).
+The top bar contains the RetakeForge mark (click to return to **Choose a project**), your editable project name, the **File**, **Edit**, **View**, and **Help** menus, the mode tabs, **Library**, and status controls on the right (**Undo**, **Redo**, **Settings**, `saved` autosave indicator, video status pill **LIVE VIDEO** or **NO VIDEO**, and the **OBS** menu).
 
 Switch modes from the top bar, with **Ctrl+1** through **Ctrl+4** (**Cmd+1** through **Cmd+4** on macOS), or with **[** and **]**:
 

@@ -4,7 +4,9 @@ import { hasTauriDiagHost } from "../ipc/diag";
 import { flightRecorder } from "../lib/flightRecorder";
 import { IssueCaptureSheet } from "./shared/IssueCaptureSheet";
 import { log } from "../logger";
-import { CommandRegistryProvider, useCommands, useModuleLabels, fmtKeys } from "../lib/commands";
+import { CommandRegistryProvider, dispatchCommandById, useCommandRegistry, useCommands, useModuleLabels, fmtKeys } from "../lib/commands";
+import { hasTauri } from "../lib/globalKeymap";
+import { resolveCommand } from "../lib/commandList";
 import { useGlobalShortcuts } from "../lib/useGlobalShortcuts";
 import { shellUtilityCommands } from "../lib/shellCommands";
 import { noObsPort, obsServer } from "../lib/obsAddress";
@@ -55,14 +57,14 @@ const MODES: Array<{ id: ModeId; label: string; key: string; comp: Component; ex
   { id: "export-prep", label: "Export-Prep", key: "4", comp: ExportPrep },
 ];
 
-export function AppFrame(props: { source?: ProjectSource; onHome?: () => void }) {
+export function AppFrame(props: { source?: ProjectSource; onHome?: () => void; onOpenProject?: (id: number) => void }) {
   return (
     <CommandRegistryProvider>
       <ProjectProvider source={props.source}>
         <CaptureCommandProvider>
           <MonitorFollowProvider>
             <ObsControlProvider>
-              <Shell onHome={props.onHome} />
+              <Shell onHome={props.onHome} onOpenProject={props.onOpenProject} />
             </ObsControlProvider>
           </MonitorFollowProvider>
         </CaptureCommandProvider>
@@ -82,25 +84,26 @@ function AutosaveChip() {
     <Show when={ts() > 0}>
       <span
         data-rf-name="Autosave indicator"
-        class="hidden shrink-0 whitespace-nowrap rounded-full border border-border bg-surface-inset px-2 py-0.5 text-[10px] text-text-secondary standard:inline-flex"
-        title={`Auto-saved ${new Date(ts()).toLocaleTimeString()} · every change is written to disk and restored on next launch`}
+        class="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface-inset px-2 py-0.5 text-[10px] text-text-secondary standard:inline-flex"
+        title={`Auto-saved ${new Date(ts()).toLocaleTimeString()}, every change is written to disk and restored on next launch`}
       >
-        ✓ saved
+        <Icon name="check" size={10} /> saved
       </span>
     </Show>
   );
 }
 
-const SRC_BADGE: Record<string, { label: string; cls: string }> = {
-  demo: { label: "◆ DEMO DATA", cls: "bg-warn/15 text-warn border border-warn/40" },
-  loading: { label: "connecting…", cls: "bg-surface-inset text-text-secondary border border-border" },
-  live: { label: "● LIVE BACKEND", cls: "bg-success/15 text-success border border-success/40" },
-  "no-video": { label: "○ NO VIDEO", cls: "bg-surface-inset text-text-secondary border border-border" },
-  error: { label: "✕ BACKEND ERROR", cls: "bg-danger/15 text-danger border border-danger/40" },
+const SRC_BADGE: Record<string, { label: string; short: string; cls: string; icon?: "x" }> = {
+  demo: { label: "◆ DEMO DATA", short: "◆", cls: "bg-warn/15 text-warn border border-warn/40" },
+  loading: { label: "connecting…", short: "…", cls: "bg-surface-inset text-text-secondary border border-border" },
+  live: { label: "● LIVE VIDEO", short: "●", cls: "bg-success/15 text-success border border-success/40" },
+  "no-video": { label: "○ NO VIDEO", short: "○", cls: "bg-surface-inset text-text-secondary border border-border" },
+  error: { label: "BACKEND ERROR", short: "!", cls: "bg-danger/15 text-danger border border-danger/40", icon: "x" },
 };
 
-function Shell(props: { onHome?: () => void }) {
+function Shell(props: { onHome?: () => void; onOpenProject?: (id: number) => void }) {
   const proj = useProject();
+  const registry = useCommandRegistry();
   const monitorFollow = useMonitorFollow();
   const moduleLabels = useModuleLabels();
   const [active, setActiveRaw] = createSignal<ModeId>("capture-edit");
@@ -205,6 +208,26 @@ function Shell(props: { onHome?: () => void }) {
   const attemptUndo = attempt(() => proj.actions.undo());
   const attemptRedo = attempt(() => proj.actions.redo());
 
+  const createNewProject = async () => {
+    if (!hasTauri() || recording()) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const created = await invoke<{ id: number }>("project_create", { name: "New project" });
+      props.onOpenProject?.(created.id);
+      proj.actions.refresh();
+    } catch (error) {
+      log.warn("action", `project_create failed: ${error}`);
+    }
+  };
+  const openOrRunExport = () => {
+    const cmds = registry?.commands() ?? [];
+    if (active() === "export-prep" && resolveCommand(cmds, "export.run")) {
+      void dispatchCommandById(cmds, "export.run", { source: "ui" });
+      return;
+    }
+    setActive("export-prep");
+  };
+
   // Global commands — registered in the registry (→ shown in `?` help) + bound.
   // mod+digit (not bare digit) so per-mode bare-digit keys don't collide.
   useCommands([
@@ -217,6 +240,19 @@ function Shell(props: { onHome?: () => void }) {
     })),
     { id: "mode.next", title: "Next mode", group: "Global", keys: ["]"], run: () => cycle(1) },
     { id: "mode.prev", title: "Previous mode", group: "Global", keys: ["["], run: () => cycle(-1) },
+    {
+      id: "app.new-project",
+      title: "New project",
+      group: "Global",
+      keys: [],
+      availability: () => hasTauri() && !recording(),
+      disabledReason: () =>
+        !hasTauri()
+          ? "New project needs the desktop app"
+          : "Stop recording before creating a project",
+      run: () => createNewProject(),
+    },
+    { id: "app.export", title: "Export", group: "Global", keys: [], run: openOrRunExport },
     { id: "app.settings", title: "Settings", group: "Global", keys: ["mod+,"], run: () => { setSettingsOpen((o) => !o); } },
     { id: "app.report-issue", title: "Report issue (last 60s)", group: "Global", keys: ["mod+shift+i"], run: () => { setIssueOpen(true); } },
     // Deep-link used by the OBS chip's unverified-topology pointer (quiet affordance, no popup).
@@ -264,10 +300,10 @@ function Shell(props: { onHome?: () => void }) {
           title="Rename project"
         />
         <ForgeMenuBar
-          onSettings={() => setSettingsOpen(true)}
-          onShortcuts={() => setHelpOpen(true)}
-          onReportIssue={() => setIssueOpen(true)}
           onHome={props.onHome}
+          undoBlocked={undoBlocked()}
+          undoReason={undoReason}
+          inExportPrep={active() === "export-prep"}
         />
         <div class="h-4 w-px bg-border" />
         <nav class="flex items-center gap-0.5">
@@ -276,8 +312,8 @@ function Shell(props: { onHome?: () => void }) {
               <button
                 onClick={() => setActive(m.id)}
                 title={
-                  `${m.label}  ·  ${fmtKeys(`mod+${m.key}`)}` +
-                  (m.experimental ? "  ·  Experimental (less polished than Capture-Edit / Export-Prep)" : "")
+                  `${m.label} (${fmtKeys(`mod+${m.key}`)})` +
+                  (m.experimental ? ", experimental" : "")
                 }
                 class={
                   "flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-1 text-xs transition-colors standard:px-2.5 " +
@@ -327,7 +363,7 @@ function Shell(props: { onHome?: () => void }) {
         <button
           data-rf-name="Undo"
           aria-label="Undo"
-          title={undoBlocked() ? undoReason : "Undo (Ctrl+Z)"}
+          title={undoBlocked() ? undoReason : `Undo (${fmtKeys("mod+z")})`}
           aria-disabled={undoBlocked()}
           onClick={attemptUndo}
           class="hidden h-6 w-6 items-center justify-center rounded border border-border text-text-secondary hover:text-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:text-text-secondary compact:flex"
@@ -337,7 +373,7 @@ function Shell(props: { onHome?: () => void }) {
         <button
           data-rf-name="Redo"
           aria-label="Redo"
-          title={undoBlocked() ? undoReason : "Redo (Ctrl+Shift+Z)"}
+          title={undoBlocked() ? undoReason : `Redo (${fmtKeys("mod+shift+z")})`}
           aria-disabled={undoBlocked()}
           onClick={attemptRedo}
           class="hidden h-6 w-6 items-center justify-center rounded border border-border text-text-secondary hover:text-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:text-text-secondary compact:flex"
@@ -345,7 +381,7 @@ function Shell(props: { onHome?: () => void }) {
           <Icon name="redo" size={13} />
         </button>
         <button
-          title="Settings (⌘,)"
+          title={`Settings (${fmtKeys("mod+,")})`}
           onClick={() => setSettingsOpen(true)}
           class="flex h-6 w-6 items-center justify-center rounded border border-border text-text-secondary hover:text-text-primary"
         >
@@ -353,12 +389,13 @@ function Shell(props: { onHome?: () => void }) {
         </button>
         <AutosaveChip />
         <span
-          class={"shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide " + sourceBadge().cls}
-          title={noVideo() ? "No video arrives from OBS. Start streaming there." : proj.sourceError() ?? `Data source: ${proj.sourceStatus()} · DEMO means nothing is being recorded; this is placeholder data.`}
+          class={"inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide " + sourceBadge().cls}
+          title={noVideo() ? "No video arrives from OBS. Start streaming there." : proj.sourceError() ?? `Data source: ${proj.sourceStatus()}. DEMO means nothing is being recorded.`}
         >
-          {/* Below compact widths, show the colored pill and leading glyph so the right
-              cluster does not overflow the top bar. */}
-          <span class="standard:hidden">{sourceBadge().label.slice(0, 1)}</span>
+          <Show when={sourceBadge().icon}>
+            {(icon) => <Icon name={icon()} size={10} />}
+          </Show>
+          <span class="standard:hidden">{sourceBadge().short}</span>
           <span class="hidden standard:inline">{sourceBadge().label}</span>
         </span>
         <ObsControl />
@@ -373,7 +410,7 @@ function Shell(props: { onHome?: () => void }) {
               was busy, so OBS must be repointed from 1935. Actionable warning banner. */}
       <Show when={liveStats().rtmp_bind_failed}>
         <div data-fr="studio-banner" class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs">
-          <span class="shrink-0 text-danger">⚠</span>
+          <Icon name="alert" size={13} class="shrink-0 text-danger" />
           <span class="flex-1 text-text-primary">
             {noObsPort}
           </span>
@@ -388,7 +425,7 @@ function Shell(props: { onHome?: () => void }) {
       </Show>
       <Show when={proj.sourceStatus() === "error"}>
         <div data-fr="studio-banner" class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs">
-          <span class="shrink-0 text-danger">⚠</span>
+          <Icon name="alert" size={13} class="shrink-0 text-danger" />
           <span class="flex-1 text-text-primary">
             <b>Backend error:</b> {proj.sourceError() ?? "Unable to reach the local backend."}
           </span>
@@ -403,9 +440,9 @@ function Shell(props: { onHome?: () => void }) {
       </Show>
       <Show when={showPortNag()}>
         <div class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
-          <span class="shrink-0 text-warn">⚠</span>
+          <Icon name="alert" size={13} class="shrink-0 text-warn" />
           <span class="min-w-0 flex-1 text-text-primary">
-            Stream on port <b>{liveStats().rtmp_port}</b> (1935 was busy) · point OBS to{" "}
+            Stream on port <b>{liveStats().rtmp_port}</b> (1935 was busy), point OBS to{" "}
             <code class="rounded bg-surface-inset px-1">{obsServer(liveStats())}</code>{" "}
             or, while OBS is connected, click "{obsLocalTargetCopy(liveStats().rtmp_port ?? null).label}" in the OBS menu.
           </span>
@@ -413,35 +450,35 @@ function Shell(props: { onHome?: () => void }) {
             onClick={() => setPortNagDismissed(true)}
             title="Dismiss"
             aria-label="Dismiss"
-            class="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+            class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
           >
-            ✕
+            <Icon name="x" size={13} />
           </button>
         </div>
       </Show>
       <Show when={showKeyframeNag()}>
         <div class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
-          <span class="shrink-0 text-warn">⚠</span>
+          <Icon name="alert" size={13} class="shrink-0 text-warn" />
           <span class="min-w-0 flex-1 text-text-primary">
-            OBS keyframe interval is about <b>{keyframeAdvice()?.seconds}s</b> · takes cannot be cut, retried, or
-            shown as having footage until a keyframe arrives. In OBS: Settings → Output → Output Mode Advanced →
+            OBS keyframe interval is about <b>{keyframeAdvice()?.seconds}s</b>; takes cannot be cut, retried, or
+            shown as having footage until a keyframe arrives. In OBS: Settings, Output, Output Mode Advanced,
             Keyframe Interval 1, B-frames 0.
           </span>
           <button
             onClick={() => setKeyframeNagDismissed(true)}
             title="Dismiss"
             aria-label="Dismiss"
-            class="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+            class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
           >
-            ✕
+            <Icon name="x" size={13} />
           </button>
         </div>
       </Show>
       <Show when={showIngestNag()}>
         <div class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
-          <span class="shrink-0 text-warn">⚠</span>
+          <Icon name="alert" size={13} class="shrink-0 text-warn" />
           <span class="min-w-0 flex-1 text-text-primary">
-            OBS is streaming, but its video is not reaching RetakeForge · Start Recording stays unavailable.
+            OBS is streaming, but its video is not reaching RetakeForge, so Start Recording stays unavailable.
             This usually happens after RetakeForge restarts. In OBS, stop and start streaming again (or click
             the OBS chip above and toggle the stream).
           </span>
@@ -456,9 +493,9 @@ function Shell(props: { onHome?: () => void }) {
             onClick={() => setIngestNagDismissed(true)}
             title="Dismiss"
             aria-label="Dismiss"
-            class="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+            class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
           >
-            ✕
+            <Icon name="x" size={13} />
           </button>
         </div>
       </Show>

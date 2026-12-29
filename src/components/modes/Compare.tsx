@@ -1,6 +1,7 @@
 import { createStore } from "solid-js/store";
 import { ViewportControls, type ViewportControlsValue } from "../shared/ViewportControls";
 import { OverflowBar, type OverflowItem } from "../shared/OverflowBar";
+import { Icon } from "../shared/Icon";
 import { useProject } from "../../state/projectStore";
 import { useCommands } from "../../lib/commands";
 
@@ -38,7 +39,7 @@ function Pane(props: {
         <div class={`absolute left-2 top-2 rounded border-l-[3px] bg-black/60 px-2 py-0.5 text-xs text-white backdrop-blur-sm ${border}`}>
           {props.label}
         </div>
-        ▶
+        <Icon name="play" size={28} />
         <span class="absolute bottom-2 right-2 rounded bg-black/60 px-2 py-0.5 font-mono text-[10px] text-text-secondary">
           00:18 / {props.sub}
         </span>
@@ -98,26 +99,27 @@ export function Compare(props?: {
   ]);
 
   const actions = (): OverflowItem[] => [
-    { id: "play", label: "Play both", icon: "⏵ ", variant: "primary", title: "Play both synced" },
-    { id: "swap", label: "Swap A/B", icon: "⇆ ", title: "Swap A/B" },
-    { id: "winA", label: `Keep A · ${dur(takeA())}`, icon: "★ ", title: "Set A as active take (A)", onClick: () => keepActive(takeA()) },
-    { id: "winB", label: `Keep B · ${dur(takeB())}`, icon: "★ ", title: "Set B as active take (B)", onClick: () => keepActive(takeB()) },
-    { id: "close", label: "Close", icon: "✕ ", title: "Exit compare (Esc)", onClick: close },
+    { id: "play", label: "Play both", icon: <Icon name="play" size={13} />, variant: "primary", title: "Play both synced" },
+    { id: "swap", label: "Swap A/B", icon: <Icon name="swap" size={13} />, title: "Swap A/B" },
+    { id: "winA", label: `Keep A (${dur(takeA())})`, icon: <Icon name="star" size={13} />, title: "Set A as active take (A)", onClick: () => keepActive(takeA()) },
+    { id: "winB", label: `Keep B (${dur(takeB())})`, icon: <Icon name="star" size={13} />, title: "Set B as active take (B)", onClick: () => keepActive(takeB()) },
+    { id: "close", label: "Close", icon: <Icon name="x" size={13} />, title: "Exit compare (Esc)", onClick: close },
   ];
 
   return (
     <div class="flex min-h-0 flex-1 flex-col bg-surface text-text-primary">
       <div class="flex shrink-0 items-center gap-3 border-b border-border px-3 py-1.5">
         <span class="text-xs text-text-secondary">
-          Compare · A ↔ B · synced
+          Compare A and B, synced
         </span>
         <div class="flex-1" />
         <button
           onClick={close}
           title="Close compare (Esc)"
-          class="rounded border border-border px-1.5 text-xs text-text-secondary hover:text-text-primary"
+          aria-label="Close compare"
+          class="flex items-center justify-center rounded border border-border p-1 text-text-secondary hover:text-text-primary"
         >
-          ✕
+          <Icon name="x" size={12} />
         </button>
       </div>
 
