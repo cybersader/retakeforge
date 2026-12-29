@@ -69,6 +69,12 @@ fn ffmpeg_write_error(stderr: &str) -> Option<std::io::ErrorKind> {
         Some(ErrorKind::PermissionDenied)
     } else if text.contains("no such file or directory") {
         Some(ErrorKind::NotFound)
+    } else if text.contains("error writing")
+        || text.contains("error closing file")
+        || text.contains("error muxing a packet")
+        || text.contains("input/output error")
+    {
+        Some(ErrorKind::Other)
     } else {
         None
     }
@@ -654,9 +660,13 @@ pub(crate) fn run_ffmpeg_remux(
 
     // Some FFmpeg builds report a failed trailer or close only on stderr.
     let stderr = String::from_utf8_lossy(&result.stderr);
-    if !result.status.success() || !stderr.trim().is_empty() {
+    // A stream-copy input diagnostic alone must not bypass the fallback playback check.
+    if !result.status.success() || ffmpeg_write_error(&stderr).is_some() {
         tracing::error!("FFmpeg stderr: {}", stderr);
         return Err(StitcherError::FfmpegError(stderr.to_string()));
+    }
+    if !stderr.is_empty() {
+        tracing::debug!("FFmpeg diagnostics: {}", stderr);
     }
 
     Ok(())
@@ -667,6 +677,15 @@ mod tests {
     use super::*;
     use crate::video::MediaFrame;
     use std::time::Duration;
+
+    #[test]
+    fn write_failures_are_distinct_from_input_diagnostics() {
+        assert!(ffmpeg_write_error("Error writing trailer: Broken pipe").is_some());
+        assert!(ffmpeg_write_error("Error closing file: Input/output error").is_some());
+        assert!(
+            ffmpeg_write_error("[aac] Input buffer exhausted before END element found").is_none()
+        );
+    }
 
     #[test]
     fn export_diagnostics_stay_out_of_the_message() {
