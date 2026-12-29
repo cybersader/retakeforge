@@ -6,7 +6,7 @@ import { projectIpc } from "../src/ipc/project";
 import { ACTION_CATALOG } from "../src/lib/actionCatalog";
 import { ACTION_DEFS, keepUnchanged } from "../src/lib/actions";
 import { CaptureCommandController } from "../src/lib/captureCommands";
-import { noteRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../src/lib/rewindSeconds";
+import { noteRewindSeconds, rewindChoices, rewindHint, rewindLabel, rewindSeconds } from "../src/lib/rewindSeconds";
 import { followRange } from "../src/lib/previewRange";
 import { isHeldKey, pressAge } from "../src/lib/commands";
 import { stateLabel, stateMeta, shipsToOutput } from "../src/lib/takeStates";
@@ -17,8 +17,17 @@ describe("Rewind", () => {
     noteRewindSeconds({ default_rewind_seconds: 5 });
     expect(rewindLabel(rewindSeconds())).toBe("Rewind 5 s");
     expect(rewindHint(rewindSeconds())).toBe("Leave out the last 5 seconds, or a little more, and go on recording");
-    for (const bad of [undefined, {}, { default_rewind_seconds: 0 }, { default_rewind_seconds: "x" }]) noteRewindSeconds(bad);
+    expect(rewindHint(1)).toBe("Leave out the last second, or a little more, and go on recording");
+    noteRewindSeconds(undefined);
     expect(rewindSeconds()).toBe(5);
+    // The desktop side treats them as 10 as well.
+    for (const bad of [{}, { default_rewind_seconds: 0 }, { default_rewind_seconds: -3 }, { default_rewind_seconds: "x" }]) {
+      noteRewindSeconds({ default_rewind_seconds: 5 });
+      noteRewindSeconds(bad);
+      expect(rewindSeconds()).toBe(10);
+    }
+    expect(rewindChoices(10)).toEqual([5, 10, 15, 30]);
+    expect(rewindChoices(8)).toEqual([5, 8, 10, 15, 30]);
     const words = [ACTION_DEFS.find((d) => d.id === "rewind")!.title, ACTION_CATALOG.find((e) => e.key === "rewind")!.label];
     for (const text of words) {
       expect(text).toContain("last seconds");

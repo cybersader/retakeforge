@@ -904,3 +904,12 @@ fn a_press_that_changes_nothing_is_no_step_for_undo() {
         rows(&d.project()).last().unwrap().2 + 1
     );
 }
+
+#[test]
+fn a_setting_that_means_nothing_counts_as_ten_seconds() {
+    for (setting, last) in [(0.0, 8), (-4.0, 8), (f32::NAN, 8), (8.0, 10)] {
+        let mut d = Desk::new(setting, 1000);
+        d.say(19_400);
+        assert_eq!(rows(&d.rewind())[0], (Active, 0, last), "{setting}");
+    }
+}

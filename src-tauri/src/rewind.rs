@@ -375,6 +375,15 @@ fn wall_ms() -> u64 {
     began.elapsed().as_millis() as u64 + LONGEST_WAIT_MS
 }
 
+/// The same rule as `secondsOf` on the page: a value that means nothing counts as the default.
+fn seconds_of(setting: f32) -> f64 {
+    if setting.is_finite() && setting > 0.0 {
+        f64::from(setting)
+    } else {
+        10.0
+    }
+}
+
 /// A press that waited longer in a page that hangs counts as this old.
 const LONGEST_WAIT_MS: u64 = 30_000;
 
@@ -395,7 +404,7 @@ pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, Strin
             return Ok(project.clone());
         }
         let press = Press {
-            back_ms: ((f64::from(seconds) * 1000.0) as u64).max(1),
+            back_ms: (seconds_of(seconds) * 1000.0) as u64,
             // The seconds count from the press. What came while it waited is left out as well.
             waited_ms: age_ms,
             at_ms,

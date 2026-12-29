@@ -3,7 +3,7 @@ import { theme, setTheme, type Theme } from "../lib/theme";
 import { VARIANT_AXES, variant, setVariant, CUSTOM_TOKENS, customToken, setCustomToken, resetCustomTokens } from "../lib/appearance";
 import { TAKE_STATE_DEFS, stateLabel, setStateLabel, resetStateLabels, PROJECTION_LABEL } from "../lib/takeStates";
 import { actionDefsOrdered, isActionVisible, setActionVisible, moveAction, moveActionTo, resetActions } from "../lib/actions";
-import { noteRewindSeconds } from "../lib/rewindSeconds";
+import { noteRewindSeconds, rewindChoices, secondsOf } from "../lib/rewindSeconds";
 import { makeDrag } from "../lib/useDrag";
 import { Icon } from "./shared/Icon";
 import { markerTypes, updateMarkerType, addMarkerType, removeMarkerType, resetMarkerTypes, feedsFor, MARKER_BEHAVIOR_LABEL, STAGE_SHORT, STAGE_LABEL, WORKFLOW_STAGES, type MarkerBehaviorKind } from "../lib/markerTypes";
@@ -1079,13 +1079,13 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                       </div>
                     </div>
                     <div class="inline-flex shrink-0 gap-px rounded bg-surface-inset p-0.5">
-                      <For each={[5, 10, 15, 30]}>
+                      <For each={rewindChoices(secondsOf(appSettings()))}>
                         {(secs) => (
                           <button
                             onClick={() => void saveAppSetting({ default_rewind_seconds: secs })}
                             class={
                               "rounded-[3px] px-3 py-1 text-xs font-medium " +
-                              (Number(appSettings()?.default_rewind_seconds) === secs
+                              (secondsOf(appSettings()) === secs
                                 ? "bg-accent text-accent-contrast"
                                 : "text-text-secondary hover:text-text-primary")
                             }
