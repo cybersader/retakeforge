@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths: &docs-paths
       - "docs-site/**"
+      - "src/lib/delayRemoteKeys.ts"
       - ".github/workflows/docs-check.yml"
   pull_request:
     paths: *docs-paths

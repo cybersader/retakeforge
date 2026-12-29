@@ -25,10 +25,12 @@ on:
       - "scripts/sim-capture-test.mjs"
       - "scripts/ui-checks.mjs"
       - "scripts/oneoff-*.mjs"
+      - "scripts/live-preview-test.mjs"
       - "scripts/monitor-scene-wizard-test.mjs"
       - "scripts/library-shell-test.mjs"
       - "scripts/library-remote-test.mjs"
       - "scripts/capture-stage-test.mjs"
+      - "scripts/remote-only-test.mjs"
       - "scripts/save-range-test.mjs"
       - "scripts/coach-habits-test.mjs"
       - "scripts/calm-look-back-test.mjs"
@@ -41,7 +43,12 @@ on:
       - "scripts/diag-flight-recorder-test.mjs"
       - "scripts/tv-satellite-test.mjs"
       - "scripts/responsive-layout-oracles-test.mjs"
+      - "scripts/tv-clips-test.mjs"
+      - "scripts/start-hold-test.mjs"
+      - "scripts/undo-test.mjs"
+      - "scripts/start-settings-test.mjs"
       - "scripts/diving-forge-smoke.mjs"
+      - "scripts/audio-mse-test.mjs"
       - "scripts/hdmi-delay-proof.mjs"
       - "scripts/dev-startup-contract.mjs"
       - "scripts/install-hooks.sh"
@@ -50,20 +57,36 @@ on:
       - "scripts/tauri-release-build.mjs"
       - "scripts/release-assets.mjs"
       - "scripts/alpha-mirror.mjs"
-      # The Bun contract tests also read launcher, updater and packaging inputs.
+      # The Bun contract tests also read launcher, updater, notices and packaging inputs.
+      - "LICENSE"
+      - "README.md"
+      - "THIRD_PARTY_NOTICES.txt"
+      - "docs-site/scripts/physical-remotes.test.mjs"
+      - "scripts/appimage/**"
       - "scripts/generate-desktop-entries.mjs"
+      - "scripts/generate-third-party-notices.mjs"
       - "scripts/launch-retakeforge.sh"
+      - "scripts/linux-camera-check.sh"
+      - "scripts/linux-playback-check.sh"
       - "scripts/rfbug-inspect.ts"
-      - "src-tauri/resources/launchers/*.desktop"
+      - "scripts/with-media-libav.sh"
+      - "src-tauri/capabilities/default.json"
+      - "src-tauri/native/transcription/**"
+      - "src-tauri/resources/kwin/retakeforge-monitor-follow/**"
+      - "src-tauri/resources/launchers/**"
+      - "src-tauri/src/commands.rs"
       - "src-tauri/src/launcher.rs"
       - "src-tauri/src/main.rs"
+      - "src-tauri/src/obs_control.rs"
+      - "src-tauri/src/remote_share/testdata/direct_handoff_v1.txt"
+      - "src-tauri/src/updater/interlock.rs"
       - "src-tauri/src/updater/mod.rs"
       - "src-tauri/src/updater/verify.rs"
       - "src-tauri/tauri.conf.json"
       - "src-tauri/Cargo.toml"
       - "src-tauri/Cargo.lock"
       - "src-tauri/vendor/**"
-      - ".github/actions/build-release-target/action.yml"
+      - ".github/actions/**"
       - ".claude/hooks/**"
       - "knowledge-base/03-reference/first-principles.md"
       - ".github/workflows/*.yml"
@@ -170,6 +193,14 @@ jobs:
           set -o pipefail
           bun scripts/diving-forge-smoke.mjs 2>&1 | tee "$RUNNER_TEMP/diving-forge-smoke.log"
 
+      - name: Run audio fMP4 MSE test
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -o pipefail
+          bun scripts/audio-mse-test.mjs 2>&1 | tee "$RUNNER_TEMP/audio-mse-test.log"
+
       - name: Publish UI timing summary
         if: always()
         shell: bash
@@ -188,4 +219,5 @@ jobs:
             ${{ runner.temp }}/rf-sim-capture-*/*
             ${{ runner.temp }}/ui-regression.log
             ${{ runner.temp }}/diving-forge-smoke.log
+            ${{ runner.temp }}/audio-mse-test.log
           if-no-files-found: ignore
