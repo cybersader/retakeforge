@@ -312,6 +312,7 @@ export class ObsOperationController {
     }
     this.setPending(resource, true);
     this.options.onError?.(resource, null);
+    let loggedFailure = false;
 
     try {
       const before = await this.refreshForAction(resource);
@@ -331,6 +332,7 @@ export class ObsOperationController {
         // Do not reconcile: with the request still outstanding, no status read can settle this.
         const reason = `Timed out while changing OBS ${RESOURCE_LABEL[resource]}. ${command} is still outstanding.`;
         this.options.onError?.(resource, reason);
+        loggedFailure = true;
         log.warn("obs", "OBS command did not finish in time", {
           command,
           error: "timeout",
@@ -354,6 +356,7 @@ export class ObsOperationController {
           ? `OBS did not reach the requested ${RESOURCE_LABEL[resource]} state`
           : `OBS did not confirm the requested ${RESOURCE_LABEL[resource]} state`;
       this.options.onError?.(resource, reason);
+      loggedFailure = true;
       log.warn("obs", "OBS command not applied", {
         command,
         error: sanitizeLogError(reason),
@@ -362,6 +365,12 @@ export class ObsOperationController {
     } catch (error) {
       const reason = errorText(error);
       this.options.onError?.(resource, reason);
+      if (!loggedFailure) {
+        log.warn("obs", "OBS command not applied", {
+          command: `obs_${operation}_${resource}`,
+          error: sanitizeLogError(reason),
+        });
+      }
       throw error;
     } finally {
       this.setPending(resource, false);
