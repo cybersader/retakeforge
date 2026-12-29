@@ -683,6 +683,7 @@ mod tests {
     #[test]
     fn one_group_at_a_time_writes_the_same_file() {
         use crate::buffer::SourceId;
+        use crate::stitcher::{GopOrigin, RecordedIn};
         // Late sound reaches into the next two groups, several packets share a time, and the sound
         // of the fifth group begins before the silent ones in front of it.
         let mut gops = Vec::new();
