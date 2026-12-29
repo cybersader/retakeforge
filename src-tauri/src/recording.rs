@@ -302,7 +302,12 @@ fn save(app: &AppState, incoming: &IncomingGop<'_>) -> Result<(), Failure> {
 /// End the recording because of a failure.
 fn fail(app: &AppState, failure: &Failure) -> Option<Project> {
     app.recording_integrity_error.store(true, SeqCst);
-    let (project, ended) = end(app, None, true);
+    // With "a new Segment for every start", the place of the last Take does not matter.
+    let new_segment = app
+        .settings
+        .read()
+        .is_ok_and(|settings| settings.start_recording_new_segment);
+    let (project, ended) = end(app, None, !new_segment);
     tell(app, failure.cause, ended, false);
     log_stop(failure.cause, failure.step, failure.os_error, ended);
     project
@@ -973,6 +978,37 @@ mod tests {
         let project = r.project();
         assert_eq!(project.segments[0].takes.len(), 3);
         assert_eq!(project.segments[1].takes.len(), 1);
+    }
+
+    #[test]
+    fn the_setting_for_a_new_segment_also_counts_after_a_failure() {
+        let mut r = Recorder::new();
+        r.app.settings.write().unwrap().start_recording_new_segment = true;
+        r.press_start().unwrap();
+        project_commands::create_segment_impl(&r.app.project).unwrap();
+        project_commands::live_record_into_segment(&mut r.app.project.write().unwrap(), 1, &now());
+        r.second();
+        r.disk_takes(Some(10));
+        assert!(r.second().stopped);
+        prepare(&r.app).unwrap();
+        assert_eq!(arm(&r.app, true), Ok(false));
+        r.second();
+        assert_eq!(r.project().segments.len(), 3);
+        assert_eq!(r.project().segments[2].takes.len(), 1);
+    }
+
+    #[test]
+    fn a_deleted_project_takes_its_message_along() {
+        let mut r = Recorder::new();
+        let id = project_commands::create_project_impl(&r.app, "Gone")
+            .unwrap()
+            .id;
+        r.press_start().unwrap();
+        r.second();
+        r.disk_takes(Some(10));
+        assert!(r.second().stopped);
+        project_commands::archive_project_impl(&r.app, id).unwrap();
+        assert_eq!(r.stop(), None);
     }
 
     #[test]

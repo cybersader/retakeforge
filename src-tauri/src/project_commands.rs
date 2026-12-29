@@ -2641,6 +2641,8 @@ pub fn archive_project_impl(app: &crate::AppState, id: u64) -> Result<(), String
         was_open
     };
     if was_open {
+        crate::recording::forget_stop(app);
+        app.takes_missing_footage.store(0, SeqCst);
         if let Ok(mut undo) = app.undo_stack.lock() {
             undo.clear();
         }

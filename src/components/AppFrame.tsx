@@ -129,8 +129,8 @@ function Shell(props: { onHome?: () => void }) {
   // (another process holds it, so OBS streams elsewhere and this window sees no stream).
   const liveStats = useStreamStats(1500);
   // "LIVE" only while video arrives.
-  const sourceBadge = () =>
-    SRC_BADGE[proj.sourceStatus() === "live" && !liveStats().is_streaming ? "no-video" : proj.sourceStatus()];
+  const noVideo = () => proj.sourceStatus() === "live" && !liveStats().is_streaming;
+  const sourceBadge = () => SRC_BADGE[noVideo() ? "no-video" : proj.sourceStatus()];
   // Fallback-port banner: dismissible, and auto-resolves as soon as frames arrive on the
   // fallback port (meaning OBS has been repointed). Both latches are session-scoped.
   const [portNagDismissed, setPortNagDismissed] = createSignal(false);
@@ -334,7 +334,7 @@ function Shell(props: { onHome?: () => void }) {
         <AutosaveChip />
         <span
           class={"shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide " + sourceBadge().cls}
-          title={proj.sourceError() ?? `Data source: ${proj.sourceStatus()} · DEMO means nothing is being recorded; this is placeholder data.`}
+          title={noVideo() ? "No video arrives from OBS. Start streaming there." : proj.sourceError() ?? `Data source: ${proj.sourceStatus()} · DEMO means nothing is being recorded; this is placeholder data.`}
         >
           {/* Below compact widths, show the colored pill and leading glyph so the right
               cluster does not overflow the top bar. */}

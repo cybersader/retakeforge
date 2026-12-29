@@ -66,7 +66,7 @@ export function RecordingNotice() {
       <Show when={failed()} keyed>
         {(stop) => (
         <div data-rf-name="Recording stopped" role="alert" class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs">
-          <span class="shrink-0 text-danger">⚠</span>
+          <span aria-hidden="true" class="shrink-0 text-danger">⚠</span>
           <span class="min-w-0 flex-1 text-text-primary">{stop.text}</span>
           <button
             onClick={() => void close()}
@@ -81,7 +81,7 @@ export function RecordingNotice() {
       </Show>
       <Show when={missing()}>
         <div data-rf-name="Missing footage" role="status" class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
-          <span class="shrink-0 text-warn">⚠</span>
+          <span aria-hidden="true" class="shrink-0 text-warn">⚠</span>
           <span class="min-w-0 flex-1 text-text-primary">{missing()}</span>
           <button
             onClick={() => setRead(project.project.id)}
@@ -95,7 +95,7 @@ export function RecordingNotice() {
       </Show>
       <Show when={space()}>
         <div data-rf-name="Low disk space" role="status" class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
-          <span class="shrink-0 text-warn">⚠</span>
+          <span aria-hidden="true" class="shrink-0 text-warn">⚠</span>
           <span class="min-w-0 flex-1 text-text-primary">{space()}</span>
         </div>
       </Show>

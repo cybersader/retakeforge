@@ -39,9 +39,10 @@ const WHY: Record<string, [reason: string, next: string]> = {
 export function stopMessage(stop: RecordingStop): string {
   const [reason, next] = WHY[stop.cause] ?? ["saving failed", "Press Start Recording to try again."];
   if (stop.refused) return `Recording did not start because ${reason}. ${next}`;
-  return stop.saved_ms
-    ? `Recording stopped because ${reason}. Saved up to ${clock(stop.saved_ms)}. ${next}`
-    : `Nothing is being recorded because ${reason}. ${next}`;
+  if (!stop.saved_ms) return `Nothing is being recorded because ${reason}. ${next}`;
+  // Less than half a second would read as "0:00", which says that nothing was saved.
+  const saved = stop.saved_ms < 500 ? "Less than a second is saved." : `Saved up to ${clock(stop.saved_ms)}.`;
+  return `Recording stopped because ${reason}. ${saved} ${next}`;
 }
 
 export function missingMessage(takes: number): string {

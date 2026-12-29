@@ -9,6 +9,11 @@ describe("why recording stopped", () => {
     expect(stopMessage({ cause: "too_slow", saved_ms: 3_725_000 })).toContain("Saved up to 1:02:05.");
   });
 
+  test("less than a second is not shown as 0:00", () => {
+    expect(stopMessage({ cause: "disk_full", saved_ms: 400 })).toContain("Less than a second is saved.");
+    expect(stopMessage({ cause: "disk_full", saved_ms: 500 })).toContain("Saved up to 0:01.");
+  });
+
   test("promises no footage where none was saved", () => {
     for (const saved_ms of [null, undefined, 0]) {
       expect(stopMessage({ cause: "disk_full", saved_ms })).toBe(
