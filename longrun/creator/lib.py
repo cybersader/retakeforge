@@ -106,8 +106,17 @@ def words(raw=None):
     if raw is None:
         raw = picture()
     out = []
-    for negate in ([], ["-negate"]):
-        big = tools("convert", "-", "-colorspace", "Gray", "-resize", "200%", *negate, "png:-", capture=True, input_bytes=raw).stdout
+    # Gray + negated Gray handle light/dark UI text; negated Blue channel turns orange buttons black
+    # so white text on orange ("Create my first project", "Export MP4") reads at full contrast.
+    passes = (
+        ["-colorspace", "Gray", "-resize", "200%"],
+        ["-colorspace", "Gray", "-resize", "200%", "-negate"],
+        ["-channel", "B", "-separate", "+channel", "-resize", "200%", "-negate"],
+    )
+    for flags in passes:
+        big = tools("convert", "-", *flags, "png:-", capture=True, input_bytes=raw).stdout
+        if not big:
+            continue
         t = tools("tesseract", "-", "-", "--psm", "11", "tsv", capture=True, input_bytes=big).stdout.decode("utf8", "replace")
         for r in csv.DictReader(io.StringIO(t), delimiter="\t", quoting=csv.QUOTE_NONE):
             txt = (r.get("text") or "").strip()
@@ -115,6 +124,27 @@ def words(raw=None):
                 out.append((txt, int(r["left"]) / 2, int(r["top"]) / 2, int(r["width"]) / 2, int(r["height"]) / 2))
         out.append(("|", 0, 0, 0, 0))
     return out
+
+
+def find_orange_button(raw, region=(0, 0, 1440, 900)):
+    """Locate the center of an orange primary button inside region=(x0, y0, x1, y1)."""
+    rgb = tools("convert", "-", "-depth", "8", "rgb:-", capture=True, input_bytes=raw).stdout
+    if len(rgb) < 1440 * 900 * 3:
+        return None
+    x0, y0, x1, y1 = region
+    for y in range(max(0, y0), min(900, y1)):
+        run = 0
+        row = y * 1440 * 3
+        for x in range(max(0, x0), min(1440, x1)):
+            off = row + x * 3
+            r, g, b = rgb[off], rgb[off + 1], rgb[off + 2]
+            if r > 200 and 70 < g < 170 and b < 90:
+                run += 1
+                if run >= 60:
+                    return x - 20, y + 12
+            else:
+                run = 0
+    return None
 
 
 def ocr_text(w=None):
@@ -577,19 +607,35 @@ def total_spool_bytes(xdg_data_home=None):
 
 def create_project(name="project"):
     """Click Create my first project (or New project) so Capture-Edit opens."""
-    found = click_text(["Create my first project", "New project"], limit=30, name=f"welcome-{name}", wait=1.5)
-    if not found:
+    end = time.time() + 30
+    clicked = False
+    while time.time() < end:
+        raw = picture()
+        w = words(raw)
+        if find_phrase(w, "SEGMENTS", region=(0, 50, 1040, 160)):
+            picture(f"opened-{name}")
+            return True
+        pos = find_phrase(w, "Create my first project") or find_phrase(w, "New project", region=(200, 100, 1200, 860))
+        if not pos and find_phrase(w, "Welcome to RetakeForge"):
+            pos = find_orange_button(raw, region=(680, 740, 1080, 890))
+        if pos:
+            picture(f"welcome-{name}")
+            click_xy(pos[0], pos[1], wait=1.5)
+            clicked = True
+            break
+        time.sleep(0.8)
+    if not clicked:
+        picture(f"missing-welcome-{name}")
         return False
-    # Wait for Capture-Edit workspace to appear
-    p, _, _ = wait_text(["SEGMENTS", "Start Recording", "Rewind"], limit=20, name=f"opened-{name}")
+    p, _, _ = wait_text(["SEGMENTS"], limit=20, name=f"opened-{name}", region=(0, 50, 1040, 160))
     return p is not None
 
 
 def start_recording(name="rec", limit=25):
-    found = click_text(["Start Recording"], limit=limit, name=f"before-{name}", wait=1.5)
+    found = click_text(["Start Recording"], limit=limit, name=f"before-{name}", region=(1030, 420, 1440, 620), wait=1.5)
     if not found:
         return False
-    p, _, _ = wait_text(["REC", "recording", "Pause"], limit=15, name=f"during-{name}")
+    p, _, _ = wait_text(["REC", "recording"], limit=15, name=f"during-{name}", region=(1030, 420, 1440, 650))
     return p is not None
 
 
@@ -608,10 +654,16 @@ def play_take(row=0, label="play"):
 def export_mp4(dest_path, name="export", timeout_s=120, close_during=False):
     """Switch to Export-Prep, open Save dialog, type dest_path, and wait for export completion."""
     focus_retakeforge()
-    key("ctrl+4", wait=1.0)
-    found = click_text(["Export MP4"], limit=15, name=f"{name}-prep", wait=1.2)
+    key("ctrl+4", wait=1.2)
+    wait_text(["SEGMENTS & CHAPTERS", "OUTPUT", "Export MP4"], limit=15, name=f"{name}-prep")
+    found = click_text(["Export MP4"], limit=8, name=f"{name}-btn", region=(0, 800, 320, 900), wait=1.2)
     if not found:
-        key("e", wait=1.2)
+        raw = picture()
+        btn = find_orange_button(raw, region=(0, 800, 320, 900))
+        if btn:
+            click_xy(btn[0], btn[1], wait=1.2)
+        else:
+            key("e", wait=1.2)
     # Wait for GTK Save dialog window
     end = time.time() + 15
     dlg_wid = None
