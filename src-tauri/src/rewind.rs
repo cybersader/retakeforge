@@ -343,6 +343,19 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
     true
 }
 
+/// The press ends the part that is left out and begins the new one. The kept part ends at its cut.
+fn stamp(project: &mut Project, at_ms: u64) {
+    let Some(last) = project.rewound.clone() else {
+        return;
+    };
+    if let Some(rest) = find_mut(project, last.rest) {
+        rest.press_ended_ms = Some(at_ms);
+    }
+    if let Some(new) = find_mut(project, last.going_on) {
+        new.press_started_ms.get_or_insert(at_ms);
+    }
+}
+
 /// The rest got no group, because Pause or the end of the stream dropped the open one.
 pub fn drop_empty_rest(project: &mut Project) {
     let Some(rest) = project.rewound.as_ref().map(|last| last.rest) else {
@@ -398,7 +411,7 @@ pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, Strin
             *project = before;
             return Ok(project.clone());
         }
-        commands::stamp_press_boundary(&before, &mut project, commands::press_stream_ms(app));
+        stamp(&mut project, at_ms);
         before
     };
     commands::log_verb(app, "rewind", None, before.recording_take_id);

@@ -174,6 +174,12 @@ impl Step {
                 .filter(|id| target.segments.iter().any(|s| s.id == *id));
             target.recording_insert_after = after;
         }
+        // What goes on has not ended, whatever a later press did with it.
+        let going_on = target.recording_take_id;
+        let mut all = target.segments.iter_mut().flat_map(|s| &mut s.takes);
+        if let Some(take) = all.find(|t| Some(t.id) == going_on) {
+            take.press_ended_ms = None;
+        }
         if recording {
             target.status = live.status.clone();
         } else {

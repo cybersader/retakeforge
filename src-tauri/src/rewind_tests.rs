@@ -861,3 +861,23 @@ fn check_places(d: &Desk, seed: u64, done: &[u64]) {
         }
     }
 }
+
+#[test]
+fn a_press_ends_only_what_it_leaves_out() {
+    let ends = |project: &Project| -> Vec<Option<u64>> {
+        let takes = project.segments[0].takes.iter();
+        takes.map(|t| t.press_ended_ms).collect()
+    };
+    // A cut in the Take, and a Take that begins again as a whole.
+    for (said_ms, expected) in [
+        (19_400, vec![None, Some(19_400), None]),
+        (3_400, vec![Some(3_400), None]),
+    ] {
+        let mut d = Desk::new(5.0, 1000);
+        d.say(said_ms);
+        assert_eq!(ends(&d.rewind()), expected);
+        assert_eq!(ends(&d.undo()), [None]);
+        d.say(2_000);
+        assert_eq!(ends(&d.project()), [None], "it goes on");
+    }
+}
