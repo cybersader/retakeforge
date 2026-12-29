@@ -412,7 +412,15 @@ pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, Strin
             return Ok(project.clone());
         }
         stamp(&mut project, at_ms);
-        before
+        // A press that only moves the end of the open part shows nothing, so Undo has nothing to do.
+        let shown = |project: &Project| -> Vec<(u64, u64, TakeState)> {
+            let takes = project.segments.iter().flat_map(|s| &s.takes);
+            takes.map(|t| (t.id, t.duration_ms, t.state)).collect()
+        };
+        (shown(&before) != shown(&project)).then_some(before)
+    };
+    let Some(before) = before else {
+        return commands::autosaved(app, commands::get_impl(&app.project));
     };
     commands::log_verb(app, "rewind", None, before.recording_take_id);
     commands::push_undo(app, before);

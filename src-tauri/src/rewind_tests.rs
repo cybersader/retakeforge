@@ -881,3 +881,26 @@ fn a_press_ends_only_what_it_leaves_out() {
         assert_eq!(ends(&d.project()), [None], "it goes on");
     }
 }
+
+#[test]
+fn a_press_that_changes_nothing_is_no_step_for_undo() {
+    let mut d = Desk::new(5.0, 5_000);
+    d.say(24_000);
+    d.rewind();
+    let steps = |d: &Desk| d.app.undo_stack.lock().unwrap().len();
+    assert_eq!(steps(&d), 1);
+    for _ in 0..3 {
+        d.say(2_500);
+        if d.project().segments[0].takes[2].duration_ms == 0 {
+            d.rewind();
+        }
+    }
+    assert_eq!(steps(&d), 1);
+    // The later presses still moved the end of the part that is left out.
+    d.say(10_000);
+    assert_eq!(video(&d.project())[..3], [0, 1, 2]);
+    assert_eq!(
+        video(&d.undo()).len() as u64,
+        rows(&d.project()).last().unwrap().2 + 1
+    );
+}
