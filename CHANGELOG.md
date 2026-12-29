@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **Steady memory and no brief drop-outs with the live picture in the corner:** On Linux, Replay grew by about 40 to 50 MB an hour when the live picture stayed in the corner, and the corner briefly blinked out when a live request collided with incoming video locks. Replay now retries those brief lock collisions instead of restarting the live player, reuses one address for live picture polls, and reads responses with `arrayBuffer()` rather than a stream reader.
+
 ## [0.1.0-alpha.18] - 2026-12-29
 
 ### Added

@@ -7,8 +7,9 @@ use crate::rtmp::dvr::slept_since;
 use crate::stitcher::fmp4::stage;
 use std::sync::{
     atomic::{AtomicU64, Ordering::SeqCst},
-    Mutex,
+    Mutex, TryLockError,
 };
+use std::time::Duration;
 use tokio::sync::OwnedSemaphorePermit;
 
 /// On Linux, asking the system about its screens can take a moment, so one good answer counts for several requests.
@@ -17,12 +18,33 @@ use tokio::sync::OwnedSemaphorePermit;
 pub(super) const PASS_MS: u64 = if cfg!(target_os = "linux") { 250 } else { 0 };
 /// Without a new picture for this long, nothing is live.
 const EDGE_MAX_AGE_MS: u64 = 1000;
+/// Asking for frames after this sentinel continues from the last picture served in the same run,
+/// so the page can reuse one URL instead of accumulating one WebKitGTK entry per poll.
+const NEXT_AFTER: u64 = u64::MAX;
+
+/// Retries brief lock contention from ingest or delay queries without blocking the delayed player.
+fn try_briefly<T, E>(
+    mut attempt: impl FnMut() -> Result<T, E>,
+    should_retry: impl Fn(&E) -> bool,
+) -> Result<T, E> {
+    let mut n = 0u8;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(err) if n == 19 || !should_retry(&err) => return Err(err),
+            Err(_) if n < 4 => std::thread::yield_now(),
+            Err(_) => std::thread::sleep(Duration::from_millis(1)),
+        }
+        n += 1;
+    }
+}
 
 /// When the screen was last seen to be private. Nothing waits for a check of the screen: the lock is only held
 /// to read or write the answer.
 #[derive(Default)]
 pub(super) struct Pass {
     seen: Mutex<Option<Seen>>,
+    cursor: Mutex<Option<(Run, u64)>>,
     /// Counts everything that makes an earlier answer worthless, so a check that was already running is not kept.
     turn: AtomicU64,
     /// Counts only the changes of screens and window. No pictures that were asked for before one leave after it.
@@ -99,7 +121,11 @@ impl Pilot {
         let binding = caller()
             .filter(VerifiedBinding::private_review_allowed)
             .ok_or(403u16)?;
-        let reg = self.registry.try_lock().map_err(|_| 503u16)?;
+        let reg = try_briefly(
+            || self.registry.try_lock(),
+            |e| matches!(e, TryLockError::WouldBlock),
+        )
+        .map_err(|_| 503u16)?;
         if binding.epoch() != reg.target.binding_epoch {
             return Err(403);
         }
@@ -124,7 +150,11 @@ impl Pilot {
     fn live_part(&self, get: LiveGet) -> Result<LivePart, u16> {
         {
             // The delayed picture may already be on a mirrored screen that nobody has asked about again.
-            let reg = self.registry.try_lock().map_err(|_| 503u16)?;
+            let reg = try_briefly(
+                || self.registry.try_lock(),
+                |e| matches!(e, TryLockError::WouldBlock),
+            )
+            .map_err(|_| 503u16)?;
             if reg.target.binding_epoch == 0
                 || reg
                     .active
@@ -135,7 +165,11 @@ impl Pilot {
             }
         }
         let (now, run, init) = {
-            let view = self.feed.try_save_view().map_err(|e| match e {
+            let view = try_briefly(
+                || self.feed.try_save_view(),
+                |e| matches!(e, ReadError::Unavailable),
+            )
+            .map_err(|e| match e {
                 ReadError::SignalLost => 404,
                 other => status(other),
             })?;
@@ -164,9 +198,12 @@ impl Pilot {
                 let codec = format!("avc1.{:02X}{:02X}{:02X}", avc[6], avc[7], avc[8]);
                 // From now on the pictures are kept, so the first question for them finds some.
                 let _ = self.feed.live_frames(run.generation, now, 0);
+                if let Ok(mut cursor) = self.live_pass.cursor.lock() {
+                    *cursor = Some((run, 0));
+                }
                 Ok(LivePart {
                     run,
-                    last: 0,
+                    last: NEXT_AFTER,
                     codec: Some(codec),
                     bytes,
                 })
@@ -175,16 +212,31 @@ impl Pilot {
                 if wanted != run {
                     return Err(409);
                 }
-                let frames = self.feed.live_frames(run.generation, now, after);
+                let effective_after = if after == NEXT_AFTER {
+                    let guard = self.live_pass.cursor.lock().map_err(|_| 503u16)?;
+                    match *guard {
+                        Some((cur_run, last)) if cur_run == run => last,
+                        _ => return Err(410),
+                    }
+                } else {
+                    after
+                };
+                let frames = self.feed.live_frames(run.generation, now, effective_after);
                 // This reader was away for too long. It begins again at the newest keyframe.
-                if after > 0 && frames.first().is_some_and(|f| f.n != after + 1) {
+                if effective_after > 0 && frames.first().is_some_and(|f| f.n != effective_after + 1)
+                {
                     return Err(410);
                 }
                 // The newest picture waits for the one after it, which says how long it lasts.
                 let (last, bytes) = match frames.len() {
-                    0 | 1 => (after, Vec::new()),
+                    0 | 1 => (effective_after, Vec::new()),
                     n => (frames[n - 2].n, stage::live(&frames).map_err(status)?),
                 };
+                if !bytes.is_empty() {
+                    if let Ok(mut cursor) = self.live_pass.cursor.lock() {
+                        *cursor = Some((run, last));
+                    }
+                }
                 Ok(LivePart {
                     run,
                     last,
@@ -193,5 +245,39 @@ impl Pilot {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::try_briefly;
+
+    #[test]
+    fn try_briefly_retries_transient_errors_and_stops_on_fatal() {
+        let mut tries = 0u8;
+        let ok = try_briefly(
+            || {
+                tries += 1;
+                if tries < 3 {
+                    Err(503u16)
+                } else {
+                    Ok(42)
+                }
+            },
+            |&e| e == 503,
+        );
+        assert_eq!(ok, Ok(42));
+        assert_eq!(tries, 3);
+
+        let mut fatal_tries = 0u8;
+        let fatal: Result<(), u16> = try_briefly(
+            || {
+                fatal_tries += 1;
+                Err(404u16)
+            },
+            |&e| e == 503,
+        );
+        assert_eq!(fatal, Err(404));
+        assert_eq!(fatal_tries, 1);
     }
 }
