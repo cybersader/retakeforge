@@ -240,8 +240,10 @@ impl ObsAutomationService {
         self.send(ServiceCommand::ExternalMutationStarted).await
     }
 
-    pub async fn assignment_changed(&self, active: bool) -> Result<(), String> {
-        self.send(ServiceCommand::AssignmentChanged(active)).await
+    /// Recording began or ended. The message carries no value: it can arrive late, and only the flag
+    /// says what is true by then.
+    pub async fn assignment_changed(&self) -> Result<(), String> {
+        self.send(ServiceCommand::AssignmentChanged).await
     }
 
     pub async fn obs_recording_changed(&self, active: bool) -> Result<(), String> {
@@ -393,7 +395,7 @@ enum ServiceCommand {
         reply: oneshot::Sender<Result<MonitorFollowSnapshot, String>>,
     },
     ExternalMutationStarted,
-    AssignmentChanged(bool),
+    AssignmentChanged,
     ObsRecordingChanged(bool),
     ObsStateInvalidated,
     PlatformSensorAvailable(bool),
@@ -775,12 +777,9 @@ impl MonitorFollowActor {
                 self.apply_effects(effects);
                 self.invalidate_and_reconcile(ControllerInput::ObsEvidenceInvalidated);
             }
-            ServiceCommand::AssignmentChanged(active) => {
-                if self.assignment_started.load(SeqCst) != active {
-                    self.invalidate_scene_creation_generation();
-                }
-                self.assignment_started.store(active, SeqCst);
-                self.safety.assignment_active = active;
+            ServiceCommand::AssignmentChanged => {
+                self.invalidate_scene_creation_generation();
+                self.safety.assignment_active = self.assignment_started.load(SeqCst);
                 let effects = self.controller.transition(
                     self.now(),
                     ControllerInput::SafetyChanged(self.safety.clone()),
@@ -2340,13 +2339,13 @@ mod tests {
             .contains("Allow monitor switching"));
         let _ = harness.permit(false).await;
 
-        harness.send(ServiceCommand::AssignmentChanged(true)).await;
+        harness.assign(true).await;
         assert!(harness
             .create_scenes(&["RetakeForge Monitor 1"])
             .await
             .unwrap_err()
             .contains("assignment"));
-        harness.send(ServiceCommand::AssignmentChanged(false)).await;
+        harness.assign(false).await;
 
         harness
             .send(ServiceCommand::ObsRecordingChanged(true))
@@ -3177,6 +3176,11 @@ mod tests {
             }
         }
 
+        async fn assign(&self, active: bool) {
+            self.assignment.store(active, SeqCst);
+            self.send(ServiceCommand::AssignmentChanged).await;
+        }
+
         async fn ready(scripts: impl IntoIterator<Item = FakeSetScript>) -> Self {
             let harness = Self::new(scripts, [None]).await;
             harness
@@ -3453,7 +3457,7 @@ mod tests {
         let harness = ActorHarness::new([], [Some(Arc::clone(&connect_release))]).await;
         let on = harness.permit(true).await;
         assert!(on.controller.permit_allowed);
-        harness.send(ServiceCommand::AssignmentChanged(true)).await;
+        harness.assign(true).await;
         let off = harness.permit(false).await;
         assert!(!off.controller.permit_allowed);
         assert!(off.assignment_active);
@@ -3479,6 +3483,19 @@ mod tests {
         spin_until(|| harness.snapshots.borrow().obs_detail.is_none()).await;
         assert!(harness.snapshots.borrow().assignment_active);
         assert!(harness.snapshots.borrow().obs_file_recording);
+    }
+
+    /// A recording ended and the next one began before the actor looked at its mail.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_message_about_the_last_recording_does_not_end_this_one() {
+        let harness = ActorHarness::new([], [None]).await;
+        harness.assignment.store(false, SeqCst);
+        harness.send(ServiceCommand::AssignmentChanged).await;
+        harness.assignment.store(true, SeqCst);
+        harness.send(ServiceCommand::AssignmentChanged).await;
+        let snapshot = harness.permit(false).await;
+        assert!(harness.assignment.load(SeqCst));
+        assert!(snapshot.assignment_active);
     }
 
     #[tokio::test(start_paused = true)]

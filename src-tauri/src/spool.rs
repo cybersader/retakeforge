@@ -75,6 +75,19 @@ fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
     }
 }
 
+fn write_at(file: &File, offset: u64, bytes: &[u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::write_at(file, bytes, offset);
+    #[cfg(windows)]
+    return std::os::windows::fs::FileExt::seek_write(file, bytes, offset);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let mut file = file;
+        file.seek(SeekFrom::Start(offset))?;
+        file.write(bytes)
+    }
+}
+
 const CODEC_SIDECAR_VERSION: u32 = 2;
 const SWEEP_TOMBSTONE_FILE: &str = "swept-spools.json";
 const MAX_SWEEP_TOMBSTONES: usize = 200;
@@ -206,7 +219,7 @@ pub struct SpoolAudioRecord {
 
 pub struct GopSpool {
     path: PathBuf,
-    writer: BufWriter<File>,
+    file: File,
     /// Duplicate of the writer's descriptor (same inode), handed to every `SpoolReadSnapshot` so
     /// snapshot reads are bound to the payload that was actually written, not to the path.
     payload: Arc<File>,
@@ -215,6 +228,11 @@ pub struct GopSpool {
     /// False when `open` discovers a legacy malformed ordering. Reads remain available so callers
     /// can recover the numeric high-water mark, but further appends are rejected.
     append_order_valid: bool,
+    /// A write failed part way, or `open` found the rest of such a write. What is in the index stays
+    /// readable, and nothing is ever written behind it: recording goes on in a new file.
+    append_closed: bool,
+    /// The highest group that the payload or the sidecar names, also behind a damaged place.
+    highest_known: Option<u64>,
     bytes: u64,
     /// Memoized validated sidecar. Per-GOP assignment mutates only its tail range in memory.
     codec_memo: Option<CodecSidecarV2>,
@@ -237,6 +255,42 @@ pub struct GopSpool {
     source_id: Option<SourceId>,
     #[cfg(test)]
     sidecar_operations: SidecarOperationCounts,
+    /// Tests: the disk is full after this many more payload bytes.
+    #[cfg(test)]
+    pub(crate) room: Option<usize>,
+}
+
+/// Writes one record at the place where the index expects it. Readers share the handle, and on
+/// Windows a read at an offset moves its position, so the position of the handle means nothing.
+struct RecordSink<'a> {
+    file: &'a File,
+    offset: u64,
+    /// Tests: a full disk takes a part of a write and refuses the rest.
+    #[cfg(test)]
+    room: &'a mut Option<usize>,
+}
+
+impl Write for RecordSink<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        #[cfg(test)]
+        let bytes = match self.room.as_ref() {
+            Some(0) if !bytes.is_empty() => {
+                return Err(io::Error::from_raw_os_error(crate::recording::DISK_FULL));
+            }
+            Some(room) => &bytes[..bytes.len().min(*room)],
+            None => bytes,
+        };
+        let written = write_at(self.file, self.offset, bytes)?;
+        self.offset += written as u64;
+        #[cfg(test)]
+        if let Some(room) = self.room.as_mut() {
+            *room -= written;
+        }
+        Ok(written)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -645,6 +699,14 @@ fn read_seq_coverage_evidence(path: &Path) -> io::Result<SeqCoverageEvidence> {
     Ok(SeqCoverageEvidence::NativeV2(coverage))
 }
 
+/// The highest group that the sidecar of a file names, even if the file itself cannot be opened.
+pub fn highest_assigned(path: &Path) -> Option<u64> {
+    match read_seq_coverage_evidence(path) {
+        Ok(SeqCoverageEvidence::NativeV2(ranges)) => ranges.iter().map(|r| r.last_seq).max(),
+        _ => None,
+    }
+}
+
 fn tombstone_path(data_dir: &Path) -> PathBuf {
     data_dir.join(SWEEP_TOMBSTONE_FILE)
 }
@@ -810,12 +872,11 @@ fn write_sidecar(path: &Path, sidecar: &CodecSidecarV2) -> io::Result<()> {
     let target = sidecar_path(path);
     let temp = target.with_extension(format!("json.tmp-{}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(sidecar).map_err(io::Error::other)?;
-    {
-        let mut file = File::create(&temp)?;
+    let written = File::create(&temp).and_then(|mut file| {
         file.write_all(&bytes)?;
-        file.sync_all()?;
-    }
-    if let Err(error) = replace_file(&temp, &target) {
+        file.sync_all()
+    });
+    if let Err(error) = written.and_then(|()| replace_file(&temp, &target)) {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
@@ -837,6 +898,28 @@ fn r_u32(reader: &mut impl Read) -> io::Result<u32> {
     let mut bytes = [0u8; 4];
     reader.read_exact(&mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
+}
+/// Step over one v1 record without reading its frames. Returns its seq and its length.
+fn skip_record(reader: &mut BufReader<File>) -> io::Result<(u64, u64)> {
+    let seq = r_u64(reader)?;
+    let _pts = r_u64(reader)?;
+    let _dts = r_u64(reader)?;
+    let _duration = r_u64(reader)?;
+    let frame_count = r_u32(reader)?;
+    let mut len = 8 * 4 + 4u64;
+    for _ in 0..frame_count {
+        if r_u8(reader)? > 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "spool frame has no valid kind",
+            ));
+        }
+        let _timestamp = r_u32(reader)?;
+        let frame = r_u32(reader)?;
+        reader.seek_relative(i64::from(frame))?;
+        len += 1 + 4 + 4 + u64::from(frame);
+    }
+    Ok((seq, len))
 }
 fn r_u8(reader: &mut impl Read) -> io::Result<u8> {
     let mut bytes = [0u8; 1];
@@ -1239,6 +1322,25 @@ impl SpoolSnapshotReader<'_> {
     }
 }
 
+/// Write one v1 record and flush it. Returns its length.
+fn encode_record(writer: &mut impl Write, seq: u64, gop: &Gop) -> io::Result<u64> {
+    w_u64(writer, seq)?;
+    w_u64(writer, gop.pts.as_micros() as u64)?;
+    w_u64(writer, gop.dts.as_micros() as u64)?;
+    w_u64(writer, gop.duration.as_micros() as u64)?;
+    w_u32(writer, gop.frames.len() as u32)?;
+    let mut written = 8 * 4 + 4u64;
+    for frame in &gop.frames {
+        writer.write_all(&[frame.is_video as u8])?;
+        w_u32(writer, frame.timestamp_ms)?;
+        w_u32(writer, frame.data.len() as u32)?;
+        writer.write_all(&frame.data)?;
+        written += 1 + 4 + 4 + frame.data.len() as u64;
+    }
+    writer.flush()?;
+    Ok(written)
+}
+
 impl GopSpool {
     /// Create a spool at an explicit path (parent dirs created) with a freshly minted source
     /// identity. Exclusive: an existing file at `path` is an `AlreadyExists` error, never
@@ -1267,7 +1369,7 @@ impl GopSpool {
             fs::create_dir_all(parent)?;
         }
         // `read` is needed because snapshot readers position their reads on a duplicate of this
-        // same descriptor (see `SpoolReadSnapshot`); the writer never seeks it.
+        // same descriptor (see `SpoolReadSnapshot`); the writer names its offset with every write.
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1283,13 +1385,20 @@ impl GopSpool {
         let payload = Arc::new(file.try_clone()?);
         let mut sidecar = CodecSidecarV2::empty();
         sidecar.source_session_id = Some(source_id);
-        write_sidecar(path, &sidecar)?;
+        if let Err(error) = write_sidecar(path, &sidecar) {
+            // Without its identity the empty file is useless, and retention would count it as one
+            // of the newest recordings.
+            let _ = fs::remove_file(path);
+            return Err(error);
+        }
         Ok(Self {
             path: path.to_path_buf(),
-            writer: BufWriter::new(file),
+            file,
             payload,
             index: Vec::new(),
             append_order_valid: true,
+            append_closed: false,
+            highest_known: None,
             bytes: 0,
             codec_memo: Some(sidecar),
             sidecar_dirty: false,
@@ -1304,6 +1413,8 @@ impl GopSpool {
             source_id: Some(source_id),
             #[cfg(test)]
             sidecar_operations: SidecarOperationCounts::default(),
+            #[cfg(test)]
+            room: None,
         })
     }
 
@@ -1351,31 +1462,38 @@ impl GopSpool {
     }
 
     /// Open an existing v1 payload, rebuilding the in-memory index without rewriting it.
+    ///
+    /// A full disk or a power cut can leave the start of a group at the end. A damaged length in the
+    /// middle looks the same from here, but then there is footage behind it. Either way the groups
+    /// before that place stay usable and nothing on the disk is changed.
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut index = Vec::new();
         let mut offset = 0u64;
         let mut previous_seq = None;
         let mut append_order_valid = true;
+        let mut unreadable_end = false;
         {
-            let mut reader = BufReader::new(File::open(path)?);
-            loop {
-                let seq = match r_u64(&mut reader) {
-                    Ok(value) => value,
-                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+            let file = File::open(path)?;
+            let file_len = file.metadata()?.len();
+            let mut reader = BufReader::new(file);
+            while offset < file_len {
+                let (seq, record_len) = match skip_record(&mut reader) {
+                    Ok(record) if record.1 <= file_len - offset => record,
+                    Ok(_) => {
+                        unreadable_end = true;
+                        break;
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+                        ) =>
+                    {
+                        unreadable_end = true;
+                        break;
+                    }
                     Err(error) => return Err(error),
                 };
-                let _pts = r_u64(&mut reader)?;
-                let _dts = r_u64(&mut reader)?;
-                let _duration = r_u64(&mut reader)?;
-                let frame_count = r_u32(&mut reader)? as u64;
-                let mut record_len = 8 * 4 + 4u64;
-                for _ in 0..frame_count {
-                    let _is_video = r_u8(&mut reader)?;
-                    let _timestamp = r_u32(&mut reader)?;
-                    let len = r_u32(&mut reader)? as i64;
-                    reader.seek_relative(len)?;
-                    record_len += 1 + 4 + 4 + len as u64;
-                }
                 if let Some(previous) = previous_seq {
                     if seq <= previous {
                         append_order_valid = false;
@@ -1399,6 +1517,7 @@ impl GopSpool {
         }
 
         let payload_max = index.iter().map(|entry| entry.seq).max();
+        let mut highest_known = payload_max;
         // Read the document SHAPE before any conversion: `read_sidecar` normalizes a pre-v2 file
         // into the v2 struct, after which the two are indistinguishable in memory.
         let legacy_epoch_zero_authorized = sidecar_document_is_legacy(path);
@@ -1410,7 +1529,17 @@ impl GopSpool {
             }
         };
         if let Some(sidecar) = codec_memo.as_mut() {
-            if sidecar.prune_to_payload_max(payload_max) {
+            let assigned = sidecar.ranges.iter().map(|range| range.last_seq).max();
+            highest_known = highest_known.max(assigned);
+            if unreadable_end {
+                tracing::warn!(
+                    name: "rf.footage_unreadable",
+                    last_group = payload_max,
+                    known_group = highest_known,
+                    bytes = offset,
+                    "Recorded footage ends in something that cannot be read"
+                );
+            } else if sidecar.prune_to_payload_max(payload_max) {
                 // Payload is authoritative after a sidecar-first crash. Persist the repaired
                 // snapshot so retrying the missing numeric sequence cannot regress assignment.
                 write_sidecar(path, sidecar)?;
@@ -1429,10 +1558,12 @@ impl GopSpool {
         let payload = Arc::new(file.try_clone()?);
         let mut spool = Self {
             path: path.to_path_buf(),
-            writer: BufWriter::new(file),
+            file,
             payload,
             index,
             append_order_valid,
+            append_closed: unreadable_end,
+            highest_known,
             bytes: offset,
             codec_memo,
             sidecar_dirty: false,
@@ -1445,6 +1576,8 @@ impl GopSpool {
             source_id,
             #[cfg(test)]
             sidecar_operations: SidecarOperationCounts::default(),
+            #[cfg(test)]
+            room: None,
         };
         spool.warn_if_large_registry();
         Ok(spool)
@@ -1571,7 +1704,22 @@ impl GopSpool {
         retained
     }
 
+    /// Is a part of the codec evidence only in memory so far?
+    pub fn sidecar_pending(&self) -> bool {
+        self.sidecar_dirty
+    }
+
+    /// May recording go on in this file?
+    pub fn can_append(&self) -> bool {
+        self.append_order_valid && !self.append_closed
+    }
+
     fn validate_append(&self, seq: u64) -> io::Result<()> {
+        if self.append_closed {
+            return Err(io::Error::other(
+                "this spool is closed because a write into it failed",
+            ));
+        }
         if !self.append_order_valid {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1594,22 +1742,31 @@ impl GopSpool {
 
     fn append_payload(&mut self, seq: u64, epoch_id: Option<u32>, gop: &Gop) -> io::Result<()> {
         let offset = self.bytes;
-        let writer = &mut self.writer;
-        w_u64(writer, seq)?;
-        w_u64(writer, gop.pts.as_micros() as u64)?;
-        w_u64(writer, gop.dts.as_micros() as u64)?;
-        w_u64(writer, gop.duration.as_micros() as u64)?;
-        w_u32(writer, gop.frames.len() as u32)?;
-        let mut written = 8 * 4 + 4u64;
-        for frame in &gop.frames {
-            writer.write_all(&[frame.is_video as u8])?;
-            w_u32(writer, frame.timestamp_ms)?;
-            w_u32(writer, frame.data.len() as u32)?;
-            writer.write_all(&frame.data)?;
-            written += 1 + 4 + 4 + frame.data.len() as u64;
+        // Something else changed this file. It is left as it is, and recording goes on in another.
+        let found = self.file.metadata()?.len();
+        if found != offset {
+            self.append_closed = true;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("spool has {found} bytes where {offset} were expected"),
+            ));
         }
-        writer.flush()?;
-        writer.get_ref().sync_data()?;
+        let written = match self.write_record(seq, gop) {
+            Ok(written) => written,
+            Err(error) => {
+                // Cut the torn record off, which needs no space, and close.
+                self.append_closed = true;
+                if let Err(error) = self
+                    .file
+                    .set_len(self.bytes)
+                    .and_then(|()| self.file.sync_data())
+                {
+                    // `open` ignores the torn record as well.
+                    tracing::warn!("Torn spool record was not cut off: {:?}", error.kind());
+                }
+                return Err(error);
+            }
+        };
         self.index.push(SpoolIndexEntry {
             seq,
             offset,
@@ -1617,6 +1774,22 @@ impl GopSpool {
         });
         self.bytes += written;
         Ok(())
+    }
+
+    fn write_record(&mut self, seq: u64, gop: &Gop) -> io::Result<u64> {
+        let sink = RecordSink {
+            file: &self.file,
+            offset: self.bytes,
+            #[cfg(test)]
+            room: &mut self.room,
+        };
+        let mut writer = BufWriter::new(sink);
+        let written = encode_record(&mut writer, seq, gop);
+        // After an error the buffer still holds bytes, and dropping it would write them.
+        let _ = writer.into_parts();
+        let written = written?;
+        self.file.sync_data()?;
+        Ok(written)
     }
 
     /// Legacy payload append. The record remains readable but its epoch is explicitly unknown.
@@ -1789,8 +1962,7 @@ impl GopSpool {
 
     /// Flush payload bytes and all pending in-memory epoch ranges, including a sub-checkpoint tail.
     pub fn flush_codec_sidecar(&mut self) -> io::Result<()> {
-        self.writer.flush()?;
-        self.writer.get_ref().sync_data()?;
+        self.file.sync_data()?;
         self.persist_codec_checkpoint()
     }
 
@@ -1879,7 +2051,6 @@ impl GopSpool {
     }
 
     pub fn read_range(&mut self, first: u64, last: u64) -> io::Result<Vec<(u64, Gop)>> {
-        self.writer.flush()?;
         let hits: Vec<(u64, u64)> = self
             .index
             .iter()
@@ -2054,6 +2225,15 @@ impl GopSpool {
     pub fn last_seq(&self) -> Option<u64> {
         self.index.last().map(|entry| entry.seq)
     }
+    /// No new group may get this number or a lower one.
+    pub fn highest_known(&self) -> Option<u64> {
+        self.highest_known.max(self.max_seq())
+    }
+
+    pub fn holds(&self, seq: u64) -> bool {
+        self.index.iter().any(|entry| entry.seq == seq)
+    }
+
     pub fn max_seq(&self) -> Option<u64> {
         self.index.iter().map(|entry| entry.seq).max()
     }
@@ -2185,6 +2365,87 @@ mod tests {
             vec![3, 4, 5, 6]
         );
         cleanup(&path);
+    }
+
+    /// A transcript reads an older Take while recording goes on. On Windows this used to move the place
+    /// where the next group is written.
+    #[test]
+    fn a_read_between_two_recordings_does_not_move_the_writer() {
+        let path = tmp("read-between");
+        cleanup(&path);
+        let mut spool = GopSpool::create(&path).unwrap();
+        let payload = |seq: u64| vec![seq as u8; 9_000 + seq as usize];
+        for seq in 1..6u64 {
+            spool.append(seq, &gop(seq * 1000, &payload(seq))).unwrap();
+            let snapshot = spool.snapshot_read_range(1, 1);
+            let mut reader = snapshot.open_reader().unwrap();
+            assert_eq!(
+                reader.read_gop(1).unwrap().unwrap().frames[0].data,
+                payload(1)
+            );
+        }
+        drop(spool);
+        let mut reopened = GopSpool::open(&path).unwrap();
+        assert!(reopened.can_append());
+        let read = reopened.read_range(1, 5).unwrap();
+        assert_eq!(read.len(), 5);
+        for (seq, gop) in read {
+            assert_eq!(gop.frames[0].data, payload(seq), "group {seq}");
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn damage_in_the_middle_changes_nothing_on_the_disk() {
+        let path = tmp("damaged-middle");
+        cleanup(&path);
+        let epoch = CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+        let mut spool = GopSpool::create(&path).unwrap();
+        for seq in 1..7u64 {
+            spool
+                .append_evidenced(seq, 0, &gop(seq * 1000, &[seq as u8; 100]), &epoch)
+                .unwrap();
+        }
+        spool.flush_codec_sidecar().unwrap();
+        let third = spool.index[2].offset as usize;
+        drop(spool);
+        // The length of the first frame of the third group.
+        let whole = fs::read(&path).unwrap();
+        for damage in [[0xff, 0xff, 0xff, 0x7f], [0, 0, 0, 0]] {
+            let mut bytes = whole.clone();
+            bytes[third + 41..third + 45].copy_from_slice(&damage);
+            fs::write(&path, &bytes).unwrap();
+            let sidecar = fs::read(sidecar_path(&path)).unwrap();
+
+            let mut opened = GopSpool::open(&path).unwrap();
+            assert_eq!(opened.read_range(1, 6).unwrap().len(), 2);
+            assert!(!opened.can_append());
+            assert_eq!(opened.highest_known(), Some(6));
+            assert!(opened.holds(2) && !opened.holds(3));
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::read(sidecar_path(&path)).unwrap(), sidecar);
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_file_that_something_else_changed_is_left_alone() {
+        for change in [7i64, -7] {
+            let path = tmp("changed-outside");
+            cleanup(&path);
+            let mut spool = GopSpool::create(&path).unwrap();
+            spool.append(1, &gop(1000, &[1; 50])).unwrap();
+            let other = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            let len = other.metadata().unwrap().len();
+            other
+                .set_len(len.checked_add_signed(change).unwrap())
+                .unwrap();
+            let before = fs::read(&path).unwrap();
+            assert!(spool.append(2, &gop(2000, &[2; 50])).is_err());
+            assert!(!spool.can_append());
+            assert_eq!(fs::read(&path).unwrap(), before);
+            cleanup(&path);
+        }
     }
 
     #[test]

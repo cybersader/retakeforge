@@ -29,6 +29,8 @@ export interface CaptureCommandState {
   project: () => Project;
   sourceStatus: () => SourceStatus;
   streaming: () => boolean;
+  /** Whether footage goes into Takes right now, from the backend. Without it, the project decides. */
+  armed?: () => boolean | undefined;
   paused: () => boolean;
   preview: () => CapturePreviewContext | undefined;
   /** Non-Capture-Edit playback (Export-Prep assembled preview). Checked before the capture
@@ -109,8 +111,11 @@ function pausePlaybackOwner(
   return capture?.ownsPauseCommand && typeof capture.toggle === "function" ? capture : undefined;
 }
 
+const isRecording = (state: CaptureCommandState): boolean =>
+  state.armed?.() ?? state.project().status === "recording";
+
 function captureStateAvailable(state: CaptureCommandState): CaptureCommandStatus {
-  if (state.paused() || state.project().status === "recording") return ok();
+  if (state.paused() || isRecording(state)) return ok();
   return unavailable("Start capture before changing its pause state");
 }
 
@@ -137,7 +142,7 @@ export class CaptureCommandController {
       case "capture.retry":
       case "capture.take":
       case "capture.rewind":
-        if (project.status !== "recording") return unavailable("Start capture before using this action");
+        if (!isRecording(state)) return unavailable("Start capture before using this action");
         return recordingSegmentId(project) == null
           ? unavailable("Capture has no valid segment target")
           : ok();
@@ -179,7 +184,7 @@ export class CaptureCommandController {
         actions.newSegment();
         return;
       case "capture.start":
-        if (state.project().status !== "recording") actions.startRecording();
+        if (!isRecording(state)) actions.startRecording();
         return;
       case "capture.retry":
         actions.retry(segmentId!);

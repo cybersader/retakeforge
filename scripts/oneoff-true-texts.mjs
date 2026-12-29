@@ -55,7 +55,97 @@ export async function trueTextsTest(page, base) {
     return { PASS: [early, menu].every(m => !m.text.includes("rtmp://")) && !early.text.includes("1935"), early, menu };
   });
 
-  // The project of the section before stays open. The app returns to it, also after a reload.
+  // The project of the section before stays open, so a reload leads back into it, with nothing recorded.
+  const again = async () => {
+    await navigate(page, `${base}/?ui=forge&data=sim`);
+    await page.waitForSelector('[data-rf-name="Start recording"]');
+  };
+  const label = () => read('[data-rf-name="Viewport status"]').then(w => w.text.split(" ·")[0].trim());
+  const transport = '[data-rf-name="Transport status"]', stopped = '[data-rf-name="Recording stopped"]';
+  const shown = selector => page.evaluate(s => !!document.querySelector(s), selector);
+  const DISK_FULL = { recording_armed: false, recording_stop: { cause: "disk_full", saved_ms: 9_000 } };
+
+  await run("aFailedSaveIsSaidAtOnce", async () => {
+    await again();
+    await stats({});
+    await page.waitForSelector('[data-rf-name="Start recording"]');
+    await page.click('[data-rf-name="Start recording"]');
+    await until(transport, "REC");
+    const before = { label: await label(), saved: await shown('[data-rf-name="Autosave indicator"]'), note: await shown(stopped) };
+    await stats(DISK_FULL);
+    await until(stopped, "Recording stopped because the disk is full. Saved up to 0:09. Make room, then press Start Recording.");
+    await waitFor(page, () => !document.querySelector('[data-rf-name="Transport status"]') &&
+      !document.querySelector('[data-rf-name="Autosave indicator"]') && document.querySelector('[data-rf-name="Start recording"]'), 5_000);
+    const after = { label: await label(), text: await page.evaluate(() => document.body.innerText) };
+    // It is there in the other modes as well, and only a press takes it away.
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Export").click());
+    await until(stopped, "the disk is full");
+    await page.click(`${stopped} [aria-label="Dismiss"]`);
+    await waitFor(page, s => !document.querySelector(s), 5_000, stopped);
+    // The project of this page still says that it is recording. Without the message, REC must not return.
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Capture").click());
+    await stats({ recording_armed: false });
+    await new Promise(done => setTimeout(done, 1_500));
+    const dismissed = { label: await label(), rec: await shown(transport), row: await shown('[data-rf-recording="true"]') };
+    await stats({});
+    return { PASS: before.label === "REC" && before.saved && !before.note && after.label === "LIVE" && !/· recording/.test(after.text) &&
+      dismissed.label === "LIVE" && !dismissed.rec && !dismissed.row, before, label: after.label, dismissed };
+  });
+
+  await run("everyRefusedStartIsAnswered", async () => {
+    await again();
+    const refused = id => ({ recording_armed: false, recording_stop: { id, cause: "disk_full", refused: true } });
+    const words = "Recording did not start because the disk is full. Make room, then press Start Recording.";
+    for (const id of [1, 2]) {
+      await stats(refused(id));
+      await until(stopped, words);
+      await page.click(`${stopped} [aria-label="Dismiss"]`);
+      await waitFor(page, s => !document.querySelector(s), 5_000, stopped);
+    }
+    await stats(refused(3));
+    await until(stopped, words);
+    await page.evaluate(s => { document.querySelector(s).dataset.old = "1"; }, stopped);
+    await stats(refused(4));
+    await waitFor(page, s => document.querySelector(s) && !document.querySelector(s).dataset.old, 5_000, stopped);
+    return { PASS: true };
+  });
+
+  await run("aLowDiskIsSaidOnce", async () => {
+    await again();
+    await stats({ recording_space_left_s: 599 });
+    await until('[data-rf-name="Low disk space"]', "The disk has room for about 9 more minutes of recording.");
+    await waitFor(page, () => !document.querySelector('[data-rf-name="Low disk space"]'), 20_000);
+    await stats({ recording_space_left_s: 300 });
+    await new Promise(done => setTimeout(done, 2_500));
+    return { PASS: !(await shown('[data-rf-name="Low disk space"]')) };
+  });
+
+  await run("missingFootageIsSaid", async () => {
+    await again();
+    const note = '[data-rf-name="Missing footage"]';
+    await stats({ takes_missing_footage: 2 });
+    await until(note, "Footage of 2 Takes in this project is missing or damaged on the disk.");
+    await page.click(`${note} [aria-label="Dismiss"]`);
+    await waitFor(page, s => !document.querySelector(s), 5_000, note);
+    return { PASS: true };
+  });
+
+  await run("nothingIsLiveWithoutVideo", async () => {
+    await again();
+    await stats({});
+    await waitFor(page, () => document.querySelector('[data-rf-name="Viewport status"]')?.innerText.includes("LIVE"), 5_000);
+    const ended = { recording_stop: { cause: "stream_ended", saved_ms: 9_000 } };
+    await stats({ is_streaming: false, ...ended });
+    await until('[data-rf-name="No video"]', "The stream stopped. Start streaming in OBS.");
+    const stop = { label: await label(), text: await page.evaluate(() => document.body.innerText), note: await shown(stopped) };
+    await stats(ended);
+    await until("body", "Video is back. Press Start Recording to go on.");
+    const back = { label: await label(), overlay: await shown('[data-rf-name="No video"]'), start: await shown('[data-rf-name="Start recording"]') };
+    await stats({});
+    return { PASS: stop.label === "NO VIDEO" && !/\bLIVE\b|Resume|Capture paused/.test(stop.text) && !stop.note &&
+      back.label === "LIVE" && !back.overlay && back.start, stop: stop.label, back };
+  });
+
   await run("theBannersNameWhatExists", async () => {
     const all = () => page.evaluate(() => document.body.innerText.replace(/\s+/g, " "));
     await stats({ is_streaming: false, rtmp_port: 0 });

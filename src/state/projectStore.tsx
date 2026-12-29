@@ -61,6 +61,8 @@ export interface ProjectActions {
   /** Backend-authoritative undo/redo of the last user verb; no-op in demo mode. */
   undo: () => void;
   redo: () => void;
+  /** Read the project again. Does nothing in demo mode. */
+  refresh: () => void;
   /** Run a marker's bound behavior on the backend Project model. Backend-authoritative
    *  (no optimistic local mutation for structural verbs); no-op without a source method. */
   executeMarker: (segmentId: number, takeId: number, markerId: number, behavior: MarkerBehavior) => void;
@@ -293,10 +295,14 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     );
     void sync(source?.createSegment());
   };
-  // Optimistic Start Recording: arm and add the initial empty segment, mirroring backend
-  // live_start_segment with matching max+1 ids; streaming alone is ingest-only.
+  // The backend may refuse a start, so the page shows nothing before its answer. Only the demo, which
+  // has no backend, adds the first empty segment itself.
   const startRecording: ProjectActions["startRecording"] = () => {
     log.info("action", "start-recording");
+    if (source?.startRecording) {
+      void sync(source.startRecording());
+      return;
+    }
     if (project.status === "recording") return; // idempotent (matches the backend)
     const ids = project.segments.map((s) => s.id);
     const orders = project.segments.map((s) => s.order);
@@ -317,7 +323,6 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
         });
       }),
     );
-    void sync(source?.startRecording?.());
   };
   // Shared optimistic handler for Retry and +Take without superseding other takes:
   // demotePrior sets the prior recording take's state (Retry -> "alternative", +Take -> unchanged)
@@ -417,6 +422,10 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     log.info("action", "undo");
     void sync(source?.undo?.());
   };
+  const refresh: ProjectActions["refresh"] = () => {
+    log.info("action", "refresh project");
+    void sync(source?.load());
+  };
   const redo: ProjectActions["redo"] = () => {
     if (project.status === "recording") return;
     log.info("action", "redo");
@@ -486,7 +495,7 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     project,
     sourceStatus,
     sourceError,
-    actions: { setTakeState, abandonActive, togglePromote, moveSegment, setMarkerLabel, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, moveSegmentTo },
+    actions: { setTakeState, abandonActive, togglePromote, moveSegment, setMarkerLabel, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
     segmentRows: () => segmentRows(project),
     takeTiles: (segmentId) => takeTiles(project, segmentId),
     cullGroups: () => cullGroups(project),

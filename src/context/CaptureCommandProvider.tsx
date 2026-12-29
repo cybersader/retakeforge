@@ -1,6 +1,7 @@
 import {
   createContext,
   createEffect,
+  on,
   createSignal,
   onCleanup,
   useContext,
@@ -17,6 +18,7 @@ import {
 } from "../lib/captureCommands";
 import { effectivePaused, reconcilePauseOverride, setCapturePaused, toggleCapturePause } from "../lib/capturePause";
 import { useCommands, type CommandInvocation } from "../lib/commands";
+import { createProjectCheck } from "../lib/recordingState";
 import { useStreamStats } from "../lib/useStreamStats";
 import { useProject } from "../state/projectStore";
 
@@ -46,6 +48,10 @@ export function CaptureCommandProvider(props: ParentProps) {
   const [modeOwners, setModeOwners] = createSignal<Array<{ token: symbol; read: Accessor<PreviewPlayback> }>>([]);
 
   createEffect(() => reconcilePauseOverride(stream().is_paused));
+  const isOutdated = createProjectCheck();
+  createEffect(on(stream, (now) => {
+    if (isOutdated(now.recording_armed, project.project.status === "recording")) project.actions.refresh();
+  }));
   const paused = () => effectivePaused(stream().is_paused);
 
   const controller = new CaptureCommandController({
@@ -53,6 +59,7 @@ export function CaptureCommandProvider(props: ParentProps) {
       project: () => project.project,
       sourceStatus: project.sourceStatus,
       streaming: () => stream().is_streaming,
+      armed: () => stream().recording_armed,
       paused,
       preview: () => previewOwner()?.read(),
       modePlayback: () => claimingPlayback(modeOwners().map((owner) => owner.read)),

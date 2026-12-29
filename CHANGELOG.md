@@ -6,10 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- Replay remembers which hints you have used or had time to read. To see them again, choose "Show the hints again" in the Back menu or under the three dots on the start screen.
+
+### Fixed
+- **RetakeForge says when it stops recording:** If the disk filled up during a Take, the page went on showing REC and "saved" although nothing was saved any more. Now recording ends at once, and a message says why and up to which time your footage is saved, for example "Recording stopped because the disk is full. Saved up to 0:09." It stays until you act. Other reasons, such as a computer that cannot keep up, are named too. Recording ends when less than 8 MB are free, so that the project itself can still be saved.
+- **Go on after a full disk:** Make room and press Start Recording. This begins a new Take, and the stream in OBS can keep running. Before, you had to restart the stream. If a write broke off in the middle, RetakeForge continues in a new file, and the footage before it stays as it was.
+- **A warning before the disk is full:** Once per recording, a short message says when the disk has room for less than about 10 more minutes at the present bitrate.
+- **Undo keeps your footage:** Undo and Redo could shorten a Take to the length it had at the time of the undone step, or remove it. Everything recorded after that step now stays.
+- **A full disk no longer damages the project file:** The new version is written completely before it replaces the old one. Saves also happen in order, so an older version never replaces a newer one. If only the backup of a project is left, RetakeForge opens that.
+- **Footage on Windows:** Reading an older Take, for example for a transcript, could change the place where the next recording was written. Every part is now written exactly where it belongs.
+- **Damaged footage files:** If a file is damaged in the middle, RetakeForge leaves it as it is, says how many Takes are affected and never gives their numbers to a new recording. An export only uses footage of the right recording.
+- **No "LIVE" without video:** When OBS stops, the page says "No video" and what to do. If you had paused, it no longer offers Resume. When the video comes back, it says that you have to press Start Recording. After a restart of the stream, the picture no longer stays on the old video.
+- The Back menu in Replay keeps the same button selected when Live Delay stalls briefly.
+- The Quick Export menu opens above the action bar, even in the smallest window. You can use the arrow keys to choose an item and Escape to return to the button.
+- You can save a new video on drives that support ordinary renames but do not support hard links or renaming without replacement.
+- The welcome window starts with keyboard focus on “Create my first project” so you can press Enter to begin.
+- When you Tab to a rename button, the pencil and its focus ring are now visible.
+- If you try to undo an edit while recording or paused, the button and shortcut now explain that you need to stop streaming in OBS first.
+- Each Segment now shows the combined time of all its Good Takes, just as Export-Prep does.
+- A failed export leaves an existing video intact. Export-Prep and Quick Export keep the reason visible and tell you which drive needs space. Saving through a symbolic link now updates the video without replacing the link.
+- Export-Prep and Quick Export now explain how to include a Take before asking for a file name if there is nothing to export.
+- The first recording guide now shows when to click Start Recording in RetakeForge and how to connect the optional OBS controls.
+- **A minute of recording counts as a minute:** The timer in RetakeForge left out the last picture before each keyframe. With the recommended settings it fell behind by about two minutes per hour, and so did the length of Takes and the total in Export-Prep. A stream that began after "Start Recording" also counted two seconds that did not exist. Takes recorded before this update keep the length they were stored with, so an old hour still says about 58 minutes. Their export is right.
+- **Chapters begin where their part begins:** In an exported file, the later chapters started too early, up to about two seconds in a file of 90 seconds. Now each one begins at the first picture of its part, and a promoted marker sits on the picture you marked. If a marker and a part begin at the same moment, the chapter has the name of the part. This also works for projects recorded with an older version, and exporting does not change them.
+- **The exported file is as long as its pictures:** It was about one second per 90 seconds too short, because the last picture before each keyframe was cut to a thousandth of a second. Footage without a cut now keeps its original timing. At a cut, the last picture may stay up to about 25 milliseconds longer so that the sound before and after the cut does not overlap. Sound and picture always move together. Parts that come from different OBS sessions or were put in another order never overlap.
+
 ## [0.1.0-alpha.18] - 2026-12-29
 
 ### Added
-- Replay remembers which hints you have used or had time to read. To see them again, choose "Show the hints again" in the Back menu or under the three dots on the start screen.
 - **The camera is on the start screen:** When RetakeForge Replay opens on a screen that nobody else sees, it shows the camera as it is now, large and moving. The video from OBS is shown the same way. When Live Delay starts, this picture moves into the corner and leaves about 10 seconds after the delayed video began. Two switches in the settings turn off the picture before the start and keep the one in the corner. Replay now opens the camera with its window, and closes it as soon as the window is hidden, others may see the screen or you choose another source. On a mirrored screen the picture never appears, and one line says so.
 - **Undo:** For about 10 seconds after a press, "Undo" stands at the bottom right and takes it back. That works for "Start the delay", "Play from here", "Same as before", Stop and the way from Look-Back to Live, also if the press came from a remote, the keyboard or a phone. Everything is as it was before: the same held moment, the same delay, the same place in Look-Back. While "Undo" is there, Back and Escape do the same, and after that they mean what they always did. If the camera has started again meanwhile, Replay says that the moment is gone. A saved clip is never undone. So that Stop can be taken back on a screen that others may see, the camera stays open for these 10 seconds there.
 - **Same as before:** After the first time, a second button offers the length of the last delay, for example "Same as before, 7 seconds late". It then starts by itself after that time. Replay remembers the length when you close it. If you used 12 or 45 seconds before, that is what it offers.
@@ -27,19 +52,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Less text in the bar:** The time marks are short, for example "10 s" instead of "10s earlier". Text that only repeated what the buttons show is gone. "Drag an edge to change the clip." shows for eight seconds in all, and goes for good as soon as you change a clip.
 
 ### Fixed
-- The Back menu in Replay keeps the same button selected when Live Delay stalls briefly.
-- The Quick Export menu opens above the action bar, even in the smallest window. You can use the arrow keys to choose an item and Escape to return to the button.
-- You can save a new video on drives that support ordinary renames but do not support hard links or renaming without replacement.
-- The welcome window starts with keyboard focus on “Create my first project” so you can press Enter to begin.
-- When you Tab to a rename button, the pencil and its focus ring are now visible.
-- If you try to undo an edit while recording or paused, the button and shortcut now explain that you need to stop streaming in OBS first.
-- Each Segment now shows the combined time of all its Good Takes, just as Export-Prep does.
-- A failed export leaves an existing video intact. Export-Prep and Quick Export keep the reason visible and tell you which drive needs space. Saving through a symbolic link now updates the video without replacing the link.
-- Export-Prep and Quick Export now explain how to include a Take before asking for a file name if there is nothing to export.
-- The first recording guide now shows when to click Start Recording in RetakeForge and how to connect the optional OBS controls.
-- **A minute of recording counts as a minute:** The timer in RetakeForge left out the last picture before each keyframe. With the recommended settings it fell behind by about two minutes per hour, and so did the length of Takes and the total in Export-Prep. A stream that began after "Start Recording" also counted two seconds that did not exist. Takes recorded before this update keep the length they were stored with, so an old hour still says about 58 minutes. Their export is right.
-- **Chapters begin where their part begins:** In an exported file, the later chapters started too early, up to about two seconds in a file of 90 seconds. Now each one begins at the first picture of its part, and a promoted marker sits on the picture you marked. If a marker and a part begin at the same moment, the chapter has the name of the part. This also works for projects recorded with an older version, and exporting does not change them.
-- **The exported file is as long as its pictures:** It was about one second per 90 seconds too short, because the last picture before each keyframe was cut to a thousandth of a second. Footage without a cut now keeps its original timing. At a cut, the last picture may stay up to about 25 milliseconds longer so that the sound before and after the cut does not overlap. Sound and picture always move together. Parts that come from different OBS sessions or were put in another order never overlap.
 - **Look-Back no longer goes dark between pictures:** After "-10s", a new speed, a press on the strip or "Live", the last picture stays until the next one is ready. If that takes longer than about a second, the bar says "Loading...". The buttons keep their place, also on the way back to Live, where the bar used to disappear behind a waiting screen.
 - **Quick presses count:** Several quick presses of "-10s" on a keyboard or remote could be lost while the picture changed. Now each one counts, and different buttons in quick order do the same as they do slowly. A press on the way back to Live waits for the picture, and Back takes it back.
 - **Save keeps the part you see:** If you press Save while the next picture still loads, Replay saves the part that is marked at that moment. This also works on the way back to Live, while the label says "Going to Live".
