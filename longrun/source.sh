@@ -12,4 +12,4 @@ send() {
     -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
     -c:a aac -ar 48000 -ac 2 -b:a 128k -f flv rtmp://127.0.0.1:1935/live/retake
 }
-send 10000
+send 21000

@@ -34,7 +34,7 @@ tools("xdotool", "mousemove", 1439, 899)
 
 def px(X, Y): return tuple(grab(4, 4, X, Y, "1:1"))[:3]
 def white(X, Y): return min(px(X, Y) or (0,)) > 235
-def menu(): return white(1100, 302) or white(1100, 520) or white(1100, 410)
+def menu(): return any(white(1100, y) for y in (252, 302, 367, 410, 490, 520))
 def steady():
     """Live Delay has played for four seconds without a cover over it."""
     def once(): return lamp() == "live" and moving()

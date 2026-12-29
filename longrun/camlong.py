@@ -48,7 +48,7 @@ def click_start(wait=12):
         time.sleep(1.2 if there is start_screen else wait)
         tools("xdotool", "mousemove", 100, 846, "click", 1, "mousemove", 1439, 899)
         globals()["LAST"] = time.time()
-def menu(): return white(1100, 302) or white(1100, 520) or white(1100, 410)
+def menu(): return any(white(1100, y) for y in (252, 302, 367, 410, 490, 520))
 def steady():
     """Live Delay has played for four seconds without a cover over it."""
     def once(): return lamp() == "live" and moving()

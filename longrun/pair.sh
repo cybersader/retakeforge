@@ -64,9 +64,9 @@ setup_failed() {
 "$engine" volume create "$id" >/dev/null
 common=(-d --init --security-opt label=disable -v "$id:/tmp/.X11-unix" ${extra[@]+"${extra[@]}"})
 "$engine" run "${common[@]}" --name "$tools" --ipc shareable --shm-size 1g "$UBUNTU_IMAGE" \
-  timeout -s KILL 10800 sleep infinity >/dev/null || setup_failed "could not start the tools container"
+  timeout -s KILL 21500 sleep infinity >/dev/null || setup_failed "could not start the tools container"
 "$engine" run "${common[@]}" --name "$app" --ipc "container:$tools" --network "container:$tools" "$image" \
-  timeout -s KILL 10800 sleep infinity >/dev/null || setup_failed "could not start the app container"
+  timeout -s KILL 21500 sleep infinity >/dev/null || setup_failed "could not start the app container"
 
 "$engine" cp "$here/linux-playback-check.py" "$tools:/check.py"
 "$engine" cp "$here/source.sh" "$tools:/source.sh"
