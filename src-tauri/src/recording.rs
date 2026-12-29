@@ -52,9 +52,13 @@ pub enum StopCause {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordingStop {
+    /// A new number for every message, so that closing one does not hide the next.
+    pub id: u64,
     pub cause: StopCause,
-    /// How much of the last Take is on the disk. `None` if it has nothing.
+    /// How much of the Take that ended is on the disk. `None` if it has nothing.
     pub saved_ms: Option<u64>,
+    /// Start Recording was pressed, and the recording did not begin.
+    pub refused: bool,
 }
 
 /// Why a group could not be saved. `step` is a fixed word for the log, never a path or a name.
@@ -299,7 +303,7 @@ fn save(app: &AppState, incoming: &IncomingGop<'_>) -> Result<(), Failure> {
 fn fail(app: &AppState, failure: &Failure) -> Option<Project> {
     app.recording_integrity_error.store(true, SeqCst);
     let (project, ended) = end(app, None, true);
-    remember(app, failure.cause, ended);
+    tell(app, failure.cause, ended, false);
     log_stop(failure.cause, failure.step, failure.os_error, ended);
     project
 }
@@ -327,7 +331,7 @@ pub fn stream_stopped(app: &AppState, last_pts_ms: u64) -> Option<Project> {
         }
     };
     if was_recording {
-        remember(app, cause, ended);
+        tell(app, cause, ended, false);
     }
     if was_recording || cause != StopCause::StreamEnded {
         log_stop(cause, step, os_error, ended);
@@ -370,11 +374,14 @@ fn end(
     (Some(project.clone()), ended)
 }
 
-fn remember(app: &AppState, cause: StopCause, ended: Option<EndedTake>) {
+fn tell(app: &AppState, cause: StopCause, ended: Option<EndedTake>, refused: bool) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     if let Ok(mut stop) = app.recording_stop.lock() {
         *stop = Some(RecordingStop {
+            id: NEXT.fetch_add(1, SeqCst),
             cause,
             saved_ms: ended.map(|take| take.saved_ms),
+            refused,
         });
     }
 }
@@ -441,15 +448,9 @@ pub fn prepare(app: &AppState) -> Result<(), Failure> {
         .map_err(|error| Failure::io("index", &error))
 }
 
-/// Start Recording was pressed, and nothing could be saved. What the message said about the Take
-/// before stays true.
+/// Start Recording was pressed, and nothing could be saved. Every press gets its own answer.
 pub fn refused(app: &AppState, failure: &Failure) {
-    if let Ok(mut stop) = app.recording_stop.lock() {
-        *stop = Some(RecordingStop {
-            cause: failure.cause,
-            saved_ms: stop.and_then(|before| before.saved_ms),
-        });
-    }
+    tell(app, failure.cause, None, true);
     log_stop(failure.cause, failure.step, failure.os_error, None);
 }
 
@@ -720,8 +721,9 @@ mod tests {
             spool.as_ref().unwrap().path().to_path_buf()
         }
 
-        fn stop(&self) -> Option<RecordingStop> {
-            *self.app.recording_stop.lock().unwrap()
+        fn stop(&self) -> Option<Told> {
+            let stop = self.app.recording_stop.lock().unwrap();
+            stop.map(|stop| (stop.cause, stop.saved_ms, stop.refused))
         }
 
         fn project(&self) -> Project {
@@ -729,11 +731,11 @@ mod tests {
         }
     }
 
-    fn disk_full(saved_ms: Option<u64>) -> Option<RecordingStop> {
-        Some(RecordingStop {
-            cause: StopCause::DiskFull,
-            saved_ms,
-        })
+    /// Cause, saved time, and whether it answers a press.
+    type Told = (StopCause, Option<u64>, bool);
+
+    fn disk_full(saved_ms: Option<u64>) -> Option<Told> {
+        Some((StopCause::DiskFull, saved_ms, false))
     }
 
     /// The groups of every Take, read back from the disk only.
@@ -924,9 +926,18 @@ mod tests {
         assert!(r.second().stopped);
         assert_eq!(r.stop(), disk_full(Some(3_000)));
 
-        // Still full: the press is answered, and what is saved is not forgotten.
-        assert!(r.press_start().is_err());
-        assert_eq!(r.stop(), disk_full(Some(3_000)));
+        // Still full: every press is answered, also after the last answer was closed.
+        let number = |r: &Recorder| r.app.recording_stop.lock().unwrap().unwrap().id;
+        let mut last = number(&r);
+        for close in [false, true, false] {
+            if close {
+                forget_stop(&r.app);
+            }
+            assert!(r.press_start().is_err());
+            assert_eq!(r.stop(), Some((StopCause::DiskFull, None, true)));
+            assert!(number(&r) > last);
+            last = number(&r);
+        }
         assert_eq!(r.project().status, ProjectStatus::Draft);
 
         // The file was never torn, so it goes on.
@@ -974,13 +985,7 @@ mod tests {
         let project = stream_stopped(&r.app, r.pts_ms).unwrap();
         assert_eq!(project.status, ProjectStatus::Draft);
         assert!(!r.app.is_paused.load(SeqCst));
-        assert_eq!(
-            r.stop(),
-            Some(RecordingStop {
-                cause: StopCause::StreamEnded,
-                saved_ms: Some(2_000),
-            })
-        );
+        assert_eq!(r.stop(), Some((StopCause::StreamEnded, Some(2_000), false)));
         // Not a failure, and the new stream does not record by itself.
         assert!(!r.app.recording_integrity_error.load(SeqCst));
         assert!(r.second().project.is_none());
@@ -1060,7 +1065,7 @@ mod tests {
         let (stopped, project) = events_lost(&r.app);
         assert!(stopped);
         assert_eq!(project.unwrap().status, ProjectStatus::Draft);
-        assert_eq!(r.stop().unwrap().cause, StopCause::TooSlow);
+        assert_eq!(r.stop().unwrap().0, StopCause::TooSlow);
     }
 
     #[test]

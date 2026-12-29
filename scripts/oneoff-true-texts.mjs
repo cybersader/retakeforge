@@ -92,6 +92,24 @@ export async function trueTextsTest(page, base) {
       dismissed.label === "LIVE" && !dismissed.rec && !dismissed.row, before, label: after.label, dismissed };
   });
 
+  await run("everyRefusedStartIsAnswered", async () => {
+    await again();
+    const refused = id => ({ recording_armed: false, recording_stop: { id, cause: "disk_full", refused: true } });
+    const words = "Recording did not start because the disk is full. Make room, then press Start Recording.";
+    for (const id of [1, 2]) {
+      await stats(refused(id));
+      await until(stopped, words);
+      await page.click(`${stopped} [aria-label="Dismiss"]`);
+      await waitFor(page, s => !document.querySelector(s), 5_000, stopped);
+    }
+    await stats(refused(3));
+    await until(stopped, words);
+    await page.evaluate(s => { document.querySelector(s).dataset.old = "1"; }, stopped);
+    await stats(refused(4));
+    await waitFor(page, s => document.querySelector(s) && !document.querySelector(s).dataset.old, 5_000, stopped);
+    return { PASS: true };
+  });
+
   await run("aLowDiskIsSaidOnce", async () => {
     await again();
     await stats({ recording_space_left_s: 599 });

@@ -295,10 +295,14 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     );
     void sync(source?.createSegment());
   };
-  // Optimistic Start Recording: arm and add the initial empty segment, mirroring backend
-  // live_start_segment with matching max+1 ids; streaming alone is ingest-only.
+  // The backend may refuse a start, so the page shows nothing before its answer. Only the demo, which
+  // has no backend, adds the first empty segment itself.
   const startRecording: ProjectActions["startRecording"] = () => {
     log.info("action", "start-recording");
+    if (source?.startRecording) {
+      void sync(source.startRecording());
+      return;
+    }
     if (project.status === "recording") return; // idempotent (matches the backend)
     const ids = project.segments.map((s) => s.id);
     const orders = project.segments.map((s) => s.order);
@@ -319,7 +323,6 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
         });
       }),
     );
-    void sync(source?.startRecording?.());
   };
   // Shared optimistic handler for Retry and +Take without superseding other takes:
   // demotePrior sets the prior recording take's state (Retry -> "alternative", +Take -> unchanged)

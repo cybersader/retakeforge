@@ -6,9 +6,13 @@
 
 /** Mirrors `recording::RecordingStop` in Rust. A cause this page does not know reads as a failed save. */
 export interface RecordingStop {
+  /** A new number for every message. */
+  id?: number;
   cause: "disk_full" | "write_failed" | "source_changed" | "too_slow" | "stream_ended" | "unknown" | (string & {});
   /** How much of the last Take is on the disk, or nothing. */
   saved_ms?: number | null;
+  /** The answer to a press on Start Recording that began nothing. */
+  refused?: boolean;
 }
 
 /** Warn when less footage than this still fits on the disk. */
@@ -34,6 +38,7 @@ const WHY: Record<string, [reason: string, next: string]> = {
 
 export function stopMessage(stop: RecordingStop): string {
   const [reason, next] = WHY[stop.cause] ?? ["saving failed", "Press Start Recording to try again."];
+  if (stop.refused) return `Recording did not start because ${reason}. ${next}`;
   return stop.saved_ms
     ? `Recording stopped because ${reason}. Saved up to ${clock(stop.saved_ms)}. ${next}`
     : `Nothing is being recorded because ${reason}. ${next}`;

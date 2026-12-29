@@ -23,6 +23,12 @@ describe("why recording stopped", () => {
     expect(stopMessage(stop)).toStartWith("Recording stopped because saving failed. Saved up to 1:00.");
   });
 
+  test("a refused start says that nothing began", () => {
+    expect(stopMessage({ cause: "disk_full", saved_ms: null, refused: true })).toBe(
+      "Recording did not start because the disk is full. Make room, then press Start Recording.",
+    );
+  });
+
   test("the end of the stream is not a failure", () => {
     expect(saveFailed({ cause: "stream_ended", saved_ms: 9_000 })).toBe(false);
     expect(saveFailed(null)).toBe(false);

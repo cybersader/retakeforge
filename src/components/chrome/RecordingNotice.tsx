@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { hasTauri } from "../../lib/globalKeymap";
 import { LOW_SPACE_SECONDS, missingMessage, saveFailed, spaceMessage, stopMessage } from "../../lib/recordingState";
 import { useStreamStats } from "../../lib/useStreamStats";
@@ -15,16 +15,18 @@ const SPACE_HINT_MS = 15_000;
  */
 export function RecordingNotice() {
   const stats = useStreamStats();
-  const failed = () => {
-    const stop = stats().recording_stop;
-    return stop && saveFailed(stop) ? stopMessage(stop) : undefined;
-  };
-  const [closed, setClosed] = createSignal<string>();
-  createEffect(() => {
-    if (!failed()) setClosed(undefined);
-  });
+  const [closed, setClosed] = createSignal<number>();
+  // The number is what the message hangs on: a second press gets a second message, also with the same words.
+  const failed = createMemo(
+    () => {
+      const stop = stats().recording_stop;
+      return stop && saveFailed(stop) && (stop.id ?? 0) !== closed() ? { id: stop.id ?? 0, text: stopMessage(stop) } : undefined;
+    },
+    undefined,
+    { equals: (a, b) => a?.id === b?.id && a?.text === b?.text },
+  );
   const close = async () => {
-    setClosed(failed());
+    setClosed(failed()?.id);
     if (!hasTauri()) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -61,10 +63,11 @@ export function RecordingNotice() {
 
   return (
     <>
-      <Show when={failed() !== closed() && failed()}>
+      <Show when={failed()} keyed>
+        {(stop) => (
         <div data-rf-name="Recording stopped" role="alert" class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs">
           <span class="shrink-0 text-danger">⚠</span>
-          <span class="min-w-0 flex-1 text-text-primary">{failed()}</span>
+          <span class="min-w-0 flex-1 text-text-primary">{stop.text}</span>
           <button
             onClick={() => void close()}
             title="Dismiss"
@@ -74,6 +77,7 @@ export function RecordingNotice() {
             ✕
           </button>
         </div>
+        )}
       </Show>
       <Show when={missing()}>
         <div data-rf-name="Missing footage" role="status" class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
