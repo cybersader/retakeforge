@@ -52,6 +52,8 @@ describe("Rewind", () => {
       expect(takes.map((t) => [t.state, t.durationMs])).toEqual([["active", 14_000], ["abandoned", 5_000], ["active", 6_000]]);
       expect(takes.map((t) => t.markers.map((m) => [m.label, m.positionMs]))).toEqual([[["kept", 3_000]], [["out", 2_000]], []]);
       expect(totalOutputMs(project)).toBe(20_000);
+      const groups = takes.flatMap(({ bufferRange: r }) => Array.from({ length: r.lastGopIndex - r.firstGopIndex + 1 }, (_, i) => r.firstGopIndex + i));
+      expect(groups).toEqual(Array.from({ length: 26 }, (_, i) => i + 1));
       const [lane] = exportLanes(project);
       expect(lane.parts.map((part) => part.durMs)).toEqual([14_000, 6_000]);
       expect(lane.markers.map((m) => m.label)).toEqual(["kept"]);

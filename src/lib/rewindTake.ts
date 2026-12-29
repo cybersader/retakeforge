@@ -43,7 +43,7 @@ export function rewindTake(project: Project, backMs: number, groupMs: number): v
   }
   running.modifiedAt = now;
   const fresh = next("active");
-  fresh.bufferRange = { firstGopIndex: end.lastGopIndex, lastGopIndex: end.lastGopIndex, startTimestampMs: end.endTimestampMs, endTimestampMs: end.endTimestampMs };
+  fresh.bufferRange = { firstGopIndex: end.lastGopIndex + 1, lastGopIndex: end.lastGopIndex + 1, startTimestampMs: end.endTimestampMs, endTimestampMs: end.endTimestampMs };
   behind.push(fresh);
   segment.takes.splice(at + 1, 0, ...behind);
   if (project.recordingInsertAfter === running.id) project.recordingInsertAfter = fresh.id;
