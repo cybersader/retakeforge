@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Less text in the bar:** The time marks are short, for example "10 s" instead of "10s earlier". Text that only repeated what the buttons show is gone. "Drag an edge to change the clip." shows for eight seconds in all, and goes for good as soon as you change a clip.
 
 ### Fixed
+- The Quick Export menu opens above the action bar, even in the smallest window. You can use the arrow keys to choose an item and Escape to return to the button.
+- You can save a new video on drives that support ordinary renames but do not support hard links or renaming without replacement.
 - The welcome window starts with keyboard focus on “Create my first project” so you can press Enter to begin.
 - When you Tab to a rename button, the pencil and its focus ring are now visible.
 - If you try to undo an edit while recording or paused, the button and shortcut now explain that you need to stop streaming in OBS first.

@@ -17,15 +17,59 @@ export async function uiChecks(p, base) {
   const { results, run: section } = createSectionRunner(p, "ui-checks");
 
   await openProject(p, base);
+  const toggle = 'button[title="Export options"]';
+  const menu = '[data-module="action-bar"] [role="menu"]';
   const quickExport = async () => {
-    await clickText(p, /export options/i, "button", "title");
-    await clickText(p, /Quick export to MP4/i, '[role="menuitem"]');
+    await p.click(toggle);
+    const item = await p.$eval(`${menu} [role="menuitem"]:last-child`, el => {
+      const rect = el.getBoundingClientRect();
+      const panel = el.closest('[role="menu"]').getBoundingClientRect();
+      const bar = el.closest('[data-module="action-bar"]');
+      const scroll = bar.querySelector('.overflow-x-auto').getBoundingClientRect();
+      const split = bar.querySelector('button[title^="Export "]').getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      return {
+        x, y, hit: el.contains(document.elementFromPoint(x, y)),
+        visible: panel.left >= 0 && panel.right <= innerWidth && panel.top >= 0 && panel.bottom <= bar.getBoundingClientRect().top,
+        separate: scroll.right <= split.left,
+      };
+    });
+    // A DOM click would activate the item even if a parent clipped the menu.
+    await p.mouse.click(item.x, item.y);
+    return { ...item, closed: !await p.$(menu) };
   };
   const fullMessage = text => [...document.querySelectorAll('[role="status"]')].some(el =>
     el.textContent.includes(text) && el.clientWidth > 0 && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight);
   await section("emptyQuickExport", async () => {
-    await quickExport();
-    return { PASS: await p.evaluate(fullMessage, "Nothing to export. Record a Take or mark one Good.") };
+    const original = p.viewport();
+    const sizes = [];
+    try {
+      for (const [width, height] of [[1440, 900], [800, 500]]) {
+        await p.setViewport({ width, height });
+        await waitForSettledLayout(p, { selectors: [toggle] });
+        const item = await quickExport();
+        const message = await p.evaluate(fullMessage, "Nothing to export. Record a Take or mark one Good.");
+        sizes.push({ width, ...item, message });
+        if (!item.closed) await p.keyboard.press("Escape");
+      }
+    } finally {
+      await p.setViewport(original);
+    }
+    return { sizes, PASS: sizes.every(s => s.hit && s.visible && s.separate && s.closed && s.message) };
+  });
+  await section("exportMenuKeys", async () => {
+    await p.focus(toggle);
+    await p.keyboard.press("Enter");
+    const focused = text => document.activeElement.textContent.includes(text);
+    const first = await p.evaluate(focused, "Review in Export-Prep");
+    await p.keyboard.press("ArrowDown");
+    const second = await p.evaluate(focused, "Quick export to MP4");
+    await p.keyboard.press("Escape");
+    const restored = !await p.$(menu) && await p.$eval(toggle, el => el === document.activeElement);
+    await p.click(toggle);
+    await p.mouse.click(2, 100);
+    const outside = !await p.$(menu);
+    return { first, second, restored, outside, PASS: first && second && restored && outside };
   });
   await section("emptyExport", async () => {
     await clickText(p, /^Export-Prep/i, "button", "title");
@@ -148,7 +192,7 @@ export async function uiChecks(p, base) {
       const items = [...document.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent || "").trim());
       return { count: items.length, hasQuick: items.some((t) => /Quick export to MP4/i.test(t)), hasReview: items.some((t) => /Review in Export-Prep/i.test(t)) };
     });
-    await clickText(p, /Review in Export-Prep/i, '[role="menuitem"]');
+    await p.click('[data-module="action-bar"] [role="menuitem"]:first-child');
     const switched = await waitFor(p, () => !!document.querySelector('[data-rf-name="Assembled timeline"]'));
     // Compact layouts shorten the mode labels. The full name stays in the title.
     await clickText(p, /^Capture-Edit/i, "button", "title");
@@ -353,6 +397,7 @@ export async function uiChecks(p, base) {
 
   const expected = [
     "emptyQuickExport",
+    "exportMenuKeys",
     "emptyExport",
     "quickExportFeedback",
     "pausedUndo",
