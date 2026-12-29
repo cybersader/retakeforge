@@ -4,7 +4,7 @@ import { demoProject, exportLanes, takeTiles, totalOutputMs } from "../src/demo/
 import { makeSimSource } from "../src/ipc/simSource";
 import { projectIpc } from "../src/ipc/project";
 import { ACTION_CATALOG } from "../src/lib/actionCatalog";
-import { ACTION_DEFS } from "../src/lib/actions";
+import { ACTION_DEFS, keepUnchanged } from "../src/lib/actions";
 import { CaptureCommandController } from "../src/lib/captureCommands";
 import { noteRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../src/lib/rewindSeconds";
 import { stateLabel, stateMeta, shipsToOutput } from "../src/lib/takeStates";
@@ -102,6 +102,21 @@ describe("Rewind", () => {
     } finally {
       source.dispose();
     }
+  });
+
+  test("an update during a press does not replace the button", () => {
+    const items = (label: string) => [
+      { id: "rewind", label, disabled: false, onClick: () => {} },
+      { id: "pause", label: "Pause", disabled: false, onClick: () => {} },
+    ];
+    const first = keepUnchanged([], items("Rewind 5 s"));
+    const same = keepUnchanged(first, items("Rewind 5 s"));
+    expect(same[0]).toBe(first[0]);
+    expect(same[1]).toBe(first[1]);
+    const changed = keepUnchanged(same, items("Rewind 10 s"));
+    expect(changed[0]).not.toBe(first[0]);
+    expect(changed[0].label).toBe("Rewind 10 s");
+    expect(changed[1]).toBe(first[1]);
   });
 
   test("a row that Rewind made says so and does not ship", () => {

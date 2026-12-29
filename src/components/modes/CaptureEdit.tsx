@@ -6,7 +6,7 @@ import { FocusIndicator } from "../shared/FocusIndicator";
 import { ModuleName } from "../shared/ModuleName";
 import { TAKE_STATE } from "../shared/takeState";
 import { stateLabel } from "../../lib/takeStates";
-import { visibleActionDefs } from "../../lib/actions";
+import { keepUnchanged, visibleActionDefs } from "../../lib/actions";
 import { loadRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../../lib/rewindSeconds";
 import { ACTION_CATALOG, keysForEntry } from "../../lib/actionCatalog";
 import { markerTypes, behaviorForKind, MARKER_BEHAVIOR_LABEL, type MarkerBehaviorKind } from "../../lib/markerTypes";
@@ -903,8 +903,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     );
   };
   void loadRewindSeconds();
-  const actionItems = (): ActionItem[] =>
-    visibleActionDefs().map((d) => {
+  const actionItems = createMemo<ActionItem[]>((before) =>
+    keepUnchanged(before, visibleActionDefs().map((d) => {
       // Resolve the button's hotkey from the unified action catalog (override or default).
       const ent = ACTION_CATALOG.find((e) => e.actionBarId === d.id);
       const keys = ent ? keysForEntry(ent).map(fmtKeys).join("/") : undefined;
@@ -925,7 +925,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         disabledReason: status.reason,
         keys,
       };
-    });
+    })), []);
 
   const moveSel = (d: number) => {
     const list = segments();

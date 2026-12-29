@@ -96,3 +96,16 @@ export function moveActionTo(id: string, toIndex: number) {
   });
 }
 export function resetActions() { setCfg({ hidden: [], shown: [], order: [] }); }
+
+/**
+ * Keep the object of every item that says the same as before. The bar builds a button anew for a new
+ * object, and a recording updates it every second. A button that is replaced between pressing and
+ * releasing the mouse loses the click. Handlers do not count: they only depend on the id.
+ */
+export function keepUnchanged<T extends { id: string }>(before: T[], next: T[]): T[] {
+  return next.map((item) => {
+    const old = before.find((candidate) => candidate.id === item.id);
+    const keys = Object.keys(item) as (keyof T)[];
+    return old && keys.every((key) => typeof item[key] === "function" || old[key] === item[key]) ? old : item;
+  });
+}

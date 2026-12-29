@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Takes that Rewind left out are called "Left out" instead of "Abandoned".
 
 ### Fixed
+- **A click on the action bar always counts:** While you recorded, the buttons were built anew about every second. If that happened between pressing and releasing the mouse, the click was lost.
 - **The live preview shows the video at every start:** On Linux, the preview in Capture often stayed black, at the first start, after a restart of OBS and for a whole recording, although the recording was right. It now shows the first video that arrives, and it moves smoothly instead of a few pictures every second. For that it runs further behind OBS, two to three seconds with a keyframe every second, and about one more keyframe interval if they are farther apart. If it gets stuck, it starts again by itself. If that does not help, a line says "Video is arriving. The preview cannot show it." The recording is not touched by any of this.
 - **An older Take no longer blocks the page:** On Linux, the page could freeze while a Take was loading, and then Escape, Discard, Undo and Export did nothing. If a Take shows no picture, "Loading" now ends after about 10 seconds with a message and "Retry".
 - **OBS with another picture size:** If OBS came back with another size or encoder while RetakeForge was open, the preview and the small pictures of the new video used the settings of the old one. Each part now uses its own.
