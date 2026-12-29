@@ -1564,14 +1564,20 @@ pub fn autosave_project(app: &crate::AppState) {
     use std::sync::atomic::Ordering::SeqCst;
     // The project and its folder are read together when it is this save's turn, so a save that
     // waited never puts an older project over a newer one, or into another folder.
-    let saved = crate::storage::save_newest(|| {
+    let read = || {
+        #[cfg(test)]
+        {
+            app.saves.fetch_add(1, SeqCst);
+            let slow = app.slow_save_ms.load(SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(slow));
+        }
         let project = app.project.read().ok()?;
         let dir = app.current_project_dir.lock().ok()?.clone();
         // The legacy single `autosave/` slot remains the fallback until a project is opened.
         let dir = dir.unwrap_or_else(|| app.data_dir.join("autosave"));
         Some((dir, project.clone()))
-    });
-    match saved {
+    };
+    let _ = crate::storage::save_newest(read, |saved| match saved {
         Ok(()) => {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1581,7 +1587,7 @@ pub fn autosave_project(app: &crate::AppState) {
             app.autosave_failed.store(false, SeqCst);
         }
         Err(e) => {
-            // It is tried again with every group while the disk is full. One line is enough.
+            // It is tried again while the disk is full. One line is enough.
             if !app.autosave_failed.swap(true, SeqCst) {
                 tracing::warn!(
                     target: "retakeforge::project",
@@ -1589,7 +1595,7 @@ pub fn autosave_project(app: &crate::AppState) {
                 );
             }
         }
-    }
+    });
 }
 
 /// Verb press log: record the exact press time of every structural verb (wall clock, stream time
@@ -1701,9 +1707,10 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
 }
 
 /// Wrap a mutation result: autosave on success, pass through either way.
-fn autosaved(app: &crate::AppState, r: Result<Project, String>) -> Result<Project, String> {
-    let r = r.map(|p| crate::recording::check_after_action(app, p));
+pub fn autosaved(app: &crate::AppState, r: Result<Project, String>) -> Result<Project, String> {
+    let r = r.and_then(|_| crate::recording::after_action(app));
     if r.is_ok() {
+        crate::recording::check_footage_again(app);
         autosave_project(app);
     }
     r
@@ -1746,19 +1753,19 @@ fn mutated(
 }
 
 /// Compose `stamp_press_boundary` with `mutated` for a structural verb command: stamp the
-/// verb-press boundary on the resulting project (using the current stream pts) before the
-/// undo-snapshot and autosave, so both persist the stamp.
-fn mutated_stamped(
+/// verb-press boundary on the project itself (using the current stream pts) before the undo-snapshot
+/// and autosave, so both persist the stamp.
+pub fn mutated_stamped(
     app: &crate::AppState,
     before: Project,
     r: Result<Project, String>,
 ) -> Result<Project, String> {
     let press_ms = press_stream_ms(app);
-    let stamped = r.map(|mut p| {
-        stamp_press_boundary(&before, &mut p, press_ms);
-        p
-    });
-    mutated(app, before, stamped)
+    if r.is_ok() {
+        let mut project = app.project.write().map_err(|e| e.to_string())?;
+        stamp_press_boundary(&before, &mut project, press_ms);
+    }
+    mutated(app, before, r)
 }
 
 /// Lock-order invariant: `undo_impl` and `redo_impl` both touch `undo_stack`, `redo_stack`, and
@@ -1795,6 +1802,7 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
     drop(p);
     drop(rstack);
     drop(ustack);
+    crate::recording::check_footage(app);
     autosave_project(app);
     Ok(snap)
 }
@@ -1828,6 +1836,7 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     drop(p);
     drop(rstack);
     drop(ustack);
+    crate::recording::check_footage(app);
     autosave_project(app);
     Ok(snap)
 }
@@ -4914,6 +4923,7 @@ mod tests {
             let mut new_take = p.segments[0].takes[0].clone();
             new_take.id = 999;
             new_take.duration_ms = 0;
+            new_take.take_ownership_id = best_effort_take_ownership_id();
             p.segments[0].takes.push(new_take);
             p.recording_take_id = Some(999);
         }
@@ -5019,6 +5029,7 @@ mod tests {
             let mut new_take = p.segments[0].takes[0].clone();
             new_take.id = 999;
             new_take.duration_ms = 0;
+            new_take.take_ownership_id = best_effort_take_ownership_id();
             p.segments[0].takes.push(new_take);
             p.recording_take_id = Some(999);
         }

@@ -92,6 +92,24 @@ export async function trueTextsTest(page, base) {
       dismissed.label === "LIVE" && !dismissed.rec && !dismissed.row, before, label: after.label, dismissed };
   });
 
+  await run("aVideoThatDropsOutIsNotAPause", async () => {
+    await again();
+    const row = () => page.evaluate(() => document.querySelector('[data-rf-name="Take row"]')?.innerText ?? "");
+    const undoOff = () => page.evaluate(() => document.querySelector('[data-rf-name="Undo"]').getAttribute("aria-disabled") === "true");
+    await page.click('[data-rf-name="Start recording"]');
+    await until('[data-rf-name="Take row"]', "REC");
+    await stats({ recording_armed: true, is_streaming: false });
+    await until('[data-rf-name="No video"]', "Nothing is being recorded.");
+    const dropped = await row();
+    await stats({ recording_armed: true, is_paused: true });
+    await until('[data-rf-name="Take row"]', "PAUSE");
+    const during = await undoOff();
+    // The project of this page still says "recording". Undo follows the backend.
+    await stats({ recording_armed: false });
+    await waitFor(page, () => document.querySelector('[data-rf-name="Undo"]').getAttribute("aria-disabled") !== "true", 5_000);
+    return { PASS: !/PAUSE|REC/.test(dropped) && during, dropped, during };
+  });
+
   await run("everyRefusedStartIsAnswered", async () => {
     await again();
     const refused = id => ({ recording_armed: false, recording_stop: { id, cause: "disk_full", refused: true } });

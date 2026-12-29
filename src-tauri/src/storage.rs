@@ -102,16 +102,23 @@ pub fn has_project(project_dir: &Path) -> bool {
 }
 
 /// Save what `read` returns, and keep the version before as `project.json.bak`. `read` runs when it is
-/// this save's turn, so the newest project is always written last.
-pub fn save_newest(read: impl FnOnce() -> Option<(PathBuf, Project)>) -> Result<(), StorageError> {
+/// this save's turn, so the newest project is always written last. `report` runs before the next save
+/// may begin, so what the page says about saving always belongs to the newest one.
+pub fn save_newest(
+    read: impl FnOnce() -> Option<(PathBuf, Project)>,
+    report: impl FnOnce(&Result<(), StorageError>),
+) -> Result<(), StorageError> {
     let _saving = saving();
-    let Some((project_dir, project)) = read() else {
-        return Err(std::io::Error::other("the project cannot be read").into());
-    };
-    let path = rf_path(&project_dir, "project.json");
-    let temp = write_beside(&path, &project)?;
-    keep_backup(&path);
-    install(&temp, &path)
+    let saved = read()
+        .ok_or_else(|| std::io::Error::other("the project cannot be read").into())
+        .and_then(|(project_dir, project)| {
+            let path = rf_path(&project_dir, "project.json");
+            let temp = write_beside(&path, &project)?;
+            keep_backup(&path);
+            install(&temp, &path)
+        });
+    report(&saved);
+    saved
 }
 
 /// `project.json` stays where it is until the new version takes its place. A second name for the same
@@ -324,6 +331,7 @@ pub fn highest_project_group(data_dir: &Path) -> Option<u64> {
         .flat_map(|project| project.segments)
         .flat_map(|segment| segment.takes)
         .map(|take| take.buffer_range.last_gop_index)
+        .filter(crate::spool::is_plausible)
         .max()
 }
 
@@ -480,10 +488,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
         let mut p = rich_project();
-        save_newest(|| Some((dir.clone(), p.clone()))).unwrap(); // first save: no .bak yet
+        save_newest(|| Some((dir.clone(), p.clone())), |_| {}).unwrap(); // first save: no .bak yet
         assert!(!dir.join(".retakeforge").join("project.json.bak").exists());
         p.name = "Episode 1 (renamed)".into();
-        save_newest(|| Some((dir.clone(), p.clone()))).unwrap(); // second save: prior rotates to .bak
+        save_newest(|| Some((dir.clone(), p.clone())), |_| {}).unwrap(); // second save: prior rotates to .bak
         let bak = fs::read_to_string(dir.join(".retakeforge").join("project.json.bak")).unwrap();
         assert!(bak.contains("\"Episode 1\""));
         assert_eq!(load_project(&dir).unwrap().name, "Episode 1 (renamed)");
@@ -552,18 +560,51 @@ mod tests {
         let (reading, read) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                save_newest(|| {
-                    let older = named("older");
-                    reading.send(()).unwrap();
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    older
-                })
+                save_newest(
+                    || {
+                        let older = named("older");
+                        reading.send(()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        older
+                    },
+                    |_| {},
+                )
                 .unwrap();
             });
             read.recv().unwrap();
-            save_newest(|| named("newer")).unwrap();
+            save_newest(|| named("newer"), |_| {}).unwrap();
         });
         assert_eq!(load_project(dir.path()).unwrap().name, "newer");
+    }
+
+    /// A save works, and the next one fails before the first has said so.
+    #[test]
+    fn the_last_word_about_saving_belongs_to_the_newest_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().to_path_buf();
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let failed = &failed;
+        let (reporting, reported) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                save_newest(
+                    || Some((place, rich_project())),
+                    |saved| {
+                        reporting.send(()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        failed.store(saved.is_err(), Ordering::SeqCst);
+                    },
+                )
+                .unwrap();
+            });
+            reported.recv().unwrap();
+            let newest = save_newest(
+                || None,
+                |saved| failed.store(saved.is_err(), Ordering::SeqCst),
+            );
+            assert!(newest.is_err());
+        });
+        assert!(failed.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -575,7 +616,8 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 for _ in 0..60 {
-                    save_newest(|| Some((dir.path().to_path_buf(), rich_project()))).unwrap();
+                    save_newest(|| Some((dir.path().to_path_buf(), rich_project())), |_| {})
+                        .unwrap();
                 }
                 done.store(true, Ordering::SeqCst);
             });

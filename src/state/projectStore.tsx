@@ -416,9 +416,9 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     setProject("recordingInsertAfter", takeId);
     void sync(source?.setAnchorTake?.(segmentId, takeId));
   };
-  // Backend-authoritative undo/redo (no optimistic local edit; guarded while recording).
+  // Backend-authoritative undo/redo (no optimistic local edit). The app bar offers neither while
+  // recording, and the backend refuses what would touch the running Take.
   const undo: ProjectActions["undo"] = () => {
-    if (project.status === "recording") return;
     log.info("action", "undo");
     void sync(source?.undo?.());
   };
@@ -427,7 +427,6 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     void sync(source?.load());
   };
   const redo: ProjectActions["redo"] = () => {
-    if (project.status === "recording") return;
     log.info("action", "redo");
     void sync(source?.redo?.());
   };
