@@ -288,6 +288,63 @@ export async function remoteEdgesTest(page, base) {
     return { PASS: seen.every(s => !s.menuAtOnce && !s.menu && s.mode === "live") && !twice.menu, seen, twice };
   });
 
+  // A stalled player is replaced without losing the camera. Hold the replacement's first picture until we choose.
+  async function stallBehindMenu(choice) {
+    await menu(choice === "Saved clips" ? "desk" : "tv");
+    await press("ArrowDown"); await selected(choice);
+    const before = await look();
+    await fixture("setSeekStall", true); await fixture("failPlayer");
+    await waitFor(page, () => document.querySelector("[data-rf-stage-canvas]:not([data-pts]):not([data-rf-live-host] *)"), 2500);
+    const held = await look();
+    if (!held.menu || held.on !== choice || !held.ring || held.badge !== before.badge || held.mode !== "live" ||
+      !await page.evaluate(() => document.querySelector(".lb-held")?.hidden === false && !document.querySelector(".rf-capture-slate")))
+      throw new Error(`While the player restarted with ${choice} selected: ${JSON.stringify(held)}`);
+    return held;
+  }
+
+  await run("theMenuKeepsStopThroughAStall", async () => {
+    const held = await stallBehindMenu("Stop Live Delay");
+    await fixture("setSeekStall", false);
+    await waitFor(page, () => document.querySelector("[data-rf-stage-canvas][data-pts]:not([data-rf-live-host] *)") &&
+      document.querySelector(".lb-badge .lb-lamp:not(.off)") && document.querySelector(".lb-held")?.hidden, 3000);
+    const back = await look();
+    await press("Enter"); await selected("Start the delay");
+    const stopped = await look();
+    return { PASS: back.menu && back.on === held.on && back.ring && !stopped.menu && stopped.mode === "idle" &&
+      stopped.stops === held.stops + 1 && !stopped.saves, held, back, stopped };
+  });
+
+  await run("stopWhileThePictureIsStalled", async () => {
+    const held = await stallBehindMenu("Stop Live Delay");
+    await press("Enter"); await selected("Start the delay");
+    const stopped = await look();
+    return { PASS: !stopped.menu && stopped.mode === "idle" && stopped.stops === held.stops + 1 && !stopped.saves, stopped };
+  });
+
+  await run("savedClipsWhileThePictureIsStalled", async () => {
+    await stallBehindMenu("Saved clips");
+    await press("Enter");
+    await waitFor(page, () => document.querySelectorAll("button[data-take-id]").length === 4, 8000);
+    const opens = (await fixture("getLog")).filter(e => e.category === "review.open").length;
+    const clips = await look();
+    return { PASS: opens === 1 && !clips.menu && clips.mode === "idle" && !clips.saves, opens, clips };
+  });
+
+  await run("backWhileThePictureIsStalled", async () => {
+    const held = await stallBehindMenu("Stop Live Delay");
+    await press("Escape"); await menuIs(false);
+    await fixture("setSeekStall", false); await badge("Live Delay 12s");
+    const closed = await look();
+    return { PASS: !closed.menu && closed.mode === "live" && closed.stops === held.stops && !closed.saves, closed };
+  });
+
+  await run("aLongStallClearsTheMenu", async () => {
+    await stallBehindMenu("Stop Live Delay");
+    await waitFor(page, () => document.querySelector(".rf-capture-slate [role=progressbar]"), 5500);
+    const lost = await look();
+    return { PASS: !lost.menu && !lost.saves, lost };
+  });
+
   await run("theVideoDropsOutBehindTheMenu", async () => {
     await menu(); await press("ArrowDown"); await selected("Stop Live Delay"); await sleep(1000);
     await fixture("setSignalLost", true);

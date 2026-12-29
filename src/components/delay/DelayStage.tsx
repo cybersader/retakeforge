@@ -137,7 +137,7 @@ export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, 
 export function createDelaySession(port: DelayPort, initial: Target, capture: CapturePort,
   openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean, playNowAt?: number, from?: GoOn) => Playback,
   hidden = () => document.hidden, reviewHost: ReviewPort = reviewPortLive,
-  sleep: { port?: SleepPort; io?: WakeIO } = {}, memory: CameraMemory = {}) {
+  sleep: { port?: SleepPort; io?: WakeIO } = {}, memory: CameraMemory = {}, menuShowing = () => false) {
   const [reviewing, setReviewing] = createSignal(false);
   const [reviewRefused, setReviewRefused] = createSignal(false);
   const [deskReviewEligible, setDeskReviewEligible] = createSignal(false);
@@ -214,7 +214,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   }, sleep.io);
   const idle = () => status() === "identify" || status() === "stopped" || status() === "parked";
   const canReview = () => deskPrivate() && idle() && !reviewing() && !switching() && !checkingReview() && review.availability() === "ready";
-  const canReviewPlaying = () => status() === "playing" && !reviewing() && !switching() && !checkingReview() && deskReviewEligible() && !camera().busy();
+  const reviewPicture = () => status() === "playing" || (status() === "warming" && menuShowing());
+  const canReviewPlaying = () => reviewPicture() && !reviewing() && !switching() && !checkingReview() && deskReviewEligible() && !camera().busy();
   /** Stays true while the clips are opening, unlike `canReviewPlaying`. */
   const offersClips = () => deskReviewEligible() && !camera().busy();
   /** Whatever ended Live Delay, a person can go back to the start screen and begin again. */
@@ -518,11 +519,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     setSwitching(true);
     const before = lifecycle;
     try {
-      if (destination === "review" && status() === "playing") {
+      if (destination === "review" && reviewPicture()) {
         let precheck: ReviewReply;
         try { precheck = await reviewPort.step({ op: "describe" }); }
         catch { return; }
-        if (before !== lifecycle || hidden() || status() !== "playing") return;
+        if (before !== lifecycle || hidden() || !reviewPicture()) return;
         if (deniesPrivateDisplay(precheck)) {
           revokeDeskPrivate();
           return;
@@ -803,7 +804,7 @@ export function DelayStage(props: {
       setShows({ playback, from: camera().fromObs() ? "obs" : "auto" });
       return playback;
     }, () => document.hidden, reviewPort, { port: props.host ? props.host.sleep : sleepPortLive },
-    { obsSeen: settings.get("videoFrom") === "obs" });
+    { obsSeen: settings.get("videoFrom") === "obs" }, () => menuOpen());
   // Only video that really arrives counts, so looking around in the camera window changes nothing.
   createEffect(() => {
     const now = shows();
@@ -869,7 +870,7 @@ export function DelayStage(props: {
     if (status() === "identify") return { screen: "live" };
     if (!now || !moment) return;
     if (holding() && arriving()) return { screen: "held", moment, latest: lastDelay() ?? MAX_PLAY_MS, ends: latest(), waited: elapsed(), same: sameTime(), picture: heldPicture() };
-    if (status() === "playing" && now.mode() === "live") return { screen: "playing", moment, delay: now.delay, corner: corner() === "on" || corner() === "lost" };
+    if ((status() === "playing" || menuOpen()) && now.mode() === "live") return { screen: "playing", moment, delay: now.delay, corner: corner() === "on" || corner() === "lost" };
   }
   /** The picture stays on the page, hidden, as long as Undo can need it. WebKit does not draw one again that was away. */
   const still = createMemo(() => {
@@ -1079,28 +1080,29 @@ export function DelayStage(props: {
     forgetLookBack = setTimeout(() => setLeftLookBack(false), 1000);
   });
   const backToLive = () => status() === "warming" && leftLookBack() && !camera().reconnecting() && !retryText();
-  /** After a press on Live, the last picture and the controls stay until Live plays, for a few seconds at most. From then
-   * on, and as soon as nothing arrives any more, the waiting screen says what is going on, as it always does. */
+  const [menuWanted, setMenuWanted] = createSignal(false);
+  /** Keep the controls mounted on the way back to Live and when the player restarts under an open menu.
+   * Arm the hold before playback stalls so the selected button never leaves the screen. */
   const [comingBack, setComingBack] = createSignal(false);
   createEffect(() => {
     const mode = player()?.mode(), now = status();
-    if (mode === "returning") setComingBack(true);
+    if (mode === "returning" || (now === "playing" && menuWanted())) setComingBack(true);
     else if (now !== "warming" || camera().reconnecting() || retryText() || player()?.warmup() === "waiting") setComingBack(false);
   });
+  const timingHold = createMemo(() => comingBack() && !(menuWanted() && status() === "playing"));
   createEffect(() => {
-    if (!comingBack()) return;
+    if (!timingHold()) return;
     const timer = setTimeout(() => setComingBack(false), 4000);
     onCleanup(() => clearTimeout(timer));
   });
   createEffect(on(comingBack, (now, before) => { if (before && !now && status() === "warming") pageEvent("held_picture_ended", true); }));
   const onStage = () => status() === "playing" || (status() === "warming" && comingBack() && !camera().reconnecting() && !retryText());
   const clipsButton = createMemo<boolean>(before => onStage() && status() !== "playing" ? before : canReviewPlaying(), false);
-  const [menuWanted, setMenuWanted] = createSignal(false);
   const [menuRefused, setMenuRefused] = createSignal(false);
   /** The menu only lies over the delayed picture. A phone that looks back, or a lost picture, closes it. */
-  const menuFits = () => status() === "playing" && !reviewing() && player()?.mode() === "live" &&
+  const menuFits = () => onStage() && !reviewing() && player()?.mode() === "live" &&
     !issueSheetOpen() && !pairingSheetOpen() && !shareSheetOpen() && !settingsOpen();
-  const menuOpen = () => menuWanted() && menuFits();
+  const menuOpen = (): boolean => menuWanted() && menuFits();
   createEffect(() => { if (menuWanted() && !menuFits()) setMenuWanted(false); });
   const clipsNote = () => offersClips() && !menuRefused() ? undefined
     : review.closedOnTv() ? "Saved clips stay closed while a TV is the only screen. You can allow them in the settings on the start screen."

@@ -183,7 +183,7 @@ export function LookBackOverlay(props: {
     uncover = setTimeout(() => { setHolding(false); held.width = held.height = 0; }, paintedMs);
   });
   createEffect(() => {
-    if (!cover()) return;
+    if (!cover() || props.menuOpen()) return;
     const late = setTimeout(() => setSlow(true), SLOW_MS);
     onCleanup(() => { clearTimeout(late); setSlow(false); });
   });
@@ -226,6 +226,7 @@ export function LookBackOverlay(props: {
   }
   onCleanup(() => { clearTimeout(next); dropPresses(); props.bindPresses(undefined); });
   onCleanup(() => { if (held) held.width = held.height = 0; range.dispose(); room.film.away(); room.choose(); room.watch(false); });
+  const showingReturn = () => view().going && !props.menuOpen();
   const position = () => slow() ? "Loading..." : view().at === "live" || view().going ? "" : `${view().back_s} s back`;
   const scale = () => {
     const view = strip() && range.shownView();
@@ -543,12 +544,12 @@ export function LookBackOverlay(props: {
     onLostPointerCapture={() => { drag = undefined; }} onPointerCancel={clearGesture}>
     <Show when={cover() && !holding()}><div class="absolute inset-0 bg-media-hold" /></Show>
     <canvas ref={held} class="lb-held" width="0" height="0" hidden={!holding()} aria-hidden="true" />
-    <div class="lb-badge rf-num" data-fr="lb-badge" data-mode={view().going ? "going" : view().at === "live" ? "live" : "lookback"}>
+    <div class="lb-badge rf-num" data-fr="lb-badge" data-mode={showingReturn() ? "going" : view().at === "live" ? "live" : "lookback"}>
       {/* Green only means video that runs, never a picture that is held. */}
       <i class="lb-lamp" classList={{ replay: !view().going && view().at === "back", off: view().going || (view().held && view().at === "live") }} aria-hidden="true" />
-      <span class="lb-badge-mode">{view().going ? "Going to Live" : view().at === "live" ? "Live Delay" : "Look-Back"}</span>{" "}
+      <span class="lb-badge-mode">{showingReturn() ? "Going to Live" : view().at === "live" ? "Live Delay" : "Look-Back"}</span>{" "}
       {/* In Look-Back the bar says how far back, so the badge only does while the bar is away. */}
-      <Show when={!view().going && (view().at === "live" || (hidden() && position()))}>
+      <Show when={!showingReturn() && (view().at === "live" || (hidden() && position()))}>
         <span class="lb-badge-value">{view().at === "live" ? `${wholeSeconds(p.delay)}s` : position()}</span>
       </Show>
       <Show when={props.audioLabel}>
