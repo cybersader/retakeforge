@@ -1344,7 +1344,12 @@ fn main() {
                             }
                             tracing::info!(target: "retakeforge::project", "Live: stream stopped");
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        lost @ (Err(tokio::sync::broadcast::error::RecvError::Lagged(_))
+                        | Ok(rtmp::RtmpEvent::GroupLost)) => {
+                            let n = match lost {
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => n,
+                                _ => 1,
+                            };
                             let st = app_handle.state::<AppState>();
                             st.diag.record(
                                 retakeforge::diag::schema::DiagEvent::new(

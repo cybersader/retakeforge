@@ -587,7 +587,7 @@ impl RingBuffer {
 }
 
 impl GopBuffer for RingBuffer {
-    fn push_next(&self, gop: Gop) -> PushedGop {
+    fn push_shared(&self, gop: Gop) -> (PushedGop, Arc<SequencedGop>) {
         let gop_size = gop.total_size();
         let mut inner = self.inner.write().unwrap();
         let seq = inner.next_seq;
@@ -614,13 +614,14 @@ impl GopBuffer for RingBuffer {
                 newest.seq
             );
         }
-        inner.gops.push_back(Arc::new(SequencedGop {
+        let item = Arc::new(SequencedGop {
             seq,
             generation,
             epoch_id,
             source_id,
             gop,
-        }));
+        });
+        inner.gops.push_back(item.clone());
         self.memory_bytes.fetch_add(gop_size, Ordering::SeqCst);
         self.enforce_limits(&mut inner.gops);
 
@@ -634,7 +635,7 @@ impl GopBuffer for RingBuffer {
                 .sum::<Duration>(),
             self.memory_bytes.load(Ordering::SeqCst)
         );
-        pushed
+        (pushed, item)
     }
 
     fn ingest_evidence(&self, seq: u64) -> Option<GopIngestEvidence> {

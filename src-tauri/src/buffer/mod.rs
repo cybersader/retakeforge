@@ -13,6 +13,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Configuration for the ring buffer
@@ -361,7 +362,12 @@ pub struct RingSnapshotLockPoisoned;
 /// Trait for buffer operations
 pub trait GopBuffer: Send + Sync {
     /// Allocate the next global identity and return publication evidence from the same write lock.
-    fn push_next(&self, gop: Gop) -> PushedGop;
+    fn push_next(&self, gop: Gop) -> PushedGop {
+        self.push_shared(gop).0
+    }
+
+    /// `push_next`, and the stored group itself. It is shared with the buffer, not copied.
+    fn push_shared(&self, gop: Gop) -> (PushedGop, Arc<SequencedGop>);
 
     /// Return the generation and codec epoch stored at the push site.
     fn ingest_evidence(&self, seq: u64) -> Option<GopIngestEvidence>;
