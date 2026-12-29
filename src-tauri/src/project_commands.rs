@@ -2438,17 +2438,39 @@ pub async fn project_execute_marker(
     behavior: MarkerBehavior,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    log_verb(
-        app.inner(),
-        "execute-marker",
-        Some(segment_id),
-        Some(take_id),
-    );
+    execute_marker(app.inner(), segment_id, take_id, marker_id, &behavior)
+}
+
+pub fn execute_marker(
+    app: &crate::AppState,
+    segment_id: u64,
+    take_id: u64,
+    marker_id: Option<u64>,
+    behavior: &MarkerBehavior,
+) -> Result<Project, String> {
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
+    let mut target = segment_id;
+    if matches!(
+        behavior,
+        MarkerBehavior::RetryTake { .. } | MarkerBehavior::NewTake
+    ) {
+        // Like the buttons: these belong to the recording, and not to the Take with the marker.
+        if !is_recording(app) {
+            return Ok(before);
+        }
+        let running = before.recording_take_id;
+        let holds = |s: &&Segment| s.takes.iter().any(|t| Some(t.id) == running);
+        let anchored = |s: &&Segment| Some(s.id) == before.recording_segment_id;
+        let segments = &before.segments;
+        let place = segments.iter().find(holds);
+        let place = place.or_else(|| segments.iter().find(anchored));
+        target = place.or(segments.last()).map_or(segment_id, |s| s.id);
+    }
+    log_verb(app, "execute-marker", Some(target), Some(take_id));
     mutated_stamped(
-        app.inner(),
+        app,
         before,
-        execute_marker_behavior_impl(&app.project, segment_id, take_id, marker_id, &behavior),
+        execute_marker_behavior_impl(&app.project, target, take_id, marker_id, behavior),
     )
 }
 

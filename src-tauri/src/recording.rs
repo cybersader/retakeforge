@@ -1431,6 +1431,32 @@ mod tests {
         assert_eq!(states(&r.project()), takes);
     }
 
+    /// "Run" on a marker in the first part while the second is recorded.
+    #[test]
+    fn retry_and_new_take_from_a_marker_stay_with_the_recording() {
+        use crate::types::MarkerBehavior::{NewTake, RetryTake};
+        use TakeState::{Active, Alternative};
+        let retry = RetryTake {
+            rewind_to_marker: 0,
+        };
+        for (behavior, prior) in [(retry, Alternative), (NewTake, Active)] {
+            let mut r = Recorder::new();
+            r.press_start().unwrap();
+            r.second();
+            project_commands::create_segment_impl(&r.app.project).unwrap();
+            r.second();
+            project_commands::execute_marker(&r.app, 1, 1, None, &behavior).unwrap();
+            r.second();
+            r.second();
+            let takes = [(1, 1_000, Active), (2, 1_000, prior), (2, 2_000, Active)];
+            assert_eq!(states(&r.project()), takes);
+            stream_stopped(&r.app, r.pts_ms);
+            // Nothing is recorded any more, so nothing begins.
+            project_commands::execute_marker(&r.app, 1, 1, None, &behavior).unwrap();
+            assert_eq!(states(&r.project()), takes);
+        }
+    }
+
     /// The group that is open at the press can only go into the next Take, and it ends the mistake.
     #[test]
     fn the_rest_of_the_group_after_a_discard_is_no_good_take() {
