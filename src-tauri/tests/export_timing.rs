@@ -280,7 +280,7 @@ fn check(case: &Case, old_project: bool) {
         case.name,
         if old_project { " (old project)" } else { "" },
         recording.part_starts.len() - 1,
-        worst(&chapter_error),
+        worst(&chapter_error[1..]),
         offset[0],
         offset[offset.len() / 2],
         offset[offset.len() - 1],
@@ -290,7 +290,14 @@ fn check(case: &Case, old_project: bool) {
     let frame_ms = 1000.0 / case.fps;
     let joins = recording.part_starts.len() as f64 - 1.0;
     assert_eq!(chapter_error.len(), case.parts as usize);
-    assert!(worst(&chapter_error) <= frame_ms, "{chapter_error:?}");
+    // The first chapter begins with the file. FFmpeg sends sound shortly before its first
+    // picture, so that picture is not at 0 here.
+    assert_eq!(number(&info["chapters"][0]["start_time"]), 0.0);
+    assert!(
+        (-100.0..=0.0).contains(&chapter_error[0]),
+        "{chapter_error:?}"
+    );
+    assert!(worst(&chapter_error[1..]) <= 1.0, "{chapter_error:?}");
     assert!((shown_ms as f64 - expected_ms).abs() <= frame_ms + joins);
     assert!(
         (-frame_ms..=frame_ms + 24.0 * joins).contains(&(length_ms - expected_ms)),
