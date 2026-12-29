@@ -515,7 +515,7 @@ describe("CI/CD workflow contract ratchets (public-repo hardened)", () => {
           .toBe("github.event_name == 'workflow_dispatch'");
       }
     }
-    for (const file of ["sim-test.yml", "dev-startup-contract.yml", "docs-check.yml"]) {
+    for (const file of ["sim-test.yml", "dev-startup-contract.yml", "docs-check.yml", "asr-check.yml", "libav-check.yml"]) {
       expect(readWorkflow(file), `${file} must not run macos-latest on routine pushes`).not.toContain("macos-latest");
     }
   });
@@ -680,12 +680,24 @@ runs:
     expect(rust).toContain("scripts/with-media-libav.sh");
     expect(rust).toContain("node scripts/check-prerequisites.js");
     expect(rust).toContain("bash scripts/test-cargo-guarded.sh");
+    expect(rust).toContain("target/debug/retakeforge-cli self-test");
+    expect(rust).toContain("target/debug/retakeforge-cli integration-test");
     expect(rust).toContain("TMPDIR: ${{ runner.temp }}");
     expect(rust).toContain("ffmpeg -version");
     expect(rust).toContain("ffprobe -version");
 
     const devContract = parseYaml(readWorkflow("dev-startup-contract.yml")) as ParsedWorkflow;
     expect(devContract.jobs?.contract?.["runs-on"]).toBe("ubuntu-latest");
+
+    const asr = parseYaml(readWorkflow("asr-check.yml")) as ParsedWorkflow;
+    expect(extractWorkflowPaths(asr, "pull_request").length).toBeGreaterThan(0);
+    expect(asr.jobs?.asr?.["runs-on"]).toBe("ubuntu-24.04");
+
+    const libavRaw = readWorkflow("libav-check.yml");
+    const libav = parseYaml(libavRaw) as ParsedWorkflow;
+    expect(extractWorkflowPaths(libav, "pull_request").length).toBeGreaterThan(0);
+    expect(libav.jobs?.libav?.["runs-on"]).toBe("ubuntu-24.04");
+    expect(libavRaw).toMatch(/FEDORA_IMAGE="[^"]+@sha256:[0-9a-f]{64}"/);
   });
 
   test("the build stages the macOS update under its versioned release name", () => {

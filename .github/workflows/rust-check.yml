@@ -112,6 +112,13 @@ jobs:
           umask 077
           cargo test --locked --all-targets -- --test-threads=1
 
+      - name: Run retakeforge-cli self-test and integration-test
+        working-directory: src-tauri
+        run: |
+          cargo build --locked --bin retakeforge-cli
+          target/debug/retakeforge-cli self-test
+          target/debug/retakeforge-cli integration-test
+
       # Downloads the newest published alpha from GitHub and checks its signature, as the app does.
       - name: cargo test (real update channel)
         working-directory: src-tauri
