@@ -329,18 +329,18 @@ fn presses_in_a_row_go_further_back_each_time() {
             .rev()
             .skip(1)
             .all(|r| r.0 == Abandoned));
-        // Undo takes back one press after the other.
-        let lengths: Vec<_> = (0..5)
+        // Undo takes back one press after the other. The last one changed nothing.
+        let lengths: Vec<_> = (0..4)
             .map(|_| d.undo().segments[0].takes[0].duration_ms)
             .collect();
-        assert_eq!(lengths[2..4], [9_000, 14_000], "{wait_ms}");
-        assert!(lengths[4] >= 19_000);
+        assert_eq!(lengths[1..3], [9_000, 14_000], "{wait_ms}");
+        assert!(lengths[3] >= 19_000);
         let undone = d.project();
         assert_eq!(
             video(&undone).len(),
             rows(&undone).iter().map(|r| r.2 - r.1 + 1).sum::<u64>() as usize
         );
-        for _ in 0..5 {
+        for _ in 0..4 {
             d.redo();
         }
         assert_eq!(rows(&d.project()), rows(&project), "{wait_ms}");
