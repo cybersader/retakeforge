@@ -4806,29 +4806,23 @@ mod tests {
             }
             let name = output.to_string_lossy().to_string();
             let job = ProjectExport::capture(&app, name, None).unwrap();
-            let result = export_project_core_with(
-                job,
-                &app,
-                |gops, clock, avc, aac, chapters, path, backend| {
+            let result =
+                export_project_core_with(job, &app, |gops, clock, avc, aac, _, path, _| {
                     damage();
-                    crate::stitcher::export_gops_with_chapters(
-                        gops,
-                        clock,
-                        avc,
-                        aac,
-                        chapters,
-                        path,
-                        backend,
-                        &export_work_dir(&app),
-                    )
-                },
-            )
-            .unwrap();
+                    let flv = dir.path().join("export.flv");
+                    crate::stitcher::remux::write_combined_flv(gops, clock, avc, aac, &flv)?;
+                    std::fs::write(path, b"a new video")?;
+                    Ok(crate::stitcher::remux::ExportedFile {
+                        path: path.into(),
+                        warning: None,
+                    })
+                })
+                .unwrap();
             assert!(!result.success);
-            if crate::stitcher::remux::is_ffmpeg_available() || !damage_later {
-                let error = result.error.unwrap();
-                assert_eq!(error, crate::stitcher::remux::UNREADABLE_FOOTAGE);
-            }
+            assert_eq!(
+                result.error.unwrap(),
+                crate::stitcher::remux::UNREADABLE_FOOTAGE
+            );
             assert_eq!(std::fs::read(&output).unwrap(), b"the older video");
         }
     }
@@ -5017,5 +5011,83 @@ mod tests {
         assert!(result.error.unwrap().contains("drive with your recordings"));
         assert!(!export_work_dir(&app).exists());
         assert!(crate::recording::same_disk(dir.path(), dir.path()));
+    }
+
+    /// Codec headers, B-frames, sound that is sent early and late, two Takes in another order: the
+    /// packets that are read from the disk one group at a time are those that were recorded.
+    #[test]
+    fn an_export_from_the_disk_is_the_same_as_one_from_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let source = app.buffer.source_id();
+        let headers = [vec![0x17, 0, 0, 0, 0, 1, 2], vec![0xAF, 0, 0x11, 0x90]];
+        let epoch =
+            crate::buffer::CodecEpoch::from_headers(0, Some(&headers[0]), Some(&headers[1]));
+        let mut spool = crate::spool::GopSpool::create_session(dir.path(), source).unwrap();
+        let mut recorded = Vec::new();
+        for second in 0..12u64 {
+            let start = second as u32 * 1000;
+            let mut gop = gop(second);
+            let packet = |prefix: &[u8], len: u32, timestamp_ms, is_video| MediaFrame {
+                data: [prefix, &vec![second as u8; len as usize]].concat(),
+                timestamp_ms,
+                is_video,
+            };
+            gop.frames = vec![packet(&headers[0], 0, start, true)];
+            for n in 0..30u32 {
+                let kind = if n == 0 { 0x17 } else { 0x27 };
+                let shown_later = if n % 3 == 1 { 100 } else { 33 };
+                let prefix = [kind, 1, 0, 0, shown_later];
+                gop.frames
+                    .push(packet(&prefix, 100 + n * 700, start + n * 100 / 3, true));
+                // The last sound of a second is sent with a time in the next one.
+                let sound = start + 5 + n * 35;
+                gop.frames.push(packet(&[0xAF, 1], 200 + n, sound, false));
+            }
+            spool.append_evidenced(second, 0, &gop, &epoch).unwrap();
+            recorded.push(gop);
+        }
+        *app.spool.lock().unwrap() = Some(spool);
+        let mut project = one_take_project(take_with_press(1, 6_000, 6, 11, None, None));
+        project.segments[0]
+            .takes
+            .push(take_with_press(2, 6_000, 0, 5, None, None));
+        for take in &mut project.segments[0].takes {
+            take.media_source_id = Some(source.to_hex());
+        }
+        *app.project.write().unwrap() = project;
+        let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+        let result = export_project_core_with(job, &app, |gops, _, avc, aac, _, path, _| {
+            use crate::stitcher::remux::write_combined_flv;
+            assert_eq!(
+                (avc.as_ref(), aac.as_ref()),
+                (Some(&headers[0]), Some(&headers[1]))
+            );
+            let order: Vec<u64> = (6..12).chain(0..6).collect();
+            let mut memory: Vec<Gop> = order
+                .iter()
+                .map(|n| recorded[*n as usize].clone())
+                .collect();
+            let origins: Vec<GopOrigin> = order
+                .iter()
+                .map(|seq| GopOrigin {
+                    take: usize::from(*seq < 6),
+                    source: RecordedIn::Session(source),
+                    seq: *seq,
+                })
+                .collect();
+            let clock = crate::stitcher::OutputClock::new(&memory, &origins);
+            let files = ["disk.flv", "memory.flv"].map(|name| dir.path().join(name));
+            write_combined_flv(gops, &clock, avc.clone(), aac.clone(), &files[0])?;
+            write_combined_flv(&mut memory, &clock, avc, aac, &files[1])?;
+            let [disk, memory] = files.map(|path| std::fs::read(path).unwrap());
+            assert!(disk.len() > 1_000_000 && disk == memory);
+            Ok(crate::stitcher::remux::ExportedFile {
+                path: path.into(),
+                warning: None,
+            })
+        })
+        .unwrap();
+        assert!(result.success, "{:?}", result.error);
     }
 }

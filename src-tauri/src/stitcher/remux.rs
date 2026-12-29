@@ -372,7 +372,8 @@ struct NormalizedFrame {
 /// This fixes the issue where rewinding creates timestamp gaps
 ///
 /// Only one group is in memory, and the packets of it that belong behind the start of a later one.
-fn write_combined_flv<R: GroupReader + ?Sized>(
+#[doc(hidden)]
+pub fn write_combined_flv<R: GroupReader + ?Sized>(
     groups: &mut R,
     clock: &OutputClock,
     avc_sequence_header: Option<Vec<u8>>,
