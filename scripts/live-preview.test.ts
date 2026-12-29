@@ -3,7 +3,7 @@ import { createLivePreview, FIRST_PAUSE_MS, groupStart, MOST_PAUSE_MS, type Live
 
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>(done => setImmediate(done)); };
 
-/** A group of one second that begins at `start`, as the backend sends it. */
+/** A group that begins at `start`, as the backend sends it. */
 function group(start: number, late = 0): ArrayBuffer {
   const view = new DataView(new ArrayBuffer(64));
   view.setUint32(8, 0x74666474); view.setUint8(12, 1);
@@ -15,22 +15,31 @@ function group(start: number, late = 0): ArrayBuffer {
 function bench() {
   const states: LivePreviewState[] = [], notes: string[] = [], pauses: number[] = [], asked: number[] = [], jumps: number[] = [];
   const timers = new Map<() => void, number>();
-  /** `stuck`: data is taken, but no picture comes out. */
-  const opts = { stuck: false, header: true, supported: true, start: (seq: number) => seq, late: 0, empty: [] as number[] };
-  let now = 0, players = 0, open = 0;
+  /** `stuck`: data is taken, but no picture comes out. `slow`: the first picture needs this many seconds, and the player stays behind by that. */
+  const opts: { stuck: boolean; header: boolean; supported: boolean; length: number; start(seq: number): number; late: number; slow: number; empty: number[] } = { stuck: false, header: true, supported: true, length: 1, start: (seq: number) => seq * opts.length, late: 0, slow: 0, empty: [] };
+  let now = 0, players = 0, open = 0, since = 0;
   class Buffer extends EventTarget {
-    timestampOffset = 0; ranges: [number, number][] = [];
+    timestampOffset = 0; groups: [number, number][] = [];
+    get ranges() {
+      const all: [number, number][] = [];
+      for (const [start, end] of this.groups) {
+        const last = all.at(-1);
+        if (last && Math.abs(last[1] - start) < 0.05) last[1] = end; else all.push([start, end]);
+      }
+      return all;
+    }
     get buffered() { return { length: this.ranges.length, start: (i: number) => this.ranges[i][0], end: (i: number) => this.ranges[i][1] }; }
     private done() { setImmediate(() => this.dispatchEvent(new Event("updateend"))); }
     appendBuffer(data: ArrayBuffer) {
       if (data.byteLength > 1) {
-        const at = groupStart(data)! + this.timestampOffset + new DataView(data).getFloat64(40), last = this.ranges.at(-1);
-        if (last && Math.abs(last[1] - at) < 0.05) last[1] = at + 1; else this.ranges.push([at, at + 1]);
+        const at = groupStart(data)! + this.timestampOffset + new DataView(data).getFloat64(40);
+        this.groups.push([at, at + opts.length]);
       }
       this.done();
     }
-    remove(from: number, to: number) {
-      this.ranges = this.ranges.filter(r => r[1] > to || r[0] < from).map(r => [Math.max(r[0], to), r[1]]);
+    /** Pictures need those before them, so a browser removes up to the next keyframe: every group that begins before `to`. */
+    remove(_from: number, to: number) {
+      this.groups = this.groups.filter(([start]) => start >= to);
       this.done();
     }
   }
@@ -46,7 +55,7 @@ function bench() {
     now: () => now, supports: () => opts.supported,
     timer(ms: number, fire: () => void) { timers.set(fire, now + ms); return () => timers.delete(fire); },
     create() {
-      players++; open++;
+      players++; open++; since = now;
       const mine = video = new Video();
       const source = Object.assign(new EventTarget(), { addSourceBuffer: () => mine.buffer = new Buffer() });
       setImmediate(() => source.dispatchEvent(new Event("sourceopen")));
@@ -62,16 +71,16 @@ function bench() {
     if (event === "restart") pauses.push(data!.pause_ms as number);
   });
   let arrived = { total: 0, session: 1 };
-  /** One group a second. The picture moves as long as the player has video. */
+  /** One group every `length` seconds. The picture moves as long as the player has video. */
   async function run(seconds: number, how: { groups?: boolean; hidden?: boolean } = {}) {
     for (let tenth = 1; tenth <= Math.round(seconds * 10); tenth++) {
       now += 100;
-      if (how.groups !== false && tenth % 10 === 0) preview.update(arrived = { ...arrived, total: arrived.total + 1 });
+      if (how.groups !== false && Math.round(now / 100) % (opts.length * 10) === 0) preview.update(arrived = { ...arrived, total: arrived.total + 1 });
       for (const [fire, at] of [...timers]) if (at <= now) { timers.delete(fire); fire(); }
       await settle();
       if (how.hidden) continue;
       const shown = preview.video() as unknown as Video | undefined, range = shown?.buffer?.ranges.at(-1);
-      if (shown && range && !shown.paused && !opts.stuck && shown.time >= range[0] - 0.001 && shown.time + 0.1 <= range[1] + 0.001) {
+      if (shown && range && !shown.paused && !opts.stuck && now - since >= opts.slow * 1000 && shown.time >= range[0] - 0.001 && shown.time + 0.1 <= range[1] + 0.001) {
         shown.time += 0.1; shown.readyState = 3; preview.drew();
       }
       if (tenth % 10 === 0) preview.check();
@@ -95,9 +104,20 @@ describe("the live preview", () => {
     }
   });
 
+  for (const length of [1, 2, 5, 10]) test(`never removes the group that plays, with ${length} s between keyframes`, async () => {
+    const b = bench(); b.opts.length = length; b.opts.slow = 0.6;
+    await b.run(3 * length);
+    const at = b.video().time;
+    await b.run(90);
+    expect(b.video().time - at).toBeGreaterThan(88);
+    expect(b.states).toEqual(["showing"]); expect(b.jumps).toEqual([]); expect(b.players()).toBe(1);
+    // What was shown does not stay for long.
+    expect(b.video().time - b.video().buffer!.ranges[0][0]).toBeLessThanOrEqual(2 * length + 1);
+  });
+
   test("a first picture that comes later than its group still begins at 0", async () => {
     const b = bench(); b.opts.late = 0.066;
-    await b.run(5);
+    await b.run(1.5);
     expect(b.states).toEqual(["showing"]); expect(b.jumps).toEqual([]);
     expect(b.video().buffer!.ranges[0][0]).toBeCloseTo(0, 5);
   });

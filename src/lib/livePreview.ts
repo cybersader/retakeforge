@@ -30,7 +30,7 @@ export const STALL_MS = 4000, STALL_GROUPS = 3;
 export const FIRST_PAUSE_MS = 5000, MOST_PAUSE_MS = 300_000;
 /** A preview that ran this long starts again without a pause. */
 const GOOD_MS = 30_000;
-const STEP_MS = 10_000, ASK_AGAIN_MS = 300, KEEP_S = 4, TICKS_PER_S = 90_000;
+const STEP_MS = 10_000, ASK_AGAIN_MS = 300, KEEP_S = 1, TICKS_PER_S = 90_000;
 
 class Ended extends Error {
   constructor(readonly cause: string) { super(cause); }
@@ -115,6 +115,8 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     const append = (data: ArrayBuffer) => event(buffer, "updateend", () => buffer.appendBuffer(data));
     await append(head.init);
     let next = Math.max(from, arrived.total - 1), last = 0, longest = 0, offset: number | undefined, refused = false;
+    /** Where the groups in the buffer begin. */
+    let begins: number[] = [];
     for (;;) {
       if (next >= arrived.total) { await more(); continue; }
       // This preview is live. After a long wait it goes on with the newest group.
@@ -143,6 +145,7 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
       if (!ranges.length) continue;
       const newest = ranges.end(ranges.length - 1);
       longest = Math.max(longest, newest - last);
+      begins.push(last);
       last = newest;
       groups++;
       // A slow computer fell behind. By now pictures were out, so a jump is safe.
@@ -153,8 +156,12 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
         refused = true;
         note("stall", { cause: `play_${error?.name ?? "refused"}` });
       });
-      const old = video.currentTime - KEEP_S;
-      if (old - ranges.start(0) > KEEP_S) await event(buffer, "updateend", () => buffer.remove(0, old));
+      // A browser removes up to the next keyframe. So only whole groups go, and never the one that plays.
+      const keep = begins.filter(begin => begin <= video.currentTime - KEEP_S).at(-1);
+      if (keep) {
+        await event(buffer, "updateend", () => buffer.remove(0, keep - 0.01));
+        begins = begins.filter(begin => begin >= keep);
+      }
     }
   }
 
