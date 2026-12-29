@@ -18,6 +18,8 @@ import {
   type FlightRecorder,
   type RfbugBundleFiles,
 } from "../../lib/flightRecorder";
+import { ISSUE_SHEET_UNAVAILABLE, sanitizeLogError } from "../../lib/failureMessages";
+import { log } from "../../logger";
 
 const FILE_TABS: readonly { key: keyof RfbugBundleFiles; label: string }[] = [
   { key: "manifest.json", label: "manifest.json" },
@@ -32,6 +34,7 @@ export interface IssueCaptureSheetProps {
   open: boolean;
   launcher: LauncherKind;
   onClose: () => void;
+  onUnavailable?: (message: string) => void;
   recorder?: FlightRecorder;
   port?: DiagPort;
 }
@@ -110,12 +113,17 @@ export function IssueCaptureSheet(props: IssueCaptureSheetProps) {
           setAuthorized(true);
           queueMicrotask(() => closeBtn?.focus());
         })
-        .catch(() => {
+        .catch((error) => {
           if (cancelled) return;
+          log.warn("diag", "Report issue not opened", {
+            command: "diag_freeze_bundle",
+            error: sanitizeLogError(error),
+          });
           // Fail closed on desktop if native freeze authorization fails or rejects.
           setAuthorized(false);
           setFrozenFe(null);
           setRustFreeze(null);
+          props.onUnavailable?.(ISSUE_SHEET_UNAVAILABLE);
           props.onClose();
         })
         .finally(() => {

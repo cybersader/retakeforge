@@ -191,7 +191,7 @@ impl AppSettings {
         match std::fs::read_to_string(&path) {
             Ok(contents) => match serde_json::from_str::<AppSettings>(&contents) {
                 Ok(settings) => {
-                    tracing::info!("Loaded settings from {}", path.display());
+                    tracing::info!("Loaded settings.json");
                     settings
                 }
                 Err(e) => {
@@ -212,7 +212,7 @@ impl AppSettings {
         let path = data_dir.join("settings.json");
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(&path, json).map_err(|e| e.to_string())?;
-        tracing::info!("Saved settings to {}", path.display());
+        tracing::info!("Saved settings.json");
         Ok(())
     }
 }

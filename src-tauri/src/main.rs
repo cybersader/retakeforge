@@ -539,7 +539,11 @@ impl AppState {
             .filter_map(|p| match spool::GopSpool::open(p) {
                 Ok(sp) => Some(sp),
                 Err(e) => {
-                    tracing::warn!("Could not open archived spool {:?}: {}", p, e);
+                    tracing::warn!(
+                        spool = %local_log::path_hint(p),
+                        error = ?e.kind(),
+                        "Archived spool not opened"
+                    );
                     None
                 }
             })
@@ -587,16 +591,21 @@ impl AppState {
                             );
                         }
                         tracing::info!(
-                            "Booted into project-{id} \"{}\": {} segment(s), {} take(s)",
-                            p.name,
-                            p.segments.len(),
-                            p.segments.iter().map(|s| s.takes.len()).sum::<usize>()
+                            project = id,
+                            segments = p.segments.len(),
+                            takes = p.segments.iter().map(|s| s.takes.len()).sum::<usize>(),
+                            "Booted into project-{id}"
                         );
                         current_dir = Some(dir);
                         Some(p)
                     }
                     Err(e) => {
-                        tracing::warn!("Could not load last project-{id}: {e:?}");
+                        tracing::warn!(
+                            command = "startup_load_project",
+                            project = id,
+                            error = %e.log_summary(),
+                            "Last project not loaded on startup"
+                        );
                         None
                     }
                 }
@@ -1179,7 +1188,7 @@ fn main() {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| {
                 std::env::current_dir().unwrap_or_default().join("retakeforge-data")
             });
-            tracing::info!("App data directory: {}", data_dir.display());
+            tracing::info!("App data directory resolved");
 
             commands::remove_export_leftovers(data_dir.clone());
             // Create and manage app state with data_dir
@@ -1653,6 +1662,7 @@ fn main() {
             project_commands::project_new,
             project_commands::project_move_segment_to,
             project_commands::projects_list,
+            project_commands::unreadable_projects_list,
             project_commands::project_create,
             project_commands::project_open,
             project_commands::project_rename_file,

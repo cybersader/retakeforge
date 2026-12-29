@@ -1,6 +1,7 @@
 import { createContext, useContext, createSignal, onCleanup, type ParentProps } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import { log } from "../logger";
+import { projectSyncError, sanitizeLogError } from "../lib/failureMessages";
 import type { MarkerBehavior, Project, TakeState } from "../types/primitives";
 import {
   demoProject, segmentRows, takeTiles, cullGroups, exportLanes,
@@ -152,15 +153,20 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
   // Reconcile the store to the backend's authoritative Project (keyed by id, so
   // it surgically patches rather than replacing — preserves fine-grained reactivity).
   // Tracks whether the backend round-trip actually succeeded (→ live) or failed (→ error).
-  const sync = (p: Promise<Project> | undefined) =>
+  const sync = (p: Promise<Project> | undefined, command = "project_sync") =>
     p
       ?.then((auth) => {
         setProject(reconcile(auth));
+        setSourceError(undefined);
         setSourceStatus("live");
       })
       .catch((e) => {
-        console.error("project sync failed", e);
-        setSourceError(String(e));
+        log.warn("project", "Project change not synced", {
+          command,
+          project: project.id,
+          error: sanitizeLogError(e),
+        });
+        setSourceError(projectSyncError(e));
         setSourceStatus("error");
       });
 

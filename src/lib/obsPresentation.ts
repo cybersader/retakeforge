@@ -12,6 +12,7 @@
  *     actually exists.
  */
 import { gettingReady } from "./obsAddress";
+import { isObsDisconnectedError } from "./failureMessages";
 
 /** The shared per-resource availability gate (`ObsControlApi.commandStatus`). */
 export interface ObsGate {
@@ -185,6 +186,14 @@ export function obsActionFailure(input: {
 }): ObsActionFailure {
   const detail = input.error.trim();
   const summary = input.resource ? ACTION_SUMMARY[input.resource] : "The OBS action did not go through.";
+  if (isObsDisconnectedError(detail)) {
+    return {
+      summary,
+      explanation: "OBS closed or disconnected before the command finished. Reopen OBS and try again.",
+      hint: null,
+      detail,
+    };
+  }
   const hints: string[] = [SETTINGS_HINT];
   // The module and restart prerequisites are only meaningful on a Linux desktop vcam action,
   // and they ride AFTER the Settings sentence so the cheap check comes first.

@@ -581,6 +581,7 @@ function Shell(props: { onHome?: () => void; onOpenProject?: (id: number) => voi
         open={issueOpen()}
         launcher={hasTauriDiagHost() ? "studio" : "browser_sandbox"}
         onClose={() => setIssueOpen(false)}
+        onUnavailable={(reason) => setNewProjectError(reason)}
       />
     </div>
   );

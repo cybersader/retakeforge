@@ -11,6 +11,7 @@ import { dedupeCommands } from "../lib/commandList";
 import { effectiveKeys, hasOverride, setBinding, resetBinding, resetAll, conflictsFor } from "../lib/keymap";
 import { isGlobal, globalComboFor, setGlobal, clearGlobal, globalBindings, bindResults, setBindResults, globalBackend, hasTauri, toAccelerator, type GlobalBindResult } from "../lib/globalKeymap";
 import { log } from "../logger";
+import { sanitizeLogError, settingsActionError } from "../lib/failureMessages";
 import { CommandViews } from "./settings/CommandViews";
 import { AutomationSettings } from "./settings/AutomationSettings";
 import { MediaBackendSettings } from "./settings/MediaBackendSettings";
@@ -190,7 +191,11 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
         setAppSettings(await invoke("get_settings"));
         setDataDir(await invoke<string>("get_data_dir"));
       } catch (e) {
-        console.warn("get_settings failed:", e);
+        log.warn("settings", "Settings not loaded", {
+          command: "get_settings",
+          error: sanitizeLogError(e),
+        });
+        setSettingsNote(settingsActionError("load", e));
       }
     });
   });
@@ -205,7 +210,11 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
         await invoke("update_settings", { settings: next });
         setSettingsNote(note);
       } catch (e) {
-        setSettingsNote(`Save failed: ${e}`);
+        log.warn("settings", "Settings not saved", {
+          command: "update_settings",
+          error: sanitizeLogError(e),
+        });
+        setSettingsNote(settingsActionError("save", e));
         throw e;
       }
     });
@@ -243,9 +252,11 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
       const results = await invoke<GlobalBindResult[]>("set_global_shortcuts", { bindings });
       setBindResults(Object.fromEntries(results.map((r) => [r.id, r])));
     } catch (e) {
-      const reason = String(e);
-      log.warn("global", "configure_global_shortcuts failed", { error: reason });
-      setConfigureNote(`Could not open desktop shortcut settings: ${reason}`);
+      log.warn("global", "Desktop shortcut settings not opened", {
+        command: "configure_global_shortcuts",
+        error: sanitizeLogError(e),
+      });
+      setConfigureNote(settingsActionError("shortcuts", e));
     }
   };
   // Hotkeys search and area grouping for navigating commands across pages.
@@ -1120,7 +1131,12 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                     </div>
                   </div>
                   <Show when={settingsNote()}>
-                    <p class="text-xs text-success">{settingsNote()}</p>
+                    <p
+                      role={settingsNote().startsWith("Could not") ? "alert" : "status"}
+                      class={settingsNote().startsWith("Could not") ? "text-xs text-danger" : "text-xs text-success"}
+                    >
+                      {settingsNote()}
+                    </p>
                   </Show>
                 </div>
               </Show>
@@ -1217,7 +1233,12 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                     </div>
                   </div>
                   <Show when={settingsNote()}>
-                    <p class="text-xs text-success">{settingsNote()}</p>
+                    <p
+                      role={settingsNote().startsWith("Could not") ? "alert" : "status"}
+                      class={settingsNote().startsWith("Could not") ? "text-xs text-danger" : "text-xs text-success"}
+                    >
+                      {settingsNote()}
+                    </p>
                   </Show>
                 </div>
               </Show>

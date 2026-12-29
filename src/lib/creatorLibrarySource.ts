@@ -46,6 +46,8 @@ import {
   type ThumbSize,
 } from "../types/takeThumb";
 import { currentDataMode } from "./dataMode";
+import { log } from "../logger";
+import { createPollFailureTracker, sanitizeLogError } from "./failureMessages";
 import { hasTauri } from "./globalKeymap";
 import type { LibrarySource } from "./librarySource";
 import { buildSimFrames, defaultRenderSimFrame, type SimFrameRenderer } from "./simThumbRenderer";
@@ -220,12 +222,21 @@ function readJsonMap<T>(storage: Storage | null, key: string): Record<string, T>
   }
 }
 
+const storageWriteFailures = createPollFailureTracker();
+
 function writeJsonMap<T>(storage: Storage | null, key: string, map: Record<string, T>): void {
   if (!storage) return;
   try {
     storage.setItem(key, JSON.stringify(map));
-  } catch {
-    // Storage may be unavailable or full in restricted environments.
+    storageWriteFailures.recordSuccess();
+  } catch (error) {
+    const reason = sanitizeLogError(error);
+    storageWriteFailures.recordFailure(reason, () => {
+      log.warn("library", "Library edits not saved to local storage", {
+        command: "storage.setItem",
+        error: reason,
+      });
+    });
   }
 }
 

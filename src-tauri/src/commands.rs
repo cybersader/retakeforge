@@ -218,7 +218,11 @@ pub async fn export_recording(
     output_path: String,
     state: State<'_, AppState>,
 ) -> Result<ExportResult, String> {
-    tracing::info!("Export requested to: {}", output_path);
+    tracing::info!(
+        command = "export_recording",
+        target = %crate::local_log::path_hint(std::path::Path::new(&output_path)),
+        "Export requested"
+    );
 
     let buffer = &state.buffer;
     // Get the excluded set from the edit state to filter out soft-deleted segments
@@ -300,7 +304,12 @@ pub async fn export_recording(
     .map_err(|error| format!("Export worker failed: {error}"))?;
     match result {
         Ok(final_path) => {
-            tracing::info!("Export successful: {:?}", final_path.path);
+            tracing::info!(
+                command = "export_recording",
+                gops = gop_count,
+                target = %crate::local_log::path_hint(&final_path.path),
+                "Export completed"
+            );
             Ok(ExportResult {
                 success: true,
                 output_path: Some(final_path.path.to_string_lossy().to_string()),
@@ -310,7 +319,12 @@ pub async fn export_recording(
             })
         }
         Err(e) => {
-            tracing::error!("Export failed: {}", e);
+            tracing::error!(
+                command = "export_recording",
+                gops = gop_count,
+                error = %e.log_summary(),
+                "Video not exported"
+            );
             Ok(ExportResult {
                 success: false,
                 output_path: None,
@@ -658,15 +672,13 @@ fn export_project_core_with(
         allow_overwrite: _,
         backend,
     } = job;
-    // Keep the legacy log format unchanged when `honor_trims` is false.
-    if honor_trims {
-        tracing::info!(
-            "Project export requested to: {} (honor_trims=true)",
-            output_path
-        );
-    } else {
-        tracing::info!("Project export requested to: {}", output_path);
-    }
+    tracing::info!(
+        command = "export_project",
+        project = project.id,
+        honor_trims,
+        target = %crate::local_log::path_hint(std::path::Path::new(&output_path)),
+        "Project export requested"
+    );
     let edl = if honor_trims {
         crate::edl::derive_edl_honoring_trims(&project)
     } else {
@@ -867,7 +879,13 @@ fn export_project_core_with(
             warning: doubt.or(final_path.warning).map(str::to_owned),
         }),
         Err(e) => {
-            tracing::error!("Project export failed: {}", e);
+            tracing::error!(
+                command = "export_project",
+                project = project.id,
+                gops = gop_count,
+                error = %e.log_summary(),
+                "Video not exported"
+            );
             Ok(ExportResult {
                 success: false,
                 output_path: None,

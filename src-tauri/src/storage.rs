@@ -25,6 +25,46 @@ impl From<serde_json::Error> for StorageError {
     }
 }
 
+impl StorageError {
+    /// Short user-facing cause without Rust debug formatting or full filesystem paths.
+    pub fn user_message(&self) -> String {
+        match self {
+            StorageError::Io(error) => match error.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                    "The project folder is not writable. Check folder permissions and try again."
+                }
+                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                    "The drive is full. Free disk space and try again."
+                }
+                ErrorKind::NotFound => "The project file could not be found.",
+                _ => "Could not read or save the project file. Check disk space and permissions.",
+            }
+            .to_string(),
+            StorageError::Serde(_) => {
+                "The project file is damaged. Check the backup file or open another project."
+                    .to_string()
+            }
+        }
+    }
+
+    /// Concise system-level summary for logs (never contains paths or user text).
+    pub fn log_summary(&self) -> String {
+        match self {
+            StorageError::Io(error) => match error.raw_os_error() {
+                Some(code) => format!("kind={:?} os_error={code}", error.kind()),
+                None => format!("kind={:?}", error.kind()),
+            },
+            StorageError::Serde(error) => {
+                format!(
+                    "kind=InvalidJson line={} col={}",
+                    error.line(),
+                    error.column()
+                )
+            }
+        }
+    }
+}
+
 /// `<dir>/.retakeforge/<name>` — the canonical config subdir for a workspace or project.
 fn rf_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(".retakeforge").join(name)
@@ -168,13 +208,18 @@ fn reference_scan_error(message: impl Into<String>) -> ReferenceScanError {
     }
 }
 
+fn short_label(path: &Path) -> String {
+    crate::local_log::path_hint(path)
+}
+
 fn path_metadata(path: &Path) -> Result<Option<fs::Metadata>, ReferenceScanError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(reference_scan_error(format!(
-            "could not inspect {:?}: {}",
-            path, error
+            "could not inspect {}: {:?}",
+            short_label(path),
+            error.kind()
         ))),
     }
 }
@@ -186,19 +231,18 @@ fn scan_project_slot(
 ) -> Result<(), ReferenceScanError> {
     let live_path = rf_path(project_dir, "project.json");
     let backup_path = rf_path(project_dir, "project.json.bak");
+    let label = short_label(project_dir);
     let live = path_metadata(&live_path)?;
     let backup = path_metadata(&backup_path)?;
     if live.is_none() {
         if backup.is_some() {
             return Err(reference_scan_error(format!(
-                "active project {:?} has only project.json.bak",
-                project_dir
+                "active project {label} has only project.json.bak"
             )));
         }
         if required {
             return Err(reference_scan_error(format!(
-                "active project {:?} has no project.json",
-                project_dir
+                "active project {label} has no project.json"
             )));
         }
         return Ok(());
@@ -206,8 +250,8 @@ fn scan_project_slot(
 
     let project = load_project(project_dir).map_err(|error| {
         reference_scan_error(format!(
-            "could not read active project {:?}: {:?}",
-            project_dir, error
+            "could not read active project {label}: {}",
+            error.log_summary()
         ))
     })?;
     for segment in &project.segments {
@@ -218,11 +262,8 @@ fn scan_project_slot(
             )
             .ok_or_else(|| {
                 reference_scan_error(format!(
-                    "project {:?} take {} has reversed seq range {}..={}",
-                    project_dir,
-                    take.id,
-                    take.buffer_range.first_gop_index,
-                    take.buffer_range.last_gop_index
+                    "project {label} take {} has reversed seq range {}..={}",
+                    take.id, take.buffer_range.first_gop_index, take.buffer_range.last_gop_index
                 ))
             })?;
             ranges.push(range);
@@ -243,38 +284,30 @@ pub fn non_archived_project_seq_ranges(
             for entry in entries {
                 let entry = entry.map_err(|error| {
                     reference_scan_error(format!(
-                        "could not enumerate {:?}: {}",
-                        projects_root, error
+                        "could not enumerate projects: {:?}",
+                        error.kind()
                     ))
                 })?;
                 let name = entry.file_name().into_string().map_err(|_| {
-                    reference_scan_error(format!(
-                        "non-Unicode entry in active projects directory {:?}",
-                        projects_root
-                    ))
+                    reference_scan_error("non-Unicode entry in active projects directory")
                 })?;
                 if !name.starts_with("project-") {
                     continue;
                 }
                 name.strip_prefix("project-")
                     .and_then(|id| id.parse::<u64>().ok())
-                    .ok_or_else(|| {
-                        reference_scan_error(format!(
-                            "unrecognized active project directory {:?}",
-                            entry.path()
-                        ))
-                    })?;
+                    .ok_or_else(|| reference_scan_error("unrecognized active project directory"))?;
                 let file_type = entry.file_type().map_err(|error| {
                     reference_scan_error(format!(
-                        "could not inspect active project {:?}: {}",
-                        entry.path(),
-                        error
+                        "could not inspect active project {}: {:?}",
+                        short_label(&entry.path()),
+                        error.kind()
                     ))
                 })?;
                 if !file_type.is_dir() {
                     return Err(reference_scan_error(format!(
-                        "active project path {:?} is not a directory",
-                        entry.path()
+                        "active project {} is not a directory",
+                        short_label(&entry.path())
                     )));
                 }
                 scan_project_slot(&entry.path(), true, &mut ranges)?;
@@ -283,10 +316,9 @@ pub fn non_archived_project_seq_ranges(
             let legacy_autosave = data_dir.join("autosave");
             if let Some(metadata) = path_metadata(&legacy_autosave)? {
                 if !metadata.is_dir() {
-                    return Err(reference_scan_error(format!(
-                        "legacy autosave path {:?} is not a directory",
-                        legacy_autosave
-                    )));
+                    return Err(reference_scan_error(
+                        "legacy autosave path is not a directory",
+                    ));
                 }
                 scan_project_slot(&legacy_autosave, false, &mut ranges)?;
             }
@@ -297,18 +329,17 @@ pub fn non_archived_project_seq_ranges(
             let legacy_autosave = data_dir.join("autosave");
             if let Some(metadata) = path_metadata(&legacy_autosave)? {
                 if !metadata.is_dir() {
-                    return Err(reference_scan_error(format!(
-                        "legacy autosave path {:?} is not a directory",
-                        legacy_autosave
-                    )));
+                    return Err(reference_scan_error(
+                        "legacy autosave path is not a directory",
+                    ));
                 }
                 scan_project_slot(&legacy_autosave, false, &mut ranges)?;
             }
             Ok(crate::spool::merge_seq_ranges(ranges))
         }
         Err(error) => Err(reference_scan_error(format!(
-            "could not list active projects {:?}: {}",
-            projects_root, error
+            "could not list active projects: {:?}",
+            error.kind()
         ))),
     }
 }
