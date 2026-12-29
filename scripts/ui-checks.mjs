@@ -17,6 +17,14 @@ export async function uiChecks(p, base) {
   const { results, run: section } = createSectionRunner(p, "ui-checks");
 
   await openProject(p, base);
+  await section("emptyExport", async () => {
+    await clickText(p, /^Export-Prep/i, "button", "title");
+    await p.keyboard.press("e");
+    const message = await waitFor(p, () => [...document.querySelectorAll('[role="status"]')]
+      .find(el => el.textContent.includes("Nothing to export"))?.textContent);
+    return { message, PASS: message.includes("Record a Take or mark one Good") };
+  });
+  await clickText(p, /^Capture-Edit/i, "button", "title");
   await p.$eval('[data-rf-name="Start recording"]', el => el.click());
   // Retry must have a non-empty take to demote; the new take must ship in the cut.
   const growing = n => waitFor(p, count => {
@@ -268,6 +276,7 @@ export async function uiChecks(p, base) {
   });
 
   const expected = [
+    "emptyExport",
     "studioOracles",
     "exportMenu",
     "theater",
