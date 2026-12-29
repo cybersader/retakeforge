@@ -432,6 +432,7 @@ struct GenerationTrackedGopBuilder {
     partial_generation: Option<u64>,
     /// A codec header that arrived while a GOP was open. That GOP still needs the old one.
     next_avc_header: Option<Vec<u8>>,
+    next_aac_header: Option<Vec<u8>>,
     /// `StreamStats::pauses` when the last packet arrived.
     pauses: u64,
 }
@@ -442,6 +443,7 @@ impl GenerationTrackedGopBuilder {
             builder: GopBuilder::new(),
             partial_generation: None,
             next_avc_header: None,
+            next_aac_header: None,
             pauses: 0,
         }
     }
@@ -455,6 +457,25 @@ impl GenerationTrackedGopBuilder {
         std::mem::replace(&mut self.pauses, pauses) != pauses
     }
 
+    /// The same for a sound header. `known` tells whether there is one already: the first one
+    /// belongs to the open GOP as well.
+    fn aac_header_due(&mut self, data: &Bytes, paused: bool, known: bool) -> Option<Vec<u8>> {
+        let header = aac_sequence_header(data)?;
+        if known && (paused || self.builder.is_open()) {
+            self.next_aac_header = Some(header);
+            return None;
+        }
+        self.next_aac_header = None;
+        Some(header)
+    }
+
+    /// The sound header that waited for this keyframe.
+    fn waiting_aac_header(&mut self, data: &Bytes, paused: bool) -> Option<Vec<u8>> {
+        (is_keyframe_packet(data) && !paused)
+            .then(|| self.next_aac_header.take())
+            .flatten()
+    }
+
     /// The codec header to register after this packet, and after the GOP it completed was
     /// published. A header in the middle of a GOP waits for the keyframe it describes.
     fn avc_header_due(&mut self, data: &Bytes, paused: bool) -> Option<Vec<u8>> {
@@ -466,8 +487,7 @@ impl GenerationTrackedGopBuilder {
             self.next_avc_header = None;
             return Some(header);
         }
-        let keyframe = data.len() >= 2 && data[0] == 0x17 && data[1] == 0x01;
-        (keyframe && !paused)
+        (is_keyframe_packet(data) && !paused)
             .then(|| self.next_avc_header.take())
             .flatten()
     }
@@ -516,6 +536,10 @@ impl GenerationTrackedGopBuilder {
             builder_generation: generation,
         })
     }
+}
+
+fn is_keyframe_packet(data: &Bytes) -> bool {
+    data.len() >= 2 && data[0] == 0x17 && data[1] == 0x01
 }
 
 fn avc_sequence_header(data: &Bytes) -> Option<Vec<u8>> {
@@ -1056,13 +1080,13 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                         .gop
                         .frames
                         .iter()
-                        .filter(|frame| frame.is_video)
+                        .filter(|frame| frame.is_picture())
                         .count();
                     let audio_frames = completed
                         .gop
                         .frames
                         .iter()
-                        .filter(|frame| !frame.is_video)
+                        .filter(|frame| !frame.is_video && frame.is_media())
                         .count();
                     info!(
                         "GOP complete: {} video + {} audio frames, {} bytes, {:?} duration",
@@ -1078,10 +1102,17 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
 
             // Boundary ordering invariant: complete and publish the pre-packet GOP first. Only then
             // can this header alter the codec registry used by the next GOP.
-            let new_avc_header = gop_builder
-                .lock()
-                .await
-                .avc_header_due(data, currently_paused);
+            let (new_avc_header, new_aac_header) = {
+                let mut builder = gop_builder.lock().await;
+                (
+                    builder.avc_header_due(data, currently_paused),
+                    builder.waiting_aac_header(data, currently_paused),
+                )
+            };
+            if let Some(header) = new_aac_header {
+                info!("AAC sequence header registered ({} bytes)", header.len());
+                buffer.set_aac_sequence_header(header);
+            }
             if let Some(header) = new_avc_header {
                 info!("AVC sequence header detected ({} bytes)", header.len());
                 buffer.set_avc_sequence_header(header);
@@ -1108,7 +1139,6 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
             }
             let timestamp_ms = timestamp.value;
             let data_len = data.len();
-            let new_aac_header = aac_sequence_header(data);
 
             debug!(
                 "Audio data received: {} bytes at {}ms",
@@ -1139,6 +1169,12 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                     .await
                     .push_audio_data(data, Duration::from_millis(timestamp_ms as u64));
             }
+            let known = buffer.get_aac_sequence_header().is_some();
+            let new_aac_header =
+                gop_builder
+                    .lock()
+                    .await
+                    .aac_header_due(data, currently_paused, known);
             if let Some(header) = new_aac_header {
                 info!("AAC sequence header detected ({} bytes)", header.len());
                 buffer.set_aac_sequence_header(header);
@@ -1197,6 +1233,42 @@ mod tests {
             key_summary(&"x".repeat(80)),
             "key_given=true key_length=long"
         );
+    }
+
+    /// New sound settings in the middle of a group belong to the next one. The first header of a
+    /// stream completes what is already there.
+    #[test]
+    fn a_new_sound_header_waits_until_the_open_group_is_closed() {
+        use crate::buffer::RingBuffer;
+        let buffer = RingBuffer::with_defaults();
+        let mut builder = GenerationTrackedGopBuilder::new();
+        let key = Bytes::from_static(&[0x17, 1, 0, 0, 0]);
+        let video = |builder: &mut GenerationTrackedGopBuilder, data: &Bytes, ms| {
+            let pushed = process_video_packet(builder, &buffer, data.clone(), ms);
+            if let Some(header) = builder.waiting_aac_header(data, false) {
+                buffer.set_aac_sequence_header(header);
+            }
+            pushed
+        };
+        let sound = |builder: &mut GenerationTrackedGopBuilder, data: &'static [u8], ms| {
+            let data = Bytes::from_static(data);
+            builder.push_audio_data(&data, Duration::from_millis(ms));
+            let known = buffer.get_aac_sequence_header().is_some();
+            if let Some(header) = builder.aac_header_due(&data, false, known) {
+                buffer.set_aac_sequence_header(header);
+            }
+        };
+        video(&mut builder, &Bytes::from_static(&[0x17, 0, 0, 0, 0, 1]), 0);
+        video(&mut builder, &key, 0);
+        sound(&mut builder, &[0xAF, 0, 1], 0);
+        assert!(buffer.get_aac_sequence_header().is_some());
+        sound(&mut builder, &[0xAF, 0, 2], 500);
+        let old = video(&mut builder, &key, 1_000).unwrap().0;
+        let new = video(&mut builder, &key, 2_000).unwrap().0;
+        assert_eq!((old.epoch_id, new.epoch_id), (0, 1));
+        let sound_of = |epoch| buffer.codec_headers_for_epoch(epoch).unwrap().1.unwrap();
+        assert_eq!(sound_of(0), [0xAF, 0, 1]);
+        assert_eq!(sound_of(1), [0xAF, 0, 2]);
     }
 
     /// The picture stands while the recording is paused and resumed, so no video packet tells the

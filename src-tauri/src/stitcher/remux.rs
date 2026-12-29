@@ -2,11 +2,9 @@
 //!
 //! Exports GOPs to a seamless output file through the selected media engine.
 
-use super::clock::{GopOrigin, OutputClock, RecordedIn};
-use crate::buffer::GopBuffer;
+use super::clock::OutputClock;
 pub use crate::media_backend::OutputChapter;
 use crate::media_backend::{self, MediaBackend};
-use crate::segment::SessionMetadata;
 use crate::video::Gop;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -166,129 +164,6 @@ pub fn export_gops_with_chapters(
         |destination| run_ffmpeg_remux(&flv_path, &metadata_path, destination),
     )?;
     tracing::info!("Project export complete: {:?}", output_path);
-    Ok(ExportedFile {
-        path: output_path,
-        warning,
-    })
-}
-
-/// Export using session metadata (segments + active takes)
-/// Each segment's active take is resolved to GOPs from the buffer.
-/// Chapter metadata uses segment labels instead of generic numbering.
-pub fn export_session<B: GopBuffer>(
-    session: &SessionMetadata,
-    buffer: &B,
-    avc_sequence_header: Option<Vec<u8>>,
-    aac_sequence_header: Option<Vec<u8>>,
-    output_path: &Path,
-    backend: MediaBackend,
-) -> Result<ExportedFile, StitcherError> {
-    let export_takes = session.get_export_sequence();
-    if export_takes.is_empty() {
-        return Err(StitcherError::NoData);
-    }
-    if backend == MediaBackend::FfmpegCli && !is_ffmpeg_available() {
-        return Err(StitcherError::FfmpegNotFound);
-    }
-
-    let output_path = output_path.to_path_buf();
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    // Resolve each active take to its GOPs from the buffer
-    let all_summaries = buffer.get_gop_summaries();
-    let mut export_gops: Vec<Gop> = Vec::new();
-    let mut parts: Vec<(usize, String)> = Vec::new();
-    let mut origins: Vec<GopOrigin> = Vec::new();
-
-    for take in &export_takes {
-        let start = take.start_pts_ms.unwrap_or(0);
-        let end = take.end_pts_ms.unwrap_or(u64::MAX);
-
-        // Find matching GOP indices in the buffer
-        let matching_indices: Vec<usize> = all_summaries
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.pts_ms >= start && s.pts_ms <= end)
-            .map(|(i, _)| i)
-            .collect();
-
-        if matching_indices.is_empty() {
-            tracing::warn!(
-                "Take {} (segment {}) has no GOPs in buffer (pts {}..{})",
-                take.id,
-                take.segment_id,
-                start,
-                end
-            );
-            continue;
-        }
-
-        // Get the actual GOPs from buffer
-        let all_gops = buffer.get_kept_gops();
-        let take_gops: Vec<Gop> = matching_indices
-            .iter()
-            .filter_map(|&i| all_gops.get(i).cloned())
-            .collect();
-
-        let gop_count = take_gops.len();
-
-        // Find the segment label
-        let label = session
-            .segments
-            .iter()
-            .find(|s| s.id == take.segment_id)
-            .map(|s| SessionMetadata::segment_display_label(s))
-            .unwrap_or_else(|| format!("Segment {}", take.segment_id));
-
-        tracing::info!(
-            "Export: {} → {} GOPs from take {}",
-            label,
-            gop_count,
-            take.id
-        );
-
-        origins.extend(matching_indices.iter().take(gop_count).map(|&i| GopOrigin {
-            take: parts.len(),
-            source: RecordedIn::Unnamed(0),
-            seq: all_summaries[i].seq,
-        }));
-        parts.push((export_gops.len(), label));
-        export_gops.extend(take_gops);
-    }
-
-    if export_gops.is_empty() {
-        return Err(StitcherError::NoData);
-    }
-
-    let temp_dir = media_backend::export_scratch_dir("retakeforge-export-", None)?;
-
-    // Write combined FLV
-    let flv_path = temp_dir.path().join("combined.flv");
-    let clock = OutputClock::new(&export_gops, &origins);
-    write_combined_flv(
-        &export_gops,
-        &clock,
-        avc_sequence_header,
-        aac_sequence_header,
-        &flv_path,
-    )?;
-
-    // Write chapter metadata using segment labels
-    let metadata_path = temp_dir.path().join("chapters.txt");
-    let requested_chapters = write_chapters(&chapters_at(&clock, &parts), &metadata_path)?;
-
-    let warning = media_backend::export(
-        backend,
-        &flv_path,
-        &metadata_path,
-        &requested_chapters,
-        &output_path,
-        |destination| run_ffmpeg_remux(&flv_path, &metadata_path, destination),
-    )?;
-
-    tracing::info!("Session export complete: {:?}", output_path);
     Ok(ExportedFile {
         path: output_path,
         warning,

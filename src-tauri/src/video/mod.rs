@@ -6,7 +6,9 @@ mod gop;
 mod keyframe;
 
 #[allow(unused_imports)]
-pub use gop::{ms_since, AudioCodec, Gop, GopBuilder, GopShape, MediaFrame, VideoCodec};
+pub use gop::{
+    is_media_packet, ms_since, AudioCodec, Gop, GopBuilder, GopShape, MediaFrame, VideoCodec,
+};
 // These are available for future use
 #[allow(unused_imports)]
 pub use keyframe::{is_keyframe, KeyframeDetector};

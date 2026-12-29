@@ -21,19 +21,25 @@ fn avc_packet_type(data: &[u8]) -> Option<u8> {
     (data.len() >= 2 && data[0] == 0x17).then(|| data[1])
 }
 
+/// Does this packet hold a picture or sound? Two bytes of the payload tell. Codec headers and the
+/// end-of-sequence mark hold neither.
+pub fn is_media_packet(is_video: bool, payload: &[u8]) -> bool {
+    if is_video {
+        !matches!(avc_packet_type(payload), Some(0 | 2))
+    } else {
+        !(payload.len() >= 2 && payload[0] >> 4 == 10 && payload[1] == 0)
+    }
+}
+
 impl MediaFrame {
     pub fn is_picture(&self) -> bool {
-        self.is_video && !matches!(avc_packet_type(&self.data), Some(0 | 2))
+        self.is_video && is_media_packet(true, &self.data)
     }
 
     /// Codec headers and the end-of-sequence mark carry no media. Their timestamps mean nothing:
     /// some relays send every header with 0.
     pub fn is_media(&self) -> bool {
-        if self.is_video {
-            self.is_picture()
-        } else {
-            !(self.data.len() >= 2 && self.data[0] >> 4 == 10 && self.data[1] == 0)
-        }
+        is_media_packet(self.is_video, &self.data)
     }
 
     /// Milliseconds between the packet's own time and the moment its picture is shown (B-frames).
@@ -59,6 +65,8 @@ const BREAK_MS: i64 = 250;
 const LONE_PICTURE_BREAK_MS: i64 = 4000;
 /// A longer step between two pictures is a stall. It says nothing about the next picture.
 const STALL_MS: i64 = 1000;
+/// Sound may be this much ahead of the pictures around it. More means that the clock stepped back.
+const SOUND_AHEAD_MS: i64 = 50;
 /// The length of a picture when nothing in the footage tells it.
 const UNKNOWN_PICTURE_MS: i64 = 33;
 
@@ -191,7 +199,9 @@ impl GopShape {
         } else {
             BREAK_MS.max(3 * self.usual_step.min(STALL_MS))
         };
-        (distance > self.last_picture && distance - self.last_packet <= limit).then_some(distance)
+        let gap = distance - self.last_packet;
+        (distance > self.last_picture && (-SOUND_AHEAD_MS..=limit).contains(&gap))
+            .then_some(distance)
     }
 }
 
@@ -312,6 +322,11 @@ impl Gop {
     /// Get the end timestamp (pts + duration)
     pub fn end_pts(&self) -> Duration {
         self.pts + self.duration
+    }
+
+    /// The keyframe this GOP begins with. A codec header may stand in front of it.
+    pub fn keyframe(&self) -> Option<&MediaFrame> {
+        self.frames.iter().find(|f| f.is_picture())
     }
 
     /// Distance from the first to the last picture, without the length of the last one. This is
@@ -850,5 +865,37 @@ mod tests {
         let gop = video(&mut builder, KEY, 1_020).unwrap();
         assert_eq!(gop.duration.as_millis(), 101);
         assert_eq!(builder.flush().unwrap().duration.as_millis(), 34);
+    }
+
+    /// The picture stood while the sound went on, and then the clock stepped back into that sound.
+    #[test]
+    fn a_step_back_into_the_last_sound_is_a_break() {
+        let mut builder = GopBuilder::new();
+        video(&mut builder, KEY, 0);
+        video(&mut builder, INTER, 33);
+        for ms in (0..3_000).step_by(20) {
+            builder.push_audio_data(
+                &Bytes::from_static(&[0xAF, 1, 1]),
+                Duration::from_millis(ms),
+            );
+        }
+        let gop = video(&mut builder, KEY, 1_000).unwrap();
+        assert_eq!(gop.duration.as_millis(), 3_000);
+        assert_eq!(GopShape::of(&gop.frames).unwrap().follows_on(1_000), None);
+        // A packet of sound that was sent a little early is no break.
+        assert_eq!(
+            GopShape::of(&gop.frames).unwrap().follows_on(2_970),
+            Some(2_970)
+        );
+    }
+
+    #[test]
+    fn the_keyframe_of_a_group_is_not_its_header() {
+        let mut builder = GopBuilder::new();
+        video(&mut builder, HEADER, 0);
+        video(&mut builder, KEY, 0);
+        let gop = builder.flush().unwrap();
+        assert_eq!(gop.frames[0].data, HEADER);
+        assert_eq!(gop.keyframe().unwrap().data, KEY);
     }
 }

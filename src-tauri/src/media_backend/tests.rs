@@ -743,6 +743,41 @@ mod fixture {
         assert_eq!(chapters(&output)[0]["tags"]["title"], title);
     }
 
+    /// ArtCraft refuses footage whose encoder settings change. What FFmpeg makes of it is only saved
+    /// if it plays.
+    #[cfg(feature = "media-craft")]
+    #[test]
+    fn mixed_settings_are_never_saved_unchecked() {
+        if !tools_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (source, metadata, requested) = source_and_chapters(dir.path());
+        // A second, different video header at the end of the file.
+        let mut mixed = FLV.to_vec();
+        let header = [0x17, 0, 0, 0, 0, 1, 2, 3, 4];
+        mixed.extend([9, 0, 0, header.len() as u8, 0x10, 0, 0, 0, 0, 0, 0]);
+        mixed.extend(header);
+        mixed.extend((11 + header.len() as u32).to_be_bytes());
+        std::fs::write(&source, mixed).unwrap();
+        let output = dir.path().join("output.mp4");
+        std::fs::write(&output, b"the older video").unwrap();
+        let mut asked = false;
+        let result = export(
+            MediaBackend::Artcraft,
+            &source,
+            &metadata,
+            &requested,
+            &output,
+            |destination| {
+                asked = true;
+                std::fs::write(destination, b"does not play").map_err(anyhow::Error::from)
+            },
+        );
+        assert!(asked && result.is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"the older video");
+    }
+
     #[cfg(feature = "media-craft")]
     #[test]
     fn artcraft_audio_first_44100_at_one_millisecond_remuxes() {
