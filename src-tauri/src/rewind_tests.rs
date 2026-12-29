@@ -712,3 +712,100 @@ fn only_the_running_take_is_rewound_in_the_third_part() {
         ]
     );
 }
+
+/// The open group of the first press has arrived, and the one of the second has not.
+#[test]
+fn undo_after_two_quick_presses_puts_a_late_group_in_its_place() {
+    for stopped in [false, true] {
+        let mut d = Desk::new(5.0, 1000);
+        d.say(19_400);
+        d.rewind();
+        d.say(700);
+        d.rewind();
+        d.say(3_300);
+        if stopped {
+            d.stop();
+        }
+        let after = rows(&d.project());
+        let last = after.last().unwrap().2;
+        assert_eq!(video(&d.undo()), span(&[0..=13, 20..=last]));
+        assert_eq!(video(&d.undo()), span(&[0..=last]));
+        d.redo();
+        assert_eq!(rows(&d.redo()), after);
+    }
+}
+
+/// Whatever is pressed in whatever order: every saved group has one place, and they stay in order.
+#[test]
+fn no_order_of_presses_loses_doubles_or_mixes_groups() {
+    for seed in 1..=400_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut dice = |sides: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % sides
+        };
+        let mut d = Desk::new(
+            [3.0, 5.0][dice(2) as usize],
+            [700, 1000, 2500][dice(3) as usize],
+        );
+        let mut done = Vec::new();
+        for _ in 0..14 {
+            let paused = d.app.is_paused.load(SeqCst);
+            let action = dice(10);
+            done.push(action);
+            match action {
+                0..=3 => d.say(dice(4_000)),
+                4 | 5 => {
+                    d.rewind();
+                }
+                6 => {
+                    d.undo();
+                }
+                7 => {
+                    d.redo();
+                }
+                8 if paused => d.resume(),
+                8 => d.pause(),
+                _ => {
+                    let before = d.project();
+                    rename_segment_impl(&d.app.project, 1, "Named").unwrap();
+                    push_undo(&d.app, before);
+                }
+            }
+            check_places(&d, seed, &done);
+        }
+        d.stop();
+        check_places(&d, seed, &done);
+        while !d.app.undo_stack.lock().unwrap().is_empty() {
+            d.undo();
+            check_places(&d, seed, &done);
+        }
+        let states = rows(&d.project());
+        assert!(
+            states.iter().all(|r| r.0 == Active),
+            "{seed} {done:?}: {states:?}"
+        );
+    }
+}
+
+fn check_places(d: &Desk, seed: u64, done: &[u64]) {
+    let project = d.project();
+    let placed: Vec<u64> = rows(&project)
+        .iter()
+        .flat_map(|(_, first, last)| *first..=*last)
+        .collect();
+    let groups = d.app.saved_groups.lock().unwrap();
+    let saved: Vec<u64> = groups.0.iter().map(|group| group.seq).collect();
+    assert_eq!(placed, saved, "{seed} {done:?}");
+    for take in project.segments.iter().flat_map(|s| &s.takes) {
+        if take.duration_ms > 0 {
+            let range = &take.buffer_range;
+            let length: u64 = (range.first_gop_index..=range.last_gop_index)
+                .map(|seq| groups.get(seq).unwrap().length_ms)
+                .sum();
+            assert_eq!(take.duration_ms, length, "{seed} {done:?}");
+        }
+    }
+}

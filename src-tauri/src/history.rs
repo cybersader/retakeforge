@@ -75,6 +75,13 @@ impl Step {
             }
         }
         let mut recorded_since = matches!(self.project.status, ProjectStatus::Recording);
+        // Groups that change hands are put back in the order they were recorded, and those of the
+        // running Take with them. Its later ones must not come first.
+        let step_ran = self.project.recording_take_id;
+        let changes_hands = takes(live).any(|take| {
+            let known = takes(&self.project).find(|t| key(t) == key(take));
+            take.duration_ms > 0 && (self.left_out(take) || self.moved_by_rewind(take, known))
+        });
         let mut unplaced = BTreeSet::new();
         let mut newer = Vec::new();
         for (place, segment) in live.segments.iter().enumerate() {
@@ -89,12 +96,15 @@ impl Step {
                     .flat_map(|s| &mut s.takes)
                     .find(|t| self::key(t) == key);
                 let is_new = known.is_none() && !self.known.contains(&key);
-                // A new Take that is abandoned holds what Rewind left out, and the step comes before that.
-                let left_out = is_new && take.state == TakeState::Abandoned;
-                if left_out || self.moved_by_rewind(take, known.as_deref()) {
+                let ran = known.as_ref().is_some_and(|old| Some(old.id) == step_ran);
+                if self.left_out(take)
+                    || self.moved_by_rewind(take, known.as_deref())
+                    || (changes_hands && ran && take.media_source_id.is_some())
+                {
                     unplaced.extend(self.unknown_groups(take));
                     if let Some(old) = known {
                         changed_hands(old, take);
+                        old.press_ended_ms = old.press_ended_ms.or(take.press_ended_ms);
                     }
                 } else if let Some(old) = known {
                     recorded_since |= keep_longer(old, take);
@@ -173,6 +183,11 @@ impl Step {
                 .retain(|t| t.duration_ms > 0 || waiting.contains(&Some(t.id)));
         }
         Ok(target)
+    }
+
+    /// A new Take that is abandoned holds what Rewind left out, and this step comes before that.
+    fn left_out(&self, take: &Take) -> bool {
+        take.state == TakeState::Abandoned && !self.known.contains(&key(take))
     }
 
     /// Do groups of this Take belong to another one in this step?
