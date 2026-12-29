@@ -870,7 +870,7 @@ export function DelayStage(props: {
     if (status() === "identify") return { screen: "live" };
     if (!now || !moment) return;
     if (holding() && arriving()) return { screen: "held", moment, latest: lastDelay() ?? MAX_PLAY_MS, ends: latest(), waited: elapsed(), same: sameTime(), picture: heldPicture() };
-    if ((status() === "playing" || menuOpen()) && now.mode() === "live") return { screen: "playing", moment, delay: now.delay, corner: corner() === "on" || corner() === "lost" };
+    if (status() === "playing" && now.mode() === "live") return { screen: "playing", moment, delay: now.delay, corner: corner() === "on" || corner() === "lost" };
   }
   /** The picture stays on the page, hidden, as long as Undo can need it. WebKit does not draw one again that was away. */
   const still = createMemo(() => {
@@ -1080,30 +1080,36 @@ export function DelayStage(props: {
     forgetLookBack = setTimeout(() => setLeftLookBack(false), 1000);
   });
   const backToLive = () => status() === "warming" && leftLookBack() && !camera().reconnecting() && !retryText();
-  const [menuWanted, setMenuWanted] = createSignal(false);
-  /** Keep the controls mounted on the way back to Live and when the player restarts under an open menu.
-   * Arm the hold before playback stalls so the selected button never leaves the screen. */
+  /** After a press on Live, the last picture and the controls stay until Live plays, for a few seconds at most. From then
+   * on, and as soon as nothing arrives any more, the waiting screen says what is going on, as it always does. */
   const [comingBack, setComingBack] = createSignal(false);
   createEffect(() => {
     const mode = player()?.mode(), now = status();
-    if (mode === "returning" || (now === "playing" && menuWanted())) setComingBack(true);
+    if (mode === "returning") setComingBack(true);
     else if (now !== "warming" || camera().reconnecting() || retryText() || player()?.warmup() === "waiting") setComingBack(false);
   });
-  const timingHold = createMemo(() => comingBack() && !(menuWanted() && status() === "playing"));
   createEffect(() => {
-    if (!timingHold()) return;
+    if (!comingBack()) return;
     const timer = setTimeout(() => setComingBack(false), 4000);
     onCleanup(() => clearTimeout(timer));
   });
   createEffect(on(comingBack, (now, before) => { if (before && !now && status() === "warming") pageEvent("held_picture_ended", true); }));
   const onStage = () => status() === "playing" || (status() === "warming" && comingBack() && !camera().reconnecting() && !retryText());
-  const clipsButton = createMemo<boolean>(before => onStage() && status() !== "playing" ? before : canReviewPlaying(), false);
+  const [menuWanted, setMenuWanted] = createSignal(false);
   const [menuRefused, setMenuRefused] = createSignal(false);
-  /** The menu only lies over the delayed picture. A phone that looks back, or a lost picture, closes it. */
-  const menuFits = () => onStage() && !reviewing() && player()?.mode() === "live" &&
+  /** Only an already open menu can stay over the waiting screen during a player restart. */
+  const menuFits = (open: boolean) => (status() === "playing" || (open && status() === "warming" &&
+    !camera().reconnecting() && !detail() && player()?.warmup() !== "waiting")) && !reviewing() && player()?.mode() === "live" &&
     !issueSheetOpen() && !pairingSheetOpen() && !shareSheetOpen() && !settingsOpen();
-  const menuOpen = (): boolean => menuWanted() && menuFits();
-  createEffect(() => { if (menuWanted() && !menuFits()) setMenuWanted(false); });
+  const menuOpen: () => boolean = createMemo<boolean>(before => menuWanted() && menuFits(before), false);
+  createEffect(() => {
+    if (!menuWanted()) return;
+    if (!menuOpen()) return void setMenuWanted(false);
+    if (status() !== "warming") return;
+    const timer = setTimeout(() => setMenuWanted(false), 4000);
+    onCleanup(() => clearTimeout(timer));
+  });
+  const clipsButton = createMemo<boolean>(before => onStage() && status() !== "playing" ? before : canReviewPlaying(), false);
   const clipsNote = () => offersClips() && !menuRefused() ? undefined
     : review.closedOnTv() ? "Saved clips stay closed while a TV is the only screen. You can allow them in the settings on the start screen."
     : deskPrivate() ? (review.libraryProblem() && libraryProblemMessage[review.libraryProblem()!]) || "Saved clips cannot open right now."
@@ -1862,7 +1868,7 @@ export function DelayStage(props: {
       </Show>
       <Show when={!onStage() && status() !== "identify" && !holding()}>
         <div class="rf-capture-slate absolute inset-0 grid content-center-safe justify-items-center overflow-auto px-5 py-6 text-center sm:px-6 sm:py-8"
-          data-fr="rf-capture-slate"
+          data-fr="rf-capture-slate" inert={menuOpen()}
           data-frame={hadFrame() && status() === "warming" && !camera().reconnecting() ? "true" : undefined}
           role="status">
           <div class="rf-cap-setup grid w-full max-w-xl min-w-0 justify-items-center gap-8">
@@ -1895,7 +1901,7 @@ export function DelayStage(props: {
                     <p class="rf-cap-sub rf-num text-media-text-secondary">{warming().sub}</p>
                   </Show>
                 </div>
-                <button class="rf-cap-btn rf-cap-btn--quiet" data-rf-stop="true" data-rf-first="true" onClick={stopHere}>Stop</button>
+                <button class="rf-cap-btn rf-cap-btn--quiet" data-rf-stop="true" data-rf-first={menuOpen() ? undefined : "true"} onClick={stopHere}>Stop</button>
               </div>
             </Match>
             <Match when={status() === "gesture"}>
