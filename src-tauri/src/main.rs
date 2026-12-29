@@ -1156,9 +1156,8 @@ fn main() {
     }
 
     tracing::info!(
-        "Logs writing to: {} ({})",
-        log_dir.display(),
-        log_root_kind.as_str()
+        log_root = log_root_kind.as_str(),
+        "Logs writing to app log directory"
     );
     if applied_nvidia_explicit_sync_workaround {
         tracing::warn!(
