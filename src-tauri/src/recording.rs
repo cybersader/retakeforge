@@ -615,6 +615,13 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+/// Count again if an action could have changed the number.
+pub fn check_footage_again(app: &AppState) {
+    if app.takes_missing_footage.load(SeqCst) > 0 {
+        check_footage(app);
+    }
+}
+
 /// Count the Takes of the open project that lost footage. The first and the last group tell: a Take is
 /// one piece of one file, and damage hides everything behind it.
 pub fn check_footage(app: &AppState) {
@@ -1028,6 +1035,13 @@ mod tests {
 
             let app = AppState::new(dir.path().to_path_buf());
             assert_eq!(app.buffer.next_seq(), 6, "index is old: {index_is_old}");
+            assert_eq!(app.takes_missing_footage.load(SeqCst), 1);
+            let before = app.project.read().unwrap().clone();
+            let deleted = project_commands::delete_take_impl(&app.project, 1, 1);
+            project_commands::push_undo(&app, before);
+            project_commands::autosaved(&app, deleted).unwrap();
+            assert_eq!(app.takes_missing_footage.load(SeqCst), 0);
+            project_commands::undo_impl(&app).unwrap();
             assert_eq!(app.takes_missing_footage.load(SeqCst), 1);
         }
     }

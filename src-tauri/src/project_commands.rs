@@ -1710,6 +1710,7 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
 pub fn autosaved(app: &crate::AppState, r: Result<Project, String>) -> Result<Project, String> {
     let r = r.and_then(|_| crate::recording::after_action(app));
     if r.is_ok() {
+        crate::recording::check_footage_again(app);
         autosave_project(app);
     }
     r
@@ -1801,6 +1802,7 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
     drop(p);
     drop(rstack);
     drop(ustack);
+    crate::recording::check_footage(app);
     autosave_project(app);
     Ok(snap)
 }
@@ -1834,6 +1836,7 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     drop(p);
     drop(rstack);
     drop(ustack);
+    crate::recording::check_footage(app);
     autosave_project(app);
     Ok(snap)
 }
