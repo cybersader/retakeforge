@@ -13,6 +13,7 @@ mod history;
 mod launcher;
 mod local_log;
 mod log_paths;
+mod log_redact;
 mod marks;
 mod mirror;
 mod obs_automation;

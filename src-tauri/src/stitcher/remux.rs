@@ -119,7 +119,7 @@ impl StitcherError {
             Self::NoData => "no_data".to_string(),
             Self::FfmpegNotFound => "ffmpeg_not_found".to_string(),
             Self::FfmpegError(stderr) => {
-                crate::local_log::sanitize_ffmpeg_error(stderr).to_string()
+                crate::log_redact::sanitize_ffmpeg_error(stderr).to_string()
             }
             Self::Io(error) | Self::Footage(error) => match error.raw_os_error() {
                 Some(code) => format!("kind={:?} os_error={code}", error.kind()),
@@ -206,7 +206,7 @@ pub fn export_to_file(
         "Exporting {} GOPs ({} frames) to {}",
         gops.len(),
         total_frames,
-        crate::local_log::path_hint(&output_path)
+        crate::log_redact::path_hint(&output_path)
     );
 
     // Write all frames to a single FLV file
@@ -241,7 +241,7 @@ pub fn export_to_file(
 
     tracing::info!(
         "Export complete: {}",
-        crate::local_log::path_hint(&output_path)
+        crate::log_redact::path_hint(&output_path)
     );
     Ok(ExportedFile {
         path: output_path,
@@ -304,7 +304,7 @@ pub fn export_gops_with_chapters_and_overwrite<R: GroupReader + ?Sized>(
         "Exporting project cut: {} GOPs, {} chapters -> {}",
         groups.count(),
         chapters.len(),
-        crate::local_log::path_hint(&output_path)
+        crate::log_redact::path_hint(&output_path)
     );
 
     let flv_path = folder.join(work::FLV);
@@ -330,7 +330,7 @@ pub fn export_gops_with_chapters_and_overwrite<R: GroupReader + ?Sized>(
     )?;
     tracing::info!(
         "Project export complete: {}",
-        crate::local_log::path_hint(&output_path)
+        crate::log_redact::path_hint(&output_path)
     );
     Ok(ExportedFile {
         path: output_path,
@@ -577,8 +577,8 @@ pub(crate) fn run_ffmpeg_remux(
 ) -> Result<(), StitcherError> {
     tracing::info!(
         "Running FFmpeg remux: {} -> {} (with chapters)",
-        crate::local_log::path_hint(input),
-        crate::local_log::path_hint(output)
+        crate::log_redact::path_hint(input),
+        crate::log_redact::path_hint(output)
     );
 
     let result = EXPORTS
@@ -614,7 +614,7 @@ pub(crate) fn run_ffmpeg_remux(
         tracing::error!(
             command = "ffmpeg_remux",
             exit_code = result.status.code(),
-            error = crate::local_log::sanitize_ffmpeg_error(&stderr),
+            error = crate::log_redact::sanitize_ffmpeg_error(&stderr),
             "Video remux not completed"
         );
         return Err(StitcherError::FfmpegError(stderr.to_string()));
