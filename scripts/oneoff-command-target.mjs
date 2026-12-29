@@ -68,6 +68,32 @@ export async function commandTargetTest(page, base) {
     return { PASS: stillRecording.includes("Segment 3") && opened[0].state === "discarded" && opened[1].state === "active", stillRecording, opened };
   });
 
+  await run("theQuestionAndTheFocusStayInTheirRow", async () => {
+    // The page gets new data every second here. The rows must not be made anew.
+    const row = '[data-seg-id="2"] [data-rf-name="Take row"]', trash = `${row} [data-rf-name="Delete take"]`;
+    await page.evaluate(s => { document.querySelector(s).dataset.mine = "1"; }, row);
+    await page.hover(row);
+    await page.click(trash);
+    await new Promise(done => setTimeout(done, 2_000));
+    const asked = await page.evaluate((r, t) => ({ text: document.querySelector(t).innerText, same: document.querySelector(r).dataset.mine === "1" }), row, trash);
+    await page.click(trash);
+    await waitFor(page, s => !document.querySelector(s), 3_000, row);
+
+    // From the first Segment to the pencil of the third with Tab alone, slower than the data comes.
+    await page.focus('[data-seg-id="1"] [data-rf-name="Collapse segment"]');
+    const seen = [];
+    for (let i = 0; i < 40 && !seen.includes("3:Rename segment"); i++) {
+      await page.keyboard.press("Tab");
+      await new Promise(done => setTimeout(done, 250));
+      seen.push(await page.evaluate(() => {
+        const at = document.activeElement;
+        return `${at.closest("[data-seg-id]")?.getAttribute("data-seg-id")}:${at.getAttribute("title") ?? at.getAttribute("aria-label") ?? at.closest("[title]")?.getAttribute("title")}`;
+      }));
+    }
+    const order = seen.map(s => Number(s.split(":")[0]));
+    return { PASS: /delete\?/i.test(asked.text) && asked.same && order.includes(3) && order.every((n, i) => !i || n >= order[i - 1]), asked, seen };
+  });
+
   return { PASS: Object.values(results).every(r => r?.PASS), results };
 }
 

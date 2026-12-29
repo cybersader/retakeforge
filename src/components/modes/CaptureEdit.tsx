@@ -1061,6 +1061,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         {/* Pass only the explicitly previewed take id as selectedTakeId so transient fallback
             changes during recording do not jump the selection ring. */}
         <SegmentBrowser
+          projectId={proj.project.id}
           segments={segments()}
           takesFor={rowsFor}
           selectedId={selectedId()}
