@@ -8,6 +8,7 @@ pub use crate::media_backend::OutputChapter;
 use crate::media_backend::{self, MediaBackend};
 use crate::segment::SessionMetadata;
 use crate::video::Gop;
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -26,11 +27,35 @@ pub enum StitcherError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// Recorded footage was there when the export was planned and cannot be read now.
+    #[error("Recorded footage cannot be read: {0}")]
+    Footage(std::io::Error),
+
     #[error("Invalid output path")]
     InvalidPath,
 
     #[error(transparent)]
     Publication(#[from] anyhow::Error),
+}
+
+pub const UNREADABLE_FOOTAGE: &str =
+    "The export stopped because some of the recorded footage cannot be read. No video was saved.";
+
+/// The groups of an export, in order. A long one does not fit into memory, so the export asks for
+/// one group at a time.
+pub trait GroupReader {
+    fn count(&self) -> usize;
+    fn read(&mut self, index: usize) -> std::io::Result<Cow<'_, Gop>>;
+}
+
+impl GroupReader for Vec<Gop> {
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn read(&mut self, index: usize) -> std::io::Result<Cow<'_, Gop>> {
+        Ok(Cow::Borrowed(&self[index]))
+    }
 }
 
 impl StitcherError {
@@ -39,6 +64,7 @@ impl StitcherError {
         use std::io::ErrorKind;
         let kind = match self {
             Self::FfmpegNotFound => return self.to_string(),
+            Self::Footage(_) => return UNREADABLE_FOOTAGE.to_owned(),
             // Direct I/O writes the intermediate FLV and chapter files. The
             // destination stage and rename go through Publication instead.
             Self::Io(error) => {
@@ -116,7 +142,7 @@ pub struct ExportedFile {
 
 /// Export GOPs to an output file with optional chapter markers
 pub fn export_to_file(
-    gops: Vec<Gop>,
+    mut gops: Vec<Gop>,
     clock: &OutputClock,
     avc_sequence_header: Option<Vec<u8>>,
     aac_sequence_header: Option<Vec<u8>>,
@@ -147,7 +173,7 @@ pub fn export_to_file(
     // Write all frames to a single FLV file
     let flv_path = temp_dir.path().join("combined.flv");
     write_combined_flv(
-        &gops,
+        &mut gops,
         clock,
         avc_sequence_header,
         aac_sequence_header,
@@ -181,12 +207,12 @@ pub fn export_to_file(
     })
 }
 
-/// Export a pre-assembled GOP sequence with explicit chapters for `export_project`:
+/// Export a GOP sequence with explicit chapters for `export_project`:
 /// the caller walks the derived EDL (all shipping takes in order) and resolves each take's
 /// buffer range to GOPs; chapters come from the EDL (segment starts and promoted markers)
 /// in output time rather than per-GOP numbering. `clock` is the one the chapters were taken from.
-pub fn export_gops_with_chapters(
-    gops: Vec<Gop>,
+pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
+    groups: &mut R,
     clock: &OutputClock,
     avc_sequence_header: Option<Vec<u8>>,
     aac_sequence_header: Option<Vec<u8>>,
@@ -194,7 +220,7 @@ pub fn export_gops_with_chapters(
     output_path: &Path,
     backend: MediaBackend,
 ) -> Result<ExportedFile, StitcherError> {
-    if gops.is_empty() {
+    if groups.count() == 0 {
         return Err(StitcherError::NoData);
     }
     if backend == MediaBackend::FfmpegCli && !is_ffmpeg_available() {
@@ -204,18 +230,16 @@ pub fn export_gops_with_chapters(
     let output_path = output_path.to_path_buf();
     let temp_dir = media_backend::export_scratch_dir("retakeforge-export-", None)?;
 
-    let total_frames: usize = gops.iter().map(|g| g.frames.len()).sum();
     tracing::info!(
-        "Exporting project cut: {} GOPs ({} frames), {} chapters → {:?}",
-        gops.len(),
-        total_frames,
+        "Exporting project cut: {} GOPs, {} chapters → {:?}",
+        groups.count(),
         chapters.len(),
         output_path
     );
 
     let flv_path = temp_dir.path().join("project.flv");
     write_combined_flv(
-        &gops,
+        groups,
         clock,
         avc_sequence_header,
         aac_sequence_header,
@@ -333,7 +357,7 @@ pub fn export_session<B: GopBuffer>(
     let flv_path = temp_dir.path().join("combined.flv");
     let clock = OutputClock::new(&export_gops, &origins);
     write_combined_flv(
-        &export_gops,
+        &mut export_gops,
         &clock,
         avc_sequence_header,
         aac_sequence_header,
@@ -455,22 +479,24 @@ pub fn is_ffmpeg_available() -> bool {
 }
 
 /// Frame with normalized timestamp for export
-struct NormalizedFrame<'a> {
-    data: &'a [u8],
+struct NormalizedFrame {
+    data: Vec<u8>,
     normalized_ts: u32,
     is_video: bool,
 }
 
 /// Write all GOPs to a single FLV file with CONTINUOUS timestamps
 /// This fixes the issue where rewinding creates timestamp gaps
-fn write_combined_flv(
-    gops: &[Gop],
+///
+/// Only one group is in memory, and the packets of it that belong behind the start of a later one.
+fn write_combined_flv<R: GroupReader + ?Sized>(
+    groups: &mut R,
     clock: &OutputClock,
     avc_sequence_header: Option<Vec<u8>>,
     aac_sequence_header: Option<Vec<u8>>,
     path: &Path,
 ) -> Result<(), StitcherError> {
-    let mut file = std::fs::File::create(path)?;
+    let mut file = std::io::BufWriter::with_capacity(1 << 18, std::fs::File::create(path)?);
 
     // FLV Header
     file.write_all(b"FLV")?; // Signature
@@ -499,51 +525,57 @@ fn write_combined_flv(
         write_flv_tag(&mut file, 0x08, aac_header, 0)?;
     }
 
-    // Close the gaps that rewinds, pauses and cuts leave. Footage that follows on keeps its
-    // original packet times.
-    let mut normalized_frames: Vec<NormalizedFrame> = Vec::new();
-    for (i, gop) in gops.iter().enumerate() {
-        for (frame, normalized_ts) in gop.frames.iter().zip(clock.packet_times(i, &gop.frames)) {
-            normalized_frames.push(NormalizedFrame {
-                data: &frame.data,
-                normalized_ts,
-                is_video: frame.is_video,
-            });
-        }
+    // Everything up to the earliest packet of all later groups is complete and can be written.
+    let mut complete_until = vec![u32::MAX; clock.len()];
+    for i in (1..clock.len()).rev() {
+        complete_until[i - 1] = complete_until[i].min(clock.earliest_ms(i));
     }
 
-    // Sort normalized frames by their new timestamps
-    normalized_frames.sort_by_key(|f| f.normalized_ts);
-
-    // Log final output info
-    let video_count = normalized_frames.iter().filter(|f| f.is_video).count();
-    let audio_count = normalized_frames.iter().filter(|f| !f.is_video).count();
-    let final_duration = normalized_frames
-        .last()
-        .map(|f| f.normalized_ts)
-        .unwrap_or(0);
+    // Close the gaps that rewinds, pauses and cuts leave. Footage that follows on keeps its
+    // original packet times.
+    let mut waiting: Vec<NormalizedFrame> = Vec::new();
+    let (mut video_count, mut audio_count, mut final_duration) = (0usize, 0usize, 0u32);
+    for (i, until) in complete_until.into_iter().enumerate() {
+        let gop = groups.read(i).map_err(StitcherError::Footage)?;
+        let times: Vec<u32> = clock.packet_times(i, &gop.frames).collect();
+        waiting.extend(gop.into_owned().frames.into_iter().zip(times).map(
+            |(frame, normalized_ts)| NormalizedFrame {
+                data: frame.data,
+                normalized_ts,
+                is_video: frame.is_video,
+            },
+        ));
+        // Packets with the same time stay in the order of their groups.
+        waiting.sort_by_key(|f| f.normalized_ts);
+        let complete = waiting.partition_point(|f| f.normalized_ts <= until);
+        for frame in waiting.drain(..complete) {
+            let tag_type = if frame.is_video {
+                video_count += 1;
+                0x09
+            } else {
+                audio_count += 1;
+                0x08
+            };
+            final_duration = frame.normalized_ts;
+            write_flv_tag(&mut file, tag_type, &frame.data, frame.normalized_ts)?;
+        }
+    }
+    file.flush()?;
 
     tracing::info!(
         "Output: {} video + {} audio = {} frames, continuous timestamps 0ms-{}ms ({:.2}s)",
         video_count,
         audio_count,
-        normalized_frames.len(),
+        video_count + audio_count,
         final_duration,
         final_duration as f32 / 1000.0
     );
-
-    // Write each frame with its normalized timestamp
-    for frame in &normalized_frames {
-        let tag_type = if frame.is_video { 0x09 } else { 0x08 };
-        write_flv_tag(&mut file, tag_type, frame.data, frame.normalized_ts)?;
-    }
-
     Ok(())
 }
 
 /// Write an FLV tag
 fn write_flv_tag(
-    file: &mut std::fs::File,
+    file: &mut impl Write,
     tag_type: u8,
     data: &[u8],
     timestamp_ms: u32,
@@ -767,5 +799,69 @@ mod tests {
                 (9_000, 12_000, &long[..254]),
             ]
         );
+    }
+
+    /// The order in which all packets were written when they were sorted in memory at once.
+    #[test]
+    fn one_group_at_a_time_writes_the_same_file() {
+        use crate::buffer::SourceId;
+        // Late sound reaches into the next two groups, several packets share a time, and the sound
+        // of the fifth group begins before the silent ones in front of it.
+        let mut gops = Vec::new();
+        for n in 0..8u32 {
+            let start = n * 100;
+            let mut gop = Gop::new(
+                Duration::from_millis(u64::from(start)),
+                Duration::from_millis(u64::from(start)),
+                Duration::from_millis(100),
+            );
+            let mut push = |at: u32, is_video: bool| {
+                let kind = if is_video { 0x27 } else { 0xAF };
+                let count = gop.frames.len() as u8;
+                gop.frames.push(MediaFrame {
+                    data: vec![kind, 1, 0, 0, 0, n as u8, count],
+                    timestamp_ms: at,
+                    is_video,
+                });
+            };
+            for at in [0, 33, 66] {
+                push(start + at, true);
+            }
+            match n {
+                0 | 1 => [50, 100, 133, 200, 233]
+                    .map(|at| push(start + at, false))
+                    .len(),
+                4 => [-150i64, -90, 0]
+                    .map(|at| push((i64::from(start) + at) as u32, false))
+                    .len(),
+                _ => 0,
+            };
+            gops.push(gop);
+        }
+        for joined in [false, true] {
+            let origins: Vec<_> = (0..gops.len())
+                .map(|n| GopOrigin {
+                    take: if joined { n } else { 0 },
+                    source: RecordedIn::Session(SourceId::from_u128(1).unwrap()),
+                    seq: n as u64,
+                })
+                .collect();
+            let clock = OutputClock::new(&gops, &origins);
+            let mut all: Vec<(u32, &MediaFrame)> = gops
+                .iter()
+                .enumerate()
+                .flat_map(|(i, gop)| clock.packet_times(i, &gop.frames).zip(&gop.frames))
+                .collect();
+            all.sort_by_key(|(at, _)| *at);
+            let mut expected = b"FLV\x01\x05\0\0\0\x09\0\0\0\0".to_vec();
+            for (at, frame) in all {
+                let kind = if frame.is_video { 9 } else { 8 };
+                write_flv_tag(&mut expected, kind, &frame.data, at).unwrap();
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("one.flv");
+            write_combined_flv(&mut gops, &clock, None, None, &path).unwrap();
+            assert!(std::fs::read(&path).unwrap() == expected, "joined {joined}");
+        }
     }
 }

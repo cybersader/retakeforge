@@ -455,6 +455,18 @@ impl RingBuffer {
             .collect()
     }
 
+    /// Like `collect_seq_range`, but the groups are shared with the ring and not copied.
+    pub fn share_seq_range(&self, first_seq: u64, last_seq: u64) -> Vec<Arc<SequencedGop>> {
+        self.inner
+            .read()
+            .unwrap()
+            .gops
+            .iter()
+            .filter(|item| (first_seq..=last_seq).contains(&item.seq))
+            .cloned()
+            .collect()
+    }
+
     /// Copy only requested timing/identity rows and exact codec evidence under one brief lock.
     /// Media frame payloads stay in the ring and are never cloned by this metadata snapshot.
     pub fn snapshot_seq_range(

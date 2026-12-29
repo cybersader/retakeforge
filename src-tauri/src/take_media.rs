@@ -421,6 +421,11 @@ impl TakeMediaGate {
 
 static SPOOL_READ_GATE: TakeMediaGate = TakeMediaGate::new(1);
 
+/// Read through a spool snapshot in turn with the other readers. Keep it to one group.
+pub fn spool_read<T>(read: impl FnOnce() -> T) -> T {
+    SPOOL_READ_GATE.run(read)
+}
+
 pub struct TakeMediaResolver<'a> {
     project: &'a RwLock<Project>,
     ring: &'a RingBuffer,

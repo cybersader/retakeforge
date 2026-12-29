@@ -1287,6 +1287,43 @@ impl SpoolSnapshotReader<'_> {
         }))
     }
 
+    /// The record with only the first bytes of every payload. They tell the kind of a packet and
+    /// when its picture is shown, which is all that the times of an export need.
+    pub fn read_heads(&mut self, seq: u64) -> io::Result<Option<Gop>> {
+        const HEAD: usize = 5;
+        let Some(entry) = self.snapshot.entry(seq).cloned() else {
+            return Ok(None);
+        };
+        let mut reader = self.record_reader(&entry)?;
+        let header = Self::read_header(&mut reader, entry.seq)?;
+        let mut frames = Vec::new();
+        for _ in 0..header.frame_count {
+            let mut fields = [0u8; 9];
+            reader.read_exact(&mut fields)?;
+            let [is_video, t0, t1, t2, t3, l0, l1, l2, l3] = fields;
+            let len =
+                reader.checked_payload_len(u64::from(u32::from_le_bytes([l0, l1, l2, l3])))?;
+            let mut data = vec![0u8; len.min(HEAD)];
+            reader.read_exact(&mut data)?;
+            reader.skip((len - data.len()) as u64)?;
+            frames.push(MediaFrame {
+                data,
+                timestamp_ms: u32::from_le_bytes([t0, t1, t2, t3]),
+                is_video: is_video != 0,
+            });
+        }
+        reader.finish()?;
+        Ok(Some(Gop {
+            frames,
+            pts: header.pts,
+            dts: header.dts,
+            duration: header.duration,
+            video_codec: Default::default(),
+            audio_codec: Default::default(),
+            arrival_time_us: 0,
+        }))
+    }
+
     /// Full record including frame payloads, bounded by the captured committed length.
     pub fn read_gop(&mut self, seq: u64) -> io::Result<Option<Gop>> {
         let Some(entry) = self.snapshot.entry(seq).cloned() else {
