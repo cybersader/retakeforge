@@ -360,9 +360,33 @@ impl Place {
     }
 }
 
+struct ExportGroup {
+    seq: u64,
+    recorded_in: RecordedIn,
+    place: Place,
+    times: GopTimes,
+}
+
 /// The groups of an export. Their times are known, and their payloads are read one group at a time.
 struct ExportFootage {
-    groups: Vec<(u64, Place, GopTimes)>,
+    groups: Vec<ExportGroup>,
+    /// The newest groups are here as well. They help out if the disk cannot give one back.
+    buffer: Arc<crate::buffer::RingBuffer>,
+}
+
+fn group_in_memory(
+    buffer: &crate::buffer::RingBuffer,
+    seq: u64,
+    recorded_in: RecordedIn,
+) -> Option<Arc<crate::buffer::SequencedGop>> {
+    buffer
+        .share_seq_range(seq, seq)
+        .into_iter()
+        .find(|item| RecordedIn::Session(item.source_id) == recorded_in)
+}
+
+fn log_unreadable_group(seq: u64, error: &std::io::Error, in_memory: bool) {
+    tracing::error!(name: "rf.export_footage", group = seq, os_error = error.raw_os_error(), kind = ?error.kind(), in_memory, "Recorded footage cannot be read");
 }
 
 impl crate::stitcher::GroupReader for ExportFootage {
@@ -372,22 +396,24 @@ impl crate::stitcher::GroupReader for ExportFootage {
 
     fn read(&mut self, index: usize) -> std::io::Result<std::borrow::Cow<'_, crate::video::Gop>> {
         use std::borrow::Cow;
-        let (seq, place, planned) = &self.groups[index];
-        let gop = match place {
+        let group = &self.groups[index];
+        let gop = match &group.place {
             Place::Memory(item) => return Ok(Cow::Borrowed(&item.gop)),
             Place::File(snapshot) => {
-                crate::take_media::spool_read(|| snapshot.open_reader()?.read_gop(*seq))
+                crate::take_media::spool_read(|| snapshot.open_reader()?.read_gop(group.seq))
             }
         };
         // Everything after this group is placed by the times that were read first.
         let gop = gop.and_then(|gop| {
-            gop.filter(|gop| GopTimes::of(gop) == *planned)
+            gop.filter(|gop| GopTimes::of(gop) == group.times)
                 .ok_or_else(Place::missing)
         });
-        if let Err(error) = &gop {
-            tracing::error!(name: "rf.export_footage", group = seq, os_error = error.raw_os_error(), kind = ?error.kind(), "Recorded footage cannot be read");
-        }
-        gop.map(Cow::Owned)
+        gop.map(Cow::Owned).or_else(|error| {
+            let item = group_in_memory(&self.buffer, group.seq, group.recorded_in)
+                .filter(|item| GopTimes::of(&item.gop) == group.times);
+            log_unreadable_group(group.seq, &error, item.is_some());
+            item.map(|item| Cow::Owned(item.gop.clone())).ok_or(error)
+        })
     }
 }
 
@@ -525,7 +551,7 @@ fn export_project_core_with(
         });
     }
 
-    let mut groups: Vec<(u64, Place, GopTimes)> = Vec::new();
+    let mut groups: Vec<ExportGroup> = Vec::new();
     let mut origins: Vec<GopOrigin> = Vec::new();
     let mut footage: Vec<TakeFootage> = Vec::new();
     let mut headers = ExportHeaders::default();
@@ -587,24 +613,34 @@ fn export_project_core_with(
         headers.note_groups(state, &recorded_in.collect());
         let (take, first_index) = (footage.len(), groups.len());
         let mut lengths = std::collections::BTreeMap::new();
-        for (seq, (source, place)) in got {
-            let times = match place.times(seq) {
-                Ok(times) => times,
-                Err(error) => {
-                    tracing::error!(name: "rf.export_footage", group = seq, os_error = error.raw_os_error(), kind = ?error.kind(), "Recorded footage cannot be read");
-                    return Ok(ExportResult {
-                        success: false,
-                        output_path: None,
-                        error: Some(crate::stitcher::remux::UNREADABLE_FOOTAGE.to_string()),
-                        gops_exported: 0,
-                        warning: None,
-                    });
+        for (seq, (source, mut place)) in got {
+            let mut times = place.times(seq);
+            if let Err(error) = &times {
+                let item = group_in_memory(&state.buffer, seq, source);
+                log_unreadable_group(seq, error, item.is_some());
+                if let Some(item) = item {
+                    times = Ok(GopTimes::of(&item.gop));
+                    place = Place::Memory(item);
                 }
+            }
+            let Ok(times) = times else {
+                return Ok(ExportResult {
+                    success: false,
+                    output_path: None,
+                    error: Some(crate::stitcher::remux::UNREADABLE_FOOTAGE.to_string()),
+                    gops_exported: 0,
+                    warning: None,
+                });
             };
             spooled_gops += usize::from(matches!(place, Place::File(_)));
             lengths.insert(seq, times.length_ms as u64);
             origins.push(GopOrigin { take, source, seq });
-            groups.push((seq, place, times));
+            groups.push(ExportGroup {
+                seq,
+                recorded_in: source,
+                place,
+                times,
+            });
         }
         let take_footage = TakeFootage::new(
             entry.segment_ref.segment,
@@ -644,7 +680,7 @@ fn export_project_core_with(
         });
     }
 
-    let times: Vec<GopTimes> = groups.iter().map(|(_, _, times)| *times).collect();
+    let times: Vec<GopTimes> = groups.iter().map(|group| group.times).collect();
     let clock = crate::stitcher::OutputClock::from_times(&times, &origins);
     let chapters = output_chapters(&edl, &footage, &clock);
 
@@ -659,7 +695,10 @@ fn export_project_core_with(
     };
     let mixed = headers.mixed.then_some(MIXED_SETTINGS);
     let gop_count = groups.len();
-    let mut groups = ExportFootage { groups };
+    let mut groups = ExportFootage {
+        groups,
+        buffer: state.buffer.clone(),
+    };
     let path = std::path::Path::new(&output_path);
     match render(
         &mut groups,
@@ -4751,6 +4790,54 @@ mod tests {
         if crate::stitcher::remux::is_ffmpeg_available() {
             let picture = seq_thumbnail_jpeg_blocking(&app, seq).unwrap();
             assert!(picture.unwrap().starts_with(&[0xff, 0xd8]));
+        }
+    }
+
+    /// The disk gives back rubbish for the newest groups, but they are still in the buffer.
+    #[test]
+    fn a_group_that_the_disk_lost_comes_from_memory() {
+        for damage_later in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = crate::AppState::new(dir.path().to_path_buf());
+            let mut spool =
+                crate::spool::GopSpool::create_session(dir.path(), app.buffer.source_id()).unwrap();
+            let epoch = crate::buffer::CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+            let groups = footage(0, 5, None);
+            let mut seqs = Vec::new();
+            for gop in &groups {
+                let seq = app.buffer.push_next(gop.clone()).seq;
+                spool.append_evidenced(seq, 0, gop, &epoch).unwrap();
+                seqs.push(seq);
+            }
+            let path = spool.path().to_path_buf();
+            *app.spool.lock().unwrap() = Some(spool);
+            let take = take_with_press(1, 5_000, seqs[0], seqs[4], None, None);
+            *app.project.write().unwrap() = one_take_project(take);
+            let damage = || {
+                let len = std::fs::metadata(&path).unwrap().len() as usize;
+                std::fs::write(&path, vec![0xEE; len]).unwrap();
+            };
+            if !damage_later {
+                damage();
+            }
+            let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+            let result = export_project_core_with(job, &app, |gops, _, _, _, _, path, _| {
+                damage();
+                for (n, expected) in groups.iter().enumerate() {
+                    assert_eq!(gops.read(n).unwrap().frames, expected.frames);
+                }
+                // Once the buffer has let go of them as well, they are gone.
+                app.buffer.clear();
+                if damage_later {
+                    assert!(gops.read(0).is_err());
+                }
+                Ok(crate::stitcher::remux::ExportedFile {
+                    path: path.into(),
+                    warning: None,
+                })
+            })
+            .unwrap();
+            assert!(result.success, "{:?}", result.error);
         }
     }
 }
