@@ -1231,8 +1231,11 @@ impl SpoolSnapshotReader<'_> {
             let is_video = reader.u8()? != 0;
             let timestamp_ms = reader.u32()?;
             let payload_len = u64::from(reader.u32()?);
-            reader.skip(payload_len)?;
-            bounds.add(is_video, timestamp_ms);
+            let mut head = [0u8; 2];
+            let head = &mut head[..payload_len.min(2) as usize];
+            reader.read_exact(head)?;
+            reader.skip(payload_len - head.len() as u64)?;
+            bounds.add(is_video, timestamp_ms, head);
         }
         reader.finish()?;
         Ok(Some(SpoolGopTiming {
@@ -1260,14 +1263,19 @@ impl SpoolSnapshotReader<'_> {
             let is_video = reader.u8()? != 0;
             let timestamp_ms = reader.u32()?;
             let declared_len = u64::from(reader.u32()?);
-            bounds.add(is_video, timestamp_ms);
             if is_video {
-                reader.skip(declared_len)?;
+                // Two bytes tell a picture from a codec header.
+                let mut head = [0u8; 2];
+                let head = &mut head[..declared_len.min(2) as usize];
+                reader.read_exact(head)?;
+                reader.skip(declared_len - head.len() as u64)?;
+                bounds.add(is_video, timestamp_ms, head);
                 continue;
             }
             let payload_len = reader.checked_payload_len(declared_len)?;
             let mut data = vec![0u8; payload_len];
             reader.read_exact(&mut data)?;
+            bounds.add(is_video, timestamp_ms, &data);
             audio_frames.push(MediaFrame {
                 data,
                 timestamp_ms,

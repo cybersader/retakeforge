@@ -11,6 +11,5 @@ pub mod remux;
 
 pub use clock::{GopOrigin, GopTimes, OutputClock, RecordedIn};
 pub use remux::{
-    export_gops_with_chapters, export_session, export_to_file, GroupReader, OutputChapter,
-    StitcherError,
+    export_gops_with_chapters, export_to_file, GroupReader, OutputChapter, StitcherError,
 };
