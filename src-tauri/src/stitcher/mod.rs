@@ -8,6 +8,7 @@
 pub mod clock;
 pub mod fmp4;
 pub mod remux;
+pub mod work;
 
 pub use clock::{GopOrigin, GopTimes, OutputClock, RecordedIn};
 pub use remux::{

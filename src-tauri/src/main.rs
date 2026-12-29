@@ -1163,6 +1163,7 @@ fn main() {
             });
             tracing::info!("App data directory: {}", data_dir.display());
 
+            commands::remove_export_leftovers(data_dir.clone());
             // Create and manage app state with data_dir
             app.manage(AppState::with_clip_folders(
                 data_dir,

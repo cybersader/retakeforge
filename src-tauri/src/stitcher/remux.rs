@@ -3,6 +3,7 @@
 //! Exports GOPs to a seamless output file through the selected media engine.
 
 use super::clock::OutputClock;
+use super::work::{self, WorkingFolder};
 pub use crate::media_backend::OutputChapter;
 use crate::media_backend::{self, MediaBackend};
 use crate::video::Gop;
@@ -138,14 +139,9 @@ pub struct ExportedFile {
     pub warning: Option<&'static str>,
 }
 
-/// The intermediate file is as large as the video. The system's folder for temporary files is often
-/// kept in memory, so the caller names a folder on a disk.
-fn working_folder(work_dir: &Path) -> std::io::Result<tempfile::TempDir> {
-    std::fs::create_dir_all(work_dir)?;
-    media_backend::export_scratch_dir("retakeforge-export-", Some(work_dir))
-}
-
-/// Export GOPs to an output file with optional chapter markers
+/// Export GOPs to an output file with optional chapter markers. The intermediate file is as large as
+/// the video and goes into `work_dir`, because the system's folder for temporary files is often kept
+/// in memory.
 pub fn export_to_file(
     mut gops: Vec<Gop>,
     clock: &OutputClock,
@@ -165,7 +161,7 @@ pub fn export_to_file(
     let output_path = output_path.to_path_buf();
 
     // Create temp directory for intermediate file
-    let temp_dir = working_folder(work_dir)?;
+    let folder = WorkingFolder::new(work_dir)?;
 
     // Count total frames
     let total_frames: usize = gops.iter().map(|g| g.frames.len()).sum();
@@ -177,7 +173,7 @@ pub fn export_to_file(
     );
 
     // Write all frames to a single FLV file
-    let flv_path = temp_dir.path().join("combined.flv");
+    let flv_path = folder.join(work::FLV);
     write_combined_flv(
         &mut gops,
         clock,
@@ -190,7 +186,7 @@ pub fn export_to_file(
     tracing::info!("Wrote combined FLV: {} bytes", flv_size);
 
     // Generate chapter metadata file for GOP boundaries
-    let metadata_path = temp_dir.path().join("chapters.txt");
+    let metadata_path = folder.join(work::CHAPTERS);
     let parts: Vec<_> = (0..gops.len())
         .map(|i| (i, format!("Segment {}", i + 1)))
         .collect();
@@ -235,7 +231,7 @@ pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
     }
 
     let output_path = output_path.to_path_buf();
-    let temp_dir = working_folder(work_dir)?;
+    let folder = WorkingFolder::new(work_dir)?;
 
     tracing::info!(
         "Exporting project cut: {} GOPs, {} chapters → {:?}",
@@ -244,7 +240,7 @@ pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
         output_path
     );
 
-    let flv_path = temp_dir.path().join("project.flv");
+    let flv_path = folder.join(work::FLV);
     write_combined_flv(
         groups,
         clock,
@@ -253,7 +249,7 @@ pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
         &flv_path,
     )?;
 
-    let metadata_path = temp_dir.path().join("project-chapters.txt");
+    let metadata_path = folder.join(work::CHAPTERS);
     let requested_chapters = write_chapters(chapters, &metadata_path)?;
 
     let warning = media_backend::export(

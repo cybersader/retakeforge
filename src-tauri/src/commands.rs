@@ -488,7 +488,23 @@ fn groups_of_take(
 /// room for recordings, while the system's folder for temporary files is often kept in memory. And
 /// what a crash leaves there is ours to remove, which it would not be beside the video.
 fn export_work_dir(state: &AppState) -> std::path::PathBuf {
-    state.data_dir.join("spool").join("export")
+    work_dir_beside_footage(&state.data_dir)
+}
+
+fn work_dir_beside_footage(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("spool").join("export")
+}
+
+/// At the start of the app: remove the working files of exports that were cut off. This is only the
+/// app's own folder. What a killed export leaves beside a video stays, because that folder belongs
+/// to the person.
+pub fn remove_export_leftovers(data_dir: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        let removed = crate::stitcher::work::remove_leftovers(&work_dir_beside_footage(&data_dir));
+        if removed > 0 {
+            tracing::info!(name: "rf.export_leftovers", removed, "Removed working files of unfinished exports");
+        }
+    });
 }
 
 /// Says before an export begins that it cannot fit. `bytes` is the size of the footage, `disks` what
