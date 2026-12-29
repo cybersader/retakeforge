@@ -347,6 +347,7 @@ pub(super) fn remux(input: &Path, chapters: &[super::OutputChapter], output: &Pa
     };
     let mut sample = Vec::new();
     for p in input.packets {
+        super::stop::EXPORTS.check()?;
         let (track, timing) = if p.video {
             (video_id, video_samples.next())
         } else {

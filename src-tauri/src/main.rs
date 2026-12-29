@@ -1730,6 +1730,9 @@ fn main() {
             match exit_latch.on_exit_requested() {
                 ExitRequestPolicy::PreventAndStartDrain => {
                     api.prevent_exit();
+                    // An export ends with the app, as a recording does. It stops FFmpeg and removes
+                    // its unfinished files, also those beside the video.
+                    media_backend::stop::EXPORTS.stop();
                     let app_handle = app_handle.clone();
                     let exit_latch = Arc::clone(&exit_latch);
                     tauri::async_runtime::spawn(async move {
@@ -1739,6 +1742,12 @@ fn main() {
                         shutdown_iroh(&state).await;
                         state.kwin_sensor.shutdown().await;
                         state.obs_automation.shutdown().await;
+                        let removed = tauri::async_runtime::spawn_blocking(|| {
+                            media_backend::stop::EXPORTS.wait(std::time::Duration::from_secs(5))
+                        });
+                        if !removed.await.unwrap_or(false) {
+                            tracing::warn!(name: "rf.exit_export", "An export did not end in time");
+                        }
                         state.diag.shutdown();
                         // Flush the active spool's codec sidecar before exit. Periodic checkpoints
                         // run every 64 GOPs / 30 s, so quitting a short session without a terminal

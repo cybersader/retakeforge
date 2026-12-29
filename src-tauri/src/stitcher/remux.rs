@@ -5,7 +5,7 @@
 use super::clock::OutputClock;
 use super::work::{self, WorkingFolder};
 pub use crate::media_backend::OutputChapter;
-use crate::media_backend::{self, MediaBackend};
+use crate::media_backend::{self, stop::EXPORTS, MediaBackend};
 use crate::video::Gop;
 use std::borrow::Cow;
 use std::io::Write;
@@ -161,6 +161,8 @@ pub fn export_to_file(
     let output_path = output_path.to_path_buf();
 
     // Create temp directory for intermediate file
+    // Outlives the files, so that quitting waits until they are removed.
+    let _running = EXPORTS.begin();
     let folder = WorkingFolder::new(work_dir)?;
 
     // Count total frames
@@ -231,6 +233,8 @@ pub fn export_gops_with_chapters<R: GroupReader + ?Sized>(
     }
 
     let output_path = output_path.to_path_buf();
+    // Outlives the files, so that quitting waits until they are removed.
+    let _running = EXPORTS.begin();
     let folder = WorkingFolder::new(work_dir)?;
 
     tracing::info!(
@@ -420,6 +424,7 @@ pub fn write_combined_flv<R: GroupReader + ?Sized>(
     let mut waiting: Vec<NormalizedFrame> = Vec::new();
     let (mut video_count, mut audio_count, mut final_duration) = (0usize, 0usize, 0u32);
     for (i, until) in complete_until.into_iter().enumerate() {
+        EXPORTS.check()?;
         let gop = groups.read(i).map_err(StitcherError::Footage)?;
         let times: Vec<u32> = clock.packet_times(i, &gop.frames).collect();
         waiting.extend(gop.into_owned().frames.into_iter().zip(times).map(
@@ -509,8 +514,8 @@ pub(crate) fn run_ffmpeg_remux(
         output
     );
 
-    let result = crate::host_command::host_command("ffmpeg")
-        .args([
+    let result = EXPORTS
+        .output(crate::host_command::host_command("ffmpeg").args([
             "-hide_banner",
             "-loglevel",
             "error",
@@ -526,8 +531,7 @@ pub(crate) fn run_ffmpeg_remux(
             "-movflags",
             "+faststart", // MP4 web optimization
             output.to_str().unwrap_or(""),
-        ])
-        .output()
+        ]))
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 StitcherError::FfmpegNotFound
