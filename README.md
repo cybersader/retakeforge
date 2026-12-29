@@ -7,7 +7,7 @@
 
 # RetakeForge
 
-**RetakeForge is an open-source recorder and instant replay app that lets you retake mistakes and curate clips while recording.**
+**RetakeForge is an open-source DVR platform where you edit as you record and curate as you capture.**
 
 It keeps live video in a rolling buffer on your own computer. You can redo a part, watch it with a delay, look back or save a clip while the camera keeps running.
 
@@ -39,8 +39,8 @@ Recording software usually hands you one long file, mistakes included, and the r
 
 ![Animation: a take is being recorded, Retry is pressed, the first take becomes a backup, and a new take starts recording below it.](docs/assets/retry-a-take.webp)
 
-- **Every attempt is kept and organised.** The parts of your video are Segments, and each attempt at a part is a Take. You can switch to an earlier Take, drop markers or chapters, and save curator notes on any Take. Undo works after you stop streaming in OBS.
-- **The original quality is kept.** Export checks free disk space first, reads one group of pictures at a time to keep memory usage low, joins the Takes marked as Good into one MP4 file with chapters, and copies the recorded video without re-encoding it.
+- **Every attempt is kept and organised.** The parts of your video are Segments, and each attempt at a part is a Take. You can switch to an earlier Take, and add marks, chapters and notes to any Take.
+- **The original quality is kept.** Export joins the Takes marked as Good into one MP4 file with chapters, and copies the recorded video without re-encoding it.
 - **OBS stays in charge of the picture.** Your scenes, cameras and overlays work as they do now. RetakeForge needs no OBS plugin.
 
 ## RetakeForge Replay: a modular DVR for practice
