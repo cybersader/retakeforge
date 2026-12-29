@@ -557,18 +557,16 @@ pub fn resume(app: &AppState, new_segment: bool) -> Result<Resumed, String> {
     })
 }
 
-/// An action that began a Take can meet the end of the recording. Nothing may look recorded then.
-pub fn check_after_action(app: &AppState, project: Project) -> Project {
-    let Ok(mut current) = app.project.write() else {
-        return project;
-    };
+/// The project after an action, as it is now. A recording can have ended since the action changed it,
+/// and an action that began a Take can even have come after that. Nothing may look recorded then.
+pub fn after_action(app: &AppState) -> Result<Project, String> {
+    let mut project = app.project.write().map_err(|error| error.to_string())?;
     let claims =
-        current.recording_take_id.is_some() || matches!(current.status, ProjectStatus::Recording);
-    if !claims || app.assignment_started.load(SeqCst) {
-        return project;
+        project.recording_take_id.is_some() || matches!(project.status, ProjectStatus::Recording);
+    if claims && !app.assignment_started.load(SeqCst) {
+        project_commands::live_end_recording(&mut project, None, true, &now());
     }
-    project_commands::live_end_recording(&mut current, None, true, &now());
-    current.clone()
+    Ok(project.clone())
 }
 
 fn started(app: &AppState) {
@@ -1185,9 +1183,39 @@ mod tests {
         stream_stopped(&r.app, r.pts_ms);
         let late = project_commands::retry_impl(&r.app.project, 1).unwrap();
         assert!(late.recording_take_id.is_some());
-        let shown = check_after_action(&r.app, late);
+        let shown = after_action(&r.app).unwrap();
         assert_eq!(shown.recording_take_id, None);
         assert_eq!(shown.segments[0].takes.len(), 1);
+    }
+
+    #[test]
+    fn an_action_answers_with_the_project_as_it_is_now() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        let renamed = project_commands::rename_segment_impl(&r.app.project, 1, "Named");
+        assert_eq!(renamed.as_ref().unwrap().status, ProjectStatus::Recording);
+        stream_stopped(&r.app, r.pts_ms);
+        let shown = project_commands::autosaved(&r.app, renamed).unwrap();
+        assert_eq!(shown.status, ProjectStatus::Draft);
+        assert_eq!(shown.recording_take_id, None);
+        assert_eq!(shown.segments[0].label.as_deref(), Some("Named"));
+    }
+
+    /// The moment of a press is saved with the project, not only shown.
+    #[test]
+    fn the_moment_of_a_press_reaches_the_disk() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        r.app.stats.last_timestamp_ms.store(1_500, SeqCst);
+        let before = r.project();
+        let retried = project_commands::retry_impl(&r.app.project, 1);
+        project_commands::mutated_stamped(&r.app, before, retried).unwrap();
+        r.second();
+        let saved = crate::storage::load_project(&r.dir.path().join("autosave")).unwrap();
+        assert_eq!(saved.segments[0].takes[0].press_ended_ms, Some(1_500));
+        assert_eq!(saved.segments[0].takes[1].press_started_ms, Some(1_500));
     }
 
     /// While something else holds the project, neither side may have changed only the flag.

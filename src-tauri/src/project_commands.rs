@@ -1707,8 +1707,8 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
 }
 
 /// Wrap a mutation result: autosave on success, pass through either way.
-fn autosaved(app: &crate::AppState, r: Result<Project, String>) -> Result<Project, String> {
-    let r = r.map(|p| crate::recording::check_after_action(app, p));
+pub fn autosaved(app: &crate::AppState, r: Result<Project, String>) -> Result<Project, String> {
+    let r = r.and_then(|_| crate::recording::after_action(app));
     if r.is_ok() {
         autosave_project(app);
     }
@@ -1752,19 +1752,19 @@ fn mutated(
 }
 
 /// Compose `stamp_press_boundary` with `mutated` for a structural verb command: stamp the
-/// verb-press boundary on the resulting project (using the current stream pts) before the
-/// undo-snapshot and autosave, so both persist the stamp.
-fn mutated_stamped(
+/// verb-press boundary on the project itself (using the current stream pts) before the undo-snapshot
+/// and autosave, so both persist the stamp.
+pub fn mutated_stamped(
     app: &crate::AppState,
     before: Project,
     r: Result<Project, String>,
 ) -> Result<Project, String> {
     let press_ms = press_stream_ms(app);
-    let stamped = r.map(|mut p| {
-        stamp_press_boundary(&before, &mut p, press_ms);
-        p
-    });
-    mutated(app, before, stamped)
+    if r.is_ok() {
+        let mut project = app.project.write().map_err(|e| e.to_string())?;
+        stamp_press_boundary(&before, &mut project, press_ms);
+    }
+    mutated(app, before, r)
 }
 
 /// Lock-order invariant: `undo_impl` and `redo_impl` both touch `undo_stack`, `redo_stack`, and
