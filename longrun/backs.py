@@ -54,7 +54,7 @@ def restart():
     time.sleep(9)
     # The sender ends when the app goes away.
     subprocess.run(["docker", "exec", "-d", "--user", "1000:1000", "-e", "HOME=/rf", "rep-tools", "bash", "/source.sh"])
-    time.sleep(1.5); x("key", "Return"); time.sleep(1); x("mousemove", 700, 300)
+    time.sleep(1.5); x("key", "Return"); time.sleep(12); x("key", "Return"); time.sleep(1); x("mousemove", 700, 300)
 
 
 def back(way):
@@ -74,25 +74,23 @@ def back(way):
 ways = ["side button", "side button, five times quickly", "Alt+Left", "Back key", "right-click menu"]
 state, tries = sys.argv[1], int(sys.argv[2])
 total = skipped = 0
-if state != "filling" and not wait_live(60):
+if not wait_live(60):
     shot("nostart"); restart(); print("start again needed", wait_live(80), flush=True)
 for way in ways:
     failed = 0
     for n in range(tries):
         tag = f"{state}-{ways.index(way)}-{n}".replace(" ", "")
-        if state == "filling":
-            restart(); time.sleep(5); ready = lamp() == "none"
-        else:
-            ready = wait_live(40)
-            if ready and state == "Look-Back":
-                x("mousemove", 1435, 895, "sleep", 0.3, "key", "--delay", 60, "Up"); time.sleep(0.8); x("key", "Left"); time.sleep(2.5)
-                ready = lamp() != "live" and moving()
+        ready = wait_live(40)
+        if ready and state == "Look-Back":
+            x("mousemove", 1435, 895, "sleep", 0.3, "key", "--delay", 60, "Up"); time.sleep(0.8); x("key", "Left"); time.sleep(2.5)
+            ready = lamp() != "live" and moving()
         shot(tag + "-before")
         if not ready:
             skipped += 1; print("   NOT READY", tag, lamp(), flush=True); restart(); wait_live(80); continue
+        if state == "Live Delay": time.sleep(11)  # For ten seconds after a press, Back is Undo.
         back(way); time.sleep(2); shot(tag + "-after")
         # The menu may be open now. It closes by itself after 20 seconds.
-        if not wait_live(80 if state == "filling" else 40):
+        if not wait_live(40):
             failed += 1; shot(tag + "-ended"); restart(); wait_live(80)
     total += failed
     print(f"{state}, {way}: practice ended {failed} of {tries}", flush=True)

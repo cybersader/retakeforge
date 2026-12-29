@@ -58,7 +58,7 @@ if what == "save":
     for gap, tries in ((.1, 20), (.3, 15), (.5, 10), (1.2, 15)):
         got = []
         for _ in range(tries):
-            before = clips(); x("mousemove", 900, 700, "sleep", .5, "mousemove", 1104, 853, "sleep", .3, "click", 1, "sleep", gap, "click", 1); time.sleep(5); got.append(clips() - before); rest(); time.sleep(3.5)
+            before = clips(); x("mousemove", 900, 700, "sleep", .5, "mousemove", 1168, 849, "sleep", .3, "click", 1, "sleep", gap, "click", 1); time.sleep(5); got.append(clips() - before); rest(); time.sleep(3.5)
         print(f"two clicks {gap} s apart: one clip {got.count(1)}, two clips {got.count(2)}, none {got.count(0)}, of {tries}", flush=True)
     got = []
     for _ in range(8):
@@ -78,11 +78,11 @@ elif what == "arrows":
         # A cover for a moment is normal while the picture moves to another place. At the end it has to be Look-Back.
         if not (seen[-1] and seen[-2]): lost += 1; shot(f"lost-{n}"); print("   lost", n, seen, flush=True)
         elif n == 0: shot("kept")
-        key("Escape"); time.sleep(1.2); key("Escape", wait=.3)
+        key("Escape", wait=1.2)  # A second one would be Undo.
         if not until(lambda: video() and lamp() == "live", 8): key("Escape")
     print(f"quick arrows lost the part {lost} of {n + 1}, not live before {other}", flush=True)
 elif what == "trim":
-    for _ in range(2): x("mousemove", 900, 700, "sleep", .5, "mousemove", 1104, 853, "sleep", .3, "click", 1); time.sleep(6); rest(); time.sleep(3)
+    for _ in range(2): x("mousemove", 900, 700, "sleep", .5, "mousemove", 1168, 849, "sleep", .3, "click", 1); time.sleep(6); rest(); time.sleep(3)
     def click(X, Y, wait=1.2): x("mousemove", X, Y, "sleep", .15, "click", 1); time.sleep(wait)
     def orange():
         raw = grab(1100, 130, 0, 740, "1100:130"); hits = [(i // 3 % 1100, i // 3 // 1100) for i in range(0, len(raw) - 2, 3) if raw[i] > 225 and 80 < raw[i+1] < 140 and raw[i+2] < 60]
@@ -114,14 +114,14 @@ elif what == "faded":
     def result(name, act, tries):
         got = []
         for n in range(tries):
-            rest(); time.sleep(3.5); before = clips(); x("mousemove", 900, 700, "sleep", .5, "mousemove", 1104, 853); time.sleep(4.2)
+            rest(); time.sleep(3.5); before = clips(); x("mousemove", 900, 700, "sleep", .5, "mousemove", 1168, 849); time.sleep(4.2)
             if n == 0: shot(name.replace(" ", "-") + "-before")
             act(); time.sleep(.5)
             if n == 0: shot(name.replace(" ", "-") + "-after")
             time.sleep(5); got.append(clips() - before)
         print(f"{name}: clips each time {got}", flush=True)
     result("click on the faded Save", lambda: x("click", 1), 12)
-    result("trembling click", lambda: x("mousemove", 1106, 854, "mousedown", 1, "mousemove", 1105, 852, "sleep", .08, "mouseup", 1), 8)
+    result("trembling click", lambda: x("mousemove", 1170, 850, "mousedown", 1, "mousemove", 1169, 848, "sleep", .08, "mouseup", 1), 8)
     result("press and drag away", lambda: x("mousedown", 1, "sleep", .1, "mousemove", 700, 400, "sleep", .1, "mouseup", 1), 8)
     result("right click", lambda: x("click", 3), 4)
     def away(): x("mousemove", 700, 400, "sleep", .3, "click", 1, "sleep", .6, "click", 1)

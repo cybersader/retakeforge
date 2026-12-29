@@ -29,8 +29,6 @@ jobs:
           - { name: live-2, run: "backs.py 'Live Delay' 4" }
           - { name: lookback-1, run: "backs.py Look-Back 3" }
           - { name: lookback-2, run: "backs.py Look-Back 3" }
-          - { name: filling-1, run: "backs.py filling 2" }
-          - { name: filling-2, run: "backs.py filling 2" }
           - { name: remote-1, run: "remote.py" }
           - { name: remote-2, run: "remote.py" }
           - { name: pairs-1, run: "coach.py during new" }
@@ -47,6 +45,8 @@ jobs:
           - { name: clicks, run: "coach.py save new" }
           - { name: start-1, run: "start.py" }
           - { name: start-2, run: "start.py" }
+          - { name: undo-1, run: "undo.py" }
+          - { name: undo-2, run: "undo.py" }
           - { name: menu-1, run: "menu.py" }
           - { name: menu-2, run: "menu.py" }
           - { name: camera-long-1, run: "camlong.py 90", camera: true }

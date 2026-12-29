@@ -18,6 +18,9 @@ function words(file) {
   return run("tesseract", ["/tmp/ocr.png", "-", "--psm", "11", "tsv"]).stdout.toString().split("\n").slice(1).map(l => l.split("\t")).filter(c => c.length > 11 && c[11].trim())
     .map(c => ({ line: c.slice(1, 5).join("."), x: +c[6] / 3, y: +c[7] / 3, w: +c[8] / 3, h: +c[9] / 3, text: c[11].trim() }));
 }
+/** The address in the QR code on the screen, or nothing. The window for the phone always stands in the same place. */
+const qrCode = file => run("zbarimg", ["-q", "--raw", file]).stdout.toString().trim();
+const CODE_Y = 533;
 /** Click a text that is on the screen, like a person who reads it. */
 async function clickText(text, name) {
   for (let i = 0; i < 5; i++) {
@@ -49,8 +52,9 @@ const newest = () => { const t = app("cat $(ls -t $(find /rf/.local/share -path 
 const lock = page => page.evaluate(() => { window.__locked = true; });
 const wakeAndSave = page => page.evaluate(() => { const was = `${document.getElementById("modeLabel").textContent} ${document.getElementById("timeLabel").textContent}`; window.__locked = false; document.getElementById("btnSave").click(); return was; });
 const ending = async (page, had, press) => { const was = await press(); const s = await phoneShows(page, "the end of the Save", x => /^(Nothing was saved|Saved clip)/m.test(x.receipt), 30000); await sleep(1200); return { was, text: s.receipt.replace(/\n/g, " / "), made: clips() - had, range: clips() > had ? newest() : null }; };
-/** Back first ends what is on top of Live Delay, so press it until the menu is there. */
+/** Back first ends what is on top of Live Delay, so press it until the menu is there. For ten seconds after a press it is Undo. */
 async function openMenu() {
+  await sleep(11000);
   for (let i = 0; i < 3; i++) { await key("Escape", 1500); const seen = words(shot("menu-open")); if (seen.some(w => w.text === "Keep") || seen.some(w => w.text === "Stop")) return true; }
   throw new Error("the menu did not open");
 }
@@ -68,16 +72,15 @@ await withBrowser(async browser => {
   for (const x of (process.env.DOTS ?? "1394").split(",")) { click(+x, 46); await sleep(900); if (words(shot("dots")).some(w => w.text === "phone")) break; }
   await clickText("Use a phone", "menu");
   const label = await clickText("Phone remote on", "sheet"); // finds the line; the switch is at its right end
-  for (const dx of [330, 360, 390, 420, 300, 270]) { if (words(shot("switch")).some(w => w.text === "Fallback")) break; click(label.x + dx, label.y + 14); await sleep(1500); }
+  for (const dx of [330, 360, 390, 420, 300, 270]) { if (qrCode(shot("switch"))) break; click(label.x + dx, label.y + 14); await sleep(1500); }
   const read = () => {
-    const file = shot("code"), all = words(file), at = all.findIndex(w => w.text === "Fallback");
-    if (at < 0) throw new Error("no code on the screen");
-    const f = all[at];
-    const one = scale => { run("convert", [file, "-crop", `106x30+800+${Math.round(f.y - 9)}`, "+repage", "-colorspace", "Gray", "-resize", `${scale}%`, "-negate", "/tmp/code.png"]);
+    const file = shot("code");
+    if (!qrCode(file)) throw new Error("no code on the screen");
+    const one = scale => { run("convert", [file, "-crop", `106x30+800+${CODE_Y}`, "+repage", "-colorspace", "Gray", "-resize", `${scale}%`, "-negate", "/tmp/code.png"]);
       return run("tesseract", ["/tmp/code.png", "-", "--psm", "7", "-c", "tessedit_char_whitelist=23456789ABCDEFGHJKMNPQRSTUVWXYZ-"]).stdout.toString().trim(); };
     return { file, a: one(300), b: one(500) };
   };
-  const qr = run("zbarimg", ["-q", "--raw", read().file]).stdout.toString().trim();
+  const qr = qrCode(read().file);
   say("the QR code on the screen can be read", qr.startsWith(ADDRESS));
   const wrong = await phone(); await wrong.goto(ADDRESS); await phoneShows(wrong, "the question for a code", s => s.view === "pair");
   await wrong.type("#codeIn", "222222"); await wrong.click("#pairBtn");
@@ -88,7 +91,7 @@ await withBrowser(async browser => {
   let c;
   for (let i = 0; i < 40; i++) { c = read(); if (i < 4) console.log("       code read as", c.a, c.b); if (c.a === c.b && /^[2-9A-Z]{3}-?[2-9A-Z]{3}$/.test(c.a) && !/[S5Z2B8QG]/.test(c.a)) break; await clickText("New code", "new-code"); c = undefined; }
   if (!c) throw new Error("no code that is clear to read");
-  await key("Escape"); shot("sheet-closed"); await clickText("Start Live Delay", "start-again"); tools("xdotool", "mousemove", 1439, 899); await sleep(1000); shot("filling");
+  await key("Escape"); shot("sheet-closed"); await clickText("Start the delay", "start-again"); tools("xdotool", "mousemove", 1439, 899); await sleep(11000); shot("held"); await key("Return", 1000); shot("plays");
   await phoneShows(second, "Live Delay", live, 90000); shot("live");
   const one = await phone(); await pairPhone(one, ADDRESS, c.a);
   const live2 = async () => { await second.click("#btnLive"); for (const p of [one, second]) await phoneShows(p, "Live Delay", x => live(x) && !x.receipt, 30000); await sleep(1500); };

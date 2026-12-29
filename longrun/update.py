@@ -73,5 +73,5 @@ press("Look for a new version", 20, "check"); press("is available", 60, "found")
 print("after: ", app(f"sha256sum {FILE}; ls -la /rf/apps")); 
 stop_app(); start_app(); wait(["screen shows the camera"], 60, "new-start"); print("clips after the update:", clips(), "ok" if clips() == before else "WRONG")
 dots(); click("Updates", name="new-menu"); time.sleep(3); t = text(words(picture("new-updates"))); print("ok    the window names alpha.17" if NEW in t or "alpha.17" in t else "WRONG no alpha.17", t[:600])
-tools("xdotool", "key", "Escape"); time.sleep(1); sender(True); wait(["screen shows the camera"], 20, "new-ready"); tools("xdotool", "key", "Return"); time.sleep(35); wait(["Live Delay"], 30, "new-playing")
+tools("xdotool", "key", "Escape"); time.sleep(1); sender(True); wait(["Start the delay"], 20, "new-ready"); tools("xdotool", "key", "Return"); time.sleep(12); tools("xdotool", "key", "Return"); time.sleep(12); wait(["Live Delay"], 30, "new-playing")
 print("published:", hashlib.sha256(open(f"files/RetakeForge_{NEW}_amd64.AppImage", "rb").read()).hexdigest()); print("RESULT done")

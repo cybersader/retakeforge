@@ -5,7 +5,7 @@ Runs on the host and counts the receipts in the clip library, so a message on th
 import os, subprocess, sys, time
 
 GAPS = [1.2, 1.0, 0.9, 1.4, 1.1, 1.0, 1.3, 1.8, 0.9, 1.2]
-SAVE = (1104, 853)
+SAVE = (1168, 849)
 
 
 def tools(*cmd, **kw):
@@ -54,7 +54,7 @@ for n in range(rounds):
         if end == late:
             locked += 1; shot(f"locked-{n:02d}")
             # Free alpha.12 as a person would, with the link in the corner.
-            tools("xdotool", "mousemove", 1335, 47, "sleep", 0.3, "click", 1); time.sleep(6)
+            tools("xdotool", "mousemove", 1361, 46, "sleep", 0.3, "click", 1); time.sleep(6)
         note += f" (25 s later {late - after} more, another press {end - late} more)"
     print(f"{n:2d} gap {gap}: {middle - before} clips, next press {after - middle}{note}", flush=True)
     tools("xdotool", "mousemove", 1435, 895); time.sleep(4)

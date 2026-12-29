@@ -62,10 +62,10 @@ odd = 0; ALL = 12
 for n in range(ALL):
     app('for p in /proc/[0-9]*; do read -r c < $p/comm 2>/dev/null; [[ $c == retakeforge ]] && kill ${p#/proc/}; done; sleep 3; d=$(find /rf/.local/share -maxdepth 4 -type d -name dvr-library | head -1); [[ $d == /rf/.local/share/* ]] && rm -r "$d"')
     subprocess.run(["docker", "exec", "rep-tools", "bash", "-c", "for p in /proc/[0-9]*; do a=$(tr '\\0' ' ' < $p/cmdline 2>/dev/null); [[ $a == *rtmp://* || $a == *source.sh* ]] && [[ ${p#/proc/} != $$ ]] && kill -9 ${p#/proc/}; done; true"])
-    fresh(); key("Return", wait=1)
+    fresh(); key("Return", wait=12); key("Return", wait=1)
     if not until(still_live, 60): print("not live", n, flush=True); shot(f"first-not-live-{n}"); continue
     time.sleep((0, 1, 2, 4)[n % 4]); before = clips()
-    x("mousemove", 900, 700, "sleep", .9, "mousemove", 1104, 853, "sleep", .3, "click", 1, "sleep", 1.2, "click", 1)
+    x("mousemove", 900, 700, "sleep", .9, "mousemove", 1168, 849, "sleep", .3, "click", 1, "sleep", 1.2, "click", 1)
     for k in range(4): shot(f"first-{n}-{k}"); time.sleep(.5)
     time.sleep(4); got = clips() - before; print(n, "clips", got, ranges(), flush=True); odd += got != 2; rest()
 print(f"RESULT first two presses after a start: not two clips {odd} of {ALL}", flush=True)

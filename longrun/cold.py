@@ -15,7 +15,7 @@ while time.time() < end:
     if subprocess.run(["longrun/pair.sh", rpm, "fedora", "out/pair"], env=env, stdout=subprocess.DEVNULL).returncode: print(n, "did not start", flush=True); continue
     time.sleep(25); film = n % 2 == 0; rec = None
     if film: rec = subprocess.Popen(["docker", "exec", "--user", "1000:1000", "-e", "DISPLAY=:99", "rep-tools", "ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "x11grab", "-framerate", "10", "-video_size", "1440x900", "-i", ":99", "-t", "9", "-vf", "scale=960:-1", "-c:v", "libx264", "-preset", "ultrafast", "/rf/r-film.mp4"]); time.sleep(1)
-    tools("xdotool", "mousemove", 900, 700, "sleep", .9, "mousemove", 1104, 853, "sleep", .3, "click", 1, "sleep", 1.2, "click", 1)
+    tools("xdotool", "mousemove", 900, 700, "sleep", .9, "mousemove", 1168, 849, "sleep", .3, "click", 1, "sleep", 1.2, "click", 1)
     if not film: tools("ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "x11grab", "-video_size", "1440x900", "-i", ":99", "-frames:v", "1", "-vf", "scale=960:-1", "/rf/r-soon.png")
     time.sleep(6); got = ops(); done += 1
     if rec: rec.wait()

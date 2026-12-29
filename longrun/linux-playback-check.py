@@ -145,10 +145,10 @@ def visible_moment(colour, table):
 
 
 def find_start_button(frame):
-    """Start delay is the only solid white area on the start screen. Text strokes are far narrower."""
+    """The first button of the start, and then Play in the same place. It is the only solid white area in that row."""
     white = b"\xff" * (100 * 3)
     rows = []
-    for y in range(HEIGHT // 3, HEIGHT):
+    for y in range(HEIGHT - 140, HEIGHT):
         line = frame[y * WIDTH * 3:(y + 1) * WIDTH * 3]
         at = line.find(white)
         if at != -1:
@@ -229,9 +229,10 @@ def check():
         if button and now >= next_click:
             print(f"{now - sent_at:5.1f} s  pressing Start delay at {button[0]},{button[1]}")
             subprocess.run(
-                ["xdotool", "mousemove", str(button[0]), str(button[1]), "click", "1"], check=True, env=env
+                ["xdotool", "mousemove", str(button[0]), str(button[1]), "click", "1",
+                 "mousemove", str(WIDTH - 1), str(HEIGHT - 1)], check=True, env=env
             )
-            next_click = now + 5
+            next_click = now + 12  # First Start, and after the wait Play.
         colour = middle_colour(frame)
         moment = visible_moment(colour, table)
         shown = "no test video" if moment is None else f"video from {moment:.1f} s"

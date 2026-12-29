@@ -7,8 +7,15 @@ def shot(name):
     global n; n += 1
     tools("ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "x11grab", "-draw_mouse", "0", "-video_size", "1440x900", "-i", ":99", "-frames:v", "1",
           "-vf", "scale=960:-1", f"/rf/r-{n:02d}-{name}.png")
+LAST = 0
 def key(*keys, wait=0.7):
-    for k in keys: tools("xdotool", "key", k); time.sleep(wait)
+    global LAST
+    for k in keys:
+        if k in ("Return", "Escape", "BackSpace"): LAST = time.time()
+        tools("xdotool", "key", k); time.sleep(wait)
+def no_undo():
+    """Back takes the last press back for ten seconds. After that it opens the menu."""
+    time.sleep(max(0, 10.8 - (time.time() - LAST)))
 def grab(w, h, x, y, out):
     return tools("ffmpeg", "-nostdin", "-v", "error", "-f", "x11grab", "-draw_mouse", "0", "-video_size", f"{w}x{h}", "-i", f":99+{x},{y}", "-frames:v", "1",
                  "-vf", f"scale={out}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-", stdout=subprocess.PIPE).stdout
@@ -32,12 +39,15 @@ def fresh():
 
 def px(X, Y): return tuple(grab(4, 4, X, Y, "1:1"))[:3]
 def white(X, Y): return min(px(X, Y) or (0,)) > 235
-def start_screen(): return any(white(600, y) for y in range(430, 640, 8))
-def click_start():
-    """The big white button, wherever the lines above it have moved it."""
-    y = next((y for y in range(430, 660, 8) if white(600, y) and white(600, y + 24)), None)
-    if y: tools("xdotool", "mousemove", 720, y + 24, "click", 1, "mousemove", 1439, 899)
-    else: print("WRONG no start button", flush=True); shot("no-start-button")
+def start_screen(): return white(60, 824) and not white(400, 824)
+def held(): return white(60, 824) and white(400, 824)
+def click_start(wait=12):
+    """Holds this moment, and plays from it after `wait` seconds. The buttons stand in the row at the bottom."""
+    for what, there in (("Start the delay", start_screen), ("Play from here", held)):
+        if not until(there, 20): print(f"WRONG no button {what}", flush=True); shot("no-button"); return
+        time.sleep(1.2 if there is start_screen else wait)
+        tools("xdotool", "mousemove", 100, 846, "click", 1, "mousemove", 1439, 899)
+        globals()["LAST"] = time.time()
 def menu(): return white(1100, 302) or white(1100, 520) or white(1100, 410)
 def steady():
     """Live Delay has played for four seconds without a cover over it."""
@@ -48,6 +58,7 @@ def steady():
         return True
     return until(held, 90)
 def open_menu():
+    no_undo()
     for _ in range(3):
         key("Escape", wait=1.3)
         if menu(): return True
@@ -62,7 +73,7 @@ app(KILL % "retakeforge"); subprocess.run(["docker", "exec", "rep-tools", "bash"
 app("rm -rf /rf/.local/share/retakeforge/dvr-library; find /rf/.local/share -name 'replay-settings.json*' -delete")
 env = {"HOME": "/rf", "XDG_RUNTIME_DIR": "/rf/run", "DISPLAY": ":99", "GDK_BACKEND": "x11", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/.X11-unix/bus", "PULSE_SERVER": "unix:/tmp/.X11-unix/pulse"}
 subprocess.run(["docker", "exec", "-d", "--user", "1000:1000", "-w", "/rf", *[a for k, v in env.items() for a in ("-e", f"{k}={v}")], "rep-app", "bash", "-c", "retakeforge --launcher replay >> /rf/app2.log 2>&1"])
-time.sleep(12); tools("xdotool", "mousemove", 1439, 899); shot("camera-start"); key("Return", wait=3); shot("camera-waiting")
+time.sleep(12); tools("xdotool", "mousemove", 1439, 899); shot("camera-start"); key("Return", wait=12); shot("camera-waiting"); key("Return", wait=3)
 ok = steady(); say("the camera plays in Live Delay", ok); shot("camera-live")
 if not ok: sys.exit(1)
 subprocess.run(["python3", "longrun/presses.py", sys.argv[1]])
