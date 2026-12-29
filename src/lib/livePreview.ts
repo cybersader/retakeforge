@@ -28,6 +28,8 @@ export interface Arrived {
 export const STALL_MS = 4000, STALL_GROUPS = 3;
 /** The second try follows at once. After that the pauses double up to the longest one. */
 export const FIRST_PAUSE_MS = 5000, MOST_PAUSE_MS = 300_000;
+/** Without a `check` for this long, nobody sees the picture. After the longer time, the preview starts afresh. */
+const UNSEEN_MS = 2500, AWAY_MS = 10_000;
 /** A preview that ran this long starts again without a pause. */
 const GOOD_MS = 30_000;
 /** The newest group may only need a moment. After this many questions, the next one has to come first. */
@@ -54,7 +56,7 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
   let stopped = false, failures = 0, startedAt = 0, shownSince: number | undefined;
   let media: ReturnType<LivePreviewIO["create"]> | undefined;
   /** Ends the player that runs now. Each has its own, so a late answer cannot reach the next one. */
-  let round: { ended?: Ended; end?: (why: Ended) => void } = {};
+  let round: { ended?: Ended; end?: (why: Ended) => void; last: number; longest: number } = { last: 0, longest: 0 };
   let wake: (() => void) | undefined, cutPause: (() => void) | undefined;
   let pictureAt = 0, groups = 0, checkedAt = -Infinity;
 
@@ -66,6 +68,9 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     round.ended = new Ended(cause);
     round.end?.(round.ended);
   }
+  const unseen = () => io.now() - checkedAt > UNSEEN_MS;
+  /** More video waits than two groups and a little. */
+  const behind = () => !!media && round.last - media.video.currentTime > 2 * round.longest + 2;
   /** Every wait ends with its player, and after `ms`, unless that is 0. Its timer goes with it. */
   function step<T>(cause: string, work: Promise<T>, ms = STEP_MS): Promise<T> {
     const mine = round;
@@ -104,7 +109,7 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
   }
 
   async function play() {
-    round = {};
+    const mine = round = { last: 0, longest: 0 } as typeof round;
     pictureAt = startedAt = io.now(); groups = 0; shownSince = undefined;
     while (arrived.total <= from) await more();
     pictureAt = startedAt = io.now();
@@ -114,19 +119,19 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     const type = `video/mp4; codecs="${head.codec}"`;
     if (!io.supports(type)) throw new Ended("unsupported");
     const { video, source, url } = media = io.create();
-    const mine = round;
     video.addEventListener("error", () => { if (round === mine) end("video_error"); });
     await event(source, "sourceopen", () => { video.src = url; });
     const buffer = source.addSourceBuffer(type);
     const append = (data: ArrayBuffer) => event(buffer, "updateend", () => buffer.appendBuffer(data));
     await append(head.init);
-    let last = 0, longest = 0, offset: number | undefined, refused = false, asks = 0;
+    let offset: number | undefined, refused = false, asks = 0;
     /** With reordered pictures, the first one of a group comes this much later than the group begins. */
     let lead = 0;
     /** Where the groups in the buffer begin. */
     let begins: number[] = [];
     for (;;) {
-      if (next >= arrived.total) { await more(); continue; }
+      // Nobody sees it, and the web view may not play it either. The memory must not fill up meanwhile.
+      if (next >= arrived.total || (unseen() && behind())) { await more(); continue; }
       // This preview is live. After a long wait it goes on with the newest group.
       if (arrived.total - next > 4) next = arrived.total - 1;
       const data = await step("read", head.group(next));
@@ -140,11 +145,11 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
       next++; asks = 0;
       const start = groupStart(data);
       // After a pause or in a new stream the time jumps. The picture goes on without a hole.
-      if (start !== undefined && (offset === undefined || Math.abs(start + offset + lead - last) > 0.1)) {
-        buffer.timestampOffset = offset = last - start - lead;
+      if (start !== undefined && (offset === undefined || Math.abs(start + offset + lead - mine.last) > 0.1)) {
+        buffer.timestampOffset = offset = mine.last - start - lead;
       }
       await append(data);
-      if (!last && buffer.buffered.length && buffer.buffered.start(0) > 0.001) {
+      if (!mine.last && buffer.buffered.length && buffer.buffered.start(0) > 0.001) {
         // Nothing plays before the first picture, so move it to 0 too.
         lead = buffer.buffered.start(0);
         await event(buffer, "updateend", () => buffer.remove(0, Infinity));
@@ -154,12 +159,12 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
       const ranges = buffer.buffered;
       if (!ranges.length) continue;
       const newest = ranges.end(ranges.length - 1);
-      longest = Math.max(longest, newest - last);
-      begins.push(last);
-      last = newest;
+      mine.longest = Math.max(mine.longest, newest - mine.last);
+      begins.push(mine.last);
+      mine.last = newest;
       groups++;
       // A slow computer fell behind. By now pictures were out, so a jump is safe.
-      if (shownSince !== undefined && newest - video.currentTime > 2 * longest + 2) video.currentTime = Math.max(0, newest - longest);
+      if (shownSince !== undefined && !unseen() && behind()) video.currentTime = Math.max(0, newest - mine.longest);
       // The web view can pause a player by itself.
       if (video.paused) video.play().catch(error => {
         if (refused || round !== mine || mine.ended) return;
@@ -184,6 +189,8 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
       drop();
       if (stopped) return;
       if (cause === "new_stream") { failures = 0; continue; }
+      from = Math.max(from, arrived.total - 1);
+      if (cause === "hidden") { note("restart", { cause, pause_ms: 0 }); continue; }
       if (shownSince !== undefined && io.now() - shownSince >= GOOD_MS) failures = 0;
       failures++;
       const pause = failures < 2 ? 0 : Math.min(MOST_PAUSE_MS, FIRST_PAUSE_MS * 2 ** (failures - 2));
@@ -215,11 +222,18 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
       if (shownSince === undefined) { shownSince = now; note("picture", { after_ms: Math.round(now - startedAt) }); }
       show("showing");
     },
-    /** Call about once a second while the page is drawn. A hidden page draws nothing, which is no fault. */
-    check() {
-      const now = io.now(), away = now - checkedAt > 2500;
+    /** Call about once a second while somebody can see the picture, and with `appeared` when it comes into sight.
+     * What nobody sees is not drawn, and that is no fault. */
+    check(appeared = false) {
+      const now = io.now(), away = now - checkedAt;
       checkedAt = now;
-      if (away) { pictureAt = now; groups = 0; return; }
+      if (appeared || away > AWAY_MS) {
+        // Whoever looks now does not wait for the end of a long pause, or for old video.
+        failures = 0;
+        cutPause?.();
+        if (behind() || media?.video.seeking) end("hidden");
+      }
+      if (appeared || away > UNSEEN_MS) { pictureAt = now; groups = 0; return; }
       const video = media?.video;
       if (!video || groups < STALL_GROUPS || now - pictureAt < STALL_MS) return;
       note("stall", { cause: video.seeking ? "seeking" : video.readyState < 2 ? "no_picture" : "standing", ready: video.readyState, groups });

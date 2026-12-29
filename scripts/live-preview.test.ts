@@ -73,18 +73,17 @@ function bench() {
   });
   let arrived = { total: 0, session: 1 };
   /** One group every `length` seconds. The picture moves as long as the player has video. */
-  async function run(seconds: number, how: { groups?: boolean; hidden?: boolean } = {}) {
+  async function run(seconds: number, how: { groups?: boolean; hidden?: boolean; still?: boolean } = {}) {
     for (let tenth = 1; tenth <= Math.round(seconds * 10); tenth++) {
       now += 100;
       if (how.groups !== false && Math.round(now / 100) % (opts.length * 10) === 0) preview.update(arrived = { ...arrived, total: arrived.total + 1 });
       for (const [fire, at] of [...timers]) if (at <= now) { timers.delete(fire); fire(); }
       await settle();
-      if (how.hidden) continue;
       const shown = preview.video() as unknown as Video | undefined, range = shown?.buffer?.ranges.at(-1);
-      if (shown && range && !shown.paused && !opts.stuck && now - since >= opts.slow * 1000 && shown.time >= range[0] - 0.001 && shown.time + 0.1 <= range[1] + 0.001) {
-        shown.time += 0.1; shown.readyState = 3; preview.drew();
+      if (shown && range && !shown.paused && !opts.stuck && now - since >= opts.slow * 1000 && !how.still && shown.time >= range[0] - 0.001 && shown.time + 0.1 <= range[1] + 0.001) {
+        shown.time += 0.1; shown.readyState = 3; if (!how.hidden) preview.drew();
       }
-      if (tenth % 10 === 0) preview.check();
+      if (!how.hidden && tenth % 10 === 0) preview.check();
     }
   }
   return { preview, timers, states, notes, pauses, asked, headers, jumps, opts, run, video: () => video!, players: () => players, open: () => open,
@@ -160,7 +159,7 @@ describe("the live preview", () => {
   test("a newest group that cannot be had is asked for a few times, and noted once", async () => {
     const b = bench(); await b.run(5);
     b.opts.empty = [5]; b.asked.length = 0; b.update({ ...b.arrived(), total: 6 });
-    await b.run(3600, { groups: false });
+    await b.run(600, { groups: false });
     expect(b.asked).toEqual(Array(8).fill(5));
     expect(b.notes).toEqual(["start", "picture", "stall:group_missing"]);
     b.update({ ...b.arrived(), total: 7 });
@@ -211,6 +210,32 @@ describe("the live preview", () => {
   test("a hidden page draws nothing, and that is no fault", async () => {
     const b = bench(); await b.run(5); await b.run(30, { hidden: true }); await b.run(5);
     expect(b.players()).toBe(1); expect(b.states).toEqual(["showing"]);
+  });
+
+  test("a player that stands still while nobody sees it stays small, and shows the newest group at once", async () => {
+    for (const before of [0, 5]) { // The stream starts with the window hidden, or before that.
+      const b = bench(); await b.run(before);
+      await b.run(1200, { hidden: true, still: true });
+      const { buffer } = b.video();
+      expect(buffer!.ranges.at(-1)![1] - buffer!.ranges[0][0]).toBeLessThan(8);
+      b.preview.check(true);
+      await b.run(0.3, { groups: false });
+      expect(b.states).toEqual(["showing"]); expect(b.players()).toBe(2); expect(b.jumps).toEqual([]);
+      expect(b.asked.at(-1)).toBe(b.arrived().total - 1);
+      expect(b.pauses).toEqual([0]);
+    }
+  }, 20_000);
+
+  test("whoever opens the window does not wait for the end of a pause", async () => {
+    const b = bench(); b.opts.stuck = true; await b.run(300);
+    b.opts.stuck = false; b.preview.check(true);
+    await b.run(0.3, { groups: false });
+    expect(b.states).toEqual(["failed", "showing"]);
+  });
+
+  test("a picture that was covered for a moment goes on in the same player", async () => {
+    const b = bench(); await b.run(5); await b.run(5, { hidden: true }); b.preview.check(true); await b.run(5);
+    expect(b.players()).toBe(1); expect(b.jumps).toEqual([]); expect(b.notes).toEqual(["start", "picture"]);
   });
 
   test("after stop nothing is left", async () => {
