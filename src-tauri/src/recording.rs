@@ -1411,6 +1411,26 @@ mod tests {
         all.collect()
     }
 
+    #[test]
+    fn a_discard_goes_on_in_its_own_segment_wherever_that_is() {
+        use TakeState::{Active, Discarded};
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        project_commands::create_segment_impl(&r.app.project).unwrap();
+        r.second();
+        project_commands::move_segment_impl(&r.app.project, 2, -1).unwrap();
+        press_discard(&r, 2, 2, 2_000);
+        r.second();
+        r.second();
+        let takes = [
+            (2, 1_000, Discarded),
+            (2, 2_000, Active),
+            (1, 1_000, Active),
+        ];
+        assert_eq!(states(&r.project()), takes);
+    }
+
     /// The group that is open at the press can only go into the next Take, and it ends the mistake.
     #[test]
     fn the_rest_of_the_group_after_a_discard_is_no_good_take() {

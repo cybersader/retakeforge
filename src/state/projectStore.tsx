@@ -186,7 +186,9 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
       const t = takes.find((x) => x.id === takeId);
       if (t) t.state = state;
     });
-    if (project.recordingTakeId === takeId && state !== "active") setProject("recordingTakeId", undefined);
+    if (project.recordingTakeId === takeId && state !== "active") {
+      setProject({ recordingTakeId: undefined, recordingSegmentId: segmentId });
+    }
     sync(source?.setTakeState(segmentId, takeId, state));
   };
 

@@ -1084,8 +1084,10 @@ pub fn set_take_state_impl(
     // If the take that's RECORDING was just given a non-recording keep-status (e.g. Discard the take
     // you're recording), stop recording into it — clear the pointer so the next GOP starts a FRESH
     // take. Marking it Good (Active) keeps recording (it's good-so-far).
+    // It goes into the same Segment, which can have been moved away from the end.
     if p.recording_take_id == Some(take_id) && state != TakeState::Active {
         p.recording_take_id = None;
+        p.recording_segment_id = Some(segment_id);
     }
     p.modified_at = now;
     Ok(p.clone())

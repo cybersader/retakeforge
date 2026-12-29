@@ -250,7 +250,10 @@ export function makeSimSource(tickMs = 1000): SimProjectSource {
       if (t) { t.state = state; t.modifiedAt = now(); }
       // Discard (or any non-Good keep-status) on the RECORDING take stops recording into it → the
       // next GOP starts a fresh take. Marking Good keeps recording (good-so-far).
-      if (project.recordingTakeId === takeId && state !== "active") project.recordingTakeId = undefined;
+      if (project.recordingTakeId === takeId && state !== "active") {
+        project.recordingTakeId = undefined;
+        project.recordingSegmentId = segId;
+      }
       emit();
       return ret();
     },
