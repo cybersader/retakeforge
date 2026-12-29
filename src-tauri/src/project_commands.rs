@@ -1427,6 +1427,9 @@ pub fn add_marker_impl(
         .iter_mut()
         .find(|t| t.id == take_id)
         .ok_or("take not found")?;
+    // The player can stand a little behind this: the sound of a Take is some milliseconds longer. A mark
+    // behind the end would be in no part of the video.
+    let position_ms = position_ms.min(take.duration_ms);
     take.markers.push(Marker {
         id: marker_id,
         take_id,

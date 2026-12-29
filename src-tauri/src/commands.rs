@@ -4775,6 +4775,38 @@ mod tests {
         assert!(result.success);
     }
 
+    /// The player stands at the end of the sound, and that is a little longer than the Take.
+    #[test]
+    fn a_chapter_set_at_the_very_end_of_a_take_is_in_the_video() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let seqs: Vec<u64> = footage(0, 5, None)
+            .into_iter()
+            .map(|gop| app.buffer.push_next(gop).seq)
+            .collect();
+        let take = take_with_press(1, 5000, seqs[0], seqs[4], None, None);
+        *app.project.write().unwrap() = one_take_project(take);
+        crate::project_commands::add_marker_impl(
+            &app.project,
+            1,
+            1,
+            5023,
+            "end".into(),
+            Some(crate::types::MarkerBehavior::PromoteToChapter),
+        )
+        .unwrap();
+        let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+        export_project_core_with(job, &app, |_, _, _, _, chapters, path, _| {
+            let titles: Vec<_> = chapters.iter().map(|c| &c.title[..]).collect();
+            assert_eq!(titles, ["Intro", "end"]);
+            Ok(crate::stitcher::remux::ExportedFile {
+                path: path.into(),
+                warning: None,
+            })
+        })
+        .unwrap();
+    }
+
     /// A project with one Take of ten groups that are only on the disk, as after a restart.
     fn saved_take(dir: &std::path::Path) -> crate::types::Take {
         let spool_dir = dir.join("spool");
