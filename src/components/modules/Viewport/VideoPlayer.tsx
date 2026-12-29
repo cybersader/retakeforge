@@ -38,6 +38,22 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
   const [drawFps, setDrawFps] = createSignal(0);
   const [bufferHealth, setBufferHealth] = createSignal("");
 
+  /** A new size empties a canvas, and the web view may have no picture ready to draw at once. So the last one stays. */
+  function resize(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, width: number, height: number) {
+    let last: HTMLCanvasElement | undefined;
+    if (canvas.width && canvas.height && drawnFrom) {
+      last = document.createElement("canvas");
+      last.width = canvas.width; last.height = canvas.height;
+      last.getContext("2d")?.drawImage(canvas, 0, 0);
+    }
+    canvas.width = width; canvas.height = height;
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, width, height);
+    if (!last) return;
+    const scale = Math.min(width / last.width, height / last.height);
+    ctx.drawImage(last, (width - last.width * scale) / 2, (height - last.height * scale) / 2, last.width * scale, last.height * scale);
+  }
+
   /** Draws the picture if it is a new one, or if the canvas got another size and lost it. */
   function draw(now: number) {
     const video = preview?.video(), canvas = canvasEl;
@@ -53,10 +69,8 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
     if (!resized && (!fresh || now - drawnAt < DRAW_MS)) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    if (resized) { canvas.width = width; canvas.height = height; }
+    if (resized) resize(canvas, ctx, width, height);
     const scale = Math.min(width / vw, height / vh);
-    ctx.fillStyle = "black";
-    ctx.fillRect(0, 0, width, height);
     ctx.drawImage(video, (width - vw * scale) / 2, (height - vh * scale) / 2, vw * scale, vh * scale);
     if (!fresh) return;
     drawnFrom = video; drawnTime = time; drawnAt = now;
@@ -93,7 +107,9 @@ export function VideoPlayer(props: VideoPlayerProps): JSX.Element {
         const url = URL.createObjectURL(source);
         video.muted = true;
         video.playsInline = true;
-        video.style.cssText = "position:absolute;width:1px;height:1px;opacity:0";
+        // In the corner, because WebKitGTK stops the clock of a video that lies outside the visible part of the page,
+        // and tells nobody. Below the canvas it depended on the rounding of the height whether that happened.
+        video.style.cssText = "position:absolute;top:0;left:0;width:1px;height:1px;opacity:0";
         host!.append(video);
         return { video, source, url, release() { video.remove(); URL.revokeObjectURL(url); } };
       },
