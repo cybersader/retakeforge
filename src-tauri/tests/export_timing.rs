@@ -336,13 +336,14 @@ fn measure(
         .collect();
     let output = dir.path().join("export.mp4");
     export_gops_with_chapters(
-        gops.clone(),
+        &mut gops.clone(),
         &clock,
         Some(recording.avc.clone()),
         Some(recording.aac.clone()),
         &chapters,
         &output,
         backend,
+        dir.path(),
     )
     .unwrap();
 
@@ -555,13 +556,14 @@ fn awkward_chapters_reach_the_file_through_every_exporter() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("export.mp4");
         export_gops_with_chapters(
-            gops.clone(),
+            &mut gops.clone(),
             &clock,
             Some(recording.avc.clone()),
             Some(recording.aac.clone()),
             &chapters,
             &output,
             backend,
+            dir.path(),
         )
         .unwrap();
         let info: serde_json::Value = serde_json::from_slice(&run(

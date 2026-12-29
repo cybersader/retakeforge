@@ -8,6 +8,9 @@
 pub mod clock;
 pub mod fmp4;
 pub mod remux;
+pub mod work;
 
-pub use clock::{GopOrigin, OutputClock, RecordedIn};
-pub use remux::{export_gops_with_chapters, export_to_file, OutputChapter, StitcherError};
+pub use clock::{GopOrigin, GopTimes, OutputClock, RecordedIn};
+pub use remux::{
+    export_gops_with_chapters, export_to_file, GroupReader, OutputChapter, StitcherError,
+};

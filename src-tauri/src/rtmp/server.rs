@@ -4,7 +4,7 @@
 //! Receives video/audio data from OBS and feeds it into the ring buffer.
 
 use super::{dvr::DvrPublisher, DvrFeed};
-use crate::buffer::{GopBuffer, PushedGop};
+use crate::buffer::{GopBuffer, PushedGop, SequencedGop};
 use crate::video::{Gop, GopBuilder};
 use crate::StreamStats;
 use bytes::Bytes;
@@ -50,14 +50,6 @@ pub enum RtmpEvent {
     StreamStopped {
         last_pts_ms: u64,
     },
-    VideoDataReceived {
-        timestamp_ms: u32,
-        size: usize,
-    },
-    AudioDataReceived {
-        timestamp_ms: u32,
-        size: usize,
-    },
     /// A complete GOP was pushed to the buffer. Identity and evidence are captured at the ring
     /// insertion site; consumers must not derive them from telemetry or current headers.
     GopPushed {
@@ -67,8 +59,92 @@ pub enum RtmpEvent {
         /// Persistent source identity stamped at the ring insertion site.
         source_id: crate::buffer::SourceId,
         pts_ms: u64,
-        gop: crate::video::Gop,
+        gop: QueuedGop,
     },
+    /// The recording is so far behind that a group no longer fits into the queue. It is lost.
+    GroupLost,
+}
+
+/// Footage that may wait for a slow disk. It is shared with the buffer, but the buffer lets go of
+/// it earlier, so without a limit high bitrates and long keyframe intervals could fill the memory.
+const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
+
+/// A group on its way to the recording, shared with the buffer.
+#[derive(Debug, Clone)]
+pub struct QueuedGop {
+    item: Arc<SequencedGop>,
+    _waiting: Arc<QueuedBytes>,
+}
+
+impl std::ops::Deref for QueuedGop {
+    type Target = Gop;
+
+    fn deref(&self) -> &Gop {
+        &self.item.gop
+    }
+}
+
+/// Counts as waiting until nobody holds the group's event any more.
+#[derive(Debug)]
+struct QueuedBytes {
+    total: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl Drop for QueuedBytes {
+    fn drop(&mut self) {
+        self.total.fetch_sub(self.bytes, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct EventQueue {
+    events: broadcast::Sender<RtmpEvent>,
+    waiting: Arc<AtomicUsize>,
+    max_bytes: usize,
+}
+
+impl EventQueue {
+    fn new() -> Self {
+        Self {
+            // Room for 100 groups, over a minute with the usual keyframe interval. A slow disk may
+            // hold up one save for seconds, and a full queue ends the recording. That is why
+            // nothing is sent for single packets.
+            events: broadcast::channel(100).0,
+            waiting: Arc::default(),
+            max_bytes: MAX_QUEUED_BYTES,
+        }
+    }
+
+    fn send(&self, event: RtmpEvent) {
+        let _ = self.events.send(event);
+    }
+
+    /// One group always fits, however large it is.
+    fn send_group(&self, pushed: PushedGop, item: Arc<SequencedGop>) {
+        let bytes = item.gop.total_size();
+        let before = self.waiting.fetch_add(bytes, Ordering::SeqCst);
+        let waiting = Arc::new(QueuedBytes {
+            total: self.waiting.clone(),
+            bytes,
+        });
+        if before > 0 && before + bytes > self.max_bytes {
+            drop(waiting);
+            tracing::error!(name: "rf.queue_full", waiting_bytes = before, group = pushed.seq, "The recording is too far behind");
+            return self.send(RtmpEvent::GroupLost);
+        }
+        self.send(RtmpEvent::GopPushed {
+            seq: pushed.seq,
+            generation: pushed.generation,
+            epoch_id: pushed.epoch_id,
+            source_id: pushed.source_id,
+            pts_ms: item.gop.pts.as_millis() as u64,
+            gop: QueuedGop {
+                item,
+                _waiting: waiting,
+            },
+        });
+    }
 }
 
 pub struct RtmpServer<B: GopBuffer + Send + Sync + 'static> {
@@ -76,7 +152,7 @@ pub struct RtmpServer<B: GopBuffer + Send + Sync + 'static> {
     buffer: Arc<B>,
     stats: Arc<StreamStats>,
     is_paused: Arc<std::sync::atomic::AtomicBool>,
-    event_tx: broadcast::Sender<RtmpEvent>,
+    event_tx: EventQueue,
     running: Arc<std::sync::atomic::AtomicBool>,
     /// Serializes ring insertion and event publication across concurrent RTMP clients. Clear-buffer
     /// takes the same gate before advancing the generation.
@@ -159,13 +235,12 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
         stats: Arc<StreamStats>,
         is_paused: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
-        let (event_tx, _) = broadcast::channel(100);
         Self {
             port,
             buffer,
             stats,
             is_paused,
-            event_tx,
+            event_tx: EventQueue::new(),
             running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             ingest_transaction: Arc::new(Mutex::new(())),
             event_apply_transaction: Arc::new(Mutex::new(())),
@@ -213,7 +288,7 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RtmpEvent> {
-        self.event_tx.subscribe()
+        self.event_tx.events.subscribe()
     }
 
     pub fn is_running(&self) -> bool {
@@ -554,7 +629,7 @@ fn aac_sequence_header(data: &Bytes) -> Option<Vec<u8>> {
 fn push_completed_if_current<B: GopBuffer + Send + Sync>(
     buffer: &B,
     completed: CompletedClientGop,
-) -> Option<(PushedGop, Gop)> {
+) -> Option<(PushedGop, Arc<SequencedGop>)> {
     let current_generation = buffer.ingest_generation();
     if !gop_generation_is_current(completed.builder_generation, current_generation) {
         warn!(
@@ -563,24 +638,23 @@ fn push_completed_if_current<B: GopBuffer + Send + Sync>(
         );
         return None;
     }
-    let gop = completed.gop;
-    let pushed = buffer.push_next(gop.clone());
+    let (pushed, item) = buffer.push_shared(completed.gop);
     debug_assert_eq!(pushed.generation, current_generation);
-    Some((pushed, gop))
+    Some((pushed, item))
 }
 
 async fn publish_completed_gop<B: GopBuffer + Send + Sync>(
     completed: CompletedClientGop,
     buffer: &Arc<B>,
     stats: &Arc<StreamStats>,
-    event_tx: &broadcast::Sender<RtmpEvent>,
+    event_tx: &EventQueue,
     ingest_transaction: &Arc<Mutex<()>>,
 ) {
     let gop_pts_ms = completed.gop.pts.as_millis() as u64;
     let gop_duration_us = completed.gop.duration.as_micros() as u64;
     let _ingest = ingest_transaction.lock().await;
     let push_start = std::time::Instant::now();
-    let Some((pushed, gop)) = push_completed_if_current(buffer.as_ref(), completed) else {
+    let Some((pushed, item)) = push_completed_if_current(buffer.as_ref(), completed) else {
         return;
     };
     let push_us = push_start.elapsed().as_micros() as u64;
@@ -608,14 +682,7 @@ async fn publish_completed_gop<B: GopBuffer + Send + Sync>(
         );
     }
 
-    let _ = event_tx.send(RtmpEvent::GopPushed {
-        seq: pushed.seq,
-        generation: pushed.generation,
-        epoch_id: pushed.epoch_id,
-        source_id: pushed.source_id,
-        pts_ms: gop_pts_ms,
-        gop,
-    });
+    event_tx.send_group(pushed, item);
 }
 
 /// Wall-clock microseconds since the epoch, matching the existing inline computation in
@@ -649,7 +716,7 @@ async fn finish_publisher<B: GopBuffer + Send + Sync>(
     gop_builder: &Arc<Mutex<GenerationTrackedGopBuilder>>,
     buffer: &Arc<B>,
     stats: &Arc<StreamStats>,
-    event_tx: &broadcast::Sender<RtmpEvent>,
+    event_tx: &EventQueue,
     ingest_transaction: &Arc<Mutex<()>>,
 ) {
     if !lease.is_held() {
@@ -665,7 +732,7 @@ async fn finish_publisher<B: GopBuffer + Send + Sync>(
         publish_completed_gop(completed, buffer, stats, event_tx, ingest_transaction).await;
     }
     let last_pts_ms = stats.last_timestamp_ms.load(Ordering::SeqCst);
-    let _ = event_tx.send(RtmpEvent::StreamStopped { last_pts_ms });
+    event_tx.send(RtmpEvent::StreamStopped { last_pts_ms });
     lease.release();
 }
 
@@ -674,7 +741,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
     buffer: Arc<B>,
     stats: Arc<StreamStats>,
     is_paused: Arc<std::sync::atomic::AtomicBool>,
-    event_tx: broadcast::Sender<RtmpEvent>,
+    event_tx: EventQueue,
     ingest_transaction: Arc<Mutex<()>>,
     active_publisher: Arc<AtomicBool>,
     dvr: Option<Arc<DvrFeed>>,
@@ -810,7 +877,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                 )
                 .await;
                 if publisher_lease.feed.is_none() {
-                    let _ = event_tx.send(RtmpEvent::ClientDisconnected);
+                    event_tx.send(RtmpEvent::ClientDisconnected);
                 }
                 break;
             }
@@ -920,7 +987,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
     stats: &Arc<StreamStats>,
     is_paused: &Arc<std::sync::atomic::AtomicBool>,
     was_paused: &mut bool,
-    event_tx: &broadcast::Sender<RtmpEvent>,
+    event_tx: &EventQueue,
     ingest_transaction: &Arc<Mutex<()>>,
     publisher_lease: &mut PublisherLease,
     turn: &mut Turn,
@@ -942,7 +1009,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
             if publisher_lease.feed.is_some() {
                 return Ok(());
             }
-            let _ = event_tx.send(RtmpEvent::ClientConnected {
+            event_tx.send(RtmpEvent::ClientConnected {
                 app_name: app_name.clone(),
             });
         }
@@ -1001,7 +1068,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 return Ok(());
             }
             stats.begin_stream();
-            let _ = event_tx.send(RtmpEvent::StreamStarted {
+            event_tx.send(RtmpEvent::StreamStarted {
                 stream_key: stream_key.clone(),
             });
         }
@@ -1118,11 +1185,6 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 info!("AVC sequence header detected ({} bytes)", header.len());
                 buffer.set_avc_sequence_header(header);
             }
-
-            let _ = event_tx.send(RtmpEvent::VideoDataReceived {
-                timestamp_ms,
-                size: data_len,
-            });
         }
 
         ServerSessionEvent::AudioDataReceived {
@@ -1180,11 +1242,6 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 info!("AAC sequence header detected ({} bytes)", header.len());
                 buffer.set_aac_sequence_header(header);
             }
-
-            let _ = event_tx.send(RtmpEvent::AudioDataReceived {
-                timestamp_ms,
-                size: data_len,
-            });
         }
 
         ServerSessionEvent::PublishStreamFinished {
@@ -1236,6 +1293,71 @@ mod tests {
         );
     }
 
+    /// Saving one group can take seconds while an export writes to the same disk. Nothing that arrives
+    /// meanwhile may push a group out of the queue, because that ends the recording.
+    #[tokio::test]
+    async fn a_slow_save_loses_no_group() {
+        use super::super::dvr::tests::sample;
+        use crate::buffer::RingBuffer;
+        use rml_rtmp::time::RtmpTimestamp;
+        let buffer = Arc::new(RingBuffer::with_defaults());
+        let stats = Arc::new(StreamStats::new());
+        let paused = Arc::new(AtomicBool::new(false));
+        let server = RtmpServer::new(1935, buffer.clone(), stats.clone(), paused.clone());
+        let mut slow = server.subscribe();
+        let mut lease = PublisherLease::new(server.active_publisher.clone());
+        assert!(lease.try_acquire());
+        let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
+        let builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new()));
+        let mut was_paused = false;
+        // Ten seconds with 50 pictures and 50 sound packets each.
+        for t in (0..=10_000).step_by(20) {
+            for video in [true, false] {
+                let app_name = String::new();
+                let stream_key = String::new();
+                let timestamp = RtmpTimestamp::new(t);
+                let event = if video {
+                    let kind = if t % 1000 == 0 { 0x17 } else { 0x27 };
+                    ServerSessionEvent::VideoDataReceived {
+                        app_name,
+                        stream_key,
+                        data: Bytes::from_static(sample(&[kind, 1])),
+                        timestamp,
+                    }
+                } else {
+                    ServerSessionEvent::AudioDataReceived {
+                        app_name,
+                        stream_key,
+                        data: Bytes::from_static(sample(&[0xaf, 1])),
+                        timestamp,
+                    }
+                };
+                handle_session_event(
+                    &event,
+                    &mut tokio::io::sink(),
+                    &mut session,
+                    &buffer,
+                    &builder,
+                    &stats,
+                    &paused,
+                    &mut was_paused,
+                    &server.event_tx,
+                    &server.ingest_transaction,
+                    &mut lease,
+                    &mut server.turn(),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        for second in 0..10 {
+            match slow.try_recv() {
+                Ok(RtmpEvent::GopPushed { pts_ms, .. }) => assert_eq!(pts_ms, second * 1000),
+                other => panic!("group {second} is gone: {other:?}"),
+            }
+        }
+    }
+
     /// New sound settings in the middle of a group belong to the next one. The first header of a
     /// stream completes what is already there.
     #[test]
@@ -1270,6 +1392,46 @@ mod tests {
         let sound_of = |epoch| buffer.codec_headers_for_epoch(epoch).unwrap().1.unwrap();
         assert_eq!(sound_of(0), [0xAF, 0, 1]);
         assert_eq!(sound_of(1), [0xAF, 0, 2]);
+    }
+
+    /// A disk that hangs must not fill the memory. What still fits is saved, and then the recording
+    /// ends.
+    #[test]
+    fn footage_that_waits_is_shared_and_limited() {
+        use crate::buffer::RingBuffer;
+        let buffer = RingBuffer::with_defaults();
+        let mut queue = EventQueue::new();
+        queue.max_bytes = 2_500;
+        let mut recording = queue.events.subscribe();
+        let group = |second: u64, bytes: usize| {
+            let at = Duration::from_secs(second);
+            let mut gop = Gop::new(at, at, Duration::from_secs(1));
+            gop.frames.push(crate::video::MediaFrame {
+                data: vec![1; bytes],
+                timestamp_ms: at.as_millis() as u32,
+                is_video: true,
+            });
+            let (pushed, item) = buffer.push_shared(gop);
+            queue.send_group(pushed, item);
+        };
+        for second in 0..3 {
+            group(second, 1_000);
+        }
+        assert_eq!(queue.waiting.load(Ordering::SeqCst), 2_000);
+        for seq in 0..2 {
+            let Ok(RtmpEvent::GopPushed { gop, .. }) = recording.try_recv() else {
+                panic!("group {seq} still fitted");
+            };
+            assert!(Arc::ptr_eq(&gop.item, &buffer.share_seq_range(seq, seq)[0]));
+        }
+        assert!(matches!(recording.try_recv(), Ok(RtmpEvent::GroupLost)));
+        assert_eq!(queue.waiting.load(Ordering::SeqCst), 0);
+        // A single group larger than the limit is no reason to stop.
+        group(3, 9_000);
+        assert!(matches!(
+            recording.try_recv(),
+            Ok(RtmpEvent::GopPushed { seq: 3, .. })
+        ));
     }
 
     /// The picture stands while the recording is paused and resumed, so no video packet tells the
@@ -1658,7 +1820,7 @@ mod tests {
         buffer: &crate::buffer::RingBuffer,
         data: Bytes,
         timestamp_ms: u64,
-    ) -> Option<(PushedGop, Gop)> {
+    ) -> Option<(PushedGop, Arc<SequencedGop>)> {
         let generation = buffer.ingest_generation();
         let completed =
             builder.push_video_data(&data, Duration::from_millis(timestamp_ms), generation);
@@ -1691,6 +1853,7 @@ mod tests {
         assert_eq!(preceding_a.0.epoch_id, 0);
         assert!(preceding_a
             .1
+            .gop
             .frames
             .iter()
             .any(|frame| frame.data.ends_with(&[0xA1])));
@@ -1787,15 +1950,11 @@ mod tests {
             Duration::from_secs(1),
             Duration::from_secs(1),
         );
-        let pushed = buffer.push_next(gop.clone());
-        let event = RtmpEvent::GopPushed {
-            seq: pushed.seq,
-            generation: pushed.generation,
-            epoch_id: pushed.epoch_id,
-            source_id: pushed.source_id,
-            pts_ms: 1_000,
-            gop,
-        };
+        let (pushed, item) = buffer.push_shared(gop);
+        let queue = EventQueue::new();
+        let mut events = queue.events.subscribe();
+        queue.send_group(pushed, item);
+        let event = events.try_recv().unwrap();
         assert!(gop_generation_is_current(
             pushed.generation,
             buffer.ingest_generation()

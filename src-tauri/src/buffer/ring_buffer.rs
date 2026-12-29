@@ -455,6 +455,18 @@ impl RingBuffer {
             .collect()
     }
 
+    /// Like `collect_seq_range`, but the groups are shared with the ring and not copied.
+    pub fn share_seq_range(&self, first_seq: u64, last_seq: u64) -> Vec<Arc<SequencedGop>> {
+        self.inner
+            .read()
+            .unwrap()
+            .gops
+            .iter()
+            .filter(|item| (first_seq..=last_seq).contains(&item.seq))
+            .cloned()
+            .collect()
+    }
+
     /// Copy only requested timing/identity rows and exact codec evidence under one brief lock.
     /// Media frame payloads stay in the ring and are never cloned by this metadata snapshot.
     pub fn snapshot_seq_range(
@@ -575,7 +587,7 @@ impl RingBuffer {
 }
 
 impl GopBuffer for RingBuffer {
-    fn push_next(&self, gop: Gop) -> PushedGop {
+    fn push_shared(&self, gop: Gop) -> (PushedGop, Arc<SequencedGop>) {
         let gop_size = gop.total_size();
         let mut inner = self.inner.write().unwrap();
         let seq = inner.next_seq;
@@ -602,13 +614,14 @@ impl GopBuffer for RingBuffer {
                 newest.seq
             );
         }
-        inner.gops.push_back(Arc::new(SequencedGop {
+        let item = Arc::new(SequencedGop {
             seq,
             generation,
             epoch_id,
             source_id,
             gop,
-        }));
+        });
+        inner.gops.push_back(item.clone());
         self.memory_bytes.fetch_add(gop_size, Ordering::SeqCst);
         self.enforce_limits(&mut inner.gops);
 
@@ -622,7 +635,7 @@ impl GopBuffer for RingBuffer {
                 .sum::<Duration>(),
             self.memory_bytes.load(Ordering::SeqCst)
         );
-        pushed
+        (pushed, item)
     }
 
     fn ingest_evidence(&self, seq: u64) -> Option<GopIngestEvidence> {

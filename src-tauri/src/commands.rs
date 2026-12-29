@@ -4,12 +4,12 @@
 
 use crate::buffer::GopBuffer;
 use crate::media_backend::{self, MediaBackend};
-use crate::stitcher::{GopOrigin, RecordedIn};
+use crate::stitcher::{GopOrigin, GopTimes, RecordedIn};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Sequence-keyed thumbnails live in a separate cache from the legacy PTS-keyed timeline cache.
@@ -272,6 +272,17 @@ pub async fn export_recording(
             .unwrap_or("none".to_string())
     );
 
+    let bytes = gops.iter().map(|gop| gop.total_size() as u64).sum();
+    if let Some(error) = check_export_space(&state, std::path::Path::new(&output_path), bytes) {
+        return Ok(ExportResult {
+            success: false,
+            output_path: None,
+            error: Some(error),
+            gops_exported: 0,
+            warning: None,
+        });
+    }
+    let work_dir = export_work_dir(&state);
     let backend = state.media_backend();
     let result = tokio::task::spawn_blocking(move || {
         let clock = crate::stitcher::OutputClock::new(&gops, &origins);
@@ -282,6 +293,7 @@ pub async fn export_recording(
             aac_header,
             std::path::Path::new(&output_path),
             backend,
+            &work_dir,
         )
     })
     .await
@@ -336,7 +348,95 @@ pub async fn export_project(
         .map_err(|error| format!("Export worker failed: {error}"))?
 }
 
-/// The groups of one Take, and how many of them the ring had. Numbers alone do not prove whose footage
+/// Where a group of the export is. Only groups that are on no disk are kept in memory, and those are
+/// shared with the buffer.
+#[derive(Clone)]
+enum Place {
+    Memory(Arc<crate::buffer::SequencedGop>),
+    File(Arc<crate::spool::SpoolReadSnapshot>),
+}
+
+impl Place {
+    fn missing() -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "group is gone")
+    }
+
+    fn bytes(&self, seq: u64) -> u64 {
+        match self {
+            Self::Memory(item) => item.gop.total_size() as u64,
+            Self::File(snapshot) => snapshot.record_len(seq).unwrap_or(0),
+        }
+    }
+
+    fn times(&self, seq: u64) -> std::io::Result<GopTimes> {
+        match self {
+            Self::Memory(item) => Ok(GopTimes::of(&item.gop)),
+            Self::File(snapshot) => crate::take_media::spool_read(|| {
+                let heads = snapshot.open_reader()?.read_heads(seq)?;
+                heads.as_ref().map(GopTimes::of).ok_or_else(Self::missing)
+            }),
+        }
+    }
+}
+
+struct ExportGroup {
+    seq: u64,
+    recorded_in: RecordedIn,
+    place: Place,
+    times: GopTimes,
+}
+
+/// The groups of an export. Their times are known, and their payloads are read one group at a time.
+struct ExportFootage {
+    groups: Vec<ExportGroup>,
+    /// The newest groups are here as well. They help out if the disk cannot give one back.
+    buffer: Arc<crate::buffer::RingBuffer>,
+}
+
+fn group_in_memory(
+    buffer: &crate::buffer::RingBuffer,
+    seq: u64,
+    recorded_in: RecordedIn,
+) -> Option<Arc<crate::buffer::SequencedGop>> {
+    buffer
+        .share_seq_range(seq, seq)
+        .into_iter()
+        .find(|item| RecordedIn::Session(item.source_id) == recorded_in)
+}
+
+fn log_unreadable_group(seq: u64, error: &std::io::Error, in_memory: bool) {
+    tracing::error!(name: "rf.export_footage", group = seq, os_error = error.raw_os_error(), kind = ?error.kind(), in_memory, "Recorded footage cannot be read");
+}
+
+impl crate::stitcher::GroupReader for ExportFootage {
+    fn count(&self) -> usize {
+        self.groups.len()
+    }
+
+    fn read(&mut self, index: usize) -> std::io::Result<std::borrow::Cow<'_, crate::video::Gop>> {
+        use std::borrow::Cow;
+        let group = &self.groups[index];
+        let gop = match &group.place {
+            Place::Memory(item) => return Ok(Cow::Borrowed(&item.gop)),
+            Place::File(snapshot) => {
+                crate::take_media::spool_read(|| snapshot.open_reader()?.read_gop(group.seq))
+            }
+        };
+        // Everything after this group is placed by the times that were read first.
+        let gop = gop.and_then(|gop| {
+            gop.filter(|gop| GopTimes::of(gop) == group.times)
+                .ok_or_else(Place::missing)
+        });
+        gop.map(Cow::Owned).or_else(|error| {
+            let item = group_in_memory(&self.buffer, group.seq, group.recorded_in)
+                .filter(|item| GopTimes::of(&item.gop) == group.times);
+            log_unreadable_group(group.seq, &error, item.is_some());
+            item.map(|item| Cow::Owned(item.gop.clone())).ok_or(error)
+        })
+    }
+}
+
+/// The groups of one Take. Numbers alone do not prove whose footage
 /// it is: a Take that names its source gets groups of that source or none. Holes stay holes, and a file
 /// fills one only with the group that was saved under that number. Every group says which recording it
 /// is from, so that the export knows where footage runs on and where it is joined.
@@ -344,57 +444,132 @@ fn groups_of_take(
     state: &AppState,
     take: &crate::types::Take,
     range: &crate::types::BufferRange,
-) -> (
-    std::collections::BTreeMap<u64, (RecordedIn, crate::video::Gop)>,
-    usize,
-) {
+) -> std::collections::BTreeMap<u64, (RecordedIn, Place)> {
     let (first, last) = (range.first_gop_index, range.last_gop_index);
-    let expected = (last.saturating_sub(first) + 1) as usize;
     let ours = |source: Option<crate::buffer::SourceId>| match &take.media_source_id {
         Some(own) => source.is_some_and(|id| id.to_hex() == *own),
         None => true,
     };
-    let mut got: std::collections::BTreeMap<u64, (RecordedIn, crate::video::Gop)> = state
-        .buffer
-        .collect_seq_range(first, last)
-        .into_iter()
-        .filter(|item| ours(Some(item.source_id)))
-        .map(|item| (item.seq, (RecordedIn::Session(item.source_id), item.gop)))
-        .collect();
-    let ring_resolved = got.len();
-    let mut fill = |place: usize, spool: &mut crate::spool::GopSpool| {
-        if got.len() >= expected || !ours(spool.source_id()) {
+    let mut got = std::collections::BTreeMap::new();
+    // Each lock is held only to note where the groups are. Ingest needs the active file for every one.
+    let mut fill = |place: usize, spool: &crate::spool::GopSpool| {
+        if !ours(spool.source_id()) {
             return;
         }
         let recorded_in = spool
             .source_id()
             .map_or(RecordedIn::Unnamed(place), RecordedIn::Session);
-        match spool.read_range(first, last) {
-            Ok(read) => {
-                for (seq, gop) in read {
-                    got.entry(seq).or_insert((recorded_in, gop));
-                }
-            }
-            Err(e) => tracing::warn!(
-                "Project export: spool read failed for seqs {}..={}: {}",
-                first,
-                last,
-                e
-            ),
+        let snapshot = Arc::new(spool.snapshot_read_range(first, last));
+        for seq in snapshot.seqs() {
+            got.entry(seq)
+                .or_insert_with(|| (recorded_in, Place::File(snapshot.clone())));
         }
     };
-    // Each lock is held for its own reads only. Ingest needs the active file for every group.
-    if let Ok(mut active) = state.spool.lock() {
-        if let Some(spool) = active.as_mut() {
+    if let Ok(active) = state.spool.lock() {
+        if let Some(spool) = active.as_ref() {
             fill(0, spool);
         }
     }
-    if let Ok(mut archived) = state.archived_spools.lock() {
-        for (place, spool) in archived.iter_mut().enumerate() {
+    if let Ok(archived) = state.archived_spools.lock() {
+        for (place, spool) in archived.iter().enumerate() {
             fill(place + 1, spool);
         }
     }
-    (got, ring_resolved)
+    for item in state.buffer.share_seq_range(first, last) {
+        if ours(Some(item.source_id)) {
+            got.entry(item.seq)
+                .or_insert_with(|| (RecordedIn::Session(item.source_id), Place::Memory(item)));
+        }
+    }
+    got
+}
+
+/// Where an export writes its intermediate file: beside the footage. That is always a real disk with
+/// room for recordings, while the system's folder for temporary files is often kept in memory. And
+/// what a crash leaves there is ours to remove, which it would not be beside the video.
+fn export_work_dir(state: &AppState) -> std::path::PathBuf {
+    work_dir_beside_footage(&state.data_dir)
+}
+
+fn work_dir_beside_footage(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("spool").join("export")
+}
+
+/// At the start of the app: remove the working files of exports that were cut off. This is only the
+/// app's own folder. What a killed export leaves beside a video stays, because that folder belongs
+/// to the person.
+pub fn remove_export_leftovers(data_dir: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        let removed = crate::stitcher::work::remove_leftovers(&work_dir_beside_footage(&data_dir));
+        if removed > 0 {
+            tracing::info!(name: "rf.export_leftovers", removed, "Removed working files of unfinished exports");
+        }
+    });
+}
+
+/// Says before an export begins that it cannot fit. `bytes` is the size of the footage, `disks` what
+/// is free beside the footage and beside the video.
+fn export_does_not_fit(
+    bytes: u64,
+    disks: (Option<u64>, Option<u64>),
+    same_disk: bool,
+    recording: bool,
+) -> Option<String> {
+    // Container and packet headers.
+    let file = bytes + bytes / 50;
+    // A recording that goes on meanwhile must not run into a full disk.
+    let keep = if recording { 1 << 30 } else { 16 << 20 };
+    let size = |bytes: u64| match bytes {
+        0..1_000_000_000 => format!("{} MB", bytes.div_ceil(1_000_000)),
+        1_000_000_000..10_000_000_000 => format!("{:.1} GB", bytes as f64 / 1e9),
+        _ => format!("{} GB", bytes / 1_000_000_000),
+    };
+    let (needed, reason) = if same_disk {
+        (2 * file + keep, "for the video and a temporary file")
+    } else {
+        (file + keep, "for a temporary file")
+    };
+    if let Some(free) = disks.0.filter(|free| *free < needed) {
+        return Some(format!(
+            "This export needs about {} on the drive with your recordings {reason}. Only {} are free. Make room there and try again.",
+            size(needed),
+            size(free)
+        ));
+    }
+    let needed = file + (16 << 20);
+    let free = disks.1.filter(|free| !same_disk && *free < needed)?;
+    Some(format!(
+        "The video needs about {}. Only {} are free on the chosen drive. Choose another drive.",
+        size(needed),
+        size(free)
+    ))
+}
+
+/// `export_does_not_fit` for the disks of this computer. A disk that does not answer is no reason to
+/// refuse.
+fn check_export_space(state: &AppState, output: &std::path::Path, bytes: u64) -> Option<String> {
+    let footage = state.data_dir.join("spool");
+    let footage = if footage.is_dir() {
+        &footage
+    } else {
+        &state.data_dir
+    };
+    // A link to an existing video is followed when it is saved.
+    let output = output.canonicalize().unwrap_or_else(|_| output.into());
+    let video = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let message = export_does_not_fit(
+        bytes,
+        ((state.free_space)(footage), (state.free_space)(video)),
+        crate::recording::same_disk(footage, video),
+        state.assignment_started.load(Ordering::SeqCst),
+    );
+    if message.is_some() {
+        tracing::warn!(name: "rf.export_space", bytes, "There is not enough room for this export");
+    }
+    message
 }
 
 struct ProjectExport {
@@ -432,14 +607,23 @@ impl ProjectExport {
 
 /// Plain core, called on a blocking worker for GOP collection and remux/validation.
 fn export_project_core(job: ProjectExport, state: &AppState) -> Result<ExportResult, String> {
-    export_project_core_with(job, state, crate::stitcher::export_gops_with_chapters)
+    let work_dir = export_work_dir(state);
+    export_project_core_with(
+        job,
+        state,
+        |groups, clock, avc, aac, chapters, path, backend| {
+            crate::stitcher::export_gops_with_chapters(
+                groups, clock, avc, aac, chapters, path, backend, &work_dir,
+            )
+        },
+    )
 }
 
 fn export_project_core_with(
     job: ProjectExport,
     state: &AppState,
     render: impl FnOnce(
-        Vec<crate::video::Gop>,
+        &mut ExportFootage,
         &crate::stitcher::OutputClock,
         Option<Vec<u8>>,
         Option<Vec<u8>>,
@@ -479,7 +663,7 @@ fn export_project_core_with(
         });
     }
 
-    let mut gops: Vec<crate::video::Gop> = Vec::new();
+    let mut groups: Vec<ExportGroup> = Vec::new();
     let mut origins: Vec<GopOrigin> = Vec::new();
     let mut footage: Vec<TakeFootage> = Vec::new();
     let mut headers = ExportHeaders::default();
@@ -522,8 +706,7 @@ fn export_project_core_with(
                 full_range
             };
         let expected = (range.last_gop_index.saturating_sub(range.first_gop_index) + 1) as usize;
-        let (got, ring_resolved) = groups_of_take(state, matched_take, &range);
-        spooled_gops += got.len().saturating_sub(ring_resolved);
+        let got = groups_of_take(state, matched_take, &range);
         let resolved = got.len();
         if resolved < expected {
             if crate::spool::swept_spool_identity_for_range(
@@ -538,15 +721,45 @@ fn export_project_core_with(
                 no_retention_record_takes += 1;
             }
         }
-        let take_footage =
-            TakeFootage::new(entry.segment_ref.segment, matched_take, gops.len(), &got);
         let recorded_in = got.iter().map(|(seq, (source, _))| (*seq, *source));
         headers.note_groups(state, &recorded_in.collect());
-        let take = footage.len();
-        for (seq, (source, gop)) in got {
+        let (take, first_index) = (footage.len(), groups.len());
+        let mut lengths = std::collections::BTreeMap::new();
+        for (seq, (source, mut place)) in got {
+            let mut times = place.times(seq);
+            if let Err(error) = &times {
+                let item = group_in_memory(&state.buffer, seq, source);
+                log_unreadable_group(seq, error, item.is_some());
+                if let Some(item) = item {
+                    times = Ok(GopTimes::of(&item.gop));
+                    place = Place::Memory(item);
+                }
+            }
+            let Ok(times) = times else {
+                return Ok(ExportResult {
+                    success: false,
+                    output_path: None,
+                    error: Some(crate::stitcher::remux::UNREADABLE_FOOTAGE.to_string()),
+                    gops_exported: 0,
+                    warning: None,
+                });
+            };
+            spooled_gops += usize::from(matches!(place, Place::File(_)));
+            lengths.insert(seq, times.length_ms as u64);
             origins.push(GopOrigin { take, source, seq });
-            gops.push(gop);
+            groups.push(ExportGroup {
+                seq,
+                recorded_in: source,
+                place,
+                times,
+            });
         }
+        let take_footage = TakeFootage::new(
+            entry.segment_ref.segment,
+            matched_take,
+            first_index,
+            &lengths,
+        );
         footage.push(take_footage);
         if resolved == 0 {
             skipped_takes += 1; // nothing in ring OR spool — predates the spool / spool failed
@@ -569,7 +782,7 @@ fn export_project_core_with(
             spooled_gops
         );
     }
-    if gops.is_empty() {
+    if groups.is_empty() {
         return Ok(ExportResult {
             success: false,
             output_path: None,
@@ -579,7 +792,8 @@ fn export_project_core_with(
         });
     }
 
-    let clock = crate::stitcher::OutputClock::new(&gops, &origins);
+    let times: Vec<GopTimes> = groups.iter().map(|group| group.times).collect();
+    let clock = crate::stitcher::OutputClock::from_times(&times, &origins);
     let chapters = output_chapters(&edl, &footage, &clock);
 
     // The headers that belong to the footage. Old recordings do not name them; they get the same
@@ -592,10 +806,30 @@ fn export_project_core_with(
         }
     };
     let mixed = headers.mixed.then_some(MIXED_SETTINGS);
-    let gop_count = gops.len();
+    let gop_count = groups.len();
+    let bytes = groups.iter().map(|g| g.place.bytes(g.seq)).sum();
+    if let Some(error) = check_export_space(state, std::path::Path::new(&output_path), bytes) {
+        return Ok(ExportResult {
+            success: false,
+            output_path: None,
+            error: Some(error),
+            gops_exported: 0,
+            warning: None,
+        });
+    }
+    let mut groups = ExportFootage {
+        groups,
+        buffer: state.buffer.clone(),
+    };
     let path = std::path::Path::new(&output_path);
     match render(
-        gops, &clock, avc_header, aac_header, &chapters, path, backend,
+        &mut groups,
+        &clock,
+        avc_header,
+        aac_header,
+        &chapters,
+        path,
+        backend,
     ) {
         Ok(final_path) => Ok(ExportResult {
             success: true,
@@ -717,7 +951,7 @@ impl TakeFootage {
         segment: crate::types::SegmentId,
         take: &crate::types::Take,
         first_index: usize,
-        resolved: &std::collections::BTreeMap<u64, (RecordedIn, crate::video::Gop)>,
+        lengths: &std::collections::BTreeMap<u64, u64>,
     ) -> Self {
         let range = &take.buffer_range;
         let count = range.last_gop_index.saturating_sub(range.first_gop_index) + 1;
@@ -727,8 +961,8 @@ impl TakeFootage {
         let gops = (range.first_gop_index..=range.last_gop_index)
             .map(|seq| {
                 let start = at;
-                let found = resolved.get(&seq);
-                at += found.map_or(usual_ms, |(_, gop)| gop.duration.as_millis() as u64);
+                let found = lengths.get(&seq);
+                at += found.copied().unwrap_or(usual_ms);
                 (
                     start,
                     found.map(|_| {
@@ -3674,6 +3908,7 @@ pub(crate) fn mirror_frame_jpeg_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stitcher::GroupReader as _;
     use crate::video::{Gop, MediaFrame};
     use std::time::Duration;
 
@@ -4017,19 +4252,19 @@ mod tests {
         take.buffer_range.first_gop_index = 10;
         take.buffer_range.last_gop_index = 12;
         take.media_source_id = Some(own.to_hex());
-        assert!(groups_of_take(&app, &take, &take.buffer_range).0.is_empty());
+        assert!(groups_of_take(&app, &take, &take.buffer_range).is_empty());
 
         let strange = app.spool.lock().unwrap().take().unwrap();
         app.archived_spools.lock().unwrap().push(strange);
         mount_active_spool(&app, "session-2.gopspool", own, &[10, 11]);
-        let got = groups_of_take(&app, &take, &take.buffer_range).0;
+        let got = groups_of_take(&app, &take, &take.buffer_range);
         // The export clock joins or continues by this, so it has to be the Take's own recording.
         assert!(got
             .values()
             .all(|(from, _)| *from == RecordedIn::Session(own)));
         assert_eq!(got.into_keys().collect::<Vec<_>>(), [10, 11]);
         take.media_source_id = Some(other.to_hex());
-        assert_eq!(groups_of_take(&app, &take, &take.buffer_range).0.len(), 3);
+        assert_eq!(groups_of_take(&app, &take, &take.buffer_range).len(), 3);
     }
 
     /// Regression: capture keeps appending while an older take is resolved, so the active spool's
@@ -4246,8 +4481,8 @@ mod tests {
         *app.project.write().unwrap() = other;
         let result = export_project_core_with(queued, &app, |gops, _, _, _, _, path, _| {
             assert_eq!(path, std::path::Path::new("a.mp4"));
-            assert_eq!(gops.len(), 1);
-            assert_eq!(gops[0].frames[0].data, vec![11; 16]);
+            assert_eq!(gops.count(), 1);
+            assert_eq!(gops.read(0).unwrap().frames[0].data, vec![11; 16]);
             Ok(crate::stitcher::remux::ExportedFile {
                 path: path.into(),
                 warning: None,
@@ -4309,7 +4544,7 @@ mod tests {
                 ProjectExport::capture(&app, "out.mp4".into(), None).unwrap(),
                 &app,
                 |gops, _, avc, aac, _, output, _| {
-                    assert_eq!(gops.len(), 1);
+                    assert_eq!(gops.count(), 1);
                     assert_eq!(avc.as_deref(), Some(&[1, 2, 3][..]));
                     assert_eq!(aac.as_deref(), Some(&[4, 5][..]));
                     assert!(
@@ -4432,7 +4667,7 @@ mod tests {
 
             let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
             let result = export_project_core_with(job, &app, |gops, _, _, _, chapters, path, _| {
-                assert_eq!(gops.len(), 92);
+                assert_eq!(gops.count(), 92);
                 let starts: Vec<_> = chapters
                     .iter()
                     .map(|c| (c.title.as_str(), c.start_ms))
@@ -4488,7 +4723,7 @@ mod tests {
         *app.project.write().unwrap() = one_take_project(take);
         let job = ProjectExport::capture(&app, "out.mp4".into(), Some(true)).unwrap();
         let result = export_project_core_with(job, &app, |gops, _, _, _, chapters, path, _| {
-            assert_eq!(gops.len(), 2);
+            assert_eq!(gops.count(), 2);
             let starts: Vec<_> = chapters
                 .iter()
                 .map(|c| (&c.title[..], c.start_ms))
@@ -4502,6 +4737,94 @@ mod tests {
         })
         .unwrap();
         assert!(result.success);
+    }
+
+    /// A project with one Take of ten groups that are only on the disk, as after a restart.
+    fn saved_take(dir: &std::path::Path) -> crate::types::Take {
+        let spool_dir = dir.join("spool");
+        std::fs::create_dir_all(&spool_dir).unwrap();
+        let mut spool =
+            crate::spool::GopSpool::create(&spool_dir.join("session-100.gopspool")).unwrap();
+        for (seq, gop) in footage(0, 10, None).iter().enumerate() {
+            spool.append(seq as u64 + 1, gop).unwrap();
+        }
+        take_with_press(1, 10_000, 1, 10, None, None)
+    }
+
+    /// Recording needs the lock on its file for every group that arrives.
+    #[test]
+    fn the_export_reads_without_the_lock_on_the_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = saved_take(dir.path());
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        *app.project.write().unwrap() = one_take_project(take);
+        let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+        let result = export_project_core_with(job, &app, |gops, clock, _, _, _, path, _| {
+            let _active = app.spool.lock().unwrap();
+            let _archived = app.archived_spools.lock().unwrap();
+            assert_eq!(gops.count(), 10);
+            assert_eq!(clock.end_ms(), 10_000);
+            for (n, expected) in footage(0, 10, None).iter().enumerate() {
+                assert_eq!(gops.read(n).unwrap().frames, expected.frames);
+            }
+            Ok(crate::stitcher::remux::ExportedFile {
+                path: path.into(),
+                warning: None,
+            })
+        })
+        .unwrap();
+        assert!(result.success);
+    }
+
+    /// The footage is damaged before the export, and between its first look and the reading.
+    #[test]
+    fn footage_that_cannot_be_read_ends_the_export_and_keeps_the_older_video() {
+        use std::io::{Read, Seek, SeekFrom, Write};
+        for damage_later in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let take = saved_take(dir.path());
+            let app = crate::AppState::new(dir.path().to_path_buf());
+            *app.project.write().unwrap() = one_take_project(take);
+            let output = dir.path().join("video.mp4");
+            std::fs::write(&output, b"the older video").unwrap();
+            let damage = || {
+                let path = dir.path().join("spool").join("session-100.gopspool");
+                let mut file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                    .unwrap();
+                let half = file.metadata().unwrap().len() / 2;
+                file.seek(SeekFrom::Start(half)).unwrap();
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                file.seek(SeekFrom::Start(half)).unwrap();
+                file.write_all(&vec![0xEE; bytes.len()]).unwrap();
+            };
+            if !damage_later {
+                damage();
+            }
+            let name = output.to_string_lossy().to_string();
+            let job = ProjectExport::capture(&app, name, None).unwrap();
+            let result =
+                export_project_core_with(job, &app, |gops, clock, avc, aac, _, path, _| {
+                    damage();
+                    let flv = dir.path().join("export.flv");
+                    crate::stitcher::remux::write_combined_flv(gops, clock, avc, aac, &flv)?;
+                    std::fs::write(path, b"a new video")?;
+                    Ok(crate::stitcher::remux::ExportedFile {
+                        path: path.into(),
+                        warning: None,
+                    })
+                })
+                .unwrap();
+            assert!(!result.success);
+            assert_eq!(
+                result.error.unwrap(),
+                crate::stitcher::remux::UNREADABLE_FOOTAGE
+            );
+            assert_eq!(std::fs::read(&output).unwrap(), b"the older video");
+        }
     }
 
     /// Two recordings with their own headers, a third one that does not know its headers, and a live
@@ -4591,5 +4914,180 @@ mod tests {
             let picture = seq_thumbnail_jpeg_blocking(&app, seq).unwrap();
             assert!(picture.unwrap().starts_with(&[0xff, 0xd8]));
         }
+    }
+
+    /// The disk gives back rubbish for the newest groups, but they are still in the buffer.
+    #[test]
+    fn a_group_that_the_disk_lost_comes_from_memory() {
+        for damage_later in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = crate::AppState::new(dir.path().to_path_buf());
+            let mut spool =
+                crate::spool::GopSpool::create_session(dir.path(), app.buffer.source_id()).unwrap();
+            let epoch = crate::buffer::CodecEpoch::from_headers(0, Some(&[1]), Some(&[2]));
+            let groups = footage(0, 5, None);
+            let mut seqs = Vec::new();
+            for gop in &groups {
+                let seq = app.buffer.push_next(gop.clone()).seq;
+                spool.append_evidenced(seq, 0, gop, &epoch).unwrap();
+                seqs.push(seq);
+            }
+            let path = spool.path().to_path_buf();
+            *app.spool.lock().unwrap() = Some(spool);
+            let take = take_with_press(1, 5_000, seqs[0], seqs[4], None, None);
+            *app.project.write().unwrap() = one_take_project(take);
+            let damage = || {
+                let len = std::fs::metadata(&path).unwrap().len() as usize;
+                std::fs::write(&path, vec![0xEE; len]).unwrap();
+            };
+            if !damage_later {
+                damage();
+            }
+            let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+            let result = export_project_core_with(job, &app, |gops, _, _, _, _, path, _| {
+                damage();
+                for (n, expected) in groups.iter().enumerate() {
+                    assert_eq!(gops.read(n).unwrap().frames, expected.frames);
+                }
+                // Once the buffer has let go of them as well, they are gone.
+                app.buffer.clear();
+                if damage_later {
+                    assert!(gops.read(0).is_err());
+                }
+                Ok(crate::stitcher::remux::ExportedFile {
+                    path: path.into(),
+                    warning: None,
+                })
+            })
+            .unwrap();
+            assert!(result.success, "{:?}", result.error);
+        }
+    }
+
+    #[test]
+    fn an_export_without_room_says_which_drive_and_how_much() {
+        const GB: u64 = 1_000_000_000;
+        let says = |free: (u64, u64), same, recording| {
+            export_does_not_fit(10 * GB, (Some(free.0), Some(free.1)), same, recording)
+        };
+        // One disk holds the footage, the temporary file and the video.
+        assert_eq!(
+            says((12 * GB, 12 * GB), true, false).unwrap(),
+            "This export needs about 20 GB on the drive with your recordings for the video and a temporary file. Only 12 GB are free. Make room there and try again."
+        );
+        assert_eq!(says((21 * GB, 21 * GB), true, false), None);
+        // A recording that goes on keeps a gigabyte.
+        assert!(says((21 * GB, 21 * GB), true, true).is_some());
+        // Two disks.
+        assert_eq!(says((12 * GB, 12 * GB), false, false), None);
+        assert!(says((GB / 2, 12 * GB), false, false)
+            .unwrap()
+            .contains("Only 500 MB are free. Make room there"));
+        assert_eq!(
+            says((12 * GB, 2 * GB), false, false).unwrap(),
+            "The video needs about 10 GB. Only 2.0 GB are free on the chosen drive. Choose another drive."
+        );
+        assert_eq!(
+            export_does_not_fit(10 * GB, (None, None), false, true),
+            None
+        );
+    }
+
+    /// Refused before anything is written, and never through the folder for temporary files.
+    #[test]
+    fn an_export_that_does_not_fit_never_begins() {
+        let dir = tempfile::tempdir().unwrap();
+        let take = saved_take(dir.path());
+        let mut app = crate::AppState::new(dir.path().to_path_buf());
+        *app.project.write().unwrap() = one_take_project(take);
+        assert!(export_work_dir(&app).starts_with(dir.path()));
+        app.free_space = |_| Some(1000);
+        let output = dir.path().join("video.mp4").to_string_lossy().to_string();
+        let job = ProjectExport::capture(&app, output, None).unwrap();
+        let result = export_project_core_with(job, &app, |_, _, _, _, _, _, _| {
+            panic!("the export began");
+        })
+        .unwrap();
+        assert!(result.error.unwrap().contains("drive with your recordings"));
+        assert!(!export_work_dir(&app).exists());
+        assert!(crate::recording::same_disk(dir.path(), dir.path()));
+    }
+
+    /// Codec headers, B-frames, sound that is sent early and late, two Takes in another order: the
+    /// packets that are read from the disk one group at a time are those that were recorded.
+    #[test]
+    fn an_export_from_the_disk_is_the_same_as_one_from_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let source = app.buffer.source_id();
+        let headers = [vec![0x17, 0, 0, 0, 0, 1, 2], vec![0xAF, 0, 0x11, 0x90]];
+        let epoch =
+            crate::buffer::CodecEpoch::from_headers(0, Some(&headers[0]), Some(&headers[1]));
+        let mut spool = crate::spool::GopSpool::create_session(dir.path(), source).unwrap();
+        let mut recorded = Vec::new();
+        for second in 0..12u64 {
+            let start = second as u32 * 1000;
+            let mut gop = gop(second);
+            let packet = |prefix: &[u8], len: u32, timestamp_ms, is_video| MediaFrame {
+                data: [prefix, &vec![second as u8; len as usize]].concat(),
+                timestamp_ms,
+                is_video,
+            };
+            gop.frames = vec![packet(&headers[0], 0, start, true)];
+            for n in 0..30u32 {
+                let kind = if n == 0 { 0x17 } else { 0x27 };
+                let shown_later = if n % 3 == 1 { 100 } else { 33 };
+                let prefix = [kind, 1, 0, 0, shown_later];
+                gop.frames
+                    .push(packet(&prefix, 100 + n * 700, start + n * 100 / 3, true));
+                // The last sound of a second is sent with a time in the next one.
+                let sound = start + 5 + n * 35;
+                gop.frames.push(packet(&[0xAF, 1], 200 + n, sound, false));
+            }
+            spool.append_evidenced(second, 0, &gop, &epoch).unwrap();
+            recorded.push(gop);
+        }
+        *app.spool.lock().unwrap() = Some(spool);
+        let mut project = one_take_project(take_with_press(1, 6_000, 6, 11, None, None));
+        project.segments[0]
+            .takes
+            .push(take_with_press(2, 6_000, 0, 5, None, None));
+        for take in &mut project.segments[0].takes {
+            take.media_source_id = Some(source.to_hex());
+        }
+        *app.project.write().unwrap() = project;
+        let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+        let result = export_project_core_with(job, &app, |gops, _, avc, aac, _, path, _| {
+            use crate::stitcher::remux::write_combined_flv;
+            assert_eq!(
+                (avc.as_ref(), aac.as_ref()),
+                (Some(&headers[0]), Some(&headers[1]))
+            );
+            let order: Vec<u64> = (6..12).chain(0..6).collect();
+            let mut memory: Vec<Gop> = order
+                .iter()
+                .map(|n| recorded[*n as usize].clone())
+                .collect();
+            let origins: Vec<GopOrigin> = order
+                .iter()
+                .map(|seq| GopOrigin {
+                    take: usize::from(*seq < 6),
+                    source: RecordedIn::Session(source),
+                    seq: *seq,
+                })
+                .collect();
+            let clock = crate::stitcher::OutputClock::new(&memory, &origins);
+            let files = ["disk.flv", "memory.flv"].map(|name| dir.path().join(name));
+            write_combined_flv(gops, &clock, avc.clone(), aac.clone(), &files[0])?;
+            write_combined_flv(&mut memory, &clock, avc, aac, &files[1])?;
+            let [disk, memory] = files.map(|path| std::fs::read(path).unwrap());
+            assert!(disk.len() > 1_000_000 && disk == memory);
+            Ok(crate::stitcher::remux::ExportedFile {
+                path: path.into(),
+                warning: None,
+            })
+        })
+        .unwrap();
+        assert!(result.success, "{:?}", result.error);
     }
 }

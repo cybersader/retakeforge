@@ -1174,6 +1174,7 @@ fn main() {
             });
             tracing::info!("App data directory: {}", data_dir.display());
 
+            commands::remove_export_leftovers(data_dir.clone());
             // Create and manage app state with data_dir
             app.manage(AppState::with_clip_folders(
                 data_dir,
@@ -1359,7 +1360,12 @@ fn main() {
                             }
                             tracing::info!(target: "retakeforge::project", "Live: stream stopped");
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        lost @ (Err(tokio::sync::broadcast::error::RecvError::Lagged(_))
+                        | Ok(rtmp::RtmpEvent::GroupLost)) => {
+                            let n = match lost {
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => n,
+                                _ => 1,
+                            };
                             let st = app_handle.state::<AppState>();
                             st.diag.record(
                                 retakeforge::diag::schema::DiagEvent::new(
@@ -1739,6 +1745,9 @@ fn main() {
             match exit_latch.on_exit_requested() {
                 ExitRequestPolicy::PreventAndStartDrain => {
                     api.prevent_exit();
+                    // An export ends with the app, as a recording does. It stops FFmpeg and removes
+                    // its unfinished files, also those beside the video.
+                    media_backend::stop::EXPORTS.stop();
                     let app_handle = app_handle.clone();
                     let exit_latch = Arc::clone(&exit_latch);
                     tauri::async_runtime::spawn(async move {
@@ -1759,6 +1768,12 @@ fn main() {
                         shutdown_iroh(&state).await;
                         state.kwin_sensor.shutdown().await;
                         state.obs_automation.shutdown().await;
+                        let removed = tauri::async_runtime::spawn_blocking(|| {
+                            media_backend::stop::EXPORTS.wait(std::time::Duration::from_secs(5))
+                        });
+                        if !removed.await.unwrap_or(false) {
+                            tracing::warn!(name: "rf.exit_export", "An export did not end in time");
+                        }
                         state.diag.shutdown();
                         exit_latch.allow_controlled_exit();
                         app_handle.exit(0);

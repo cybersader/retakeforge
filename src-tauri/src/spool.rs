@@ -934,14 +934,30 @@ fn r_u8(reader: &mut impl Read) -> io::Result<u8> {
     Ok(bytes[0])
 }
 
+/// How much one read of the file fetches: usually a whole group with its payloads, or a packet of
+/// sound and the start of the next picture where payloads are skipped. The window stays small enough
+/// that a writer of the same file, which Windows makes wait for every read, never waits long.
+const PAYLOAD_WINDOW: usize = 1 << 20;
+const HEAD_WINDOW: usize = 1 << 12;
+
 struct SnapshotRecordReader<'a> {
     file: &'a File,
     cursor: u64,
     end: u64,
+    window: usize,
+    /// Bytes of the file from `buffer_start` on.
+    buffer: Vec<u8>,
+    buffer_start: u64,
 }
 
 impl<'a> SnapshotRecordReader<'a> {
-    fn new(file: &'a File, offset: u64, end: u64, committed_len: u64) -> io::Result<Self> {
+    fn new(
+        file: &'a File,
+        offset: u64,
+        end: u64,
+        committed_len: u64,
+        window: usize,
+    ) -> io::Result<Self> {
         if offset >= end || end > committed_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -954,6 +970,9 @@ impl<'a> SnapshotRecordReader<'a> {
             file,
             cursor: offset,
             end,
+            window,
+            buffer: Vec::new(),
+            buffer_start: offset,
         })
     }
 
@@ -968,7 +987,31 @@ impl<'a> SnapshotRecordReader<'a> {
                     "spool record exceeds captured snapshot boundary",
                 )
             })?;
-        read_at(self.file, self.cursor, bytes)?;
+        let mut filled = 0;
+        while filled < bytes.len() {
+            // `cursor` is never in front of the buffer, because a record is read forward only.
+            let at = usize::try_from(self.cursor - self.buffer_start).unwrap_or(usize::MAX);
+            let ready = self.buffer.get(at..).unwrap_or_default();
+            let missing = &mut bytes[filled..];
+            if ready.is_empty() {
+                if missing.len() >= self.window {
+                    read_at(self.file, self.cursor, missing)?;
+                    break;
+                }
+                let len = (self.end - self.cursor).min(self.window as u64) as usize;
+                self.buffer.resize(len, 0);
+                self.buffer_start = self.cursor;
+                if let Err(error) = read_at(self.file, self.cursor, &mut self.buffer) {
+                    self.buffer.clear();
+                    return Err(error);
+                }
+                continue;
+            }
+            let count = ready.len().min(missing.len());
+            missing[..count].copy_from_slice(&ready[..count]);
+            filled += count;
+            self.cursor += count as u64;
+        }
         self.cursor = next;
         Ok(())
     }
@@ -1081,6 +1124,11 @@ impl SpoolReadSnapshot {
         self.entry(seq).is_some()
     }
 
+    /// Bytes of one captured record in the file.
+    pub fn record_len(&self, seq: u64) -> Option<u64> {
+        self.entry(seq).map(|entry| entry.end_offset - entry.offset)
+    }
+
     /// Index-side epoch assignment for one captured record. `Some(None)` is a record whose epoch
     /// is explicitly unknown (legacy payload); `None` means the record is not in this snapshot.
     pub fn epoch_id_for_seq(&self, seq: u64) -> Option<Option<u32>> {
@@ -1171,12 +1219,17 @@ impl SpoolSnapshotReader<'_> {
         self.snapshot
     }
 
-    fn record_reader(&self, entry: &SpoolSnapshotEntry) -> io::Result<SnapshotRecordReader<'_>> {
+    fn record_reader(
+        &self,
+        entry: &SpoolSnapshotEntry,
+        window: usize,
+    ) -> io::Result<SnapshotRecordReader<'_>> {
         SnapshotRecordReader::new(
             &self.file,
             entry.offset,
             entry.end_offset,
             self.snapshot.committed_len,
+            window,
         )
     }
 
@@ -1228,7 +1281,7 @@ impl SpoolSnapshotReader<'_> {
         let Some(entry) = self.snapshot.entry(seq).cloned() else {
             return Ok(None);
         };
-        let mut reader = self.record_reader(&entry)?;
+        let mut reader = self.record_reader(&entry, HEAD_WINDOW)?;
         let header = Self::read_header(&mut reader, entry.seq)?;
         let mut bounds = FrameBoundsMeter::default();
         for frame_index in 0..header.frame_count {
@@ -1262,7 +1315,7 @@ impl SpoolSnapshotReader<'_> {
         let Some(entry) = self.snapshot.entry(seq).cloned() else {
             return Ok(None);
         };
-        let mut reader = self.record_reader(&entry)?;
+        let mut reader = self.record_reader(&entry, HEAD_WINDOW)?;
         let header = Self::read_header(&mut reader, entry.seq)?;
         let mut bounds = FrameBoundsMeter::default();
         let mut audio_frames = Vec::new();
@@ -1302,14 +1355,54 @@ impl SpoolSnapshotReader<'_> {
         }))
     }
 
+    /// The record with only the first bytes of every payload. They tell the kind of a packet and
+    /// when its picture is shown, which is all that the times of an export need.
+    pub fn read_heads(&mut self, seq: u64) -> io::Result<Option<Gop>> {
+        const HEAD: usize = 5;
+        let Some(entry) = self.snapshot.entry(seq).cloned() else {
+            return Ok(None);
+        };
+        let mut reader = self.record_reader(&entry, HEAD_WINDOW)?;
+        let header = Self::read_header(&mut reader, entry.seq)?;
+        let mut frames = Vec::new();
+        for _ in 0..header.frame_count {
+            let mut fields = [0u8; 9];
+            reader.read_exact(&mut fields)?;
+            let [is_video, t0, t1, t2, t3, l0, l1, l2, l3] = fields;
+            let len =
+                reader.checked_payload_len(u64::from(u32::from_le_bytes([l0, l1, l2, l3])))?;
+            let mut data = vec![0u8; len.min(HEAD)];
+            reader.read_exact(&mut data)?;
+            reader.skip((len - data.len()) as u64)?;
+            frames.push(MediaFrame {
+                data,
+                timestamp_ms: u32::from_le_bytes([t0, t1, t2, t3]),
+                is_video: is_video != 0,
+            });
+        }
+        reader.finish()?;
+        Ok(Some(Gop {
+            frames,
+            pts: header.pts,
+            dts: header.dts,
+            duration: header.duration,
+            video_codec: Default::default(),
+            audio_codec: Default::default(),
+            arrival_time_us: 0,
+        }))
+    }
+
     /// Full record including frame payloads, bounded by the captured committed length.
     pub fn read_gop(&mut self, seq: u64) -> io::Result<Option<Gop>> {
         let Some(entry) = self.snapshot.entry(seq).cloned() else {
             return Ok(None);
         };
-        let mut reader = self.record_reader(&entry)?;
+        let mut reader = self.record_reader(&entry, PAYLOAD_WINDOW)?;
         let header = Self::read_header(&mut reader, entry.seq)?;
-        let capacity = usize::try_from(header.frame_count).unwrap_or(0);
+        // A damaged count must not ask for more memory than the record can fill.
+        let capacity = header
+            .frame_count
+            .min((entry.end_offset - entry.offset) / 9) as usize;
         let mut frames = Vec::with_capacity(capacity);
         for _ in 0..header.frame_count {
             let is_video = reader.u8()? != 0;
@@ -3363,6 +3456,108 @@ mod tests {
         assert_eq!(spool.read_range(0, 0).unwrap().len(), 1);
         spool.append(1, &gop(1000, &[2; 32])).unwrap();
         assert_eq!(spool.read_range(0, 1).unwrap().len(), 2);
+        cleanup(&path);
+    }
+
+    /// Records that are smaller and larger than every window, with payloads on and across its edges.
+    #[test]
+    fn windows_of_any_size_read_the_same_record() {
+        let path = tmp("read-windows");
+        cleanup(&path);
+        let mut spool = GopSpool::create(&path).unwrap();
+        let mut groups = Vec::new();
+        for seq in 1..=4u64 {
+            let mut group = gop(seq * 1000, &[]);
+            group.frames = (0..60usize)
+                .map(|n| MediaFrame {
+                    data: (0..n * n * seq as usize).map(|b| (b % 251) as u8).collect(),
+                    timestamp_ms: (seq as usize * 1000 + n) as u32,
+                    is_video: n % 3 == 0,
+                })
+                .collect();
+            spool.append(seq, &group).unwrap();
+            groups.push(group);
+        }
+        let snapshot = spool.snapshot_read_range(1, 4);
+        let mut reader = snapshot.open_reader().unwrap();
+        for (n, group) in groups.iter().enumerate() {
+            let seq = n as u64 + 1;
+            assert_eq!(reader.read_gop(seq).unwrap().unwrap().frames, group.frames);
+            let entry = snapshot.entry(seq).unwrap().clone();
+            for window in [1, 2, 9, 10, 100, 4096, 1 << 22] {
+                let mut record = reader.record_reader(&entry, window).unwrap();
+                let header = SpoolSnapshotReader::read_header(&mut record, seq).unwrap();
+                assert_eq!(header.frame_count, 60);
+                for frame in &group.frames {
+                    assert_eq!(record.u8().unwrap(), u8::from(frame.is_video));
+                    assert_eq!(record.u32().unwrap(), frame.timestamp_ms);
+                    let len = record.u32().unwrap() as usize;
+                    // Half of it is read and the rest skipped, as for the times of an export.
+                    let mut data = vec![0u8; len / 2];
+                    record.read_exact(&mut data).unwrap();
+                    assert_eq!(data, frame.data[..len / 2]);
+                    record.skip((len - len / 2) as u64).unwrap();
+                }
+                record.finish().unwrap();
+            }
+        }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn a_damaged_frame_count_is_an_error_and_no_giant_allocation() {
+        let path = tmp("damaged-count");
+        cleanup(&path);
+        let mut spool = GopSpool::create(&path).unwrap();
+        spool.append(1, &gop(1000, &[7; 100])).unwrap();
+        let snapshot = spool.snapshot_read_range(1, 1);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[32..36].fill(0xFF);
+        fs::write(&path, &bytes).unwrap();
+        let mut reader = snapshot.open_reader().unwrap();
+        assert!(reader.read_gop(1).is_err());
+        assert!(reader.read_heads(1).is_err());
+        cleanup(&path);
+    }
+
+    /// What the times of an export are made from, with codec headers, B-frames and an end mark.
+    #[test]
+    fn heads_give_the_same_times_as_whole_groups() {
+        use crate::video::GopShape;
+        let path = tmp("read-heads");
+        cleanup(&path);
+        let mut spool = GopSpool::create(&path).unwrap();
+        let packet = |prefix: &[u8], len: usize, timestamp_ms, is_video| MediaFrame {
+            data: [prefix, &vec![0xAB; len]].concat(),
+            timestamp_ms,
+            is_video,
+        };
+        let mut group = gop(5000, &[]);
+        group.frames = vec![
+            packet(&[0x17, 0, 0, 0, 0], 40, 0, true),
+            packet(&[0xAF, 0], 2, 0, false),
+            packet(&[0x17, 1, 0, 0, 67], 90_000, 5000, true),
+            packet(&[0xAF, 1], 300, 5010, false),
+            packet(&[0x27, 1, 0, 0, 133], 9_000, 5033, true),
+            packet(&[0x27, 1, 0xFF, 0xFF, 0xDF], 2_000, 5067, true),
+            packet(&[0xAF, 1], 300, 5031, false),
+            packet(&[0x27, 1, 0, 0, 33], 1_000, 5100, true),
+            packet(&[0x17, 2, 0, 0, 0], 0, 5100, true),
+        ];
+        spool.append(1, &group).unwrap();
+        let snapshot = spool.snapshot_read_range(1, 1);
+        let heads = snapshot
+            .open_reader()
+            .unwrap()
+            .read_heads(1)
+            .unwrap()
+            .unwrap();
+        assert!(heads.frames.iter().all(|f| f.data.len() <= 5));
+        let shape = GopShape::of(&heads.frames).unwrap();
+        assert_eq!(Some(shape), GopShape::of(&group.frames));
+        assert_eq!((shape.start, shape.pictures), (5000, 4));
+        assert_eq!((shape.first_shown, shape.last_shown), (67, 166));
+        assert_eq!((heads.pts, heads.duration), (group.pts, group.duration));
         cleanup(&path);
     }
 }

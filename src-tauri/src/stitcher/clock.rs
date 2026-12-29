@@ -36,7 +36,26 @@ impl GopOrigin {
     }
 }
 
+/// What the clock has to know of a group. The payload can stay on the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GopTimes {
+    pub length_ms: i64,
+    pub shape: Option<GopShape>,
+}
+
+impl GopTimes {
+    /// Of a group whose payloads may be cut after their first five bytes.
+    pub fn of(gop: &Gop) -> Self {
+        Self {
+            length_ms: gop.duration.as_millis() as i64,
+            shape: GopShape::of(&gop.frames),
+        }
+    }
+}
+
 struct Placed {
+    /// Time of the earliest packet in the FLV.
+    earliest: i64,
     /// Time of the first picture's packet in the FLV.
     start: i64,
     /// Same moment as seen in the finished file.
@@ -59,6 +78,11 @@ pub struct OutputClock {
 impl OutputClock {
     /// `origins` has one entry per group.
     pub fn new(gops: &[Gop], origins: &[GopOrigin]) -> Self {
+        let times: Vec<_> = gops.iter().map(GopTimes::of).collect();
+        Self::from_times(&times, origins)
+    }
+
+    pub fn from_times(gops: &[GopTimes], origins: &[GopOrigin]) -> Self {
         assert_eq!(gops.len(), origins.len());
         let mut placed: Vec<Placed> = Vec::with_capacity(gops.len());
         let mut previous: Option<(usize, GopShape)> = None;
@@ -69,9 +93,10 @@ impl OutputClock {
         let mut origin = i64::MAX;
         let mut file_end = 0;
         for (i, gop) in gops.iter().enumerate() {
-            let Some(shape) = GopShape::of(&gop.frames) else {
+            let Some(shape) = gop.shape else {
                 // Older recordings hold codec headers as a group of their own.
                 placed.push(Placed {
+                    earliest: end,
                     start: end,
                     shown: end,
                     last_picture: 0,
@@ -119,6 +144,7 @@ impl OutputClock {
             file_end = (start + shape.last_shown + last_length).max(sound_end);
             origin = origin.min(start + shape.first_presented);
             placed.push(Placed {
+                earliest: start + shape.first_packet,
                 start,
                 shown: start + shape.first_shown,
                 last_picture: shape.last_picture,
@@ -154,6 +180,19 @@ impl OutputClock {
         })
     }
 
+    pub fn len(&self) -> usize {
+        self.gops.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.gops.is_empty()
+    }
+
+    /// No packet of this group comes before this time in the FLV.
+    pub fn earliest_ms(&self, gop: usize) -> u32 {
+        self.gops[gop].earliest.max(0) as u32
+    }
+
     /// Time in the finished file, `offset_ms` after the first picture of a group, but not after
     /// the start of its last picture. The very first one is 0 even if sound begins a moment before
     /// the picture, because the first chapter has to start with the file.
@@ -176,22 +215,22 @@ impl OutputClock {
 
 /// A length measured up to the next keyframe is longer than the distance between the first and
 /// the last picture. Older recordings stored exactly that distance.
-fn knows_its_end(gop: &Gop, shape: &GopShape) -> bool {
-    shape.pictures > 1 && gop.duration.as_millis() as i64 > shape.last_picture
+fn knows_its_end(gop: &GopTimes, shape: &GopShape) -> bool {
+    shape.pictures > 1 && gop.length_ms > shape.last_picture
 }
 
 /// For two groups recorded one after the other.
-fn distance_to_next(gop: &Gop, shape: &GopShape, next_start: u32) -> Option<i64> {
+fn distance_to_next(gop: &GopTimes, shape: &GopShape, next_start: u32) -> Option<i64> {
     let distance = ms_since(shape.start, next_start);
     if knows_its_end(gop, shape) {
         // Any other distance is a pause or an interruption.
-        return (distance == gop.duration.as_millis() as i64).then_some(distance);
+        return (distance == gop.length_ms).then_some(distance);
     }
     shape.follows_on(next_start)
 }
 
-fn length_of(gop: &Gop, shape: &GopShape, lone_picture: Option<i64>) -> i64 {
-    let stored = gop.duration.as_millis() as i64;
+fn length_of(gop: &GopTimes, shape: &GopShape, lone_picture: Option<i64>) -> i64 {
+    let stored = gop.length_ms;
     if knows_its_end(gop, shape)
         || (shape.pictures == 1 && stored > 0 && stored != OLD_LONE_PICTURE_MS)
     {

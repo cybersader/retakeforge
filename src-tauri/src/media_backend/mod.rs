@@ -152,6 +152,7 @@ pub fn transcript_audio<T, E>(
 mod craft;
 #[cfg(feature = "media-libav")]
 mod libav;
+pub mod stop;
 #[cfg(any(feature = "media-craft", feature = "media-libav"))]
 mod thumbnail;
 
@@ -507,29 +508,30 @@ fn validate_playback(path: &Path, program: &std::ffi::OsStr) -> anyhow::Result<b
     if !has_decoder("h264") || !has_decoder("aac") {
         return Ok(false);
     }
-    let result = host_command(program)
-        .args([
-            "-nostdin",
-            "-v",
-            "error",
-            "-xerror",
-            "-err_detect",
-            "explode",
-            "-i",
-        ])
-        .arg(path)
-        .args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
-            "-abort_on",
-            "empty_output+empty_output_stream",
-            "-f",
-            "null",
-            "-",
-        ])
-        .output()?;
+    let result = stop::EXPORTS.output(
+        host_command(program)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-xerror",
+                "-err_detect",
+                "explode",
+                "-i",
+            ])
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-abort_on",
+                "empty_output+empty_output_stream",
+                "-f",
+                "null",
+                "-",
+            ]),
+    )?;
     anyhow::ensure!(
         result.status.success(),
         "Independent MP4 playback check failed: {}",
