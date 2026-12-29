@@ -7,7 +7,7 @@
 
 # RetakeForge
 
-**RetakeForge is an open-source DVR platform where you edit as you record and curate as you capture.**
+**RetakeForge is an open-source recorder and instant replay app that lets you retake mistakes and curate clips while recording.**
 
 It keeps live video in a rolling buffer on your own computer. You can redo a part, watch it with a delay, look back or save a clip while the camera keeps running.
 
@@ -27,20 +27,20 @@ Two apps run on the same engine, **RetakeForge Core**, and the installer include
 
 | | What it is | Who it is for |
 | --- | --- | --- |
-| **RetakeForge** | A recorder with an undo button. It works with OBS and has most of the editing done by the time you stop recording. | People who make tutorials, courses, demos and videos |
+| **RetakeForge** | A recorder that organizes your recording into Segments and Takes while OBS streams, so you can retry stumbles and export a chaptered MP4 right away. | People who make tutorials, courses, demos and videos |
 | **RetakeForge Replay** | A modular DVR for whatever your camera is pointed at. It turns a computer, a camera and a TV into an instant replay system. | Coaches, athletes, dancers, teachers and anyone who practises |
 
 > [!NOTE]
 > RetakeForge is a public alpha and still has bugs. Record in OBS at the same time if you cannot afford to lose the footage.
 
-## RetakeForge: a recorder with an undo button
+## RetakeForge: retake mistakes while you record
 
-Recording software usually hands you one long file, mistakes included, and the real work starts afterwards in an editor. RetakeForge moves that work into the recording itself. When you stumble, press **R** and say it again. The new attempt becomes part of the video, and the old one stays as a backup.
+Recording software usually hands you one long file, mistakes included, and the real work starts afterwards in an editor. RetakeForge moves that work into the recording itself. When you stumble, press **R** and say it again. The new attempt becomes part of the video, and the old one stays as an Alternative backup. You can also press **X** to discard the running Take and continue recording in a new Take.
 
 ![Animation: a take is being recorded, Retry is pressed, the first take becomes a backup, and a new take starts recording below it.](docs/assets/retry-a-take.webp)
 
-- **Every attempt is kept and organised.** The parts of your video are Segments, and each attempt at a part is a Take. You can switch to an earlier Take at any time.
-- **The original quality is kept.** Export joins the Takes marked as good into one MP4 file with chapters, and copies the recorded video without re-encoding it.
+- **Every attempt is kept and organised.** The parts of your video are Segments, and each attempt at a part is a Take. You can switch to an earlier Take, drop markers or chapters, and save curator notes on any Take. Undo works after you stop streaming in OBS.
+- **The original quality is kept.** Export checks free disk space first, reads one group of pictures at a time to keep memory usage low, joins the Takes marked as Good into one MP4 file with chapters, and copies the recorded video without re-encoding it.
 - **OBS stays in charge of the picture.** Your scenes, cameras and overlays work as they do now. RetakeForge needs no OBS plugin.
 
 ## RetakeForge Replay: a modular DVR for practice
@@ -94,7 +94,8 @@ Known problems and limits:
 
 - On a busy Linux computer, the delayed picture in Replay can still go blank for a moment. In versions before alpha.9 this happened more often, and sometimes the picture did not come back.
 - Live Delay works best with hardware graphics on Linux. In a virtual machine it starts more slowly, and the picture can drop out briefly when the computer is busy.
-- Cuts are made at keyframes, which are about one second apart with the OBS settings below, so you cannot cut on an exact frame.
+- Cuts are made at keyframes, which are about one second apart with the OBS settings below, so you cannot cut on an exact frame. The live preview in Capture runs about one keyframe interval plus a second behind OBS (about 2 to 3 seconds behind with 1-second keyframes).
+- Exported MP4 files and chapters have been verified with FFmpeg and `ffprobe` on Linux, and have not yet been tested in external video editors such as DaVinci Resolve or Premiere, on a physical Windows PC or Mac, or with a real camera on this version.
 - Nobody has tried Replay with a real TV, a real remote, or a real phone yet, and nobody has measured the delay on a TV connected by HDMI.
 - Clip sharing has only been tested on a single computer so far, never between two. It is turned off by default. The installers do not include the option to send a clip directly from one computer to another.
 - Replay can use a camera that is plugged into the computer, without OBS. We have only tried a real USB camera for a few minutes on an earlier version. This installed version has been tried with a virtual camera on Linux only, and has not been tried on a physical Windows PC or Mac.
@@ -104,11 +105,11 @@ The [alpha status page](docs-site/src/content/docs/early-access.md) has the full
 
 ## Set up OBS
 
-In OBS, open **Settings > Stream**, choose **Custom**, and enter the server `rtmp://localhost:1935/live`. Any stream key works, for example `retake`. Then use these settings:
+In OBS, open **Settings > Stream**, choose **Custom**, and enter the server `rtmp://localhost:1935/live`. Any stream key works, for example `retake`. After clicking **Start Streaming** in OBS, click **Start Recording** in RetakeForge to begin saving Takes. Then use these encoder settings:
 
 | OBS setting | Value | Needed for |
 | --- | --- | --- |
-| Keyframe interval | 1 second | Clean cuts, and required by Live Delay |
+| Keyframe interval | 1 second | Clean cuts, closer live preview, and required by Live Delay |
 | B-frames | 0 | Clean cuts, and required by Live Delay |
 | Frame rate | 30 or 29.97 fps | Required by Live Delay |
 | Audio | 48 kHz, stereo | Required by Live Delay |

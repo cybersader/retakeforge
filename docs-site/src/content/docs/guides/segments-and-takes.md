@@ -1,63 +1,96 @@
 ---
 title: Segments and Takes
-description: Learn how Segments organize your content and Takes represent recording attempts.
+description: Learn how Segments organize your recording, how Takes track attempts, and how Capture commands target Takes.
 ---
 
-RetakeForge is not a traditional timeline editor. Instead of a single continuous recording, your project is organized into **Segments** and **Takes**.
+RetakeForge organizes your project into **Segments** and **Takes** while you record, so you can redo parts and choose what goes into the final video without cutting a single long timeline file.
 
 ## Segments
 
 A Segment is a section of your recording, such as "Intro", "Main Point", or "Closing".
 
-- Segments are ordered sequentially and each Segment with at least one **Good** Take becomes a chapter marker on export.
-- Segments are auto-numbered by default ("Segment 1", "Segment 2").
-- Click a segment name inline to rename it at any time.
+- Segments appear in order in the **SEGMENTS** list, and each Segment with at least one **Good** Take becomes a chapter in the exported MP4.
+- New Segments are numbered automatically ("Segment 1", "Segment 2").
+- Click a Segment's name or focus the rename pencil button to rename it at any time.
+- Each Segment header displays the combined length of all **Good** Takes inside it, matching **Export-Prep**.
 
-Press **N** (or click **New Segment**) to start a new segment while recording.
+Press **N** (or click **+ Segment** in the Action Bar) to start a new Segment while recording.
 
 ## Takes
 
-A Take is one recording attempt within a Segment. Stumbled on a line? Retry it to start a fresh Take without deleting your earlier attempt.
+A Take is one recording attempt inside a Segment. When you stumble on a line, you can start a fresh Take while keeping your earlier attempt in the project.
 
 - Takes are listed inside their Segment.
-- Every **Good** Take in a Segment is included in the export in order, so a Segment can contain multiple Good parts.
-- Takes are metadata pointers into the buffer and disk spool, not separate copies of the video data.
+- Every **Good** Take in a Segment is included in the export in order, so a Segment can hold multiple **Good** parts.
+- Takes store ranges referencing the recorded footage written to disk, so creating or changing Takes never duplicates video files.
 
 ### Take States
 
-In the UI, shipping takes are labeled **Good** (stored as `active` in project JSON).
+In the interface, Takes that ship in the export are labeled **Good** (stored as `active` in project JSON). You can customize state display names in **Settings > Take states**.
 
 | State (UI) | Meaning | Exported? |
 |-------|---------|-----------|
-| **Recording** | Currently being captured | Depends on keep-status once stopped |
-| **Good** (`active`) | Selected for export (default for new takes) | Yes |
-| **Alternative** | Kept as backup, not in the cut | No |
-| **Superseded** | Replaced by a retry | No |
-| **Discarded** | User rejected | No |
+| **Recording** (`REC`) | Currently being captured | Included once stopped unless discarded or replaced |
+| **Good** (`active`) | Selected for export (default for new Takes) | Yes |
+| **Alternative** | Kept as a backup when you press **Retry** | No |
+| **Superseded** | Older system state for a replaced Take | No |
+| **Discarded** | Rejected with **Discard** (**X**) | No |
 | **Abandoned** | Scrapped via rewind or interrupted mid-take | No |
 
 ### How States Change
 
-- **+Take (T):** Start a new Good Take in the same Segment without replacing earlier Good Takes.
-- **Retry (R):** Start a fresh Take and mark the previous attempt Superseded.
-- **Good (G) / Discard (X):** Change a Take's keep-status without deleting recorded GOPs.
+- **+ Take (T):** Keep the current Take as **Good** and start another **Good** Take in the same Segment.
+- **Retry (R):** Start a fresh Take in the same Segment and mark the previous attempt **Alternative** so it stays available as a backup.
+- **Good (G) / Discard (X):** Change a Take's keep-status without deleting recorded footage.
 
-## The Mental Model
+## Which Take a Command Acts On
 
-Think of it like a **playlist builder with drafts**, not Premiere or DaVinci Resolve. You assemble content sections and keep the Good takes for each one.
+In **Capture**, commands that do not belong to a specific row (**Good**, **Discard**, **Marker**, and **Chapter**) act on the Take currently shown on the page:
+
+1. If you opened a Take by clicking it in the **SEGMENTS** list, commands act on that opened Take.
+2. Otherwise, if a Take is currently recording, commands act on the recording Take.
+3. If no Take is open and nothing is recording (or if the opened Take was deleted), no Take is changed and a short message in the bottom Action Bar explains why.
+
+Clicking a Segment header selects that Segment in the list for navigation, and never redirects **Good**, **Discard**, **Marker**, or **Chapter** to one of its Takes.
+
+### Discard While Recording
+
+Pressing **X** (or clicking **Discard**) while a Take is recording marks the running Take **Discarded** and immediately continues recording in a new Take inside the same Segment (even if you moved that Segment earlier). Because OBS finishes writing up to the next keyframe, stopping the stream right after **Discard** also discards that short remainder so the end of a mistake does not become a **Good** Take.
+
+![Segment 1 showing an Alternative backup and a Good Take, and Segment 2 showing a Discarded Take followed by a live Take with a chapter marker in the Take Inspector.](../../../assets/recording/takes-retry-discard-marker.png)
+
+### Markers, Chapters, and Notes
+
+- **Markers (M) and Chapters (C):** While recording, pressing **M** or **C** attaches the mark to the picture arriving at the moment of the press. When you have an older Take open in the preview, the mark is placed at the preview player's current position.
+- **Take Notes:** The **Note** field in the right-hand Take Inspector saves automatically as you type or leave the field. Notes stay attached to that Take, support **Undo** after streaming stops, and stay inside RetakeForge without appearing in the exported video.
+
+### Undo, Redo, and Deleting Takes
+
+- **Undo (Ctrl+Z / Cmd+Z) and Redo (Ctrl+Shift+Z / Cmd+Shift+Z):** Available only after streaming in OBS has stopped. Trying to undo or redo while recording or paused displays `Stop streaming in OBS before undoing edits.` Undoing an edit preserves footage recorded after the undone step, and an opened Take stays selected across Undo.
+- **Deleting a Take:** Hover over a non-recording Take row, click the trash icon, and click **Delete?** within 2.5 seconds to confirm. Deleting removes the Take from the project and can be undone after stopping the stream.
+
+## Recording Safety
+
+- **Low disk space hint:** Once per recording, RetakeForge shows a warning banner when the drive has room for less than about 10 more minutes at the current bitrate.
+- **Full disk stop:** When less than 8 MB remain free, RetakeForge stops recording immediately so the project file can still be saved cleanly. A red banner explains why and up to which time footage was saved, for example `Recording stopped because the disk is full. Saved up to 0:09. Make room, then press Start Recording.` Free space and click **Start Recording** to begin a new Take while OBS keeps streaming.
+- **Closing the app while recording:** Closing RetakeForge ends the active recording first and waits up to about 10 seconds for the disk to finish writing, so the Take keeps everything recorded up to closing.
+
+## Export Order Example
+
+Every **Good** Take is concatenated in Segment and Take order:
 
 ```text
 Project
 ├── Segment 1: "Intro"
-│   ├── Take 1 (Superseded)
+│   ├── Take 1 (Alternative)
 │   ├── Take 2 (Good) <- exported
 │   └── Take 3 (Discarded)
 ├── Segment 2: "Main Topic"
 │   ├── Take 1 (Good) <- exported
 │   └── Take 2 (Good) <- exported
 └── Segment 3: "Closing"
-    ├── Take 1 (Superseded)
+    ├── Take 1 (Alternative)
     └── Take 2 (Good) <- exported
 ```
 
-The export output concatenates every Good Take in segment order: Segment 1 Take 2, Segment 2 Take 1 and Take 2, and Segment 3 Take 2.
+This project exports Segment 1 Take 2, Segment 2 Take 1 and Take 2, and Segment 3 Take 2 as one MP4 file with chapters for "Intro", "Main Topic", and "Closing".
