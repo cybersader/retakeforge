@@ -337,7 +337,8 @@ fn log_stop(cause: StopCause, step: &'static str, os_error: Option<i32>, ended: 
 /// the read-only ones, and a new file takes over. Both belong to the same source, and group numbers
 /// only go up, so a Take finds its footage in either.
 pub fn prepare(app: &AppState) -> Result<(), Failure> {
-    if no_room_for(app, &app.data_dir, 0) {
+    // A little more than the limit, or the recording would end again with its first group.
+    if no_room_for(app, &app.data_dir, KEEP_FREE) {
         return Err(Failure::new(StopCause::DiskFull, "space"));
     }
     let source = app.buffer.source_id();

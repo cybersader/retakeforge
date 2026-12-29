@@ -1280,8 +1280,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
               </Show>
               {/* The picture underneath is the last one that arrived. */}
               <Show when={monitor() === "no-video" && hasEverStreamed()}>
-                <div data-rf-name="No video" class="pointer-events-none absolute inset-0 z-[5] flex flex-col items-center justify-center bg-black/70 px-4 text-center">
-                  <span class="rounded-md border border-border bg-black/70 px-3 py-1.5 text-sm text-gray-200">
+                <div data-rf-name="No video" class="pointer-events-none absolute inset-0 z-[5] flex flex-col items-center justify-center bg-media-scrim px-4 text-center">
+                  <span class="rounded-md bg-media-chip px-3 py-1.5 text-sm text-media-text">
                     {isRecording()
                       ? "No video arrives from OBS. Nothing is being recorded."
                       : "The stream stopped. Start streaming in OBS."}

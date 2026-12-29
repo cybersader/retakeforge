@@ -4980,7 +4980,11 @@ mod tests {
         app.assignment_started
             .store(false, std::sync::atomic::Ordering::SeqCst);
         let undone = undo_impl(&app).unwrap();
-        assert_eq!(undone.recording_take_id, Some(2));
+        assert!(undone.segments[0].takes.iter().all(|t| t.id != 999));
+        assert_eq!(
+            undone.recording_take_id, None,
+            "nothing is being recorded, whatever the snapshot said"
+        );
         assert_eq!(app.undo_stack.lock().unwrap().len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
