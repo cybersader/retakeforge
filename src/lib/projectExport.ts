@@ -2,9 +2,15 @@ import { createEffect, createSignal, onCleanup } from "solid-js";
 import { log } from "../logger";
 import { hasTauri } from "./globalKeymap";
 import { stateLabel } from "./takeStates";
+import { fmtChapter } from "../demo/sampleProject";
 
 const projectChanged = "Project changed during export setup. Check the project and retry.";
 type ExportResult = { success: boolean; error?: string; warning?: string; output_path?: string; gops_exported?: number };
+
+/** The name of the file and the length of the video. The number of its groups is in the log. */
+export function exportedText(path: string, lengthMs: number): string {
+  return `Exported ${path.split(/[\\/]/).pop()} (${fmtChapter(lengthMs)})`;
+}
 
 /** Both views have a short progress line and a wrapping banner for anything requiring attention. */
 export function createProjectExport(totalOutputMs: () => number, quick = false) {
@@ -37,9 +43,10 @@ export function createProjectExport(totalOutputMs: () => number, quick = false) 
       });
       if (!outputPath) return;
       setStatus("Exporting…");
+      const lengthMs = totalOutputMs();
       const result = await invoke<ExportResult>("export_project", { outputPath });
       log.info("action", `export_project result: ${JSON.stringify(result)}`);
-      const saved = quick ? "Exported" : `Exported ${result.gops_exported} GOPs → ${result.output_path}`;
+      const saved = exportedText(result.output_path ?? outputPath, lengthMs);
       setStatus(result.success ? saved : "");
       setWarning(result.success ? result.warning ?? "" : result.error ?? "Could not save the video.");
     } catch (error) {

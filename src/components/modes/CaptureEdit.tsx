@@ -888,6 +888,12 @@ export function CaptureEdit(props: { active?: () => boolean }) {
       ? capture.status(commandId, { source: "ui" })
       : { available: false, reason: "This action is not registered" };
   };
+  // In a small window the Resume button can be out of sight, and its key can be another one.
+  const pauseHint = () => {
+    const entry = ACTION_CATALOG.find((e) => e.commandId === "capture.pause");
+    const key = entry && keysForEntry(entry)[0];
+    return key ? `Press ${fmtKeys(key)} to continue` : "Click Resume to continue";
+  };
   const fireAction = (actionBarId: string) => {
     const commandId = actionCommand(actionBarId);
     if (!commandId) return;
@@ -1286,7 +1292,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                   <span class="flex items-center gap-2 rounded-md border border-warn/60 bg-black/70 px-3 py-1.5 text-sm font-semibold text-warn">
                     <Icon name="pause" size={16} /> Capture paused
                   </span>
-                  <span class="text-[11px] text-gray-300">Click Resume or press Space to continue</span>
+                  <span class="text-[11px] text-gray-300">{pauseHint()}</span>
                 </div>
               </Show>
               {/* The picture underneath is the last one that arrived. */}
