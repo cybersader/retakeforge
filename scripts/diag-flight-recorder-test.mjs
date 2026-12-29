@@ -34,17 +34,69 @@ export async function diagFlightRecorderTest(page, base) {
       const sheet = document.querySelector('[data-rf-issue-sheet="true"]');
       const summary = document.querySelector('[data-rf-issue-summary="true"]')?.textContent?.trim() ?? "";
       const details = document.querySelector('[data-rf-issue-inspect="true"]');
+      const toggle = details?.querySelector("summary");
+      const chevron = toggle?.querySelector("svg");
       return {
         hasSheet: !!sheet,
         summary,
         summaryMatches: /^60s timeline, \d+ events, 0 personal files, 0 video frames$/.test(summary),
         inspectCollapsedByDefault: !!details && !details.hasAttribute("open"),
+        listNone: !!toggle && getComputedStyle(toggle).listStyleType === "none",
+        chevronClosed: !!chevron && getComputedStyle(chevron).rotate === "none",
       };
     });
 
+    await waitFor(page, () => !!document.activeElement?.closest('[data-rf-issue-sheet="true"]'));
+
+    let focusedSummary = false;
+    for (let step = 0; step < 20; step += 1) {
+      focusedSummary = await page.evaluate(() => {
+        const summary = document.querySelector('[data-rf-issue-inspect="true"] summary');
+        return !!summary && document.activeElement === summary;
+      });
+      if (focusedSummary) break;
+      await page.keyboard.press("Tab");
+    }
+
+    await page.keyboard.press("Enter");
+    await waitFor(page, () => !!document.querySelector('[data-rf-issue-inspect="true"]')?.hasAttribute("open"));
+    await waitFor(page, () => {
+      const chevron = document.querySelector('[data-rf-issue-inspect="true"] summary svg');
+      return !!chevron && getComputedStyle(chevron).rotate === "90deg";
+    });
+    const afterEnter = await page.evaluate(() => {
+      const details = document.querySelector('[data-rf-issue-inspect="true"]');
+      const chevron = details?.querySelector("summary svg");
+      return {
+        open: !!details?.hasAttribute("open"),
+        rotated: !!chevron && getComputedStyle(chevron).rotate === "90deg",
+      };
+    });
+
+    let reducedNoTransition = false;
+    await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+    try {
+      reducedNoTransition = await page.evaluate(() => {
+        const chevron = document.querySelector('[data-rf-issue-inspect="true"] summary svg');
+        return !!chevron && getComputedStyle(chevron).transitionProperty === "none";
+      });
+    } finally {
+      await page.emulateMediaFeatures([]);
+    }
+
+    await page.keyboard.press("Space");
+    await waitFor(page, () => !document.querySelector('[data-rf-issue-inspect="true"]')?.hasAttribute("open"));
+    await waitFor(page, () => {
+      const chevron = document.querySelector('[data-rf-issue-inspect="true"] summary svg');
+      return !!chevron && getComputedStyle(chevron).rotate === "none";
+    });
+    const closedBySpace = await page.evaluate(() => !document.querySelector('[data-rf-issue-inspect="true"]')?.hasAttribute("open"));
+
+    await page.keyboard.press("Enter");
+    await waitFor(page, () => !!document.querySelector('[data-rf-issue-inspect="true"]')?.hasAttribute("open"));
+    await waitFor(page, () => (document.querySelector('[data-rf-issue-inspect="true"] pre')?.textContent ?? "").includes('"personal_files": 0'));
+
     await page.evaluate(() => {
-      const summaryEl = document.querySelector('[data-rf-issue-inspect="true"] summary');
-      summaryEl?.click();
       const chip = [...document.querySelectorAll('[data-rf-issue-sheet="true"] button')]
         .find(b => b.textContent?.trim() === "Dock shifted");
       chip?.click();
@@ -81,12 +133,23 @@ export async function diagFlightRecorderTest(page, base) {
         beforeInspect.hasSheet &&
         beforeInspect.summaryMatches &&
         beforeInspect.inspectCollapsedByDefault &&
+        beforeInspect.listNone &&
+        beforeInspect.chevronClosed &&
+        focusedSummary &&
+        afterEnter.open &&
+        afterEnter.rotated &&
+        reducedNoTransition &&
+        closedBySpace &&
         inspectText.includes('"personal_files": 0') &&
         exported.fileCount === 6 &&
         exported.personalFiles === 0 &&
         exported.videoFrames === 0 &&
         exported.symptoms.includes("dock_shift"),
       beforeInspect,
+      focusedSummary,
+      afterEnter,
+      reducedNoTransition,
+      closedBySpace,
       exported,
     };
   });
