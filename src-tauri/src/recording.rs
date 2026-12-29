@@ -248,6 +248,7 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
     } else {
         Ok(())
     };
+    let mut steps = Vec::new();
     let applied = project_commands::after_durable_gop_commit(
         &app.assignment_started,
         &app.recording_integrity_error,
@@ -281,13 +282,17 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
             )
             .map(|changed| {
                 changed.then(|| {
-                    crate::marks::settle(app, &mut project, incoming.pts_ms, length_ms);
+                    steps = crate::marks::settle(app, &mut project, incoming.pts_ms, length_ms);
                     project.clone()
                 })
             })
             .map_err(|_| Failure::new(StopCause::SourceChanged, "take_source"))
         },
     );
+    // The list of steps is locked before the project everywhere, so not inside.
+    for before in steps {
+        project_commands::push_undo(app, before);
+    }
     match applied.and_then(|applied| applied) {
         Ok(project) => {
             if project.is_some() {
@@ -551,7 +556,7 @@ pub fn arm(app: &AppState, new_segment: bool) -> Result<bool, String> {
 
 /// Hold the groups back. A press that arrives after the recording has ended changes nothing.
 pub fn pause(app: &AppState, only_a_recording: bool) -> Result<bool, String> {
-    let _project = app.project.write().map_err(|error| error.to_string())?;
+    let mut project = app.project.write().map_err(|error| error.to_string())?;
     if only_a_recording && !app.assignment_started.load(SeqCst) {
         return Ok(false);
     }
@@ -560,6 +565,7 @@ pub fn pause(app: &AppState, only_a_recording: bool) -> Result<bool, String> {
     if paused_now {
         // The receiver compares this, so it also notices a pause during which nothing arrived.
         app.stats.pauses.fetch_add(1, SeqCst);
+        crate::marks::hold(app, &mut project);
     }
     Ok(paused_now)
 }
@@ -1368,8 +1374,42 @@ mod tests {
         r.pts_ms = 10_000;
         resume(&r.app, false).unwrap();
         press_mark(&r, 10_250);
+        let shown = marks(&r.project());
+        assert_eq!(shown, [(0, 2_000), (0, 2_000)], "not eight seconds later");
         r.second();
         assert_eq!(marks(&r.project()), [(0, 2_000), (0, 2_250)]);
+    }
+
+    /// The group with the mark is thrown away by the pause. Nothing of it is in the next part.
+    #[test]
+    fn a_mark_before_a_pause_does_not_go_into_the_next_segment() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        r.second();
+        press_mark(&r, 2_400);
+        pause(&r.app, true).unwrap();
+        assert_eq!(marks(&r.project()), [(0, 2_000)]);
+        project_commands::create_segment_impl(&r.app.project).unwrap();
+        r.pts_ms = 5_000;
+        resume(&r.app, false).unwrap();
+        r.second();
+        assert_eq!(marks(&r.project()), [(0, 2_000)]);
+    }
+
+    #[test]
+    fn undo_takes_back_a_mark_from_before_the_first_group() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        press_mark(&r, 600);
+        assert_eq!(marks(&r.project()), []);
+        r.second();
+        r.second();
+        stream_stopped(&r.app, r.pts_ms);
+        assert_eq!(marks(&r.project()), [(0, 600)]);
+        let undone = project_commands::undo_impl(&r.app).unwrap();
+        assert_eq!(marks(&undone), []);
+        assert_eq!(undone.segments[0].takes[0].duration_ms, 2_000);
     }
 
     #[test]

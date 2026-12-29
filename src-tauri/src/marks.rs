@@ -22,8 +22,8 @@ fn takes(project: &mut Project) -> impl Iterator<Item = &mut Take> {
     project.segments.iter_mut().flat_map(|s| &mut s.takes)
 }
 
-/// Set a mark at this moment of the recording. Returns the project from before if it changed: without a
-/// Take or without a recording there is nothing to undo.
+/// Set a mark at this moment of the recording. Returns the project from before if it changed, for Undo.
+/// Before the first group there is no Take to change, and `settle` returns it.
 pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Project>, String> {
     let mut project = app.project.write().map_err(|e| e.to_string())?;
     let mut open = app.open_marks.lock().map_err(|e| e.to_string())?;
@@ -49,9 +49,12 @@ pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Pr
     };
     // While it is paused nothing arrives for the Take, so the mark is at its end and stays there.
     let paused = app.is_paused.load(SeqCst);
-    // After a pause this is not the time since the last picture of the Take. The group tells soon.
-    let since = at_ms.saturating_sub(app.last_group_end_ms.load(SeqCst));
-    let since = if paused || since > 15_000 { 0 } else { since };
+    // After a pause the Take goes on at its end, whatever the clock says.
+    let since = if paused || app.resume_pending.load(SeqCst) {
+        0
+    } else {
+        at_ms.saturating_sub(app.last_group_end_ms.load(SeqCst))
+    };
     let running = project.recording_take_id;
     let mut shown = false;
     if let Some(take) = takes(&mut project).find(|t| Some(t.id) == running && t.duration_ms > 0) {
@@ -73,14 +76,21 @@ pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Pr
 }
 
 /// A group was saved into the running Take, which now ends with it. The marks in it get their place.
-pub fn settle(app: &AppState, project: &mut Project, start_ms: u64, length_ms: u64) {
+/// Returns the project from before each mark that only appears now.
+pub fn settle(
+    app: &AppState,
+    project: &mut Project,
+    start_ms: u64,
+    length_ms: u64,
+) -> Vec<Project> {
+    let mut steps = Vec::new();
     let end_ms = start_ms + length_ms;
     app.last_group_end_ms.store(end_ms, SeqCst);
     let Ok(mut open) = app.open_marks.lock() else {
-        return;
+        return steps;
     };
     let Some(running) = project.recording_take_id else {
-        return;
+        return steps;
     };
     // The picture that arrives together with the press can be the first of the next group.
     let (here, later): (Vec<_>, Vec<_>) = open.drain(..).partition(|mark| mark.at_ms < end_ms);
@@ -95,6 +105,8 @@ pub fn settle(app: &AppState, project: &mut Project, start_ms: u64, length_ms: u
             // With the name that it may have got since.
             let Some(found) = found else { continue };
             marker = found;
+        } else {
+            steps.push(project.clone());
         }
         if let Some(take) = takes(project).find(|t| t.id == running) {
             let before = take.duration_ms.saturating_sub(length_ms);
@@ -104,12 +116,15 @@ pub fn settle(app: &AppState, project: &mut Project, start_ms: u64, length_ms: u
             take.markers.sort_by_key(|m| m.position_ms);
         }
     }
+    steps
 }
 
-/// The recording is over. Footage that was not saved can hold no mark.
-pub fn end(app: &AppState, project: &mut Project) {
+/// Pause throws the open group away. The marks in it stay in their Take, at its end.
+pub fn hold(app: &AppState, project: &mut Project) {
     if let Ok(mut open) = app.open_marks.lock() {
-        for mark in open.drain(..).filter(|mark| mark.shown) {
+        let (shown, waiting): (Vec<_>, Vec<_>) = open.drain(..).partition(|mark| mark.shown);
+        *open = waiting;
+        for mark in shown {
             for take in takes(project) {
                 let end = take.duration_ms;
                 for marker in take.markers.iter_mut().filter(|m| m.id == mark.marker.id) {
@@ -117,6 +132,14 @@ pub fn end(app: &AppState, project: &mut Project) {
                 }
             }
         }
+    }
+}
+
+/// The recording is over. Footage that was not saved can hold no mark.
+pub fn end(app: &AppState, project: &mut Project) {
+    hold(app, project);
+    if let Ok(mut open) = app.open_marks.lock() {
+        open.clear();
     }
     app.last_group_end_ms.store(0, SeqCst);
 }
