@@ -1415,14 +1415,15 @@ fn duration_ms(
 /// Build the resolved timing row for one GOP from its stored logical timing plus MEASURED frame
 /// evidence.
 ///
-/// `stream_start`/`duration` are the logical capture axis (unchanged: `Gop.duration` is
-/// `last_video_pts - first_video_pts`, or the 2000 ms fallback for a single-frame GOP).
-/// `raw_coverage` is the measured first/last frame timestamp of every stored frame (audio and
-/// video), mapped as `first = first_ms`, `last = last_ms`; it is never derived from
-/// `stream_start + duration`. `build_take_time_map` then decides per GOP whether that coverage is
+/// `stream_start`/`duration` are the logical capture axis. `Gop.duration` reaches to the next
+/// GOP's first picture; older recordings stored `last_video_pts - first_video_pts`, or 2000 ms for
+/// a single-frame GOP. `raw_coverage` is the measured first/last frame timestamp of every stored
+/// frame (audio and video). The last frame lasts longer than its timestamp, so the coverage ends
+/// with the stored duration, but only if the frames themselves lead to that end. A stored length
+/// that they do not support leaves the measured timestamp and is found. `build_take_time_map` then decides per GOP whether that coverage is
 /// exact (starts at `stream_start`, spans exactly the stored duration, and `first < last`), so:
-/// * a single-frame/2000 ms-fallback GOP measures `first == last` and is InsufficientEvidence;
-/// * a GOP whose audio trails its last video frame measures a longer span and is
+/// * a single-frame GOP measures `first == last` and is InsufficientEvidence;
+/// * an older GOP whose audio trails its last video frame measures a longer span and is
 ///   InsufficientEvidence rather than being silently trusted;
 /// * a backward resume jump stays NonMonotonic and an overlap stays Overlapping.
 /// A GOP with no stored frames carries `None`.
@@ -1433,13 +1434,24 @@ fn timing_from_evidence(
     duration: Duration,
     frame_bounds: Option<FrameBounds>,
 ) -> Result<ResolvedGopTiming, TakeMediaError> {
+    /// Timestamps are whole milliseconds, and a step between two of them can be off by one each.
+    const ROUNDING: u64 = 2;
+    let stream_start = duration_ms(pts, source, seq, TimingField::StreamStart)?;
+    let duration = duration_ms(duration, source, seq, TimingField::Duration)?;
     Ok(ResolvedGopTiming {
         seq,
-        stream_start: StreamPts(duration_ms(pts, source, seq, TimingField::StreamStart)?),
-        duration: DurationMs(duration_ms(duration, source, seq, TimingField::Duration)?),
-        raw_coverage: frame_bounds.map(|bounds| RawCoverage {
-            first: StreamPts(u64::from(bounds.first_ms)),
-            last: StreamPts(u64::from(bounds.last_ms)),
+        stream_start: StreamPts(stream_start),
+        duration: DurationMs(duration),
+        raw_coverage: frame_bounds.map(|bounds| {
+            let (first, last) = (u64::from(bounds.first_ms), u64::from(bounds.last_ms));
+            let end = stream_start.saturating_add(duration);
+            let picture_end = u64::from(bounds.picture_end_ms);
+            let latest = picture_end.max(u64::from(bounds.sound_end_ms));
+            let measured = end >= last && end + ROUNDING >= picture_end && end <= latest + ROUNDING;
+            RawCoverage {
+                first: StreamPts(first),
+                last: StreamPts(if first < last && measured { end } else { last }),
+            }
         }),
     })
 }
@@ -1557,7 +1569,7 @@ mod tests {
         segment: 10,
         take: 20,
     };
-    const GOP_MS: u64 = 750;
+    const GOP_MS: u64 = 1000;
     const AVC_A: [u8; 4] = [0x01, 0x64, 0x00, 0x1f];
     const AVC_B: [u8; 4] = [0x01, 0x42, 0x00, 0x1f];
     const AAC: [u8; 2] = [0x12, 0x10];
@@ -1637,7 +1649,7 @@ mod tests {
     }
 
     /// Build `count` real GOPs through the ingest `GopBuilder`: one keyframe, three inter
-    /// frames, and one audio frame per second of stream time, so each GOP spans 750 ms.
+    /// frames 250 ms apart, and one audio frame, so each GOP lasts 1000 ms.
     fn build_gops(count: usize, start_ms: u64) -> Vec<Gop> {
         let mut builder = GopBuilder::new();
         let mut gops = Vec::with_capacity(count);
@@ -1855,8 +1867,8 @@ mod tests {
     // (b) Partial ring + spool fill: only the runs the ring cannot serve are read from disk.
     #[test]
     fn partial_ring_reads_only_missing_runs_from_spool() {
-        // 1500 ms keeps exactly the two newest 750 ms GOPs.
-        let h = Harness::new("partial", 1, 6, 6, ring_with(Duration::from_millis(1500)));
+        // 2000 ms keeps exactly the two newest 1000 ms GOPs.
+        let h = Harness::new("partial", 1, 6, 6, ring_with(Duration::from_millis(2000)));
         install_headers(&h.ring, &AVC_A);
         h.set_active(h.new_spool("active"));
         let gops = build_gops(6, 0);
@@ -2076,7 +2088,7 @@ mod tests {
     // (f) Spool loss: swept before the snapshot, or removed after it.
     #[test]
     fn swept_spool_yields_missing_sequences_with_retention_evidence() {
-        let h = Harness::new("swept", 1, 4, 4, ring_with(Duration::from_millis(750)));
+        let h = Harness::new("swept", 1, 4, 4, ring_with(Duration::from_millis(1000)));
         install_headers(&h.ring, &AVC_A);
         let mut spool = h.new_spool("session-1");
         for gop in &build_gops(4, 0) {
@@ -2108,7 +2120,7 @@ mod tests {
     // NEW snapshot must still fail closed once the writer itself is gone.
     #[test]
     fn spool_unlinked_after_snapshot_still_serves_original_bytes_via_bound_handle() {
-        let h = Harness::new("removed", 1, 4, 4, ring_with(Duration::from_millis(750)));
+        let h = Harness::new("removed", 1, 4, 4, ring_with(Duration::from_millis(1000)));
         install_headers(&h.ring, &AVC_A);
         h.set_active(h.new_spool("active"));
         let gops = build_gops(4, 0);
@@ -2137,7 +2149,7 @@ mod tests {
         for (resolved, expected) in resolved.iter().zip(&gops) {
             assert_same_frames(&resolved.gop, expected);
         }
-        // Seqs 1..=3 were evicted from the 750 ms ring and came from the unlinked spool.
+        // Seqs 1..=3 were evicted from the 1000 ms ring and came from the unlinked spool.
         assert!(resolved[..3]
             .iter()
             .all(|row| row.source == TakeMediaSource::ActiveSpool(path.clone())));
@@ -2157,7 +2169,7 @@ mod tests {
     // (serving A's bytes) and never observe B's payload.
     #[test]
     fn path_replacement_with_equal_length_foreign_spool_cannot_substitute_bytes() {
-        let h = Harness::new("replace", 1, 3, 3, ring_with(Duration::from_millis(750)));
+        let h = Harness::new("replace", 1, 3, 3, ring_with(Duration::from_millis(1000)));
         install_headers(&h.ring, &AVC_A);
         h.set_active(h.new_spool("active"));
         let gops_a = build_gops(3, 0);
@@ -2233,7 +2245,7 @@ mod tests {
     // refuses an existing path and leaves every byte and the sidecar intact.
     #[test]
     fn exclusive_spool_create_never_truncates_an_existing_path() {
-        let h = Harness::new("exclusive", 1, 2, 2, ring_with(Duration::from_millis(750)));
+        let h = Harness::new("exclusive", 1, 2, 2, ring_with(Duration::from_millis(1000)));
         install_headers(&h.ring, &AVC_A);
         h.set_active(h.new_spool("active"));
         for gop in &build_gops(2, 0) {
@@ -2293,7 +2305,7 @@ mod tests {
 
     #[test]
     fn spool_truncated_below_committed_length_is_media_unavailable() {
-        let h = Harness::new("truncated", 1, 3, 3, ring_with(Duration::from_millis(750)));
+        let h = Harness::new("truncated", 1, 3, 3, ring_with(Duration::from_millis(1000)));
         install_headers(&h.ring, &AVC_A);
         h.set_active(h.new_spool("active"));
         for gop in &build_gops(3, 0) {
@@ -2326,7 +2338,7 @@ mod tests {
     // when that copy's codec evidence is header-equal.
     #[test]
     fn evicted_ring_row_falls_back_to_pinned_spool_by_identity() {
-        let h = Harness::new("fallback", 1, 3, 3, ring_with(Duration::from_millis(2250)));
+        let h = Harness::new("fallback", 1, 3, 3, ring_with(Duration::from_millis(3000)));
         install_headers(&h.ring, &AVC_A);
         h.set_active(h.new_spool("active"));
         let gops = build_gops(6, 0);
@@ -2363,7 +2375,7 @@ mod tests {
 
     #[test]
     fn evicted_ring_row_without_spool_copy_is_media_unavailable() {
-        let h = Harness::new("evicted", 1, 2, 2, ring_with(Duration::from_millis(1500)));
+        let h = Harness::new("evicted", 1, 2, 2, ring_with(Duration::from_millis(2000)));
         install_headers(&h.ring, &AVC_A);
         let gops = build_gops(4, 0);
         for gop in &gops[..2] {
@@ -2438,7 +2450,7 @@ mod tests {
 
     #[test]
     fn archived_spool_serves_older_runs_after_active() {
-        let h = Harness::new("archived", 1, 6, 6, ring_with(Duration::from_millis(750)));
+        let h = Harness::new("archived", 1, 6, 6, ring_with(Duration::from_millis(1000)));
         install_headers(&h.ring, &AVC_A);
         let gops = build_gops(6, 0);
         let mut old = h.new_spool("session-old");
@@ -2840,8 +2852,8 @@ mod tests {
         assert_eq!(via_spool.timing_table_digest, snapshot.timing_table_digest);
     }
 
-    /// One GOP with an audio frame trailing the last video frame, and one single-frame GOP that
-    /// takes the 2000 ms duration fallback. Both are InsufficientEvidence, not fabricated.
+    /// One GOP whose last video frame stands until the next keyframe, which its own frames do not
+    /// show, and one single-frame GOP at the end. Both are InsufficientEvidence, not fabricated.
     #[test]
     fn audio_tail_and_single_frame_fallback_are_insufficient_evidence() {
         let mut builder = GopBuilder::new();
@@ -2856,15 +2868,15 @@ mod tests {
             .push_video_data(&inter(0), Duration::from_millis(250))
             .is_none());
         builder.push_audio_data(&audio, Duration::from_millis(900));
-        // GOP 2: single keyframe @1000 -> 2000 ms fallback.
+        // GOP 2: single keyframe @1000, as long as the picture before it.
         let gop1 = builder
             .push_video_data(&key(1), Duration::from_millis(1000))
             .unwrap();
         let mut gops = vec![gop1];
         gops.extend(builder.flush());
         assert_eq!(gops.len(), 2);
-        assert_eq!(gops[0].duration, Duration::from_millis(250));
-        assert_eq!(gops[1].duration, Duration::from_millis(2000));
+        assert_eq!(gops[0].duration, Duration::from_millis(1000));
+        assert_eq!(gops[1].duration, Duration::from_millis(750));
 
         let h = Harness::new("tail", 1, 2, 2, ring_with(Duration::from_secs(30)));
         install_headers(&h.ring, &AVC_A);
@@ -2872,7 +2884,7 @@ mod tests {
         for gop in &gops {
             h.ingest_active(gop);
         }
-        h.project.write().unwrap().segments[0].takes[0].duration_ms = 250 + 2000;
+        h.project.write().unwrap().segments[0].takes[0].duration_ms = 1000 + 750;
         let snapshot = h.resolver().resolve(&TAKE, GEN).unwrap();
         assert_eq!(
             snapshot.timings[0].raw_coverage,
@@ -2893,7 +2905,29 @@ mod tests {
             RawMappingStatus::InsufficientEvidence
         );
         // The logical axis is untouched by the raw verdict.
-        assert_eq!(snapshot.time_map.total(), DurationMs(2250));
+        assert_eq!(snapshot.time_map.total(), DurationMs(1750));
+    }
+
+    // The stored length is a claim. The frames have to support it.
+    #[test]
+    fn a_wrong_stored_length_is_found() {
+        let gop = &build_gops(2, 0)[0];
+        for (stored_ms, supported) in [(1000, true), (900, false), (1100, false), (5000, false)] {
+            let timing = timing_from_evidence(
+                Seq(1),
+                &TakeMediaSource::Ring,
+                gop.pts,
+                Duration::from_millis(stored_ms),
+                FrameBounds::of(gop),
+            )
+            .unwrap();
+            let coverage = timing.raw_coverage.unwrap();
+            assert_eq!(
+                coverage.last.0 - coverage.first.0 == stored_ms,
+                supported,
+                "{stored_ms} ms"
+            );
+        }
     }
 
     // A backward pts jump (resume re-based earlier than the previous GOP) is NonMonotonic.
@@ -3114,14 +3148,14 @@ mod tests {
     /// timing (stored pts/duration plus measured frame bounds that include the audio frame).
     #[test]
     fn read_audio_serves_only_audio_frames_from_ring_and_spool() {
-        let h = Harness::new("audio", 1, 4, 4, ring_with(Duration::from_millis(1500)));
+        let h = Harness::new("audio", 1, 4, 4, ring_with(Duration::from_millis(2000)));
         install_headers(&h.ring, &AVC_A);
         h.set_active(h.new_spool("active"));
         let gops = build_gops(4, 0);
         for gop in &gops {
             h.ingest_active(gop);
         }
-        // Seqs 1-2 are evicted from the ring (1500 ms cap), 3-4 are ring resident.
+        // Seqs 1-2 are evicted from the ring (2000 ms cap), 3-4 are ring resident.
         assert_eq!(h.ring.seq_bounds(), Some((3, 4)));
         let resolver = h.resolver();
         let snapshot = resolver.resolve(&TAKE, GEN).unwrap();
@@ -3217,7 +3251,7 @@ mod tests {
             1,
             2,
             2,
-            ring_with(Duration::from_millis(1500)),
+            ring_with(Duration::from_millis(2000)),
         );
         install_headers(&h.ring, &AVC_A);
         h.set_active(h.new_spool("active"));
@@ -3241,7 +3275,7 @@ mod tests {
             1,
             2,
             2,
-            ring_with(Duration::from_millis(1500)),
+            ring_with(Duration::from_millis(2000)),
         );
         install_headers(&h2.ring, &AVC_A);
         for gop in &gops[..2] {

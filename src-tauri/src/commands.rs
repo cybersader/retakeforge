@@ -4,6 +4,7 @@
 
 use crate::buffer::GopBuffer;
 use crate::media_backend::{self, MediaBackend};
+use crate::stitcher::{GopOrigin, RecordedIn};
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -225,7 +226,19 @@ pub async fn export_recording(
         let edit = state.edit_state.read().map_err(|e| e.to_string())?;
         edit.excluded_set().clone()
     };
-    let gops = buffer.get_exportable_gops(&excluded);
+    let (origins, gops): (Vec<_>, Vec<_>) = buffer
+        .collect_seq_range(0, u64::MAX)
+        .into_iter()
+        .filter(|item| !excluded.contains(&(item.gop.pts.as_millis() as u64)))
+        .map(|item| {
+            let origin = crate::stitcher::GopOrigin {
+                take: 0,
+                source: crate::stitcher::RecordedIn::Session(item.source_id),
+                seq: item.seq,
+            };
+            (origin, item.gop)
+        })
+        .unzip();
     let gop_count = gops.len();
 
     // Get sequence headers (needed for decoder initialization)
@@ -261,8 +274,10 @@ pub async fn export_recording(
 
     let backend = state.media_backend();
     let result = tokio::task::spawn_blocking(move || {
+        let clock = crate::stitcher::OutputClock::new(&gops, &origins);
         crate::stitcher::export_to_file(
             gops,
+            &clock,
             avc_header,
             aac_header,
             std::path::Path::new(&output_path),
@@ -364,6 +379,7 @@ fn export_project_core_with(
     state: &AppState,
     render: impl FnOnce(
         Vec<crate::video::Gop>,
+        &crate::stitcher::OutputClock,
         Option<Vec<u8>>,
         Option<Vec<u8>>,
         &[crate::stitcher::OutputChapter],
@@ -403,6 +419,8 @@ fn export_project_core_with(
     }
 
     let mut gops: Vec<crate::video::Gop> = Vec::new();
+    let mut origins: Vec<GopOrigin> = Vec::new();
+    let mut footage: Vec<TakeFootage> = Vec::new();
     let mut skipped_takes = 0usize;
     let mut clamped_takes = 0usize;
     let mut swept_retention_takes = 0usize;
@@ -444,11 +462,11 @@ fn export_project_core_with(
         let expected = (range.last_gop_index.saturating_sub(range.first_gop_index) + 1) as usize;
         // Identity-keyed snapshots keep rewind-created holes absent. The spool may fill a hole
         // only when that exact seq was assigned and persisted.
-        let mut got: std::collections::BTreeMap<u64, crate::video::Gop> = state
+        let mut got: std::collections::BTreeMap<u64, (RecordedIn, crate::video::Gop)> = state
             .buffer
             .collect_seq_range(range.first_gop_index, range.last_gop_index)
             .into_iter()
-            .map(|item| (item.seq, item.gop))
+            .map(|item| (item.seq, (RecordedIn::Session(item.source_id), item.gop)))
             .collect();
         let ring_resolved = got.len();
 
@@ -457,10 +475,13 @@ fn export_project_core_with(
             // and the header fallback later acquires it independently.
             let mut spool_guard = state.spool.lock().ok();
             if let Some(sp) = spool_guard.as_deref_mut().and_then(|o| o.as_mut()) {
+                let source = sp
+                    .source_id()
+                    .map_or(RecordedIn::Unnamed(0), RecordedIn::Session);
                 match sp.read_range(range.first_gop_index, range.last_gop_index) {
                     Ok(read) => {
                         for (seq, gop) in read {
-                            got.entry(seq).or_insert(gop);
+                            got.entry(seq).or_insert((source, gop));
                         }
                     }
                     Err(e) => tracing::warn!(
@@ -474,14 +495,17 @@ fn export_project_core_with(
         }
         if got.len() < expected {
             if let Ok(mut archived) = state.archived_spools.lock() {
-                for sp in archived.iter_mut() {
+                for (place, sp) in archived.iter_mut().enumerate() {
                     if got.len() >= expected {
                         break;
                     }
+                    let source = sp
+                        .source_id()
+                        .map_or(RecordedIn::Unnamed(place + 1), RecordedIn::Session);
                     match sp.read_range(range.first_gop_index, range.last_gop_index) {
                         Ok(read) => {
                             for (seq, gop) in read {
-                                got.entry(seq).or_insert(gop);
+                                got.entry(seq).or_insert((source, gop));
                             }
                         }
                         Err(e) => tracing::warn!(
@@ -510,7 +534,14 @@ fn export_project_core_with(
                 no_retention_record_takes += 1;
             }
         }
-        gops.extend(got.into_values());
+        let take_footage =
+            TakeFootage::new(entry.segment_ref.segment, matched_take, gops.len(), &got);
+        let take = footage.len();
+        for (seq, (source, gop)) in got {
+            origins.push(GopOrigin { take, source, seq });
+            gops.push(gop);
+        }
+        footage.push(take_footage);
         if resolved == 0 {
             skipped_takes += 1; // nothing in ring OR spool — predates the spool / spool failed
         } else if resolved < expected {
@@ -542,33 +573,17 @@ fn export_project_core_with(
         });
     }
 
-    // EDL chapters → output chapters: each ends where the next begins; the last at total duration.
-    let total_ms: u64 = edl
-        .entries
-        .iter()
-        .map(|e| e.out_ms.saturating_sub(e.in_ms))
-        .sum();
-    let mut chapters: Vec<crate::stitcher::OutputChapter> = Vec::new();
-    for (i, c) in edl.chapters.iter().enumerate() {
-        let end = edl
-            .chapters
-            .get(i + 1)
-            .map(|n| n.position_ms)
-            .unwrap_or(total_ms)
-            .max(c.position_ms + 1);
-        chapters.push(crate::stitcher::OutputChapter {
-            start_ms: c.position_ms,
-            end_ms: end,
-            title: c.label.clone(),
-        });
-    }
+    let clock = crate::stitcher::OutputClock::new(&gops, &origins);
+    let chapters = output_chapters(&edl, &footage, &clock);
 
     // Same codec-header fallback as playback: after a restart the ring holds no headers,
     // while spool sidecars still carry them so exported FLV stays decodable.
     let (avc_header, aac_header) = export_sequence_headers(state);
     let gop_count = gops.len();
     let path = std::path::Path::new(&output_path);
-    match render(gops, avc_header, aac_header, &chapters, path, backend) {
+    match render(
+        gops, &clock, avc_header, aac_header, &chapters, path, backend,
+    ) {
         Ok(final_path) => Ok(ExportResult {
             success: true,
             output_path: Some(final_path.path.to_string_lossy().to_string()),
@@ -587,6 +602,124 @@ fn export_project_core_with(
             })
         }
     }
+}
+
+/// Where the GOPs of one exported Take went. Positions in a Take count the stored GOP lengths,
+/// which are too short in older recordings. Going through the GOP finds the same picture anyway.
+struct TakeFootage {
+    segment: crate::types::SegmentId,
+    take: crate::types::TakeId,
+    /// Marker positions, counted from the start of the Take.
+    markers: Vec<(crate::types::MarkerId, u64)>,
+    /// Per GOP of the whole Take: where it begins on the Take's own axis, and its index in the
+    /// export if it is part of it.
+    gops: Vec<(u64, Option<usize>)>,
+}
+
+impl TakeFootage {
+    fn new(
+        segment: crate::types::SegmentId,
+        take: &crate::types::Take,
+        first_index: usize,
+        resolved: &std::collections::BTreeMap<u64, (RecordedIn, crate::video::Gop)>,
+    ) -> Self {
+        let range = &take.buffer_range;
+        let count = range.last_gop_index.saturating_sub(range.first_gop_index) + 1;
+        let usual_ms = take.duration_ms / count;
+        let mut at = 0;
+        let mut index = first_index;
+        let gops = (range.first_gop_index..=range.last_gop_index)
+            .map(|seq| {
+                let start = at;
+                let found = resolved.get(&seq);
+                at += found.map_or(usual_ms, |(_, gop)| gop.duration.as_millis() as u64);
+                (
+                    start,
+                    found.map(|_| {
+                        index += 1;
+                        index - 1
+                    }),
+                )
+            })
+            .collect();
+        Self {
+            segment,
+            take: take.id,
+            markers: take.markers.iter().map(|m| (m.id, m.position_ms)).collect(),
+            gops,
+        }
+    }
+
+    fn first(&self) -> Option<usize> {
+        self.gops.iter().find_map(|(_, index)| *index)
+    }
+
+    /// The GOP and the offset inside it for a position in the Take. A position in footage that is
+    /// not exported moves to the next picture that is. If none follows, for example for a marker
+    /// on the end of the Take or of its trim, it moves to the last picture.
+    fn locate(&self, position_ms: u64) -> Option<(usize, u64)> {
+        let at = self
+            .gops
+            .partition_point(|(start, _)| *start <= position_ms);
+        let at = at.saturating_sub(1);
+        match self.gops.get(at)? {
+            (start, Some(index)) => Some((*index, position_ms - start)),
+            _ => {
+                let exported = |(_, index): &(u64, Option<usize>)| *index;
+                let next = self.gops[at..].iter().find_map(exported);
+                let last = self.gops[..at].iter().rev().find_map(exported);
+                next.map(|index| (index, 0))
+                    .or(last.map(|index| (index, u64::MAX)))
+            }
+        }
+    }
+}
+
+/// The chapters of the cut, in the time of the exported file. Each ends where the next begins.
+fn output_chapters(
+    edl: &crate::types::Edl,
+    footage: &[TakeFootage],
+    clock: &crate::stitcher::OutputClock,
+) -> Vec<crate::stitcher::OutputChapter> {
+    use crate::types::ChapterSource;
+    let mut starts: Vec<(u64, &str)> = edl
+        .chapters
+        .iter()
+        .filter_map(|chapter| {
+            let place = match &chapter.source {
+                ChapterSource::Segment { reference } => footage
+                    .iter()
+                    .filter(|f| f.segment == reference.segment)
+                    .find_map(TakeFootage::first)
+                    .map(|index| (index, 0)),
+                ChapterSource::Marker { reference } => footage
+                    .iter()
+                    .find(|f| f.segment == reference.segment && f.take == reference.take)
+                    .and_then(|take| {
+                        let marker = take.markers.iter().find(|m| m.0 == reference.marker)?;
+                        take.locate(marker.1)
+                    }),
+            };
+            if place.is_none() {
+                tracing::warn!("Project export: a chapter has no footage and is left out");
+            }
+            let (index, offset) = place?;
+            Some((clock.file_ms(index, offset), chapter.label.as_str()))
+        })
+        .collect();
+    starts.sort_by_key(|(start, _)| *start);
+    starts
+        .iter()
+        .enumerate()
+        .map(|(i, (start, title))| crate::stitcher::OutputChapter {
+            start_ms: *start,
+            end_ms: starts
+                .get(i + 1)
+                .map_or(clock.end_ms(), |(next, _)| *next)
+                .max(start + 1),
+            title: title.to_string(),
+        })
+        .collect()
 }
 
 /// Clear the buffer and reset session data (keeps pause state unchanged)
@@ -887,6 +1020,7 @@ pub async fn pause_buffer(state: State<'_, AppState>) -> Result<bool, String> {
     if was_already_paused {
         tracing::warn!("pause_buffer called but already paused — no-op");
     } else {
+        state.stats.pauses.fetch_add(1, Ordering::SeqCst);
         let gop_count = state.buffer.len();
         let duration = state.buffer.duration();
 
@@ -3134,10 +3268,12 @@ pub(crate) fn serve_video_fragment(
     let pts_ms = gop.pts.as_millis() as u64;
 
     // Mux ONCE at the canonical base (the GOP's real pts, 90kHz).
-    let canonical = crate::stitcher::fmp4::create_media_segment(
+    let gop_ms = gop.duration.as_millis() as u64;
+    let canonical = crate::stitcher::fmp4::create_media_segment_lasting(
         &gop.frames,
         sequence_number,
         cache::video_bdt(None, pts_ms),
+        gop_ms,
     )?;
 
     // Record mux timing (miss path only — hits never mux)
@@ -3218,10 +3354,11 @@ pub(crate) fn serve_video_fragment(
                         e,
                         seq
                     );
-                    crate::stitcher::fmp4::create_media_segment(
+                    crate::stitcher::fmp4::create_media_segment_lasting(
                         &gop.frames,
                         sequence_number,
                         cache::video_bdt(base_ms, pts_ms),
+                        gop_ms,
                     )
                 }
             }
@@ -3997,7 +4134,7 @@ mod tests {
         let mut other = one_take_project(take_with_press(1, 1000, b, b, None, None));
         other.id = 2;
         *app.project.write().unwrap() = other;
-        let result = export_project_core_with(queued, &app, |gops, _, _, _, path, _| {
+        let result = export_project_core_with(queued, &app, |gops, _, _, _, _, path, _| {
             assert_eq!(path, std::path::Path::new("a.mp4"));
             assert_eq!(gops.len(), 1);
             assert_eq!(gops[0].frames[0].data, vec![11; 16]);
@@ -4061,7 +4198,7 @@ mod tests {
             let result = export_project_core_with(
                 ProjectExport::capture(&app, "out.mp4".into(), None).unwrap(),
                 &app,
-                |gops, avc, aac, _, output, _| {
+                |gops, _, avc, aac, _, output, _| {
                     assert_eq!(gops.len(), 1);
                     assert_eq!(avc.as_deref(), Some(&[1, 2, 3][..]));
                     assert_eq!(aac.as_deref(), Some(&[4, 5][..]));
@@ -4105,5 +4242,155 @@ mod tests {
             Some("Nothing ships: no Good takes in the project yet.")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Groups of one second at 30 fps, stored with the length an older version gave them if
+    /// `stored_ms` is 966 or 967.
+    fn footage(first_second: u64, seconds: u64, stored_ms: Option<u64>) -> Vec<Gop> {
+        (first_second..first_second + seconds)
+            .map(|second| {
+                let start = second * 1000;
+                let mut gop = gop(second);
+                gop.frames = (0..30)
+                    .map(|n| MediaFrame {
+                        data: vec![if n == 0 { 0x17 } else { 0x27 }, 1, 0, 0, 0, n as u8],
+                        timestamp_ms: (start + (n * 1000 + 15) / 30) as u32,
+                        is_video: true,
+                    })
+                    .collect();
+                gop.duration = Duration::from_millis(stored_ms.unwrap_or(1000));
+                gop
+            })
+            .collect()
+    }
+
+    /// Three parts of 14, 44 and 34 seconds, as in the recording that showed the fault. Every
+    /// chapter has to begin at the first picture of its part, also in a project whose stored
+    /// lengths are too short, and exporting must not change that project.
+    #[test]
+    fn chapters_begin_at_the_first_picture_in_new_and_old_projects() {
+        use crate::types::{Marker, MarkerBehavior, MarkerType};
+        for (stored, one_second) in [(None, 1000), (Some(967), 967)] {
+            let dir = tempfile::tempdir().unwrap();
+            let spool_dir = dir.path().join("spool");
+            std::fs::create_dir_all(&spool_dir).unwrap();
+            let mut spool =
+                crate::spool::GopSpool::create(&spool_dir.join("session-100.gopspool")).unwrap();
+            let mut seq = 0;
+            let mut project = one_take_project(take_with_press(1, 0, 0, 0, None, None));
+            let segment = project.segments.remove(0);
+            for (n, (first_second, seconds)) in [(3, 14), (40, 44), (100, 34)].iter().enumerate() {
+                let seqs: Vec<u64> = footage(*first_second, *seconds, stored)
+                    .iter()
+                    .map(|gop| {
+                        seq += 1;
+                        spool.append(seq, gop).unwrap();
+                        seq
+                    })
+                    .collect();
+                let mut take = take_with_press(
+                    n as u64 + 1,
+                    seconds * one_second,
+                    seqs[0],
+                    *seqs.last().unwrap(),
+                    None,
+                    None,
+                );
+                // A chapter mark half a second into the eleventh second of the part.
+                take.markers = vec![Marker {
+                    id: n as u64 + 1,
+                    take_id: take.id,
+                    position_ms: 10 * one_second + 500,
+                    marker_type: MarkerType::Star,
+                    label: format!("mark {n}"),
+                    behavior: Some(MarkerBehavior::PromoteToChapter),
+                    color: None,
+                    created_at: String::new(),
+                    modified_at: String::new(),
+                }];
+                let mut segment = segment.clone();
+                segment.id = n as u64 + 1;
+                segment.order = n as u32;
+                segment.label = Some(format!("part {n}"));
+                segment.takes = vec![take];
+                project.segments.push(segment);
+            }
+            drop(spool); // The recording ends. The project is opened after a restart.
+            let app = crate::AppState::new(dir.path().to_path_buf());
+            *app.project.write().unwrap() = project;
+            let before = serde_json::to_string(&*app.project.read().unwrap()).unwrap();
+
+            let job = ProjectExport::capture(&app, "out.mp4".into(), None).unwrap();
+            let result = export_project_core_with(job, &app, |gops, _, _, _, chapters, path, _| {
+                assert_eq!(gops.len(), 92);
+                let starts: Vec<_> = chapters
+                    .iter()
+                    .map(|c| (c.title.as_str(), c.start_ms))
+                    .collect();
+                // Before: part 1 at 13,538 and part 2 at 56,086.
+                assert_eq!(
+                    starts,
+                    [
+                        ("part 0", 0),
+                        ("mark 0", 10_500),
+                        ("part 1", 14_000),
+                        ("mark 1", 24_500),
+                        ("part 2", 58_000),
+                        ("mark 2", 68_500),
+                    ]
+                );
+                assert_eq!(chapters[5].end_ms, 92_000);
+                Ok(crate::stitcher::remux::ExportedFile {
+                    path: path.into(),
+                    warning: None,
+                })
+            })
+            .unwrap();
+            assert!(result.success);
+            let after = serde_json::to_string(&*app.project.read().unwrap()).unwrap();
+            assert_eq!(before, after);
+        }
+    }
+
+    /// A marker on the end of a trim is on the first picture that is left out. It keeps its
+    /// chapter, on the last picture that is exported.
+    #[test]
+    fn a_marker_on_the_end_of_a_trim_keeps_its_chapter() {
+        use crate::types::{Marker, MarkerBehavior, MarkerType};
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let seqs: Vec<u64> = footage(0, 5, None)
+            .into_iter()
+            .map(|gop| app.buffer.push_next(gop).seq)
+            .collect();
+        let mut take = take_with_press(1, 5000, seqs[0], seqs[4], Some(1000), Some(3000));
+        take.markers = vec![Marker {
+            id: 1,
+            take_id: 1,
+            position_ms: 3000,
+            marker_type: MarkerType::Star,
+            label: "end".into(),
+            behavior: Some(MarkerBehavior::PromoteToChapter),
+            color: None,
+            created_at: String::new(),
+            modified_at: String::new(),
+        }];
+        *app.project.write().unwrap() = one_take_project(take);
+        let job = ProjectExport::capture(&app, "out.mp4".into(), Some(true)).unwrap();
+        let result = export_project_core_with(job, &app, |gops, _, _, _, chapters, path, _| {
+            assert_eq!(gops.len(), 2);
+            let starts: Vec<_> = chapters
+                .iter()
+                .map(|c| (&c.title[..], c.start_ms))
+                .collect();
+            assert_eq!(starts, [("Intro", 0), ("end", 1967)]);
+            assert_eq!(chapters[1].end_ms, 2000);
+            Ok(crate::stitcher::remux::ExportedFile {
+                path: path.into(),
+                warning: None,
+            })
+        })
+        .unwrap();
+        assert!(result.success);
     }
 }

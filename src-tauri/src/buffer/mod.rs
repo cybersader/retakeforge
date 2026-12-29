@@ -222,32 +222,66 @@ impl<'de> Deserialize<'de> for SourceId {
 
 /// Raw first/last frame timestamps (any frame kind) actually present in one GOP payload.
 ///
-/// This is measured frame evidence, not `Gop.duration` arithmetic: `Gop.duration` is
-/// `last_video_pts - first_video_pts` (or a fallback), while these bounds also see audio frames
-/// that trail the last video frame. `None` means the GOP holds no frames at all.
+/// This is measured frame evidence, not `Gop.duration` arithmetic: `Gop.duration` also counts the
+/// length of the last frame, while these bounds are the times at which frames begin, audio
+/// included. `None` means the GOP holds no frames at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameBounds {
     pub first_ms: u32,
     pub last_ms: u32,
+    /// Where the last picture and the last sound end, going by the frames before them. Without a
+    /// frame to compare with, this is where they begin.
+    pub picture_end_ms: u32,
+    pub sound_end_ms: u32,
+}
+
+/// Collects `FrameBounds` frame by frame, so a reader can skip the payloads.
+#[derive(Debug, Default)]
+pub struct FrameBoundsMeter {
+    span: Option<(u32, u32)>,
+    /// First, last, last step and number of steps, for pictures and for sound.
+    tracks: [Option<(u32, u32, u32, u32)>; 2],
+}
+
+impl FrameBoundsMeter {
+    pub fn add(&mut self, is_video: bool, at: u32) {
+        let (first, last) = self.span.unwrap_or((at, at));
+        self.span = Some((first.min(at), last.max(at)));
+        let track = &mut self.tracks[usize::from(!is_video)];
+        *track = Some(match *track {
+            None => (at, at, 0, 0),
+            Some((first, last, _, steps)) => {
+                (first, last.max(at), at.saturating_sub(last), steps + 1)
+            }
+        });
+    }
+
+    pub fn finish(self) -> Option<FrameBounds> {
+        let (first_ms, last_ms) = self.span?;
+        let [picture_end_ms, sound_end_ms] = self.tracks.map(|track| match track {
+            None => first_ms,
+            Some((_, last, _, 0)) => last,
+            Some((first, last, step, steps)) => {
+                let mean = (last.saturating_sub(first) + steps / 2) / steps;
+                last.saturating_add(step.min(mean))
+            }
+        });
+        Some(FrameBounds {
+            first_ms,
+            last_ms,
+            picture_end_ms,
+            sound_end_ms,
+        })
+    }
 }
 
 impl FrameBounds {
     pub fn of(gop: &Gop) -> Option<Self> {
-        let mut bounds: Option<FrameBounds> = None;
+        let mut meter = FrameBoundsMeter::default();
         for frame in &gop.frames {
-            let ts = frame.timestamp_ms;
-            bounds = Some(match bounds {
-                None => FrameBounds {
-                    first_ms: ts,
-                    last_ms: ts,
-                },
-                Some(current) => FrameBounds {
-                    first_ms: current.first_ms.min(ts),
-                    last_ms: current.last_ms.max(ts),
-                },
-            });
+            meter.add(frame.is_video, frame.timestamp_ms);
         }
-        bounds
+        meter.finish()
     }
 }
 

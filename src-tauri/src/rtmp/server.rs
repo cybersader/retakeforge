@@ -430,6 +430,10 @@ struct CompletedClientGop {
 struct GenerationTrackedGopBuilder {
     builder: GopBuilder,
     partial_generation: Option<u64>,
+    /// A codec header that arrived while a GOP was open. That GOP still needs the old one.
+    next_avc_header: Option<Vec<u8>>,
+    /// `StreamStats::pauses` when the last packet arrived.
+    pauses: u64,
 }
 
 impl GenerationTrackedGopBuilder {
@@ -437,11 +441,35 @@ impl GenerationTrackedGopBuilder {
         Self {
             builder: GopBuilder::new(),
             partial_generation: None,
+            next_avc_header: None,
+            pauses: 0,
         }
     }
 
     fn is_empty(&self) -> bool {
         self.builder.is_empty()
+    }
+
+    /// Was the recording paused since the last packet? The pause may be over already.
+    fn crossed_pause(&mut self, pauses: u64) -> bool {
+        std::mem::replace(&mut self.pauses, pauses) != pauses
+    }
+
+    /// The codec header to register after this packet, and after the GOP it completed was
+    /// published. A header in the middle of a GOP waits for the keyframe it describes.
+    fn avc_header_due(&mut self, data: &Bytes, paused: bool) -> Option<Vec<u8>> {
+        if let Some(header) = avc_sequence_header(data) {
+            if paused || self.builder.is_open() {
+                self.next_avc_header = Some(header);
+                return None;
+            }
+            self.next_avc_header = None;
+            return Some(header);
+        }
+        let keyframe = data.len() >= 2 && data[0] == 0x17 && data[1] == 0x01;
+        (keyframe && !paused)
+            .then(|| self.next_avc_header.take())
+            .flatten()
     }
 
     fn push_video_data(
@@ -968,7 +996,6 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
             }
             let timestamp_ms = timestamp.value;
             let data_len = data.len();
-            let new_avc_header = avc_sequence_header(data);
 
             debug!(
                 "Video data received: {} bytes at {}ms",
@@ -994,6 +1021,13 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
 
             // Only feed data to GOP builder when NOT paused.
             let currently_paused = is_paused.load(Ordering::SeqCst);
+            if gop_builder
+                .lock()
+                .await
+                .crossed_pause(stats.pauses.load(Ordering::SeqCst))
+            {
+                *was_paused = true;
+            }
             if currently_paused {
                 *was_paused = true;
             } else {
@@ -1044,6 +1078,10 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
 
             // Boundary ordering invariant: complete and publish the pre-packet GOP first. Only then
             // can this header alter the codec registry used by the next GOP.
+            let new_avc_header = gop_builder
+                .lock()
+                .await
+                .avc_header_due(data, currently_paused);
             if let Some(header) = new_avc_header {
                 info!("AVC sequence header detected ({} bytes)", header.len());
                 buffer.set_avc_sequence_header(header);
@@ -1083,8 +1121,19 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 .fetch_add(data_len as u64, Ordering::SeqCst);
             stats.audio_frames.fetch_add(1, Ordering::SeqCst);
 
+            // A pause can begin and end while no picture arrives. Sound after it must not join the
+            // group from before it.
+            let currently_paused = is_paused.load(Ordering::SeqCst);
+            if gop_builder
+                .lock()
+                .await
+                .crossed_pause(stats.pauses.load(Ordering::SeqCst))
+                || currently_paused
+            {
+                *was_paused = true;
+            }
             // Feed the packet before observing codec evidence, matching payload order.
-            if !is_paused.load(Ordering::SeqCst) && !*was_paused {
+            if !currently_paused && !*was_paused {
                 gop_builder
                     .lock()
                     .await
@@ -1148,6 +1197,92 @@ mod tests {
             key_summary(&"x".repeat(80)),
             "key_given=true key_length=long"
         );
+    }
+
+    /// The picture stands while the recording is paused and resumed, so no video packet tells the
+    /// server about it. What was recorded before must not grow together with what comes after.
+    #[tokio::test]
+    async fn a_pause_without_video_packets_still_separates_the_footage() {
+        use super::super::dvr::tests::sample;
+        use crate::buffer::RingBuffer;
+        use rml_rtmp::time::RtmpTimestamp;
+        for sound_during_pause in [false, true] {
+            let buffer = Arc::new(RingBuffer::with_defaults());
+            let stats = Arc::new(StreamStats::new());
+            let paused = Arc::new(AtomicBool::new(false));
+            let server = RtmpServer::new(1935, buffer.clone(), stats.clone(), paused.clone());
+            let mut lease = PublisherLease::new(server.active_publisher.clone());
+            assert!(lease.try_acquire());
+            let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
+            let builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new()));
+            let mut was_paused = false;
+            let mut packets = vec![(true, 0, 0x17), (true, 200, 0x27)];
+            packets.extend((0..60).map(|n| (false, 200 + n * 100, 0xaf)));
+            packets.extend([(true, 6200, 0x27), (true, 7000, 0x17)]);
+            packets.extend((1..5).map(|n| (true, 7000 + n * 200, 0x27)));
+            packets.push((true, 8000, 0x17));
+            for (video, t, kind) in packets {
+                let in_pause = (2000..4000).contains(&t);
+                if t == 2000 {
+                    paused.store(true, Ordering::SeqCst);
+                    stats.pauses.fetch_add(1, Ordering::SeqCst);
+                } else if t == 4000 {
+                    paused.store(false, Ordering::SeqCst);
+                }
+                if in_pause && !sound_during_pause {
+                    continue;
+                }
+                let app_name = String::new();
+                let stream_key = String::new();
+                let data = Bytes::from_static(sample(match kind {
+                    0x17 => &[0x17, 1],
+                    0x27 => &[0x27, 1],
+                    _ => &[0xaf, 1],
+                }));
+                let timestamp = RtmpTimestamp::new(t);
+                let event = if video {
+                    ServerSessionEvent::VideoDataReceived {
+                        app_name,
+                        stream_key,
+                        data,
+                        timestamp,
+                    }
+                } else {
+                    ServerSessionEvent::AudioDataReceived {
+                        app_name,
+                        stream_key,
+                        data,
+                        timestamp,
+                    }
+                };
+                handle_session_event(
+                    &event,
+                    &mut tokio::io::sink(),
+                    &mut session,
+                    &buffer,
+                    &builder,
+                    &stats,
+                    &paused,
+                    &mut was_paused,
+                    &server.event_tx,
+                    &server.ingest_transaction,
+                    &mut lease,
+                    &mut server.turn(),
+                )
+                .await
+                .unwrap();
+            }
+            // Only the group that began after the pause. The open one from before it is dropped,
+            // as with every pause.
+            let rows = buffer.collect_seq_range(0, u64::MAX);
+            assert_eq!(
+                rows.len(),
+                1,
+                "sound during the pause: {sound_during_pause}"
+            );
+            assert_eq!(rows[0].gop.pts.as_millis(), 7000);
+            assert_eq!(rows[0].gop.duration.as_millis(), 1000);
+        }
     }
 
     #[tokio::test]
@@ -1455,7 +1590,7 @@ mod tests {
         let completed =
             builder.push_video_data(&data, Duration::from_millis(timestamp_ms), generation);
         let published = completed.and_then(|gop| push_completed_if_current(buffer, gop));
-        if let Some(header) = avc_sequence_header(&data) {
+        if let Some(header) = builder.avc_header_due(&data, false) {
             buffer.set_avc_sequence_header(header);
         }
         published
@@ -1473,13 +1608,13 @@ mod tests {
         let inter = Bytes::from_static(&[0x27, 0x01, 0, 0, 0, 0xA2]);
 
         assert!(process_video_packet(&mut builder, &buffer, avc_a.clone(), 0).is_none());
-        let header_only_a =
-            process_video_packet(&mut builder, &buffer, keyframe.clone(), 1).unwrap();
-        assert_eq!(header_only_a.0.epoch_id, 0);
+        // The header alone is no footage. It stays with the keyframe it describes.
+        assert!(process_video_packet(&mut builder, &buffer, keyframe.clone(), 1).is_none());
         assert!(process_video_packet(&mut builder, &buffer, inter, 33).is_none());
 
-        let preceding_a = process_video_packet(&mut builder, &buffer, avc_b.clone(), 1_000)
-            .expect("B header completes the preceding A GOP");
+        assert!(process_video_packet(&mut builder, &buffer, avc_b.clone(), 1_000).is_none());
+        let preceding_a = process_video_packet(&mut builder, &buffer, keyframe.clone(), 1_001)
+            .expect("the first B keyframe completes the preceding A GOP");
         assert_eq!(preceding_a.0.epoch_id, 0);
         assert!(preceding_a
             .1
@@ -1491,8 +1626,8 @@ mod tests {
             Some((Some(avc_a.to_vec()), None))
         );
 
-        let following_b = process_video_packet(&mut builder, &buffer, keyframe, 1_001)
-            .expect("next keyframe completes the B-header GOP");
+        let following_b = process_video_packet(&mut builder, &buffer, keyframe, 2_001)
+            .expect("next keyframe completes the first B GOP");
         assert_eq!(following_b.0.epoch_id, 1);
         assert_eq!(
             buffer.codec_headers_for_epoch(1),

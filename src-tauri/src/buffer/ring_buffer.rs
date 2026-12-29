@@ -985,7 +985,9 @@ mod tests {
             observed.frame_bounds,
             Some(FrameBounds {
                 first_ms: 0,
-                last_ms: 0
+                last_ms: 0,
+                picture_end_ms: 0,
+                sound_end_ms: 0
             })
         );
     }
@@ -1038,7 +1040,9 @@ mod tests {
             observed.frame_bounds,
             Some(FrameBounds {
                 first_ms: 1000,
-                last_ms: 2020
+                last_ms: 2020,
+                picture_end_ms: 1000,
+                sound_end_ms: 3035
             })
         );
     }

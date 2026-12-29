@@ -8,7 +8,7 @@
 //! changing payload framing. A v1 payload with no v2 assignment reads with epoch `None`; existing
 //! files are never rewritten.
 
-use crate::buffer::{CodecEpoch, FrameBounds, SourceId};
+use crate::buffer::{CodecEpoch, FrameBounds, FrameBoundsMeter, SourceId};
 use crate::video::{Gop, MediaFrame};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -1140,25 +1140,16 @@ impl SpoolSnapshotReader<'_> {
         };
         let mut reader = self.record_reader(&entry)?;
         let header = Self::read_header(&mut reader, entry.seq)?;
-        let mut bounds: Option<FrameBounds> = None;
+        let mut bounds = FrameBoundsMeter::default();
         for frame_index in 0..header.frame_count {
             if frame_index > 0 && frame_index % CHECKPOINT_FRAME_INTERVAL == 0 {
                 checkpoint()?;
             }
-            let _is_video = reader.u8()?;
+            let is_video = reader.u8()? != 0;
             let timestamp_ms = reader.u32()?;
             let payload_len = u64::from(reader.u32()?);
             reader.skip(payload_len)?;
-            bounds = Some(match bounds {
-                None => FrameBounds {
-                    first_ms: timestamp_ms,
-                    last_ms: timestamp_ms,
-                },
-                Some(current) => FrameBounds {
-                    first_ms: current.first_ms.min(timestamp_ms),
-                    last_ms: current.last_ms.max(timestamp_ms),
-                },
-            });
+            bounds.add(is_video, timestamp_ms);
         }
         reader.finish()?;
         Ok(Some(SpoolGopTiming {
@@ -1166,7 +1157,7 @@ impl SpoolSnapshotReader<'_> {
             epoch_id: entry.epoch_id,
             pts: header.pts,
             duration: header.duration,
-            frame_bounds: bounds,
+            frame_bounds: bounds.finish(),
         }))
     }
 
@@ -1180,22 +1171,13 @@ impl SpoolSnapshotReader<'_> {
         };
         let mut reader = self.record_reader(&entry)?;
         let header = Self::read_header(&mut reader, entry.seq)?;
-        let mut bounds: Option<FrameBounds> = None;
+        let mut bounds = FrameBoundsMeter::default();
         let mut audio_frames = Vec::new();
         for _ in 0..header.frame_count {
             let is_video = reader.u8()? != 0;
             let timestamp_ms = reader.u32()?;
             let declared_len = u64::from(reader.u32()?);
-            bounds = Some(match bounds {
-                None => FrameBounds {
-                    first_ms: timestamp_ms,
-                    last_ms: timestamp_ms,
-                },
-                Some(current) => FrameBounds {
-                    first_ms: current.first_ms.min(timestamp_ms),
-                    last_ms: current.last_ms.max(timestamp_ms),
-                },
-            });
+            bounds.add(is_video, timestamp_ms);
             if is_video {
                 reader.skip(declared_len)?;
                 continue;
@@ -1216,7 +1198,7 @@ impl SpoolSnapshotReader<'_> {
                 epoch_id: entry.epoch_id,
                 pts: header.pts,
                 duration: header.duration,
-                frame_bounds: bounds,
+                frame_bounds: bounds.finish(),
             },
             audio_frames,
         }))
