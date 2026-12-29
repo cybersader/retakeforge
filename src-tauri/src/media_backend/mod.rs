@@ -175,6 +175,21 @@ pub fn export<E: From<anyhow::Error>>(
     output: &Path,
     cli: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<Option<&'static str>, E> {
+    export_with_overwrite(selected, input, metadata, chapters, output, true, cli)
+}
+
+/// Export to `output`, refusing to replace an existing file when `allow_overwrite` is false
+/// (used when the app adjusted the Save dialog's path, so the dialog never asked about replacing
+/// the adjusted name).
+pub fn export_with_overwrite<E: From<anyhow::Error>>(
+    selected: MediaBackend,
+    input: &Path,
+    metadata: &Path,
+    chapters: &[OutputChapter],
+    output: &Path,
+    allow_overwrite: bool,
+    cli: impl FnOnce(&Path) -> Result<(), E>,
+) -> Result<Option<&'static str>, E> {
     let _export = EXPORT_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -190,11 +205,29 @@ pub fn export<E: From<anyhow::Error>>(
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"));
     #[cfg(any(feature = "media-craft", feature = "media-libav"))]
     let playback_check_failed = std::cell::Cell::new(false);
+    if !allow_overwrite {
+        match std::fs::symlink_metadata(output) {
+            Ok(_) => {
+                let name = output
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("That file")
+                    .to_owned();
+                return Err(anyhow::Error::new(DestinationExists(name)).into());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(anyhow::Error::from(error).into()),
+        }
+    }
     // Resolve a selected link once. Keep the requested format even if the real
     // file has another extension, but stage on the real file's filesystem.
     let destination = resolve_destination(output).map_err(anyhow::Error::from)?;
     let stage_name = destination.with_file_name(output.file_name().unwrap_or_default());
-    let original = writable_target(&destination)?;
+    let original = if allow_overwrite {
+        writable_target(&destination)?
+    } else {
+        None
+    };
     let (stage, warning) = dispatch(
         selected,
         MediaJob::Export,
@@ -285,6 +318,10 @@ pub(crate) struct PlaybackFailure(anyhow::Error);
 #[derive(Debug, thiserror::Error)]
 #[error("The destination appeared during export. Choose another name or folder.")]
 pub(crate) struct DestinationAppeared;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0} already exists. Choose another name.")]
+pub(crate) struct DestinationExists(String);
 
 fn resolve_destination(output: &Path) -> std::io::Result<std::path::PathBuf> {
     match std::fs::symlink_metadata(output) {

@@ -43,7 +43,7 @@ description: A guide to video encoding, workspace controls, and recording terms 
 
 **Tag:** A label for organizing Segments or Takes.
 
-**Ring Buffer:** In-memory storage holding the most recent GOPs for quick preview and rewind. Recorded Takes are also written to disk spools so long recordings are not limited by memory.
+**Ring Buffer:** In-memory storage holding the most recent GOPs for quick preview. Recorded Takes are also written to disk spools so long recordings are not limited by memory.
 
 **EDL (Edit Decision List):** The derived list of **Good** Takes and chapters that defines what gets exported. Also the name of an external editor interchange format.
 

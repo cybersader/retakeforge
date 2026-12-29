@@ -195,8 +195,7 @@ function OutputRail() {
         <span class="flex items-center gap-2"><Icon name="film" size={12} /> MP4, codec copy</span>
       </div>
       <div class="rounded-md border border-border bg-surface-inset p-2 text-xs text-text-secondary">
-        No re-encode: lossless and fast. Chapters embed as metadata
-        (DaVinci-compatible).
+        No re-encode: lossless and fast. Chapters embed as MP4 metadata.
       </div>
     </div>
   );
@@ -382,7 +381,6 @@ export function ExportPrep() {
   const exportActions = (): OverflowItem[] => [
     { id: "export", label: "Export MP4", icon: <Icon name="export" size={13} />, variant: "primary", title: "Export the recording to an MP4 (E)", onClick: doExport },
     { id: "copy", label: "Copy chapters", icon: <Icon name="copy" size={13} />, title: "Copy the names of the Segments to the clipboard", onClick: copyChapters },
-    { id: "settings", label: "Output settings", icon: <Icon name="settings" size={13} />, title: "Output settings (coming soon)", onClick: () => { setExportStatus("Output settings coming soon"); log.info("action", "output-settings: not implemented"); } },
   ];
 
   useCommands([
@@ -561,10 +559,12 @@ export function ExportPrep() {
               }
               style={{ "aspect-ratio": ASPECT_CSS[vp.forceAspect] }}
             >
-              <div class="absolute left-1.5 top-1.5 z-10 rounded bg-black/55 px-2 py-0.5 text-xs text-white backdrop-blur-sm">
-                Assembled preview · {fmtChapter(proj.totalOutputMs())}
+              <div class="absolute left-1.5 top-1.5 z-10 flex items-center gap-1.5 rounded bg-black/55 px-2 py-0.5 text-xs text-white backdrop-blur-sm">
+                Assembled preview, {fmtChapter(proj.totalOutputMs())}
                 <Show when={assembled()}>
-                  <button onClick={closeAssembled} title="Close preview (back to placeholder)" class="ml-2 text-white/70 hover:text-white">✕</button>
+                  <button onClick={closeAssembled} title="Close preview (back to placeholder)" aria-label="Close preview" class="ml-1 inline-flex items-center text-white/70 hover:text-white">
+                    <Icon name="x" size={11} />
+                  </button>
                 </Show>
               </div>
               <Show

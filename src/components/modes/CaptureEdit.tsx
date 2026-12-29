@@ -7,7 +7,9 @@ import { ModuleName } from "../shared/ModuleName";
 import { TAKE_STATE } from "../shared/takeState";
 import { stateLabel } from "../../lib/takeStates";
 import { followRange, footageOf } from "../../lib/previewRange";
-import { keepUnchanged, visibleActionDefs } from "../../lib/actions";
+import { actionButtonTitle, keepUnchanged, visibleActionDefs } from "../../lib/actions";
+import { countLabel } from "../../lib/countLabel";
+import { inspectorEmptyLabel, takeStateBadgeTitle } from "../../lib/creatorUi";
 import { loadRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../../lib/rewindSeconds";
 import { ACTION_CATALOG, keysForEntry } from "../../lib/actionCatalog";
 import { markerTypes, behaviorForKind, MARKER_BEHAVIOR_LABEL, type MarkerBehaviorKind } from "../../lib/markerTypes";
@@ -130,19 +132,25 @@ function TakeInspector(props: {
     <div class="relative hidden h-[38%] shrink-0 flex-col gap-2.5 overflow-y-auto border-t border-border bg-surface-raised p-2.5 narrow:flex">
       <ModuleName name="Take Inspector" pos="right-2 top-2" />
       <div class="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-text-secondary">
-        <span class="flex items-center gap-1.5">
-          <Show when={props.live} fallback={<>Previewing</>}>
-            <span class="h-1.5 w-1.5 rounded-full bg-danger animate-pulse-recording" /> Recording
-          </Show>
-        </span>
-        <span class="font-mono text-[11px] normal-case tracking-normal text-text-primary">
-          {props.segName} · {props.take ? props.take.dur : "No take"}
-        </span>
+        <Show
+          when={!inspectorEmptyLabel(props.take, props.live)}
+          fallback={<span data-rf-name="Inspector empty" class="normal-case tracking-normal text-[11px] font-medium text-text-secondary">No Take yet</span>}
+        >
+          <span class="flex items-center gap-1.5">
+            <Show when={props.live} fallback={<>Previewing</>}>
+              <span class="h-1.5 w-1.5 rounded-full bg-danger animate-pulse-recording" /> Recording
+            </Show>
+          </span>
+          <span class="font-mono text-[11px] normal-case tracking-normal text-text-primary">
+            {props.segName}{props.take ? `, ${props.take.dur}` : ""}
+          </span>
+        </Show>
         {/* Keep-status pill — hidden while recording in the 'rec-front' variant (a take is labeled
             Good/Alt/Discard AFTER recording, not during; the header already reads "Recording"). */}
         <Show when={!!props.take && !(props.live && variant("recording-tag") === "rec-front")}>
           <span
-            title="State derived from markers; change via the Action Bar marker buttons"
+            data-rf-name="Inspector state badge"
+            title={takeStateBadgeTitle(props.take!.state)}
             class="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 text-[10px] font-medium normal-case tracking-normal text-accent"
           >
             <span class={`h-1.5 w-1.5 rounded-full ${TAKE_STATE[props.take!.state].dot}`} />
@@ -186,8 +194,8 @@ function TakeInspector(props: {
             <For each={props.markers}>
               {(m) => (
                 <div class="group/mrow flex items-center gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-surface-inset">
-                  <span class={m.type === "star" ? "text-take-active" : "text-text-secondary"}>
-                    {m.type === "star" ? "★" : "⚐"}
+                  <span class={"inline-flex items-center " + (m.type === "star" ? "text-take-active" : "text-text-secondary")}>
+                    <Icon name={m.type === "star" ? "star" : "flag"} size={11} />
                   </span>
                   <span class="shrink-0 font-mono text-[10px] text-text-secondary">{m.time}</span>
                   <Show
@@ -222,7 +230,7 @@ function TakeInspector(props: {
                       title={`Run: ${MARKER_BEHAVIOR_LABEL[m.behavior!]}`}
                       class="ml-auto shrink-0 rounded border border-border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-text-secondary opacity-0 transition-opacity hover:border-accent-border hover:text-accent group-hover/mrow:opacity-100"
                     >
-                      ▶ run
+                      <Icon name="play" size={9} /> run
                     </button>
                   </Show>
                 </div>
@@ -307,7 +315,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
       // pause and immediately resume). Mouse clicks still trigger onClick normally.
       onKeyDown={(e) => { if (e.key === " " || e.key === "Spacebar" || e.key === "Enter") e.preventDefault(); }}
       disabled={it.disabled}
-      title={it.title + (it.keys ? ` (${it.keys})` : "") + (it.disabled ? ` · ${it.disabledReason ?? "nothing to act on right now"}` : "")}
+      title={actionButtonTitle(it)}
       class={
         "group flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-[11px] " +
         (it.disabled
@@ -797,7 +805,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     const takePart = recordingTake()
       ? `take ${mmss(currentTakeMs())}`
       : "live · buffering";
-    return `${takePart} · ${mbps} Mbps · ${s.gop_count} GOPs`;
+    return `${takePart}, ${mbps} Mbps, ${countLabel(s.gop_count, "GOP")}`;
   };
   // Pipeline diagnostics line: per-stage latency sources for the live monitor, recomputed
   // on each stats poll so age stays current.
@@ -1401,7 +1409,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       title="Back to live (Esc)"
                       class="flex items-center gap-1 font-medium text-text-secondary hover:text-white"
                     >
-                      PREVIEW <span class="rounded bg-white/15 px-1 text-[9px] font-semibold tracking-wide">ESC</span> <span class="text-[10px] opacity-70">✕</span>
+                      PREVIEW <span class="rounded bg-white/15 px-1 text-[9px] font-semibold tracking-wide">ESC</span> <Icon name="x" size={11} class="opacity-80" />
                     </button>
                   }
                 >
@@ -1411,7 +1419,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       and looked like a no-op. */}
                   <Show
                     when={monitor() !== "paused"}
-                    fallback={<span class="flex items-center gap-1.5 font-semibold text-warn">⏸ PAUSED</span>}
+                    fallback={<span class="flex items-center gap-1.5 font-semibold text-warn"><Icon name="pause" size={11} /> PAUSED</span>}
                   >
                     <Show
                       when={monitor() === "recording"}
@@ -1429,7 +1437,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                 <Show when={contextSegName()}><span class="opacity-80">· {contextSegName()}</span></Show>
               </div>
               {/* Idle placeholder glyph — only before any stream has arrived. */}
-              <Show when={!hasEverStreamed()}>▶</Show>
+              <Show when={!hasEverStreamed()}><Icon name="play" size={28} /></Show>
               <Show when={vp.statsOverlay}>
                 <div class="absolute bottom-1.5 left-1.5 z-10 rounded bg-black/50 px-1.5 py-1 font-mono text-[10px] leading-tight text-gray-200 backdrop-blur-sm">
                   <div class="flex items-center gap-1.5">

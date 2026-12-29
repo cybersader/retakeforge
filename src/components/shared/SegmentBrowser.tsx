@@ -14,6 +14,7 @@ import { EditableName } from "./EditableName";
 import { makeDrag } from "../../lib/useDrag";
 import { isSegCollapsed, toggleSegCollapse, setAllSegsCollapsed, allSegsCollapsed } from "../../lib/segmentCollapse";
 import { Icon } from "./Icon";
+import { countLabel } from "../../lib/countLabel";
 
 /** The question "Delete?" stays for 2.5 seconds. A second click in that time is the answer. */
 const CONFIRM_MS = 2500;
@@ -371,7 +372,7 @@ function ScrollMinimap(props: {
         {(s) => (
           <div
             onClick={() => jumpTo(s.id)}
-            title={`${s.name} · ${s.takes} takes`}
+            title={`${s.name}, ${countLabel(s.takes, "take")}`}
             class="flex min-h-[6px] cursor-pointer flex-col gap-px overflow-hidden rounded-sm bg-surface p-px hover:bg-surface-raised"
             style={{ "flex-grow": String(Math.max(1, s.takes)) }}
           >
@@ -647,7 +648,7 @@ export function SegmentBrowser(props: {
         </Show>
         <span class="text-xs font-semibold uppercase tracking-wide text-text-secondary">Segments</span>
         <span class="text-[10px] text-text-secondary">
-          {props.segments.length} · {totalTakes()} takes
+          {countLabel(props.segments.length, "segment")}, {countLabel(totalTakes(), "take")}
         </span>
       </div>
       {/* body row: scrollable cards list + (rich-mode only) scroll-minimap.
@@ -730,7 +731,7 @@ export function SegmentBrowser(props: {
                         title="Rename segment"
                       />
                     </Show>
-                    <span class="shrink-0 rounded bg-surface px-1.5 py-px text-[10px] text-text-secondary">{s.takes} takes</span>
+                    <span class="shrink-0 rounded bg-surface px-1.5 py-px text-[10px] text-text-secondary">{countLabel(s.takes, "take")}</span>
                     <span data-rf-name="Segment duration" class="shrink-0 font-mono text-[10px] text-text-secondary">{fmtTotal(takes())}</span>
                     {/* Anchor here: move the recording target to this segment (also starts a fresh
                         take immediately if recording). Visibility follows the `anchor-controls`

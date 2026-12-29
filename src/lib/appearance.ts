@@ -94,7 +94,7 @@ export const VARIANT_AXES: VariantAxis[] = [
     // "Ensure playing" semantics (never toggle-to-pause); pairs with the Select take-click
     // variant, where a single click loads the take paused.
     description:
-      "What double-clicking a take row does. Play starts the take playing (single click still follows your Take click setting). Off reserves double click for nothing, like today.",
+      "What double-clicking a take row does. Play starts playing the take (single click still follows your Take click setting). Off ignores double clicks.",
     options: [
       { value: "play", label: "Play the take" },
       { value: "off", label: "Off" },
@@ -213,9 +213,9 @@ export const VARIANT_AXES: VariantAxis[] = [
     group: "Viewport",
     label: "Live view source (experimental)",
     description:
-      "What the live view shows while you record. Recorded video is exactly what's being saved, so you can trust it, but it runs about 2 seconds behind. The camera mirror can give you a smoother, lower-delay view for checking your framing and eye-line, but it's only a preview (it can look smooth even when the recording hiccups). Use the camera mirror to look at yourself live; switch to Recorded video to confirm what's actually captured. The mirror needs Virtual Camera started in OBS, and it shows whatever that camera carries, which is usually your composed OBS output rather than a bare camera feed. On Linux the mirror is captured by the app backend itself (the webview camera stack cannot read virtual cameras there); on Windows it uses the standard webview camera path.",
+      "What the live view shows while you record. Recorded video is exactly what's being saved, so you can trust it, but it runs about one keyframe interval plus a second behind OBS (about 2 to 3 seconds at a 1-second keyframe interval). The camera mirror can give you a smoother, lower-delay view for checking your framing and eye-line, but it's only a preview (it can look smooth even when the recording hiccups). Use the camera mirror to look at yourself live; switch to Recorded video to confirm what's actually captured. The mirror needs Virtual Camera started in OBS, and it shows whatever that camera carries, which is usually your composed OBS output rather than a bare camera feed. On Linux the mirror is captured by the app backend itself (the webview camera stack cannot read virtual cameras there); on Windows it uses the standard webview camera path.",
     options: [
-      { value: "gop", label: "Recorded video · exact, ~2s behind" },
+      { value: "gop", label: "Recorded video (exact, 1 keyframe + 1 s behind)" },
       // Label makes no latency claim because mirror delay is not measured.
       { value: "virtual-camera", label: "Camera mirror" },
     ],

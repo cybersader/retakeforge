@@ -17,7 +17,7 @@ describe("Rewind", () => {
     noteRewindSeconds({ default_rewind_seconds: 5 });
     expect(rewindLabel(rewindSeconds())).toBe("Rewind 5 s");
     expect(rewindHint(rewindSeconds())).toBe("Leave out the last 5 seconds, or a little more, and go on recording");
-    expect(rewindHint(1)).toBe("Leave out the last second, or a little more, and go on recording");
+    expect(rewindHint(1)).toBe("Leave out the last 1 second, or a little more, and go on recording");
     noteRewindSeconds(undefined);
     expect(rewindSeconds()).toBe(5);
     // The desktop side treats them as 10 as well.

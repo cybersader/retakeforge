@@ -338,11 +338,13 @@ pub async fn export_recording(
 pub async fn export_project(
     output_path: String,
     honor_trims: Option<bool>,
+    allow_overwrite: Option<bool>,
     app: AppHandle,
 ) -> Result<ExportResult, String> {
     // The blocking pool may be busy while the user opens another project. Bind the
     // destination to this edit list now; only resolve immutable GOP seqs on the worker.
-    let job = ProjectExport::capture(&app.state::<AppState>(), output_path, honor_trims)?;
+    let job = ProjectExport::capture(&app.state::<AppState>(), output_path, honor_trims)?
+        .with_overwrite(allow_overwrite.unwrap_or(true));
     tokio::task::spawn_blocking(move || export_project_core(job, &app.state::<AppState>()))
         .await
         .map_err(|error| format!("Export worker failed: {error}"))?
@@ -576,6 +578,7 @@ struct ProjectExport {
     project: crate::types::Project,
     output_path: String,
     honor_trims: bool,
+    allow_overwrite: bool,
     backend: MediaBackend,
 }
 
@@ -600,20 +603,35 @@ impl ProjectExport {
             project,
             output_path,
             honor_trims: honor_trims.unwrap_or(false),
+            allow_overwrite: true,
             backend: state.media_backend(),
         })
+    }
+
+    fn with_overwrite(mut self, allow_overwrite: bool) -> Self {
+        self.allow_overwrite = allow_overwrite;
+        self
     }
 }
 
 /// Plain core, called on a blocking worker for GOP collection and remux/validation.
 fn export_project_core(job: ProjectExport, state: &AppState) -> Result<ExportResult, String> {
     let work_dir = export_work_dir(state);
+    let allow_overwrite = job.allow_overwrite;
     export_project_core_with(
         job,
         state,
         |groups, clock, avc, aac, chapters, path, backend| {
-            crate::stitcher::export_gops_with_chapters(
-                groups, clock, avc, aac, chapters, path, backend, &work_dir,
+            crate::stitcher::export_gops_with_chapters_and_overwrite(
+                groups,
+                clock,
+                avc,
+                aac,
+                chapters,
+                path,
+                backend,
+                &work_dir,
+                allow_overwrite,
             )
         },
     )
@@ -637,6 +655,7 @@ fn export_project_core_with(
         project,
         output_path,
         honor_trims,
+        allow_overwrite: _,
         backend,
     } = job;
     // Keep the legacy log format unchanged when `honor_trims` is false.

@@ -1,4 +1,5 @@
 import { createSignal } from "solid-js";
+import { countLabel } from "./countLabel";
 import { hasTauri } from "./globalKeymap";
 
 /** How far Rewind goes back, in seconds. The backend uses the same setting; this is for the words. */
@@ -37,4 +38,4 @@ export async function loadRewindSeconds(): Promise<void> {
 export const rewindLabel = (seconds: number) => `Rewind ${seconds} s`;
 /** A cut is only possible at a keyframe, so the hint never promises the exact second. */
 export const rewindHint = (seconds: number) =>
-  `Leave out the last ${seconds === 1 ? "second" : `${seconds} seconds`}, or a little more, and go on recording`;
+  `Leave out the last ${countLabel(seconds, "second")}, or a little more, and go on recording`;

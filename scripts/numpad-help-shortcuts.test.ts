@@ -488,8 +488,10 @@ describe("modifier labels for display", () => {
     expect(fmtKeysFor("meta+r", false)).toBe("Meta+R");
     expect(fmtKeysFor("super+r", false)).toBe("Meta+R");
     expect(fmtKeysFor("ctrl+meta+shift+r", false)).toBe("Ctrl+Meta+Shift+R");
-    // Function keys keep their existing (lowercase, unsymbolized) rendering.
-    expect(fmtKeysFor("meta+shift+f13", false)).toBe("Meta+Shift+f13");
+    // Function keys render uppercase (F1, F13) to match keyboard legends.
+    expect(fmtKeysFor("meta+shift+f13", false)).toBe("Meta+Shift+F13");
+    expect(fmtKeysFor("f1", false)).toBe("F1");
+    expect(fmtKeysFor("f1", true)).toBe("F1");
     expect(fmtKeysFor("meta+numpad1", false)).toBe("Meta+Numpad 1");
     // Unchanged pre-existing behavior.
     expect(fmtKeysFor("mod+shift+a", false)).toBe("Ctrl+Shift+A");

@@ -4,6 +4,7 @@ import { LOW_SPACE_SECONDS, missingMessage, saveFailed, spaceMessage, stopMessag
 import { useStreamStats } from "../../lib/useStreamStats";
 import { useProject } from "../../state/projectStore";
 import { log } from "../../logger";
+import { Icon } from "../shared/Icon";
 
 /** How long the hint about the space stays. It comes once per recording. */
 const SPACE_HINT_MS = 15_000;
@@ -66,36 +67,36 @@ export function RecordingNotice() {
       <Show when={failed()} keyed>
         {(stop) => (
         <div data-rf-name="Recording stopped" role="alert" class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs">
-          <span aria-hidden="true" class="shrink-0 text-danger">⚠</span>
+          <Icon name="alert" size={13} class="shrink-0 text-danger" />
           <span class="min-w-0 flex-1 text-text-primary">{stop.text}</span>
           <button
             onClick={() => void close()}
             title="Dismiss"
             aria-label="Dismiss"
-            class="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+            class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
           >
-            ✕
+            <Icon name="x" size={13} />
           </button>
         </div>
         )}
       </Show>
       <Show when={missing()}>
         <div data-rf-name="Missing footage" role="status" class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
-          <span aria-hidden="true" class="shrink-0 text-warn">⚠</span>
+          <Icon name="alert" size={13} class="shrink-0 text-warn" />
           <span class="min-w-0 flex-1 text-text-primary">{missing()}</span>
           <button
             onClick={() => setRead(project.project.id)}
             title="Dismiss"
             aria-label="Dismiss"
-            class="shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+            class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
           >
-            ✕
+            <Icon name="x" size={13} />
           </button>
         </div>
       </Show>
       <Show when={space()}>
         <div data-rf-name="Low disk space" role="status" class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
-          <span aria-hidden="true" class="shrink-0 text-warn">⚠</span>
+          <Icon name="alert" size={13} class="shrink-0 text-warn" />
           <span class="min-w-0 flex-1 text-text-primary">{space()}</span>
         </div>
       </Show>

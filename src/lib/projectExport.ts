@@ -7,6 +7,32 @@ import { fmtChapter } from "../demo/sampleProject";
 const projectChanged = "Project changed during export setup. Check the project and retry.";
 type ExportResult = { success: boolean; error?: string; warning?: string; output_path?: string; gops_exported?: number };
 
+export interface NormalizedExportPath {
+  path: string;
+  /** True when normalization changed the dialog's returned path, so the Save dialog did not confirm overwriting `path`. */
+  changed: boolean;
+}
+
+/**
+ * Ensure the chosen MP4 export path ends with exactly one `.mp4` (case-insensitive) without
+ * altering parent directories. Collapses repeated `.mp4` endings (for example GTK leaving the
+ * default `.mp4` suffix behind) and appends `.mp4` when absent or after another ending.
+ */
+export function normalizeExportPath(rawPath: string): NormalizedExportPath {
+  const sep = Math.max(rawPath.lastIndexOf("/"), rawPath.lastIndexOf("\\"));
+  const dir = sep >= 0 ? rawPath.slice(0, sep + 1) : "";
+  let name = sep >= 0 ? rawPath.slice(sep + 1) : rawPath;
+  if (!name) return { path: rawPath, changed: false };
+  while (/^.+\.mp4\.mp4$/i.test(name)) {
+    name = name.slice(0, -4);
+  }
+  if (!/\.mp4$/i.test(name)) {
+    name = `${name}.mp4`;
+  }
+  const path = `${dir}${name}`;
+  return { path, changed: path !== rawPath };
+}
+
 /** The name of the file and the length of the video. The number of its groups is in the log. */
 export function exportedText(path: string, lengthMs: number): string {
   return `Exported ${path.split(/[\\/]/).pop()} (${fmtChapter(lengthMs)})`;
@@ -42,11 +68,15 @@ export function createProjectExport(totalOutputMs: () => number, quick = false) 
         filters: [{ name: "MP4 video", extensions: ["mp4"] }],
       });
       if (!outputPath) return;
+      const target = normalizeExportPath(outputPath);
       setStatus("Exporting…");
       const lengthMs = totalOutputMs();
-      const result = await invoke<ExportResult>("export_project", { outputPath });
+      const result = await invoke<ExportResult>("export_project", {
+        outputPath: target.path,
+        allowOverwrite: !target.changed,
+      });
       log.info("action", `export_project result: ${JSON.stringify(result)}`);
-      const saved = exportedText(result.output_path ?? outputPath, lengthMs);
+      const saved = exportedText(result.output_path ?? target.path, lengthMs);
       setStatus(result.success ? saved : "");
       setWarning(result.success ? result.warning ?? "" : result.error ?? "Could not save the video.");
     } catch (error) {
