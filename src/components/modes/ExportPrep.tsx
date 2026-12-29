@@ -367,6 +367,12 @@ export function ExportPrep() {
   // Export status line (no toast system) — surfaces save-dialog/export progress + result.
   const [exportStatus, setExportStatus] = createSignal("");
   const [exportWarning, setExportWarning] = createSignal("");
+  createEffect(() => {
+    const status = exportStatus();
+    if (!status || status === "Exporting…") return;
+    const timer = setTimeout(() => setExportStatus(""), 8000);
+    onCleanup(() => clearTimeout(timer));
+  });
   // Export MP4 via native save dialog and backend `export_project`: walks the derived EDL
   // in segment order, concatenates every shipping take, and embeds chapter metadata from
   // segment starts and promoted markers.
@@ -384,16 +390,16 @@ export function ExportPrep() {
       const path = await save({ title: "Export MP4", defaultPath: "retake-export.mp4", filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
       if (!path) { setExportStatus(""); return; } // cancelled
       setExportWarning("");
-      setExportStatus("Exporting the curated cut…");
+      setExportStatus("Exporting…");
       const res = await invoke<{ success: boolean; output_path?: string; error?: string; warning?: string; gops_exported: number }>(
         "export_project", { outputPath: path },
       );
       log.info("action", `export_project result: ${JSON.stringify(res)}`);
-      setExportStatus(res?.success ? `Exported ${res.gops_exported} GOPs → ${res.output_path}` : `Export failed: ${res?.error ?? "unknown"}`);
+      setExportStatus(res?.success ? `Exported ${res.gops_exported} GOPs → ${res.output_path}` : res?.error ?? "Could not save the video.");
       if (res?.success) setExportWarning(res.warning ?? "");
     } catch (e) {
       log.error("action", `export failed: ${e}`);
-      setExportStatus(`Export failed: ${e}`);
+      setExportStatus("Could not export the video. Check the log for details.");
     }
   };
   const copyChapters = async () => {
@@ -769,9 +775,9 @@ export function ExportPrep() {
 
         <OutputRail />
 
-        <div class="flex items-center gap-3 bg-surface-raised px-3" style={{ "grid-area": "actionbar" }}>
+        <div class="flex min-w-0 items-center gap-3 bg-surface-raised px-3" style={{ "grid-area": "actionbar" }}>
           <OverflowBar items={exportActions()} class="flex-1" />
-          <span role="status" class="shrink-0 truncate text-xs text-text-secondary" title={exportStatus()}>
+          <span role="status" class="min-w-0 max-w-[60%] truncate text-xs text-text-secondary" title={exportStatus()}>
             {exportStatus() || `${proj.chapterCount()} chapters`}
           </span>
         </div>

@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Less text in the bar:** The time marks are short, for example "10 s" instead of "10s earlier". Text that only repeated what the buttons show is gone. "Drag an edge to change the clip." shows for eight seconds in all, and goes for good as soon as you change a clip.
 
 ### Fixed
+- A failed export leaves an existing video intact. If the drive fills up, Export-Prep tells you why and keeps the buttons in reach.
 - Export-Prep now explains how to include a Take before asking for a file name if there is nothing to export.
 - The first recording guide now shows when to click Start Recording in RetakeForge and how to connect the optional OBS controls.
 - **Look-Back no longer goes dark between pictures:** After "-10s", a new speed, a press on the strip or "Live", the last picture stays until the next one is ready. If that takes longer than about a second, the bar says "Loading...". The buttons keep their place, also on the way back to Live, where the bar used to disappear behind a waiting screen.

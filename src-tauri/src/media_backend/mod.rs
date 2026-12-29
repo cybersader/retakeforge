@@ -162,8 +162,7 @@ pub struct OutputChapter {
     pub title: String,
 }
 
-// The direct CLI path writes in place. Another export must not open the same file
-// before remux and publication are complete, even if it uses a different backend.
+// Serialize publishers even when two exports use different backends.
 static EXPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// FFmpeg's chapter text and the explicit app chapter boundaries describe the same cut.
@@ -190,14 +189,15 @@ pub fn export<E: From<anyhow::Error>>(
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"));
     #[cfg(any(feature = "media-craft", feature = "media-libav"))]
     let playback_check_failed = std::cell::Cell::new(false);
-    dispatch(
+    let existed = writable_target(output)?.is_some();
+    let (stage, warning) = dispatch(
         selected,
         MediaJob::Export,
         |backend| {
             #[cfg(any(feature = "media-craft", feature = "media-libav"))]
             {
                 anyhow::ensure!(is_mp4, "The built-in exporter only supports MP4");
-                let stage = StagedMp4::new(output)?;
+                let stage = StagedExport::new(output)?;
                 match backend {
                     #[cfg(feature = "media-libav")]
                     MediaBackend::FfmpegBuiltin => libav::remux(input, metadata, &stage.path)?,
@@ -205,7 +205,7 @@ pub fn export<E: From<anyhow::Error>>(
                     MediaBackend::Artcraft => craft::remux(input, chapters, &stage.path)?,
                     _ => anyhow::bail!(NOT_BUILT),
                 }
-                publish_checked(stage, output, |path| {
+                checked(stage, |path| {
                     playback_check_failed.set(true);
                     validate_playback(path, "ffmpeg".as_ref())
                         .inspect(|_| playback_check_failed.set(false))
@@ -217,14 +217,14 @@ pub fn export<E: From<anyhow::Error>>(
                 anyhow::bail!(NOT_BUILT)
             }
         },
-        || {
+        || -> Result<_, E> {
+            let stage = StagedExport::new(output)?;
+            cli(&stage.path)?;
             #[cfg(any(feature = "media-craft", feature = "media-libav"))]
             if playback_check_failed.get() {
                 // Stream copy can reproduce damage already rejected by the native playback check.
                 // Everything else uses the same CLI path as an explicit program selection.
-                let stage = StagedMp4::new(output)?;
-                cli(&stage.path)?;
-                return publish_checked(stage, output, |path| {
+                return checked(stage, |path| {
                     let error = match validate_playback(path, "ffmpeg".as_ref()) {
                         Ok(true) => return Ok(true),
                         Ok(false) => anyhow::anyhow!("No playback verifier was available."),
@@ -235,9 +235,12 @@ pub fn export<E: From<anyhow::Error>>(
                     );
                 }).map_err(E::from);
             }
-            cli(output).map(|()| None)
+            Ok((stage, None))
         },
-    )
+    )?;
+    // A failed rename is a destination problem. Never retry it with another encoder.
+    stage.publish(output, existed)?;
+    Ok(warning)
 }
 
 /// Per-export scratch is owner-only on Unix; TempDir's default follows the process umask.
@@ -263,54 +266,102 @@ pub fn export_scratch_dir(
 #[cfg(any(feature = "media-craft", feature = "media-libav"))]
 const UNVERIFIED_EXPORT: &str = "Playback unverified. Open the MP4 to check it.";
 
-#[cfg(any(feature = "media-craft", feature = "media-libav"))]
-struct StagedMp4 {
-    _dir: tempfile::TempDir,
+// Renaming over a read-only file can succeed on Unix when writing it would fail.
+// Reject links and devices too, rather than replacing them with a video.
+fn writable_target(output: &Path) -> anyhow::Result<Option<std::fs::Metadata>> {
+    use std::io::ErrorKind;
+    match std::fs::symlink_metadata(output) {
+        Ok(info) => {
+            if !info.is_file() || info.permissions().readonly() {
+                return Err(std::io::Error::from(ErrorKind::PermissionDenied).into());
+            }
+            std::fs::OpenOptions::new().write(true).open(output)?;
+            Ok(Some(info))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+struct StagedExport {
+    published: bool,
     path: std::path::PathBuf,
 }
 
-#[cfg(any(feature = "media-craft", feature = "media-libav"))]
-impl StagedMp4 {
+impl StagedExport {
     fn new(output: &Path) -> anyhow::Result<Self> {
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let dir = export_scratch_dir(".retakeforge-export-", Some(parent))?;
-        let path = dir.path().join("output.mp4");
+        let mut path = dir.path().join("output");
+        if let Some(extension) = output.extension() {
+            path.set_extension(extension);
+        }
         // The private directory protects the stage. Create the file with normal output
         // permissions (0666 filtered by umask on Unix), not NamedTempFile's owner-only mode.
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)?;
-        Ok(Self { _dir: dir, path })
+        // Drop removes this file and only an empty directory, never other contents.
+        let _ = dir.keep();
+        Ok(Self {
+            path,
+            published: false,
+        })
     }
 
-    fn publish(self, output: &Path) -> anyhow::Result<()> {
-        #[cfg(unix)]
-        match std::fs::metadata(output) {
-            Ok(existing) => std::fs::set_permissions(&self.path, existing.permissions())?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+    fn publish(mut self, output: &Path, existed: bool) -> anyhow::Result<()> {
+        let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
+        anyhow::ensure!(
+            file.metadata()?.len() > 0,
+            "The exporter wrote an empty file"
+        );
+        file.sync_all()?;
+        drop(file);
+        let target = writable_target(output)?;
+        if existed && target.is_none() {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
         }
+        anyhow::ensure!(
+            existed || target.is_none(),
+            "The destination appeared during export"
+        );
+        #[cfg(unix)]
+        if let Some(existing) = target {
+            std::fs::set_permissions(&self.path, existing.permissions())?;
+        }
+        // Same filesystem. Rust uses replace-existing semantics on Windows too.
+        // Never unlink the old file first, including when Windows refuses a busy file.
         std::fs::rename(&self.path, output)?;
+        self.published = true;
         Ok(())
     }
 }
 
-#[cfg(any(feature = "media-craft", feature = "media-libav"))]
-fn publish_checked(
-    stage: StagedMp4,
-    output: &Path,
-    validate: impl FnOnce(&Path) -> anyhow::Result<bool>,
-) -> anyhow::Result<Option<&'static str>> {
-    let verified = validate(&stage.path)?;
-    stage.publish(output)?;
-    if !verified {
-        tracing::warn!(target: TARGET, "MP4 saved without an independent playback check");
+impl Drop for StagedExport {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
-    Ok((!verified).then_some(UNVERIFIED_EXPORT))
+}
+
+#[cfg(any(feature = "media-craft", feature = "media-libav"))]
+fn checked(
+    stage: StagedExport,
+    validate: impl FnOnce(&Path) -> anyhow::Result<bool>,
+) -> anyhow::Result<(StagedExport, Option<&'static str>)> {
+    let verified = validate(&stage.path)?;
+    if !verified {
+        tracing::warn!(target: TARGET, "No independent playback check was available");
+    }
+    Ok((stage, (!verified).then_some(UNVERIFIED_EXPORT)))
 }
 
 #[cfg(any(feature = "media-craft", feature = "media-libav"))]

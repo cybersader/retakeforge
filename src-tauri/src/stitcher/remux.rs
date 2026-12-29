@@ -32,6 +32,48 @@ pub enum StitcherError {
     Publication(#[from] anyhow::Error),
 }
 
+impl StitcherError {
+    /// Diagnostics (including FFmpeg's stderr) stay in the log, never in the action bar.
+    pub fn user_message(&self) -> String {
+        use std::io::ErrorKind;
+        let kind = match self {
+            Self::FfmpegNotFound => return self.to_string(),
+            Self::Io(error) => Some(error.kind()),
+            Self::Publication(error) => error.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+            Self::FfmpegError(stderr) => ffmpeg_write_error(stderr),
+            _ => None,
+        };
+        match kind {
+            Some(ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => {
+                "The drive is full. Choose another drive."
+            }
+            Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => {
+                "Can't write here. Choose another folder."
+            }
+            Some(ErrorKind::NotFound) => "The destination is gone. Choose another location.",
+            _ => "Could not save the video. Check the log for details.",
+        }
+        .to_owned()
+    }
+}
+
+fn ffmpeg_write_error(stderr: &str) -> Option<std::io::ErrorKind> {
+    use std::io::ErrorKind;
+    let text = stderr.to_ascii_lowercase();
+    if text.contains("no space left")
+        || text.contains("disk full")
+        || text.contains("disk quota exceeded")
+    {
+        Some(ErrorKind::StorageFull)
+    } else if text.contains("permission denied") || text.contains("read-only file system") {
+        Some(ErrorKind::PermissionDenied)
+    } else if text.contains("no such file or directory") {
+        Some(ErrorKind::NotFound)
+    } else {
+        None
+    }
+}
+
 pub struct ExportedFile {
     pub path: PathBuf,
     pub warning: Option<&'static str>,
@@ -53,11 +95,6 @@ pub fn export_to_file(
     }
 
     let output_path = output_path.to_path_buf();
-
-    // Ensure output directory exists
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
 
     // Create temp directory for intermediate file
     let temp_dir = media_backend::export_scratch_dir("retakeforge-export-", None)?;
@@ -119,9 +156,6 @@ pub fn export_gops_with_chapters(
     }
 
     let output_path = output_path.to_path_buf();
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let temp_dir = media_backend::export_scratch_dir("retakeforge-export-", None)?;
 
     let total_frames: usize = gops.iter().map(|g| g.frames.len()).sum();
@@ -190,9 +224,6 @@ pub fn export_session<B: GopBuffer>(
     }
 
     let output_path = output_path.to_path_buf();
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
 
     // Resolve each active take to its GOPs from the buffer
     let all_summaries = buffer.get_gop_summaries();
@@ -596,7 +627,10 @@ pub(crate) fn run_ffmpeg_remux(
 
     let result = crate::host_command::host_command("ffmpeg")
         .args([
-            "-y", // Overwrite output
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y", // Overwrite only our private stage
             "-i",
             input.to_str().unwrap_or(""),
             "-i",
@@ -618,16 +652,11 @@ pub(crate) fn run_ffmpeg_remux(
             }
         })?;
 
-    if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
+    // Some FFmpeg builds report a failed trailer or close only on stderr.
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    if !result.status.success() || !stderr.trim().is_empty() {
         tracing::error!("FFmpeg stderr: {}", stderr);
         return Err(StitcherError::FfmpegError(stderr.to_string()));
-    }
-
-    // Log FFmpeg output for debugging
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    if !stderr.is_empty() {
-        tracing::debug!("FFmpeg output: {}", stderr);
     }
 
     Ok(())
@@ -638,6 +667,27 @@ mod tests {
     use super::*;
     use crate::video::MediaFrame;
     use std::time::Duration;
+
+    #[test]
+    fn export_diagnostics_stay_out_of_the_message() {
+        let stderr = "ffmpeg version ...\nError writing trailer: No space left on device";
+        let full = StitcherError::FfmpegError(stderr.into());
+        assert_eq!(
+            full.user_message(),
+            "The drive is full. Choose another drive."
+        );
+        let io = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert_eq!(
+            StitcherError::Publication(io.into()).user_message(),
+            full.user_message()
+        );
+        assert!(StitcherError::FfmpegError("Permission denied".into())
+            .user_message()
+            .contains("another folder"));
+        assert!(!StitcherError::FfmpegError("private file path".into())
+            .user_message()
+            .contains("private"));
+    }
 
     fn make_test_gop() -> Gop {
         let mut gop = Gop::new(
