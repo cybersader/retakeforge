@@ -673,6 +673,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // backend stream stats so both pause and resume feel immediate across all triggers (UI
   // button, Space, and global hotkey) until the next backend poll agrees (3s safety expiry).
   createEffect(() => reconcilePauseOverride(stream().is_paused));
+  // REC, or PAUSE after a press on Pause. While no video arrives, the running Take is a Take like the others.
+  const rowsFor = (segmentId: number) => {
+    const tiles = proj.takeTiles(segmentId);
+    return isRecording() && isLive() ? tiles : tiles.map((take) => (take.recording ? { ...take, recording: false } : take));
+  };
   const monitor = () =>
     monitorState({ preview: previewActive(), video: isLive(), paused: isPaused(), recording: isRecording() });
   // Active recording context: recording (not paused) while viewing the live feed.
@@ -1060,7 +1065,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
             changes during recording do not jump the selection ring. */}
         <SegmentBrowser
           segments={segments()}
-          takesFor={(id) => proj.takeTiles(id)}
+          takesFor={rowsFor}
           selectedId={selectedId()}
           selectedTakeId={previewTakeId()}
           onSelect={(segmentId) => { activateTargetContext(); setSelectedId(segmentId); }}
@@ -1090,7 +1095,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           onAnchorAfterTake={anchorAfterTake}
           startOverlay={canStartRecording() && variant("start-rec") === "explorer"}
           onStartRecording={startCapture}
-          capturePaused={isPaused() || !isLive() || !isRecording()}
+          capturePaused={isPaused()}
           autoFollow={recView()}
           focused={browserFocus.focused()}
           onActivate={browserFocus.activate}

@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Undo keeps your footage:** Undo and Redo could shorten a Take to the length it had at the time of the undone step, or remove it. Everything recorded after that step now stays.
 - **A full disk no longer damages the project file:** The new version is written completely before it replaces the old one. Saves also happen in order, so an older version never replaces a newer one. If only the backup of a project is left, RetakeForge opens that.
 - **Footage on Windows:** Reading an older Take, for example for a transcript, could change the place where the next recording was written. Every part is now written exactly where it belongs.
+- **Quitting while you record:** If you close RetakeForge in the middle of a Take, it now ends the recording first and waits up to about 10 seconds for the disk. The Take then has everything up to the moment you closed it.
+- **A slow disk under your projects:** Saving the project no longer holds up the recording.
 - **Damaged footage files:** If a file is damaged in the middle, RetakeForge leaves it as it is, says how many Takes are affected and never gives their numbers to a new recording. An export only uses footage of the right recording.
 - **No "LIVE" without video:** When OBS stops, the page says "No video" and what to do. If you had paused, it no longer offers Resume. When the video comes back, it says that you have to press Start Recording. After a restart of the stream, the picture no longer stays on the old video.
 - The Back menu in Replay keeps the same button selected when Live Delay stalls briefly.

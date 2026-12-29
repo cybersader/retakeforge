@@ -24,6 +24,7 @@ mod project_ops;
 mod protocol;
 mod recording;
 mod remote_share_ipc;
+mod saver;
 mod settings_scope;
 mod spool;
 mod storage;
@@ -118,6 +119,13 @@ pub struct AppState {
     pub last_autosave_epoch_ms: AtomicU64,
     /// The last autosave failed, so the file on disk is older than the project in memory.
     pub autosave_failed: AtomicBool,
+    /// Writes the project while recording goes on, away from the task that receives the groups.
+    pub saver: saver::Saver,
+    /// Tests: how long a save takes on a slow disk, and how many there were.
+    #[cfg(test)]
+    pub slow_save_ms: AtomicU64,
+    #[cfg(test)]
+    pub saves: AtomicU64,
     /// Pre-mutation snapshots of `Project` for undo/redo, pushed on user verbs (not per-GOP
     /// growth) and bounded in size.
     pub undo_stack: std::sync::Mutex<Vec<history::Step>>,
@@ -464,6 +472,11 @@ impl AppState {
             archived_spools: std::sync::Mutex::new(archived),
             last_autosave_epoch_ms: AtomicU64::new(0),
             autosave_failed: AtomicBool::new(false),
+            saver: Default::default(),
+            #[cfg(test)]
+            slow_save_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            saves: AtomicU64::new(0),
             undo_stack: std::sync::Mutex::new(Vec::new()),
             redo_stack: std::sync::Mutex::new(Vec::new()),
             current_project_dir: std::sync::Mutex::new(current_dir),
@@ -525,8 +538,7 @@ impl AppState {
             })
             .collect();
         // Behind everything that a file, its index or a project names. Footage can be damaged or gone,
-        // and its numbers must not come back with other pictures. A number this high is damage itself.
-        const PLAUSIBLE: u64 = 1 << 40;
+        // and its numbers must not come back with other pictures.
         let high_water = archived
             .iter()
             .filter_map(|sp| sp.highest_known())
@@ -536,7 +548,6 @@ impl AppState {
                     .filter_map(|path| spool::highest_assigned(path)),
             )
             .chain(storage::highest_project_group(data_dir))
-            .filter(|seq| *seq < PLAUSIBLE)
             .max();
         if let Some(hw) = high_water {
             let next_seq = buffer.reseed_next(hw.saturating_add(1));
@@ -1220,6 +1231,11 @@ fn main() {
             });
             let rtmp_server = Arc::clone(&state.rtmp_server);
 
+            let saving = app.handle().clone();
+            std::thread::Builder::new()
+                .name("rf-project-saver".into())
+                .spawn(move || saver::run(&saving.state::<AppState>()))?;
+
             // Subscribe to RTMP events. Live capture writes into both the legacy `session`
             // metadata and the `Project` model rendered by the UI, emitting "project-updated"
             // so `projectIpcLive.subscribe` reconciles changes into the store.
@@ -1310,9 +1326,8 @@ fn main() {
                                 }
                             }
                             if let Some(p) = committed.project {
-                                // Autosave per assigned GOP (~1/s) so a crash mid-recording
-                                // preserves curation up to the latest GOP.
-                                project_commands::autosave_project(&st);
+                                // A crash mid-recording keeps the project up to about the last second.
+                                st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                         }
@@ -1339,7 +1354,7 @@ fn main() {
                                 tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
                             }
                             if let Some(p) = snap {
-                                project_commands::autosave_project(&st);
+                                st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                             tracing::info!(target: "retakeforge::project", "Live: stream stopped");
@@ -1362,7 +1377,7 @@ fn main() {
                                 }
                             }
                             if let Some(p) = snap {
-                                project_commands::autosave_project(&st);
+                                st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                         }
@@ -1727,6 +1742,17 @@ fn main() {
                     let app_handle = app_handle.clone();
                     let exit_latch = Arc::clone(&exit_latch);
                     tauri::async_runtime::spawn(async move {
+                        // First of all, a recording ends as it does when OBS stops, and the newest
+                        // project is written. Nothing below may come before that.
+                        let recorder = app_handle.clone();
+                        let _no_new_stream = recording::end_the_stream(&recorder.state()).await;
+                        let last = app_handle.clone();
+                        let saved = recording::in_time(recording::EXIT_LIMIT, move || {
+                            recording::finish(&last.state())
+                        });
+                        if !saved.await {
+                            tracing::error!(name: "rf.exit_unsaved", "The disk did not take the last save in time");
+                        }
                         transcription::commands::shutdown_and_wait(&app_handle).await;
                         let state = app_handle.state::<AppState>();
                         #[cfg(feature = "remote-share-iroh")]
@@ -1734,27 +1760,6 @@ fn main() {
                         state.kwin_sensor.shutdown().await;
                         state.obs_automation.shutdown().await;
                         state.diag.shutdown();
-                        // Flush the active spool's codec sidecar before exit. Periodic checkpoints
-                        // run every 64 GOPs / 30 s, so quitting a short session without a terminal
-                        // flush would leave empty `ranges` on disk and break codec provenance on
-                        // restart. Uses the same terminal merge as StreamStopped.
-                        let terminal_flush = match state.spool.lock() {
-                            Err(error) => Err(format!("GOP spool lock poisoned: {error}")),
-                            Ok(mut slot) => match slot.as_mut() {
-                                None => Ok(()),
-                                Some(spool) => spool
-                                    .merge_codec_sidecar(&state.buffer.codec_epochs())
-                                    .and_then(|()| spool.flush_codec_sidecar())
-                                    .map_err(|error| error.to_string()),
-                            },
-                        };
-                        if let Err(error) = terminal_flush {
-                            tracing::error!(
-                                "Recording integrity failure while finalizing codec sidecar at exit: {}",
-                                error
-                            );
-                        }
-                        recording::settle(&state);
                         exit_latch.allow_controlled_exit();
                         app_handle.exit(0);
                     });

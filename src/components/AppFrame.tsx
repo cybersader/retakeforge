@@ -128,6 +128,8 @@ function Shell(props: { onHome?: () => void }) {
   // RTMP port-conflict warning: poll stream stats to surface when port 1935 cannot be bound
   // (another process holds it, so OBS streams elsewhere and this window sees no stream).
   const liveStats = useStreamStats(1500);
+  // The project can be older than what the backend does.
+  const recording = () => liveStats().recording_armed ?? proj.project.status === "recording";
   // "LIVE" only while video arrives.
   const noVideo = () => proj.sourceStatus() === "live" && !liveStats().is_streaming;
   const sourceBadge = () => SRC_BADGE[noVideo() ? "no-video" : proj.sourceStatus()];
@@ -189,7 +191,7 @@ function Shell(props: { onHome?: () => void }) {
 
   // Pause leaves the recording open. Keep the store guard and explain the refusal
   // through the same path for a click, the command palette and the keyboard.
-  const undoBlocked = () => proj.project.status === "recording";
+  const undoBlocked = () => recording();
   const undoReason = "Stop streaming in OBS before undoing edits.";
   const [showUndoReason, setShowUndoReason] = createSignal(false);
   let undoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -224,7 +226,7 @@ function Shell(props: { onHome?: () => void }) {
     // Undo/redo: backend snapshot stacks over every user verb. Benign no-ops while
     // recording or when the stack is empty.
     { id: "app.undo", title: "Undo", group: "Global", keys: ["mod+z"], run: attemptUndo },
-    { id: "app.redo", title: "Redo", group: "Global", keys: ["mod+shift+z"], run: () => proj.actions.redo() },
+    { id: "app.redo", title: "Redo", group: "Global", keys: ["mod+shift+z"], run: () => { if (!recording()) proj.actions.redo(); } },
     // Monitor follow starts off on every app launch. Both commands are assignable as
     // global hotkeys in Settings > Hotkeys without taking ActionBar space; resume clears
     // manual-override or actuation holds without opening the popover.
@@ -332,8 +334,8 @@ function Shell(props: { onHome?: () => void }) {
         </button>
         <button
           data-rf-name="Redo"
-          title={proj.project.status === "recording" ? "Redo is unavailable while recording" : "Redo (Ctrl+Shift+Z)"}
-          disabled={proj.project.status === "recording"}
+          title={recording() ? "Redo is unavailable while recording" : "Redo (Ctrl+Shift+Z)"}
+          disabled={recording()}
           onClick={() => proj.actions.redo()}
           class="hidden h-6 w-6 items-center justify-center rounded border border-border text-text-secondary hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:text-text-secondary compact:flex"
         >
@@ -505,7 +507,7 @@ function Shell(props: { onHome?: () => void }) {
         open={settingsOpen()}
         onClose={() => setSettingsOpen(false)}
         initialTab={settingsTab()}
-        captureActive={proj.project.status === "recording"}
+        captureActive={recording()}
       />
       <IssueCaptureSheet
         open={issueOpen()}

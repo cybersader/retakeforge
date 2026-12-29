@@ -7,6 +7,7 @@
 
 use crate::buffer::SourceId;
 use crate::project_commands::{self, EndedTake};
+use crate::rtmp::CameraTurn;
 use crate::spool::GopSpool;
 use crate::types::{Project, ProjectStatus, TakeState};
 use crate::video::Gop;
@@ -344,6 +345,41 @@ pub fn stream_stopped(app: &AppState, last_pts_ms: u64) -> Option<Project> {
     project
 }
 
+/// How long quitting waits for the last footage of a stream, and then for the disk.
+const STREAM_LIMIT: Duration = Duration::from_secs(2);
+pub const EXIT_LIMIT: Duration = Duration::from_secs(8);
+
+/// Quitting ends the connection to OBS, so that the pictures since the last keyframe become a group too
+/// and the recording ends like any other. No new stream comes in while the result is held.
+pub async fn end_the_stream(app: &AppState) -> CameraTurn {
+    let receiving = app.rtmp_server.obs_is_here();
+    let held = app.rtmp_server.camera_turn();
+    let until = Instant::now() + STREAM_LIMIT;
+    while receiving && app.assignment_started.load(SeqCst) && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    held
+}
+
+/// The last word before the app ends: no Take grows, the index is complete, and the newest project is on
+/// the disk. A save that is still running comes first.
+pub fn finish(app: &AppState) {
+    if app.assignment_started.load(SeqCst) {
+        stream_stopped(app, app.stats.last_timestamp_ms.load(SeqCst));
+    } else if let Err(failure) = finish_index(app) {
+        log_stop(failure.cause, failure.step, failure.os_error, None);
+    }
+    settle(app);
+    app.saver.close();
+    project_commands::autosave_project(app);
+}
+
+/// Do blocking work, but wait for it no longer than `limit`. Returns whether it was done by then.
+pub async fn in_time(limit: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    let done = tokio::time::timeout(limit, tokio::task::spawn_blocking(work)).await;
+    matches!(done, Ok(Ok(())))
+}
+
 /// Late codec headers and the last assignments go into the index beside the footage.
 fn finish_index(app: &AppState) -> Result<(), Failure> {
     let mut slot = app
@@ -526,18 +562,16 @@ pub fn resume(app: &AppState, new_segment: bool) -> Result<Resumed, String> {
     })
 }
 
-/// An action that began a Take can meet the end of the recording. Nothing may look recorded then.
-pub fn check_after_action(app: &AppState, project: Project) -> Project {
-    let Ok(mut current) = app.project.write() else {
-        return project;
-    };
+/// The project after an action, as it is now. A recording can have ended since the action changed it,
+/// and an action that began a Take can even have come after that. Nothing may look recorded then.
+pub fn after_action(app: &AppState) -> Result<Project, String> {
+    let mut project = app.project.write().map_err(|error| error.to_string())?;
     let claims =
-        current.recording_take_id.is_some() || matches!(current.status, ProjectStatus::Recording);
-    if !claims || app.assignment_started.load(SeqCst) {
-        return project;
+        project.recording_take_id.is_some() || matches!(project.status, ProjectStatus::Recording);
+    if claims && !app.assignment_started.load(SeqCst) {
+        project_commands::live_end_recording(&mut project, None, true, &now());
     }
-    project_commands::live_end_recording(&mut current, None, true, &now());
-    current.clone()
+    Ok(project.clone())
 }
 
 fn started(app: &AppState) {
@@ -548,24 +582,17 @@ fn started(app: &AppState) {
     tracing::info!(name: "rf.recording_start", next_group, "Recording started");
 }
 
-/// After a failure the index of the footage or the project file may only exist in memory. Write them
-/// as soon as there is room.
+/// After a failure the index of the footage may only exist in memory. Write it as soon as there is room.
 pub fn settle(app: &AppState) {
     // A file that was replaced after a failure can still owe a part of its index. Without it, the last
     // groups in it could not be used after the next launch.
     if let Ok(mut archived) = app.archived_spools.lock() {
         archived.iter_mut().for_each(write_index);
     }
-    if app.assignment_started.load(SeqCst) {
-        return;
-    }
-    if app.recording_integrity_error.load(SeqCst) {
+    if !app.assignment_started.load(SeqCst) && app.recording_integrity_error.load(SeqCst) {
         if let Ok(mut slot) = app.spool.lock() {
             slot.iter_mut().for_each(write_index);
         }
-    }
-    if app.autosave_failed.load(SeqCst) {
-        project_commands::autosave_project(app);
     }
 }
 
@@ -591,6 +618,13 @@ fn note_space_left(app: &AppState) {
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
+}
+
+/// Count again if an action could have changed the number.
+pub fn check_footage_again(app: &AppState) {
+    if app.takes_missing_footage.load(SeqCst) > 0 {
+        check_footage(app);
+    }
 }
 
 /// Count the Takes of the open project that lost footage. The first and the last group tell: a Take is
@@ -652,6 +686,7 @@ mod tests {
         app: AppState,
         dir: tempfile::TempDir,
         pts_ms: u64,
+        saves_itself: bool,
     }
 
     impl Recorder {
@@ -666,6 +701,7 @@ mod tests {
                 app,
                 dir,
                 pts_ms: 0,
+                saves_itself: true,
             }
         }
 
@@ -709,7 +745,7 @@ mod tests {
                     gop: &gop,
                 },
             );
-            if committed.project.is_some() {
+            if self.saves_itself && committed.project.is_some() {
                 project_commands::autosave_project(&self.app);
             }
             self.pts_ms += 1000;
@@ -867,6 +903,90 @@ mod tests {
     }
 
     #[test]
+    fn quitting_in_the_middle_of_a_take_keeps_all_of_it() {
+        for paused in [false, true] {
+            let mut r = Recorder::new();
+            let id = project_commands::create_project_impl(&r.app, "Quit")
+                .unwrap()
+                .id;
+            r.press_start().unwrap();
+            for _ in 0..3 {
+                r.second();
+            }
+            // The last groups are not in the project file yet, and its disk is slow.
+            r.saves_itself = false;
+            r.app.slow_save_ms.store(100, SeqCst);
+            for _ in 0..2 {
+                r.second();
+            }
+            if paused {
+                pause(&r.app, true).unwrap();
+            }
+            finish(&r.app);
+
+            let dir = project_commands::project_dir_for(r.dir.path(), id);
+            let saved = crate::storage::load_project(&dir).unwrap();
+            assert_eq!(saved.status, ProjectStatus::Draft);
+            assert_eq!(saved.recording_take_id, None);
+            assert_eq!(
+                takes_on_disk(r.dir.path(), &saved),
+                [vec![0, 1, 2, 3, 4]],
+                "paused: {paused}"
+            );
+        }
+    }
+
+    #[test]
+    fn quitting_waits_for_a_save_that_is_under_way() {
+        let r = Recorder::new();
+        let app = &r.app;
+        app.slow_save_ms.store(300, SeqCst);
+        std::thread::scope(|scope| {
+            scope.spawn(|| project_commands::autosave_project(app));
+            std::thread::sleep(Duration::from_millis(50));
+            app.project.write().unwrap().name = "Newest".into();
+            finish(app);
+        });
+        let saved = crate::storage::load_project(&r.dir.path().join("autosave")).unwrap();
+        assert_eq!(saved.name, "Newest");
+        assert_eq!(app.saves.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn quitting_does_not_wait_for_ever() {
+        let began = Instant::now();
+        let limit = Duration::from_millis(100);
+        assert!(!in_time(limit, || std::thread::sleep(Duration::from_millis(700))).await);
+        assert!(began.elapsed() < Duration::from_millis(500));
+        assert!(in_time(limit, || {}).await);
+    }
+
+    /// Prints the numbers for the pull request: `--nocapture`.
+    #[test]
+    fn a_slow_project_disk_does_not_hold_up_the_groups() {
+        let mut r = Recorder::new();
+        r.saves_itself = false;
+        r.press_start().unwrap();
+        r.app.slow_save_ms.store(400, SeqCst);
+        let longest = |r: &mut Recorder, after: &dyn Fn(&AppState)| {
+            (0..5)
+                .map(|_| {
+                    let began = Instant::now();
+                    r.second();
+                    after(&r.app);
+                    began.elapsed()
+                })
+                .max()
+                .unwrap()
+        };
+        let before = longest(&mut r, &|app| project_commands::autosave_project(app));
+        let after = longest(&mut r, &|app| app.saver.ask());
+        println!("longest delay of a group: {before:?} with the save, {after:?} without");
+        assert!(before >= Duration::from_millis(400));
+        assert!(after < Duration::from_millis(200));
+    }
+
+    #[test]
     fn a_torn_end_does_not_hide_the_footage_before_it() {
         let mut r = Recorder::new();
         r.press_start().unwrap();
@@ -918,8 +1038,21 @@ mod tests {
             bytes[third as usize + 41..][..4].copy_from_slice(&[0xff; 4]);
             std::fs::write(&first, bytes).unwrap();
 
+            // Another project is damaged itself and names a number far too large.
+            let mut other = project_commands::seed_demo_project();
+            other.segments[0].takes[0].buffer_range.last_gop_index = u64::MAX - 3;
+            let other_dir = project_commands::project_dir_for(dir.path(), 77);
+            crate::storage::save_project(&other_dir, &other).unwrap();
+
             let app = AppState::new(dir.path().to_path_buf());
             assert_eq!(app.buffer.next_seq(), 6, "index is old: {index_is_old}");
+            assert_eq!(app.takes_missing_footage.load(SeqCst), 1);
+            let before = app.project.read().unwrap().clone();
+            let deleted = project_commands::delete_take_impl(&app.project, 1, 1);
+            project_commands::push_undo(&app, before);
+            project_commands::autosaved(&app, deleted).unwrap();
+            assert_eq!(app.takes_missing_footage.load(SeqCst), 0);
+            project_commands::undo_impl(&app).unwrap();
             assert_eq!(app.takes_missing_footage.load(SeqCst), 1);
         }
     }
@@ -1092,9 +1225,39 @@ mod tests {
         stream_stopped(&r.app, r.pts_ms);
         let late = project_commands::retry_impl(&r.app.project, 1).unwrap();
         assert!(late.recording_take_id.is_some());
-        let shown = check_after_action(&r.app, late);
+        let shown = after_action(&r.app).unwrap();
         assert_eq!(shown.recording_take_id, None);
         assert_eq!(shown.segments[0].takes.len(), 1);
+    }
+
+    #[test]
+    fn an_action_answers_with_the_project_as_it_is_now() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        let renamed = project_commands::rename_segment_impl(&r.app.project, 1, "Named");
+        assert_eq!(renamed.as_ref().unwrap().status, ProjectStatus::Recording);
+        stream_stopped(&r.app, r.pts_ms);
+        let shown = project_commands::autosaved(&r.app, renamed).unwrap();
+        assert_eq!(shown.status, ProjectStatus::Draft);
+        assert_eq!(shown.recording_take_id, None);
+        assert_eq!(shown.segments[0].label.as_deref(), Some("Named"));
+    }
+
+    /// The moment of a press is saved with the project, not only shown.
+    #[test]
+    fn the_moment_of_a_press_reaches_the_disk() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        r.app.stats.last_timestamp_ms.store(1_500, SeqCst);
+        let before = r.project();
+        let retried = project_commands::retry_impl(&r.app.project, 1);
+        project_commands::mutated_stamped(&r.app, before, retried).unwrap();
+        r.second();
+        let saved = crate::storage::load_project(&r.dir.path().join("autosave")).unwrap();
+        assert_eq!(saved.segments[0].takes[0].press_ended_ms, Some(1_500));
+        assert_eq!(saved.segments[0].takes[1].press_started_ms, Some(1_500));
     }
 
     /// While something else holds the project, neither side may have changed only the flag.
