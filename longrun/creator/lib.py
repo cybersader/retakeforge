@@ -40,7 +40,10 @@ def finish(case_name, extra=""):
 
 
 def tools(*cmd, check=False, capture=False, input_bytes=None, env=None):
-    args = ["docker", "exec", "--user", "1000:1000", "-e", "HOME=/rf", "-e", "DISPLAY=:99"]
+    args = ["docker", "exec"]
+    if input_bytes is not None:
+        args.append("-i")
+    args += ["--user", "1000:1000", "-e", "HOME=/rf", "-e", "DISPLAY=:99"]
     if env:
         for k, v in env.items():
             args += ["-e", f"{k}={v}"]
@@ -220,8 +223,8 @@ def preview_check(small=False):
     """Measure brightness and motion in the live/take preview viewport.
     Returns (bright, moving, max_luma, mean_diff).
     """
-    # Coordinates match Capture-Edit viewport on 1440x900 and 800x500 (excluding pills/HUD).
-    x, y, w, h = (255, 80, 170, 75) if small else (1090, 190, 310, 120)
+    # Coordinates match Capture-Edit viewport on 1440x900 and 800x500 with openbox title bar.
+    x, y, w, h = (255, 95, 170, 75) if small else (1090, 190, 310, 120)
     a = grab_rgb(w, h, x, y, "64:32")
     time.sleep(0.8)
     b = grab_rgb(w, h, x, y, "64:32")
