@@ -15,6 +15,7 @@ export interface FullScreenKeys {
 
 export interface LibraryFullScreenProps {
   hints: Hints;
+  covered: boolean;
   controller: PrivateReviewController;
   title: string;
   /** From 1, or 0 while no clip is chosen. */
@@ -87,8 +88,9 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
         : props.byAge ? `This is the ${next ? "oldest" : "newest"} clip.` : `This is the ${next ? "last" : "first"} clip.`);
     }
   }
-  const lesson = props.hints.during(() => !visible() || props.problem || props.ended ? undefined : inButtons() ? "buttons" : "clip");
+  const lesson = props.hints.during(() => props.covered || !visible() || props.problem || props.ended ? undefined : inButtons() ? "buttons" : "clip");
   function key(pressed: RemoteKey, repeat: boolean) {
+    const shownBefore = lesson();
     wake();
     const at = buttons().indexOf(document.activeElement as HTMLButtonElement);
     if (at >= 0) {
@@ -102,7 +104,7 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
     if (document.activeElement !== stage) focusPicture();
     // A held key must not race through the clips.
     if (repeat) return true;
-    if (!props.problem && !props.ended) props.hints.learned("clip");
+    if (shownBefore === "clip") props.hints.learned("clip");
     if (pressed === "ok") {
       if (props.problem) props.onRetry();
       else props.onToggle();

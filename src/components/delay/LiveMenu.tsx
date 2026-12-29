@@ -36,6 +36,7 @@ export function LiveMenu(props: {
   live?: "shown" | "away";
   onLive?: () => void;
   hints: Hints;
+  reveal: () => void;
   onKeep: () => void;
   onClips: () => void;
   onStop: () => void;
@@ -73,7 +74,7 @@ export function LiveMenu(props: {
           Stop Live Delay
           <small>This goes back to the start screen. Your saved clips stay saved.</small>
         </button>
-        <button type="button" data-rf-hints-again="true" onClick={() => { props.onKeep(); props.hints.again(); }}>Show the hints again</button>
+        <button type="button" data-rf-hints-again="true" onClick={() => { props.onKeep(); props.hints.again(); props.reveal(); }}>Show the hints again</button>
         <p class="rf-live-menu-hint" style={{ visibility: hint() ? "visible" : "hidden" }}>Up or down moves, OK chooses. Back closes this menu.</p>
       </div>
     </div>

@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import {
   browserStartSettings, delayFrom, openStartSettings, parseStartSettingsReply, rememberDelay, rememberVideo, startSettingValues, type SettingName, type StartSettingsPort,
 } from "../src/ipc/startSettings";
-import { createHints, type HintName } from "../src/lib/hint";
+import { createRoot } from "solid-js";
+import { createHints, type Hints, type HintName } from "../src/lib/hint";
 import { NativeStartSettings, usualChoices } from "./fixtures/start-settings-native";
 
 const names = Object.keys(startSettingValues) as SettingName[];
 const wait = (ms = 5) => new Promise(done => setTimeout(done, ms));
+const show = (hints: Hints, name: HintName) => createRoot(dispose => ({ dispose, name: hints.during(() => name)() }));
+const check = (hints: Hints, name: HintName) => { const slot = show(hints, name); slot.dispose(); return slot.name; };
 const portOf = (native: NativeStartSettings): StartSettingsPort => ({
   read: async () => parseStartSettingsReply(native.read()),
   set: async (name, value) => parseStartSettingsReply(native.set(name, value)),
@@ -40,30 +43,50 @@ describe("the settings of Replay", () => {
   test("learning two hints and asking to see them again survives closing Replay", async () => {
     const native = new NativeStartSettings('{"version":1,"settings":{"adjustOnTv":"off","delaySeconds":"7"}}');
     const first = createHints(await open(native));
-    first.learned("play"); first.learned("start"); first.learned("start"); await wait();
+    for (const name of ["play", "start", "gallery"] as const) {
+      const slot = show(first, name);
+      await wait(520); first.learned(name); first.learned(name); slot.dispose();
+    }
+    await wait();
     const second = createHints(await open(native));
-    const places: HintName[] = ["play", "drag", "start", "end", "save", "buttons"];
-    expect(places.map(name => second.during(() => name)())).toEqual([undefined, "drag", undefined, "end", "save", "buttons"]);
-    expect(native.writes.length).toBe(2);
+    const places: HintName[] = ["play", "drag", "start", "end", "save", "buttons", "gallery"];
+    expect(places.map(name => check(second, name))).toEqual([undefined, "drag", undefined, "end", "save", "buttons", undefined]);
+    expect(native.writes.length).toBe(3);
     second.again(); await wait();
     const settings = await open(native), third = createHints(settings);
-    expect(places.map(name => third.during(() => name)())).toEqual(places);
+    expect(places.map(name => check(third, name))).toEqual(places);
     expect([settings.get("adjustOnTv"), settings.get("delaySeconds")]).toEqual(["off", "7"]);
     for (const bad of ["", "1", "111111111111x", "11111111111111", 1111111111111]) {
       expect(() => parseStartSettingsReply({ ...native.read(), chosen: { ...usualChoices(), learnedHints: bad } })).toThrow();
     }
   });
 
+  test("an unseen, fleeting or covered hint cannot be retired by a press", async () => {
+    const native = new NativeStartSettings(), hints = createHints(await open(native));
+    hints.learned("start");
+    const first = show(hints, "start");
+    hints.learned("start"); await wait(300); first.dispose();
+    await wait(250); hints.learned("start");
+    expect(native.writes).toEqual([]);
+    const second = show(hints, "start");
+    expect(second.name).toBe("start");
+    await wait(250); hints.learned("start"); second.dispose(); await wait();
+    expect(check(createHints(await open(native)), "start")).toBeUndefined();
+  });
+
   test("a failed hint write stays local and a damaged file is left alone", async () => {
     const native = new NativeStartSettings();
     native.full = true;
     const settings = await open(native), hints = createHints(settings);
-    hints.learned("picture"); await wait();
+    const picture = show(hints, "picture");
+    await wait(520); hints.learned("picture"); picture.dispose(); await wait();
     expect(settings.get("learnedHints")).toBe("0010000000000");
     expect(names.filter(settings.notStored)).toEqual(["learnedHints"]);
     expect((await open(native)).get("learnedHints")).toBe("0000000000000");
     const broken = new NativeStartSettings("{"), safe = await open(broken);
-    createHints(safe).learned("drag"); await wait();
+    const local = createHints(safe), drag = show(local, "drag");
+    await wait(520); drag.dispose(); local.learned("drag"); await wait();
+    expect(check(local, "drag")).toBeUndefined();
     expect([safe.unreadable(), broken.file, broken.writes]).toEqual([true, "{", []]);
   });
 

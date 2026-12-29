@@ -218,7 +218,7 @@ def back_to_start(expect_hint=None):
     time.sleep(11)  # For ten seconds after a press, Escape takes it back instead.
     for _ in range(6):
         key("Escape")
-        time.sleep(0.4)
+        time.sleep(0.8 if expect_hint else 0.4)  # Give the directions half a second before Down.
         seen = words(shot("menu-first" if expect_hint else "menu-reopened")) if expect_hint is not None else words()
         spot = place("Stop", [w for w in seen if w[0] == "Stop"])
         if spot:

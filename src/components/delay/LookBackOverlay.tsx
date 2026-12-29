@@ -45,7 +45,7 @@ export function LookBackOverlay(props: {
   startByKeys: boolean;
   onChromeHiddenChange?: (hidden: boolean) => void;
   /** For presses from elsewhere: `wait` runs one in its turn, `rewindNow` is -10s as on this screen. */
-  bindPresses: (presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void } | undefined) => void;
+  bindPresses: (presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void; reveal(keys: boolean): void } | undefined) => void;
   /** Live Delay is on its way back, and its picture is not there yet. */
   starting: () => boolean;
   /** The element showing the video right now. */
@@ -300,7 +300,10 @@ export function LookBackOverlay(props: {
   }
   function rewindNow() { range.clear(); p.rewind10s(); }
   const rewind = () => act(rewindNow);
-  props.bindPresses({ wait: act, drop: dropPresses, rewindNow });
+  props.bindPresses({ wait: act, drop: dropPresses, rewindNow, reveal(keys) {
+    if (keys) usedKeys(); else setByKeys(false);
+    show();
+  } });
   const togglePause = () => act(p.togglePause), setSpeed = (rate: ReplayRate) => act(() => p.setSpeed(rate));
   function pointerDown(e: PointerEvent) {
     if (e.button === 3 || e.button === 4) return; // Back and Forward, see `backNav`.
@@ -389,7 +392,6 @@ export function LookBackOverlay(props: {
         return true;
       }
       case "set_frames":
-        if (!f) room.hints.learned("picture");
         if (!action.open) { if (f !== "save" && f !== "other") focusSave(); }
         else focusPart(onEdge() ? order[(order.indexOf(range.part()) + 1) % order.length] : range.span() ? range.part() : "start");
         return true;
@@ -405,6 +407,8 @@ export function LookBackOverlay(props: {
   function dispatch(action: DelayRemoteAction, source: RemoteInputSource, repeat: boolean) {
     if (props.menuOpen() && action.kind !== "save") return;
     if (!props.canControl() || (repeat && action.kind !== "scrub") || !accept(action, source)) return;
+    const picture = !hidden() && byKeys() && !focus();
+    if (picture && action.kind === "set_frames") room.hints.learned("picture");
     if (action.kind !== "save") { room.otherInput(); usedKeys(); }
     if (strip()) {
       if (action.kind !== "save") show();
@@ -414,7 +418,7 @@ export function LookBackOverlay(props: {
       }
     }
     const run = () => executeDelayRemoteAction(action, {
-      player: { ...p, rewind10s: rewindNow, togglePause() { room.hints.learned("picture"); p.togglePause(); } },
+      player: { ...p, rewind10s: rewindNow, togglePause() { if (picture) room.hints.learned("picture"); p.togglePause(); } },
       move,
       backToLive,
       back: goBack,

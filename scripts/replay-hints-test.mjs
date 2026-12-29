@@ -53,40 +53,54 @@ export async function replayHintsTest(page, base) {
   };
   const saved = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").length);
 
+  await run("thePressThatWakesTheBarDoesNotTeachThePicture", async () => {
+    for (const key of ["ArrowUp", "ArrowDown", "Enter"]) {
+      await open();
+      await waitFor(page, () => document.querySelector(".lb-panel")?.hasAttribute("data-hidden"));
+      await press(key);
+      if (key !== "Enter") await press("Escape", "ArrowLeft");
+      await waitFor(page, () => document.querySelector(".lb-range-tip")?.textContent.includes("Up changes the clip"));
+    }
+    return { PASS: true };
+  });
+
   await run("useEachControlThenOpenTheMenu", async () => {
     await open();
     await press("ArrowLeft");
     await waitFor(page, () => document.querySelector(".lb-badge")?.dataset.mode === "lookback");
-    assert.match(await tip(), /Up changes the clip/);
+    assert.match(await tip(), /Up changes the clip/); await sleep(550);
     await press("Enter");
     await waitFor(page, () => document.querySelector(".lb-range-tip").textContent === "");
     for (const part of ["start", "end", "whole"]) {
       await press("ArrowUp"); await focus(`.lb-range-${part}`);
       assert.match(await tip(), new RegExp(`moves the ${part}`));
-      await press("ArrowLeft");
+      await sleep(550); await press("ArrowLeft");
       assert.equal(await tip(), "", part);
     }
     await press("ArrowDown"); await focus("[data-range-save]");
     assert.match(await tip(), /OK saves/);
-    await press("ArrowLeft"); await focus(".lb-live");
-    assert.match(await tip(), /OK presses/);
-    await press("ArrowLeft"); assert.equal(await tip(), "");
-    await press("ArrowRight", "ArrowRight"); await focus("[data-range-save]");
+    await sleep(550);
     assert.equal(await saved(), 0);
     await press("Enter");
     await waitFor(page, () => document.querySelector(".lb-range-tip")?.textContent.includes("OK goes back to Live"));
     assert.equal(await saved(), 1);
+    await sleep(550); await press("ArrowLeft"); // This still says what happened to the Save.
     await press("Escape");
     await waitFor(page, () => document.querySelector(".lb-badge")?.dataset.mode === "live");
     await sleep(1200); await press("ArrowDown"); await focus("[data-range-save]");
     assert.equal(await tip(), "");
+    await press("ArrowLeft"); await focus(".lb-live"); assert.match(await tip(), /OK presses/);
+    await sleep(550); await press("ArrowLeft"); assert.equal(await tip(), "");
     await menu();
     const before = await boxes();
     const help = () => page.$eval(".rf-live-menu-hint", el => getComputedStyle(el).visibility);
-    assert.equal(await help(), "visible");
+    assert.equal(await help(), "visible"); await sleep(550);
     await press("ArrowDown"); assert.equal(await help(), "hidden");
     assert.deepEqual(await boxes(), before);
     await again(true);
+    assert.match(await tip(), /OK pauses/);
+    await waitFor(page, () => document.querySelector(".lb-panel")?.hasAttribute("data-hidden"), 5000);
+    assert.equal(await page.$eval(".lb-badge", el => el.dataset.mode), "live");
     await press("ArrowUp"); await focus(".lb-range-start"); assert.match(await tip(), /moves the start/);
     await press("Enter"); await focus(".lb-range-end"); assert.match(await tip(), /moves the end/);
     await press("Enter"); await focus("[data-range-save]"); assert.match(await tip(), /OK saves/);
@@ -141,20 +155,41 @@ export async function replayHintsTest(page, base) {
     await alone(); return { PASS: true, times };
   });
 
+  const hold = async () => {
+    await press("Enter"); await focus("[data-rf-play-now]");
+    await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq);
+    await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.advance(6000));
+    await waitFor(page, () => document.querySelector("[data-rf-elapsed]")?.dataset.rfElapsed === "6000");
+    return page.$eval("[data-rf-hold-note]", el => el.textContent);
+  };
   await run("restartThenAskForHelpWithOnlyArrowsAndOK", async () => {
-    const hold = async () => {
-      await press("Enter"); await focus("[data-rf-play-now]");
-      await waitFor(page, () => !!window.__RF_CAPTURE_FIXTURE__.getState().anchorSeq);
-      await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.advance(6000));
-      await waitFor(page, () => document.querySelector("[data-rf-elapsed]")?.dataset.rfElapsed === "6000");
-      return page.$eval("[data-rf-hold-note]", el => el.textContent);
-    };
     await open(true); assert.match(await hold(), /ready to watch/);
     await sleep(1100); await press("Enter"); await waitFor(page, () => !!document.querySelector(".lb-badge")); await alone();
     await open(true); assert.equal(await hold(), ""); await alone();
     await open(true); await press("ArrowUp", "ArrowUp", "ArrowUp", "ArrowRight", "ArrowRight");
     await focus("[data-rf-more-trigger]"); await press("Enter"); await again(); await focus("[data-rf-more-trigger]");
     await open(true); assert.match(await hold(), /ready to watch/); await alone();
+    return { PASS: true };
+  });
+  await run("aReportPausesTheTimeToReadPlay", async () => {
+    await open(true); assert.match(await hold(), /ready to watch/);
+    await page.keyboard.down("Control"); await page.keyboard.down("Shift"); await press("KeyI");
+    await page.keyboard.up("Shift"); await page.keyboard.up("Control");
+    await page.waitForSelector("[data-rf-issue-sheet]"); await sleep(6500);
+    await press("Escape"); await page.waitForSelector("[data-rf-issue-sheet]", { hidden: true });
+    assert.match(await page.$eval("[data-rf-hold-note]", el => el.textContent), /ready to watch/);
+    return { PASS: true };
+  });
+
+  await run("OKOnStopDuringReconnectionIsRemembered", async () => {
+    for (const first of [true, false]) {
+      await open(true); await hold(); await sleep(1100); await press("Enter");
+      await page.waitForSelector(".lb-badge"); await sleep(1300);
+      await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSignalLost(true));
+      await focus("[data-rf-stop]"); await sleep(1200);
+      assert.equal(await page.evaluate(() => !!document.querySelector("[data-rf-key-hint]")), first);
+      await press("Enter"); await page.waitForSelector("[data-rf-start-delay]");
+    }
     return { PASS: true };
   });
   return { PASS: Object.values(results).every(r => r.PASS), results };

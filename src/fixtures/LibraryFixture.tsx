@@ -1,3 +1,5 @@
+import { browserStartSettings } from "../ipc/startSettings";
+import { createHints } from "../lib/hint";
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { LibraryShell, type LibraryViewMode } from "../components/library/LibraryShell";
 import type { RemoteShareTransportMode } from "../ipc/remoteShare";
@@ -80,6 +82,7 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
     irohCompiled: props.params.get("irohCompiled") !== "0",
   });
   const controller = createPrivateReview(source.reviewPort);
+  const hints = props.params.get("stored") === "1" ? createHints(browserStartSettings()) : undefined;
   const [ready, setReady] = createSignal(false);
   const [exited, setExited] = createSignal(false);
 
@@ -129,6 +132,7 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
       }
     >
       <LibraryShell
+        hints={hints}
         controller={controller}
         source={source}
         initialMode={initialMode}

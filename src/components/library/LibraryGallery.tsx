@@ -39,6 +39,7 @@ export interface GalleryKeys {
 
 export interface LibraryGalleryProps {
   hints: Hints;
+  covered: boolean;
   packs: ReviewPacks;
   meta: TakeMetaController;
   thumbs: TakeThumbsController;
@@ -437,7 +438,8 @@ export function LibraryGallery(props: LibraryGalleryProps) {
     if (windowOnTop() || (now && (scroller.contains(now) || couchTop?.contains(now)) && now !== scroller)) return;
     if (!c.loading()) focusChosen();
   }
-  const hint = props.hints.during(() => props.couch && !props.interactionLocked ? "gallery" : undefined);
+  const hasClips = () => !!props.takes.length && !c.loading() && !c.error();
+  const hint = props.hints.during(() => props.couch && hasClips() && !props.covered && !props.interactionLocked ? "gallery" : undefined);
   function key(pressed: RemoteKey, repeat: boolean): boolean {
     const now = document.activeElement as HTMLButtonElement;
     if (pressed === "ok") {
@@ -768,8 +770,8 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         </Show>
       </div>
       <Show when={props.couch}>
-        <footer class="rf-couch-foot" style={{ visibility: hint() ? "visible" : "hidden" }}>
-          <p>{props.takes.length ? "The arrows choose a clip, and OK plays it. Back goes to the camera."
+        <footer class="rf-couch-foot">
+          <p style={{ visibility: !hasClips() || hint() ? "visible" : "hidden" }}>{hasClips() ? "The arrows choose a clip, and OK plays it. Back goes to the camera."
             : narrowed() ? "OK shows all clips. Back goes to the camera." : "OK or Back goes to the camera."}</p>
           <Show when={props.takes.length}>
             <p>To name, trim, tag or search clips, use the mouse and keyboard.</p>

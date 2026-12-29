@@ -406,7 +406,7 @@ export async function saveRangeTest(page, base, title = "save-range-test", wante
     const up = await press("ArrowUp"); await snap("10-remote-up-1920x1080");
     const left = await press("ArrowLeft"); await snap("11-remote-left-1920x1080");
     const down = await press("ArrowDown"); await snap("12-remote-save-1920x1080");
-    await page.keyboard.press("Enter"); await savedShown();
+    await sleep(250); await page.keyboard.press("Enter"); await savedShown();
     await sleep(400); const saved = await state(); // Someone reads "Saved" first. A quicker OK is the second half of a double press.
     await page.keyboard.press("Enter"); await live();
     // Two presses keep the clip as shown.

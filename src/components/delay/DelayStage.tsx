@@ -778,7 +778,7 @@ export function DelayStage(props: {
     picture.getContext("2d")?.drawImage(now, 0, 0, width, height);
     setHeldPicture(picture);
   }
-  const hints = createHints(settings, visible);
+  const hints = createHints(settings, () => visible() && !sheetOpen() && !moreMenuOpen());
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
     () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked", hints);
   const { screenAsked, onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
@@ -1053,6 +1053,7 @@ export function DelayStage(props: {
   const [pairingSheetOpen, setPairingSheetOpen] = createSignal(false);
   const [shareSheetOpen, setShareSheetOpen] = createSignal(false);
   const [updateSheetOpen, setUpdateSheetOpen] = createSignal(false);
+  const sheetOpen = () => settingsOpen() || cameraOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || shareSheetOpen();
   const [remoteEnabled, setRemoteEnabled] = createSignal(false);
   const [connectedRemotes, setConnectedRemotes] = createSignal(0);
   const [remoteEpoch, setRemoteEpoch] = createSignal("1");
@@ -1110,14 +1111,14 @@ export function DelayStage(props: {
   /** Presses of Back that are closer together belong to one wish. */
   const BACKS_IN_A_ROW_MS = 600;
   let lastBack = -Infinity;
-  let presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void } | undefined, backs = 0;
+  let presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void; reveal(keys: boolean): void } | undefined, backs = 0;
   const stageKeys = createStageKeys({
     whole: !props.contained,
     screen: createMemo(() => {
       if (reviewing() && idle()) return "clips";
       if (screenEmpty()) return "empty";
       if (moreMenuOpen()) return "more";
-      if (settingsOpen() || cameraOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || shareSheetOpen()) return "window";
+      if (sheetOpen()) return "window";
       if (menuOpen()) return "menu";
       const now = status();
       if (now === "warming" && onStage()) return "returning";
@@ -1138,7 +1139,7 @@ export function DelayStage(props: {
   }
   /** The last picture stays while another one loads, so a press then counts too. */
   const canUsePhysicalInput = () => onStage() && !!player() && !reviewing() && !(
-    settingsOpen() || cameraOpen() || pairingSheetOpen() || issueSheetOpen() || updateSheetOpen() || moreMenuOpen() || shareSheetOpen() ||
+    sheetOpen() || moreMenuOpen() ||
     Boolean(document.querySelector("[data-overlay], dialog[open]")));
   const physicalHost = !props.host && hasPhysicalRemoteHost();
   const [remoteRequest, setRemoteRequest] = createSignal<PhysicalRemoteGlobalRequest>();
@@ -1488,7 +1489,7 @@ export function DelayStage(props: {
   enoughRoom.addEventListener("change", resized);
   onCleanup(() => enoughRoom.removeEventListener("change", resized));
   const keyHint = hints.during(() => {
-    if (!fits() || onStage() || screenEmpty() || !stageKeys.keys() || moreMenuOpen() || settingsOpen() || cameraOpen() || pairingSheetOpen() || shareSheetOpen() || updateSheetOpen() || issueSheetOpen()) return;
+    if (!fits() || onStage() || screenEmpty() || !stageKeys.keys()) return;
     const s = status(), on = stageKeys.selected();
     if ((s === "warming" || s === "waking") && !holding() && on === "stop") return "stop";
   });
@@ -2047,7 +2048,7 @@ export function DelayStage(props: {
       </div></Show>
       <Show when={keyHint()}><p class="rf-cap-keys" data-rf-key-hint="true">You do not need to press anything. OK stops Live Delay.</p></Show>
       <Show when={menuOpen()}>
-        <LiveMenu hints={hints} clipsNote={clipsNote()} live={putAway()} onLive={() => { toggleLive(); setMenuWanted(false); }} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
+        <LiveMenu hints={hints} reveal={() => presses?.reveal(stageKeys.keys())} clipsNote={clipsNote()} live={putAway()} onLive={() => { toggleLive(); setMenuWanted(false); }} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
       </Show>
       <Show when={camera().obsWaited() && (status() === "warming" || status() === "playing")}>
         <p role="status" class="rf-obs-waited" data-rf-obs-waited="true">OBS wants to send its video. To use it, stop Live Delay, then press Start Streaming in OBS again.</p>

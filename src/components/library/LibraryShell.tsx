@@ -469,6 +469,7 @@ export function LibraryShell(props: LibraryShellProps) {
   }
 
   const question = createMemo(() => !!leaving() || !!keptWork());
+  const covered = () => question() || issueSheetOpen() || !!remoteShareTarget() || panelOpen();
   let holdOkUntil = 0;
   /** Whatever lies in front of the person now. */
   const place: (() => unknown)[] = [mode, full, question, c.availability, createMemo(panelOpen), issueSheetOpen, () => !!remoteShareTarget()];
@@ -790,7 +791,7 @@ export function LibraryShell(props: LibraryShellProps) {
           when={mode() !== "library"}
           fallback={
             <LibraryGallery
-              hints={hints}
+              hints={hints} covered={covered()}
               packs={packs}
               meta={meta}
               thumbs={thumbs}
@@ -998,7 +999,7 @@ export function LibraryShell(props: LibraryShellProps) {
             </div>
             <Show when={full()}>
               <LibraryFullScreen
-                hints={hints}
+                hints={hints} covered={covered()}
                 controller={queueController}
                 title={shownTitle()}
                 position={selectedIndexInQueue() + 1}
