@@ -1033,6 +1033,12 @@ mod tests {
             bytes[third as usize + 41..][..4].copy_from_slice(&[0xff; 4]);
             std::fs::write(&first, bytes).unwrap();
 
+            // Another project is damaged itself and names a number far too large.
+            let mut other = project_commands::seed_demo_project();
+            other.segments[0].takes[0].buffer_range.last_gop_index = u64::MAX - 3;
+            let other_dir = project_commands::project_dir_for(dir.path(), 77);
+            crate::storage::save_project(&other_dir, &other).unwrap();
+
             let app = AppState::new(dir.path().to_path_buf());
             assert_eq!(app.buffer.next_seq(), 6, "index is old: {index_is_old}");
             assert_eq!(app.takes_missing_footage.load(SeqCst), 1);

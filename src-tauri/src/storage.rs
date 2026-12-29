@@ -331,6 +331,7 @@ pub fn highest_project_group(data_dir: &Path) -> Option<u64> {
         .flat_map(|project| project.segments)
         .flat_map(|segment| segment.takes)
         .map(|take| take.buffer_range.last_gop_index)
+        .filter(crate::spool::is_plausible)
         .max()
 }
 

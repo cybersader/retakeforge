@@ -699,10 +699,17 @@ fn read_seq_coverage_evidence(path: &Path) -> io::Result<SeqCoverageEvidence> {
     Ok(SeqCoverageEvidence::NativeV2(coverage))
 }
 
+/// A group number this high is damage. It must not hide the true highest number beside it.
+pub fn is_plausible(seq: &u64) -> bool {
+    *seq < 1 << 40
+}
+
 /// The highest group that the sidecar of a file names, even if the file itself cannot be opened.
 pub fn highest_assigned(path: &Path) -> Option<u64> {
     match read_seq_coverage_evidence(path) {
-        Ok(SeqCoverageEvidence::NativeV2(ranges)) => ranges.iter().map(|r| r.last_seq).max(),
+        Ok(SeqCoverageEvidence::NativeV2(ranges)) => {
+            ranges.iter().map(|r| r.last_seq).filter(is_plausible).max()
+        }
         _ => None,
     }
 }
@@ -1535,7 +1542,7 @@ impl GopSpool {
         }
 
         let payload_max = index.iter().map(|entry| entry.seq).max();
-        let mut highest_known = payload_max;
+        let mut highest_known = None;
         // Read the document SHAPE before any conversion: `read_sidecar` normalizes a pre-v2 file
         // into the v2 struct, after which the two are indistinguishable in memory.
         let legacy_epoch_zero_authorized = sidecar_document_is_legacy(path);
@@ -1547,13 +1554,18 @@ impl GopSpool {
             }
         };
         if let Some(sidecar) = codec_memo.as_mut() {
-            let assigned = sidecar.ranges.iter().map(|range| range.last_seq).max();
+            let assigned = sidecar
+                .ranges
+                .iter()
+                .map(|range| range.last_seq)
+                .filter(is_plausible)
+                .max();
             highest_known = highest_known.max(assigned);
             if unreadable_end {
                 tracing::warn!(
                     name: "rf.footage_unreadable",
                     last_group = payload_max,
-                    known_group = highest_known,
+                    known_group = highest_known.max(payload_max),
                     bytes = offset,
                     "Recorded footage ends in something that cannot be read"
                 );
@@ -2245,7 +2257,8 @@ impl GopSpool {
     }
     /// No new group may get this number or a lower one.
     pub fn highest_known(&self) -> Option<u64> {
-        self.highest_known.max(self.max_seq())
+        let in_file = self.index.iter().map(|entry| entry.seq);
+        self.highest_known.max(in_file.filter(is_plausible).max())
     }
 
     pub fn holds(&self, seq: u64) -> bool {

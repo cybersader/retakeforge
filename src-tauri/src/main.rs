@@ -538,8 +538,7 @@ impl AppState {
             })
             .collect();
         // Behind everything that a file, its index or a project names. Footage can be damaged or gone,
-        // and its numbers must not come back with other pictures. A number this high is damage itself.
-        const PLAUSIBLE: u64 = 1 << 40;
+        // and its numbers must not come back with other pictures.
         let high_water = archived
             .iter()
             .filter_map(|sp| sp.highest_known())
@@ -549,7 +548,6 @@ impl AppState {
                     .filter_map(|path| spool::highest_assigned(path)),
             )
             .chain(storage::highest_project_group(data_dir))
-            .filter(|seq| *seq < PLAUSIBLE)
             .max();
         if let Some(hw) = high_water {
             let next_seq = buffer.reseed_next(hw.saturating_add(1));
