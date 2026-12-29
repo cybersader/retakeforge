@@ -1645,7 +1645,7 @@ pub fn autosave_project(app: &crate::AppState) {
     use std::sync::atomic::Ordering::SeqCst;
     // The project and its folder are read together when it is this save's turn, so a save that
     // waited never puts an older project over a newer one, or into another folder.
-    let mut project_id = 0u64;
+    let project_id = std::cell::Cell::new(0u64);
     let read = || {
         #[cfg(test)]
         {
@@ -1654,7 +1654,7 @@ pub fn autosave_project(app: &crate::AppState) {
             std::thread::sleep(std::time::Duration::from_millis(slow));
         }
         let project = app.project.read().ok()?;
-        project_id = project.id;
+        project_id.set(project.id);
         let dir = app.current_project_dir.lock().ok()?.clone();
         // The legacy single `autosave/` slot remains the fallback until a project is opened.
         let dir = dir.unwrap_or_else(|| app.data_dir.join("autosave"));
@@ -1673,7 +1673,7 @@ pub fn autosave_project(app: &crate::AppState) {
                 tracing::info!(
                     target: "retakeforge::project",
                     command = "autosave_project",
-                    project = project_id,
+                    project = project_id.get(),
                     repeats,
                     "Project autosave recovered"
                 );
@@ -1685,7 +1685,7 @@ pub fn autosave_project(app: &crate::AppState) {
                 tracing::warn!(
                     target: "retakeforge::project",
                     command = "autosave_project",
-                    project = project_id,
+                    project = project_id.get(),
                     error = %e.log_summary(),
                     "Project changes not saved to disk"
                 );
