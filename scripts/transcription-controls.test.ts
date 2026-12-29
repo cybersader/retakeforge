@@ -192,6 +192,25 @@ describe("owner-qualified transcript controller", () => {
     controller.dispose();
   });
 
+  test("asks again when Undo changes the footage, and says that the old transcript is out of date", async () => {
+    const api = new FakeTranscriptApi();
+    let words = payload({ generation: "4", status: "ok", activeRunId: "run-a", artifactSchemaVersion: 1 });
+    api.statusImpl = async () => words;
+    const controller = mount(api, { ...TARGET_A, footage: "0-13" });
+    await tick();
+    expect(transcriptStatusText(controller.snapshot().payload)).toBe("Transcript is ready.");
+    controller.setTarget({ ...TARGET_A, footage: "0-13" });
+    expect(api.statusCalls).toHaveLength(1);
+    words = payload({ generation: "4", status: "none", artifactSchemaVersion: 1, staleArtifactAvailable: true });
+    controller.setTarget({ ...TARGET_A, footage: "0-19" });
+    await tick();
+    expect(api.statusCalls).toHaveLength(2);
+    expect(transcriptStatusText(controller.snapshot().payload)).toBe(
+      "No transcript yet. The previous transcript was preserved.",
+    );
+    controller.dispose();
+  });
+
   test("makes the current owner ready when target changes during unresolved listener registration", async () => {
     const api = new FakeTranscriptApi();
     const listenerReady = deferred<void>();

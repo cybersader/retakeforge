@@ -23,6 +23,8 @@ export interface TranscriptSelection {
   takeRef: TakeRef;
   takeOwnershipId?: TakeOwnershipId;
   recordingTake: boolean;
+  /** Which footage the Take has. */
+  footage?: string;
 }
 
 export interface TakeTranscriptControlsProps {
@@ -80,6 +82,8 @@ export function TakeTranscriptControls(props: TakeTranscriptControlsProps) {
         ? {
             takeRef: selection.takeRef,
             takeOwnershipId: selection.takeOwnershipId,
+            // A Take that records changes every second and has no transcript.
+            footage: selection.recordingTake ? undefined : selection.footage,
           }
         : null,
     );
@@ -273,12 +277,12 @@ export function TakeTranscriptControls(props: TakeTranscriptControlsProps) {
     if (transcript().error) return transcript().error!.message;
     if (transcript().connectionError) return transcript().connectionError!.message;
     const current = transcript().payload;
-    if (current && current.status !== "none") return statusText();
+    if (current && (current.status !== "none" || current.staleArtifactAvailable)) return statusText();
     return blockedReason() ?? statusText();
   };
   const secondaryBlockedReason = () => {
     const current = transcript().payload;
-    return current && current.status !== "none" ? blockedReason() : null;
+    return current && (current.status !== "none" || current.staleArtifactAvailable) ? blockedReason() : null;
   };
   const attribution = () => model().payload?.attribution;
 

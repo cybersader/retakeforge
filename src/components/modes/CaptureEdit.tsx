@@ -575,6 +575,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
       takeRef: { project: proj.project.id, segment: segment.id, take: take.id },
       takeOwnershipId: take.takeOwnershipId,
       recordingTake,
+      footage: `${take.bufferRange.firstGopIndex}-${take.bufferRange.lastGopIndex}`,
     };
   };
   // marker ticks for the previewed take's scrubber (positionMs → % of take length).
