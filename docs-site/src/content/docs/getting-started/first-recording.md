@@ -19,7 +19,7 @@ Click **Start Recording** in RetakeForge. Streaming alone sends video to the app
 
 ## 4. Retry or Rewind a Bad Take
 
-Press **R** (or global **Ctrl+Shift+T**) to retry the current take, or **Shift+R** (global **Ctrl+Shift+R**) to scrap the active recording take at the nearest keyframe boundary without overwriting earlier takes.
+Press **R** (or global **Ctrl+Shift+T**) to retry the current take, or **Shift+R** (global **Ctrl+Shift+R**) to leave out only the last 10 seconds and go on. You can choose [how many seconds](../guides/segments-and-takes.md#rewind).
 
 After pressing **R**, record the replacement for about 10 seconds. The first Take stays in the project as an Alternative.
 
@@ -37,7 +37,7 @@ Open the MP4 in a video player. You should hear your replacement and the second 
 
 1. OBS streamed H.264 and AAC over local RTMP to `127.0.0.1:1935`.
 2. RetakeForge buffered the encoded GOPs in memory (about 1 MB/sec at 8 Mbps).
-3. Retry or Rewind started a clean take at the nearest keyframe boundary without deleting earlier attempts.
+3. Retry started a clean take at a keyframe without deleting the earlier attempt.
 4. Export remuxed every Good Take into a single MP4 with chapter metadata.
 
 ## Next Steps

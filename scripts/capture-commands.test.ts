@@ -34,12 +34,12 @@ function harness() {
     },
     retry: action("retry"),
     newTake: action("newTake"),
-    abandonActive: action("abandonActive"),
+    rewind: action("rewind"),
     setTakeState: action("setTakeState") as ProjectActions["setTakeState"],
     addMarker: action("addMarker") as ProjectActions["addMarker"],
   } satisfies Pick<
     ProjectActions,
-    "newSegment" | "startRecording" | "retry" | "newTake" | "abandonActive" | "setTakeState" | "addMarker"
+    "newSegment" | "startRecording" | "retry" | "newTake" | "rewind" | "setTakeState" | "addMarker"
   >;
   const controller = new CaptureCommandController({
     state: {
@@ -97,7 +97,7 @@ describe("CaptureCommandController", () => {
     expect(h.calls).toEqual([
       { action: "retry", args: [h.segment.id] },
       { action: "newTake", args: [h.segment.id] },
-      { action: "abandonActive", args: [h.segment.id] },
+      { action: "rewind", args: [] },
     ]);
   });
 

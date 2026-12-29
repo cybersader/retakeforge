@@ -10,7 +10,7 @@ description: Complete keyboard shortcut reference table for RetakeForge.
 | **N** | New segment |
 | **T** | New take in current segment |
 | **R** or **Ctrl+Shift+T** (global) | Retry (start fresh take) |
-| **Shift+R** or **Ctrl+Shift+R** (global) | Rewind or scrap current recording take |
+| **Shift+R** or **Ctrl+Shift+R** (global) | Rewind: leave out the last seconds and go on recording |
 | **Space** or **Ctrl+Shift+P** (global) | Pause or resume capture (Space toggles preview playback when previewing) |
 | **M** or **Ctrl+Shift+M** (global) | Drop marker on active or previewed take |
 | **C** | Drop chapter marker |

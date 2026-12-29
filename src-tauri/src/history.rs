@@ -4,9 +4,15 @@
 //! moment are not part of the action, so they stay: a Take that grew keeps its length, and a Take that
 //! did not exist yet is carried over. A Take that is missing because the person deleted it was known at
 //! that moment, and may go again.
+//!
+//! Rewind moves groups from one Take to another, so a Take can also be shorter or longer than in the
+//! step for that reason. A group belongs to one Take, and the step says to which. Groups that the step
+//! does not know go where recording went at that moment.
 
-use crate::types::{Project, ProjectStatus, Take};
-use std::collections::HashSet;
+use crate::project_commands::live_apply_gop;
+use crate::rewind::SavedGroups;
+use crate::types::{Project, ProjectStatus, Take, TakeState};
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone)]
 pub struct Step {
@@ -44,36 +50,81 @@ impl Step {
     }
 
     /// The project of this step, with everything that was recorded up to `live`.
-    pub fn restore(&self, live: &Project, recording: bool) -> Result<Project, String> {
+    pub fn restore(
+        &self,
+        live: &Project,
+        recording: bool,
+        groups: &SavedGroups,
+    ) -> Result<Project, String> {
         let mut target = self.project.clone();
         // A number can belong to another Take by now, so the running Take is found by its key.
-        if let Some(running) = live.recording_take_id.filter(|_| recording) {
-            let running = takes(live).find(|t| t.id == running);
-            if running.is_some_and(|t| t.duration_ms == 0 && number_of(&target, t).is_none()) {
+        let running = live
+            .recording_take_id
+            .filter(|_| recording)
+            .and_then(|id| takes(live).find(|t| t.id == id));
+        if let Some(running) = running {
+            // Without the Take that Rewind has just begun, the one before the press goes on.
+            let from_rewind = live
+                .rewound
+                .as_ref()
+                .is_some_and(|last| last.going_on == running.id);
+            if running.duration_ms == 0 && number_of(&target, running).is_none() && !from_rewind {
                 return Err("Can't undo/redo while recording: it would remove the take \
                             currently in progress. Stop recording first."
                     .into());
             }
         }
         let mut recorded_since = matches!(self.project.status, ProjectStatus::Recording);
+        let mut unplaced = BTreeSet::new();
+        let mut newer = Vec::new();
         for (place, segment) in live.segments.iter().enumerate() {
             for (row, take) in segment.takes.iter().enumerate() {
                 if take.duration_ms == 0 {
                     continue;
                 }
                 let key = key(take);
-                if let Some(old) = target
+                let known = target
                     .segments
                     .iter_mut()
                     .flat_map(|s| &mut s.takes)
-                    .find(|t| self::key(t) == key)
-                {
+                    .find(|t| self::key(t) == key);
+                let is_new = known.is_none() && !self.known.contains(&key);
+                // A new Take that is abandoned holds what Rewind left out, and the step comes before that.
+                let left_out = is_new && take.state == TakeState::Abandoned;
+                if left_out || self.moved_by_rewind(take, known.as_deref()) {
+                    unplaced.extend(self.unknown_groups(take));
+                    if let Some(old) = known {
+                        changed_hands(old, take);
+                    }
+                } else if let Some(old) = known {
                     recorded_since |= keep_longer(old, take);
-                } else if !self.known.contains(&key) {
+                } else if is_new {
                     recorded_since = true;
-                    carry_over(&mut target, live, place, row);
+                    newer.push((place, row));
                 }
             }
+        }
+        for seq in unplaced {
+            recorded_since = true;
+            let placed = groups.get(seq).is_some_and(|group| {
+                live_apply_gop(
+                    &mut target,
+                    false,
+                    seq,
+                    group.pts_ms,
+                    group.length_ms,
+                    group.after_pause,
+                    group.source,
+                    &live.modified_at,
+                )
+                .is_ok()
+            });
+            if !placed {
+                tracing::error!(target: "retakeforge::project", seq, "A saved group found no Take");
+            }
+        }
+        for (place, row) in newer {
+            carry_over(&mut target, live, place, row);
         }
         // Where recording goes is a fact of now, never of the step. A Take that was carried over can
         // have a new number.
@@ -81,13 +132,23 @@ impl Step {
             let take = takes(live).find(|t| t.id == id)?;
             number_of(&target, take)
         };
-        let running = live.recording_take_id.filter(|_| recording).and_then(moved);
+        // The running Take can only go on if it still ends with the newest group.
+        let goes_on = running.and_then(|running| {
+            let id = number_of(&target, running)?;
+            let end = |take: &Take| take.buffer_range.last_gop_index;
+            takes(&target)
+                .find(|t| t.id == id && (running.duration_ms == 0 || end(t) == end(running)))
+                .map(|t| t.id)
+        });
+        let as_in_step = running.is_some() && goes_on.is_none();
         let after = live.recording_insert_after.and_then(moved);
-        target.recording_take_id = running;
+        if !as_in_step {
+            target.recording_take_id = goes_on;
+        }
         target.pending_press_started_ms = live.pending_press_started_ms.filter(|_| recording);
         // The place for the next Take belonged to a recording that is over. Without one since, it is a
         // choice of the person, and part of the step.
-        if recording || recorded_since {
+        if (recording || recorded_since) && !as_in_step {
             target.recording_segment_id = live
                 .recording_segment_id
                 .filter(|id| target.segments.iter().any(|s| s.id == *id));
@@ -95,23 +156,81 @@ impl Step {
         }
         if recording {
             target.status = live.status.clone();
-        } else if matches!(target.status, ProjectStatus::Recording) {
-            target.status = ProjectStatus::Draft;
+        } else {
+            target.rewound = None;
+            if matches!(target.status, ProjectStatus::Recording) {
+                target.status = ProjectStatus::Draft;
+            }
         }
         // A Take that was still waiting for its first group never got one.
-        let current = target.recording_take_id;
+        let waiting = [
+            target.recording_take_id,
+            target.rewound.as_ref().map(|last| last.rest),
+        ];
         for segment in &mut target.segments {
             segment
                 .takes
-                .retain(|t| t.duration_ms > 0 || Some(t.id) == current);
+                .retain(|t| t.duration_ms > 0 || waiting.contains(&Some(t.id)));
         }
         Ok(target)
+    }
+
+    /// Do groups of this Take belong to another one in this step?
+    fn moved_by_rewind(&self, take: &Take, known: Option<&Take>) -> bool {
+        let Some(source) = &take.media_source_id else {
+            return false;
+        };
+        let own = key(take);
+        let range = &take.buffer_range;
+        let held_by_another = takes(&self.project).any(|t| {
+            t.duration_ms > 0
+                && t.media_source_id.as_ref() == Some(source)
+                && t.buffer_range.first_gop_index <= range.last_gop_index
+                && range.first_gop_index <= t.buffer_range.last_gop_index
+                && key(t) != own
+        });
+        // In the step, recording had already gone on in the Take behind this one.
+        let grew_past_the_cut = known.is_some_and(|old| {
+            self.project.rewound.as_ref().is_some_and(|last| {
+                (last.before == Some(old.id) || last.rest == old.id)
+                    && old.buffer_range.last_gop_index < range.last_gop_index
+            })
+        });
+        held_by_another || grew_past_the_cut
+    }
+
+    fn unknown_groups<'a>(&'a self, take: &'a Take) -> impl Iterator<Item = u64> + 'a {
+        let range = &take.buffer_range;
+        (range.first_gop_index..=range.last_gop_index).filter(move |seq| {
+            !takes(&self.project).any(|t| {
+                t.duration_ms > 0
+                    && t.media_source_id == take.media_source_id
+                    && (t.buffer_range.first_gop_index..=t.buffer_range.last_gop_index)
+                        .contains(seq)
+            })
+        })
+    }
+}
+
+/// The Take has other groups than before, so whatever was made from the old ones is out of date.
+fn changed_hands(old: &mut Take, live: &Take) {
+    if old.buffer_range.first_gop_index != live.buffer_range.first_gop_index
+        || old.buffer_range.last_gop_index != live.buffer_range.last_gop_index
+    {
+        old.media_generation = old
+            .media_generation
+            .max(live.media_generation)
+            .map(|n| n + 1);
     }
 }
 
 /// Only what grows with the footage comes from `live`. Markers, notes and the state of the Take are
 /// what the step is about. The proof of the source travels with the range.
 fn keep_longer(old: &mut Take, live: &Take) -> bool {
+    if live.duration_ms < old.duration_ms {
+        changed_hands(old, live);
+        return false;
+    }
     if live.duration_ms <= old.duration_ms && live.media_generation <= old.media_generation {
         return false;
     }

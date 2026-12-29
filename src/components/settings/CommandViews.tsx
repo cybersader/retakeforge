@@ -161,7 +161,7 @@ export function CommandViews(props: {
     active: "Every new take is born in this state.",
     alternative: "Retry files the prior take here, as a kept backup.",
     superseded: "Filed when a newer take replaced this one.",
-    abandoned: "Filed when a take is closed with nothing in it.",
+    abandoned: "Rewind files the seconds it leaves out here. They stay on the disk.",
     discarded: "Discard files a take here.",
   };
   // Grayed-out value for facets that don't apply to an automatic state.

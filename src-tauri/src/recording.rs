@@ -7,6 +7,7 @@
 
 use crate::buffer::SourceId;
 use crate::project_commands::{self, EndedTake};
+use crate::rewind::SavedGroup;
 use crate::rtmp::CameraTurn;
 use crate::spool::GopSpool;
 use crate::types::{Project, ProjectStatus, TakeState};
@@ -265,6 +266,15 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
                 .project
                 .write()
                 .map_err(|_| Failure::new(StopCause::Unknown, "project_lock"))?;
+            if let Ok(mut groups) = app.saved_groups.lock() {
+                groups.push(SavedGroup {
+                    seq: incoming.seq,
+                    source: incoming.source_id,
+                    pts_ms: incoming.pts_ms,
+                    length_ms: incoming.gop.duration.as_millis() as u64,
+                    after_pause: resume_continue,
+                });
+            }
             // The Take is bound to the source of this group, never to whichever is active now.
             project_commands::live_apply_gop(
                 &mut project,

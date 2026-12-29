@@ -1,0 +1,131 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { demoProject, exportLanes, takeTiles, totalOutputMs } from "../src/demo/sampleProject";
+import { makeSimSource } from "../src/ipc/simSource";
+import { projectIpc } from "../src/ipc/project";
+import { ACTION_CATALOG } from "../src/lib/actionCatalog";
+import { ACTION_DEFS } from "../src/lib/actions";
+import { CaptureCommandController } from "../src/lib/captureCommands";
+import { noteRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../src/lib/rewindSeconds";
+import { stateLabel, stateMeta, shipsToOutput } from "../src/lib/takeStates";
+import { makeProjectStore } from "../src/state/projectStore";
+
+describe("Rewind", () => {
+  test("the words name the seconds of the setting and promise no exact cut", () => {
+    noteRewindSeconds({ default_rewind_seconds: 5 });
+    expect(rewindLabel(rewindSeconds())).toBe("Rewind 5 s");
+    expect(rewindHint(rewindSeconds())).toBe("Leave out the last 5 seconds, or a little more, and go on recording");
+    for (const bad of [undefined, {}, { default_rewind_seconds: 0 }, { default_rewind_seconds: "x" }]) noteRewindSeconds(bad);
+    expect(rewindSeconds()).toBe(5);
+    const words = [ACTION_DEFS.find((d) => d.id === "rewind")!.title, ACTION_CATALOG.find((e) => e.key === "rewind")!.label];
+    for (const text of words) {
+      expect(text).toContain("last seconds");
+      expect(text).not.toMatch(/scrap|start fresh|coming/i);
+    }
+    expect(ACTION_CATALOG.find((e) => e.key === "rewind")!.defaultKeys).toEqual(["shift+r", "mod+shift+r"]);
+  });
+
+  test("the settings offer nothing that Rewind does not do", () => {
+    const settings = readFileSync("src/components/ForgeSettings.tsx", "utf8");
+    expect(settings).toContain("Default rewind jump");
+    expect(settings).not.toContain("rewind_mode");
+  });
+
+  test("the part before stays, the seconds are out, and a new take goes on", async () => {
+    noteRewindSeconds({ default_rewind_seconds: 5 });
+    const short = makeSimSource(1000);
+    try {
+      await short.startRecording?.();
+      for (let i = 0; i < 20; i++) short.tick();
+      let project = await short.load();
+      const id = project.segments[0].id;
+      const first = project.segments[0].takes[0];
+      expect(first.durationMs).toBe(19_000);
+      await short.addMarker(id, first.id, 3_000, "kept");
+      await short.addMarker(id, first.id, 16_000, "out");
+      project = await short.rewind();
+      for (let i = 0; i < 6; i++) short.tick();
+      project = await short.load();
+      const takes = project.segments[0].takes;
+      expect(takes.map((t) => [t.state, t.durationMs])).toEqual([["active", 14_000], ["abandoned", 5_000], ["active", 6_000]]);
+      expect(takes.map((t) => t.markers.map((m) => [m.label, m.positionMs]))).toEqual([[["kept", 3_000]], [["out", 2_000]], []]);
+      expect(totalOutputMs(project)).toBe(20_000);
+      const [lane] = exportLanes(project);
+      expect(lane.parts.map((part) => part.durMs)).toEqual([14_000, 6_000]);
+      expect(lane.markers.map((m) => m.label)).toEqual(["kept"]);
+      const rows = takeTiles(project, id);
+      expect(rows.map((row) => [stateMeta(row.state).short, row.dur, !!row.recording])).toEqual([
+        ["GOOD", "00:14", false], ["OUT", "00:05", false], ["GOOD", "00:06", true],
+      ]);
+
+      // The new part is shorter than ten seconds, so it begins again, and the part before stays.
+      noteRewindSeconds({ default_rewind_seconds: 10 });
+      project = await short.rewind();
+      expect(project.segments[0].takes.map((t) => t.state)).toEqual(["active", "abandoned", "abandoned", "active"]);
+      expect(project.segments[0].takes[0].durationMs).toBe(14_000);
+    } finally {
+      short.dispose();
+    }
+  });
+
+  test("the third part records and no older take was opened: only the running take changes", async () => {
+    noteRewindSeconds({ default_rewind_seconds: 5 });
+    const source = makeSimSource(1000);
+    try {
+      await source.startRecording?.();
+      for (let part = 0; part < 3; part++) {
+        if (part) await source.createSegment();
+        for (let i = 0; i < 13; i++) source.tick();
+      }
+      const project = await source.load();
+      const before = structuredClone(project.segments);
+      const running = project.recordingTakeId!;
+      let answer = project;
+      // The page falls back to the second part when nothing was opened.
+      const shown = before[1].takes[0];
+      const controller = new CaptureCommandController({
+        state: {
+          project: () => project, sourceStatus: () => "live", streaming: () => true, paused: () => false,
+          preview: () => ({ projectId: project.id, stateTarget: { segmentId: before[1].id, takeId: shown.id } }),
+        },
+        actions: { rewind: async () => { answer = await source.rewind(); } } as never,
+        pause: { set: async () => {}, toggle: async () => {} },
+      });
+      for (const from of ["ui", "local", "global"] as const) {
+        expect(controller.status("capture.rewind", { source: from }).available).toBe(true);
+      }
+      await controller.run("capture.rewind", { source: "local" });
+      await Promise.resolve();
+      expect(answer.segments.slice(0, 2)).toEqual(before.slice(0, 2));
+      expect(answer.segments[2].takes.map((t) => t.state)).toEqual(["active", "abandoned", "active"]);
+      expect(answer.segments[2].takes[0].id).toBe(running);
+    } finally {
+      source.dispose();
+    }
+  });
+
+  test("a row that Rewind made says so and does not ship", () => {
+    expect(stateLabel("abandoned")).toBe("Left out");
+    expect(shipsToOutput("abandoned")).toBe(false);
+  });
+
+  test("the desktop decides about the cut, and the page shows its answer", async () => {
+    const seed = structuredClone(demoProject);
+    seed.recordingTakeId = seed.segments[0].takes[1].id;
+    const answer = structuredClone(seed);
+    answer.name = "from the desktop";
+    const calls: string[] = [];
+    const store = makeProjectStore(seed, {
+      ...projectIpc,
+      load: async () => structuredClone(seed),
+      subscribe: undefined,
+      rewind: async () => { calls.push("rewind"); return answer; },
+    });
+    await Promise.resolve();
+    store.actions.rewind();
+    expect(store.project.segments[0].takes.map((t) => t.state)).toEqual(seed.segments[0].takes.map((t) => t.state));
+    await new Promise((done) => setTimeout(done, 5));
+    expect(calls).toEqual(["rewind"]);
+    expect(store.project.name).toBe("from the desktop");
+  });
+});

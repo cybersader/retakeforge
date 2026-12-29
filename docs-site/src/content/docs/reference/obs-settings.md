@@ -41,7 +41,7 @@ Alternative: set **Tune** to `zerolatency` (disables B-frames and adds other low
 
 ### Default keyframe interval (2s)
 
-Rewind and pause granularity drops to ~2 seconds. You lose up to 2 seconds of footage on each pause instead of ~1 second.
+Rewind and pause granularity drops to ~2 seconds. You lose up to 2 seconds of footage on each pause instead of ~1 second, and after Rewind the new part can begin up to 2 seconds after the press.
 
 ### B-frames enabled (default)
 

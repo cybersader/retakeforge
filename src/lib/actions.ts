@@ -17,7 +17,7 @@ export interface ActionDef {
 }
 
 export const ACTION_DEFS: ActionDef[] = [
-  { id: "rewind", icon: "⏪", lucide: "replay", label: "Rewind", title: "Scrap this take and start fresh · the take is discarded, not kept. Partial rewind coming.", group: 1 },
+  { id: "rewind", icon: "⏪", lucide: "replay", label: "Rewind", title: "Leave out the last seconds and go on recording", group: 1 },
   { id: "segment", icon: "＋", lucide: "plus", label: "Segment", title: "Start a new segment (N)", group: 1 },
   { id: "take", icon: "＋", lucide: "plus", label: "Take", title: "New part · keep this take as Good and start a fresh take in this segment", group: 1 },
   { id: "retry", icon: "↺", lucide: "refresh", label: "Retry", title: "Redo · keep this take as an Alternative (backup) and start a fresh take", group: 1 },

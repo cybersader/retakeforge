@@ -13,8 +13,7 @@ export const projectIpc = {
   load: () => invoke<Project>("project_get"),
   setTakeState: (segmentId: number, takeId: number, state: TakeState) =>
     invoke<Project>("project_set_take_state", { segmentId, takeId, state }),
-  abandonActive: (segmentId: number) =>
-    invoke<Project>("project_abandon_active", { segmentId }),
+  rewind: () => invoke<Project>("project_rewind"),
   togglePromote: (segmentId: number, takeId: number, markerId: number) =>
     invoke<Project>("project_toggle_promote", { segmentId, takeId, markerId }),
   setMarkerLabel: (segmentId: number, takeId: number, markerId: number, label: string) =>

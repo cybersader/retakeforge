@@ -58,7 +58,7 @@ The user-facing word for a shipping take is **Good** (the data model's stable ke
 | Alternative | No | Kept as a backup, not in the cut |
 | Discarded | No | User rejected |
 | Superseded | No | System: replaced by a Retry |
-| Abandoned | No | System: stream stopped mid-take |
+| Left out | No | System: the seconds that Rewind left out (stored as `abandoned`) |
 
 ## UI Components
 

@@ -34,13 +34,27 @@ In the UI, shipping takes are labeled **Good** (stored as `active` in project JS
 | **Alternative** | Kept as backup, not in the cut | No |
 | **Superseded** | Replaced by a retry | No |
 | **Discarded** | User rejected | No |
-| **Abandoned** | Scrapped via rewind or interrupted mid-take | No |
+| **Left out** (`abandoned`) | The seconds that Rewind left out | No |
 
 ### How States Change
 
 - **+Take (T):** Start a new Good Take in the same Segment without replacing earlier Good Takes.
 - **Retry (R):** Start a fresh Take and mark the previous attempt Superseded.
+- **Rewind (Shift+R):** Leave out the last seconds of the running Take and go on recording. See below.
 - **Good (G) / Discard (X):** Change a Take's keep-status without deleting recorded GOPs.
+
+### Rewind
+
+You stumbled in the last sentence, and everything before it was good. Press **Rewind** and say the sentence again.
+
+- The part before stays Good. The last seconds become a row of their own, marked **OUT**, and a new Take goes on behind it. The video goes from the first part straight to the new one.
+- You choose the seconds in **Settings > Buffer > Default rewind jump**: 5, 10, 15 or 30.
+- A cut is only possible at a keyframe, so Rewind can leave out up to one keyframe interval more. The new part begins with the next keyframe after the press. With the recommended interval of 1 second, wait a second before you speak.
+- If the Take is shorter than that, it begins again. The same goes for the part after an earlier Rewind, so a second stumble does not cost the good part before it.
+- To go further back, press again within 2 seconds. Each press adds the same number of seconds.
+- Rewind never goes past a pause or into another Take. While paused, it leaves out the last seconds before the pause.
+- Markers in the seconds that are left out do not go into the video.
+- Nothing is deleted. After you stop the stream, **Undo** puts the seconds back.
 
 ## The Mental Model
 

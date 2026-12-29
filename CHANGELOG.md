@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 - Replay remembers which hints you have used or had time to read. To see them again, choose "Show the hints again" in the Back menu or under the three dots on the start screen.
 
+### Changed
+- **Rewind goes back some seconds:** Until now Rewind left out the whole Take, and the setting for the seconds did nothing. Now the part before stays in the video. The last seconds become a row of their own, marked "OUT", and recording goes on behind it. The button shows the number of seconds, and you can change it in Settings under Buffer. A cut is only possible at a keyframe, so Rewind can leave out up to one keyframe interval more, and the new part begins with the next keyframe. To go further back, press again within two seconds. Rewind does not go past a pause or into another Take. If the Take is shorter than the seconds, it begins again. Nothing is deleted: after you stop the stream, Undo puts the seconds back, together with everything you recorded since.
+- The setting "Rewind keeps footage" is gone from the settings. It had no effect on this page.
+- Takes that Rewind left out are called "Left out" instead of "Abandoned".
+
 ### Fixed
 - **The live preview shows the video at every start:** On Linux, the preview in Capture often stayed black, at the first start, after a restart of OBS and for a whole recording, although the recording was right. It now shows the first video that arrives, and it moves smoothly instead of a few pictures every second. For that it runs further behind OBS, two to three seconds with a keyframe every second, and about one more keyframe interval if they are farther apart. If it gets stuck, it starts again by itself. If that does not help, a line says "Video is arriving. The preview cannot show it." The recording is not touched by any of this.
 - **An older Take no longer blocks the page:** On Linux, the page could freeze while a Take was loading, and then Escape, Discard, Undo and Export did nothing. If a Take shows no picture, "Loading" now ends after about 10 seconds with a message and "Retry".

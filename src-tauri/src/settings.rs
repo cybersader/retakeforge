@@ -116,6 +116,7 @@ pub struct AppSettings {
     /// (false, default — a segment is a sequence of takes; New Segment is the explicit verb).
     #[serde(default)]
     pub start_recording_new_segment: bool,
+    /// Only for the older page (`?ui=legacy`); `rewind.rs` never deletes anything.
     /// Rewind mode: "non-destructive" (default, keeps all GOPs) or "destructive" (deletes rewound GOPs)
     #[serde(default = "default_rewind_mode")]
     pub rewind_mode: String,

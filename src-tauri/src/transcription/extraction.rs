@@ -1696,6 +1696,7 @@ mod tests {
             recording_take_id: None,
             recording_insert_after: None,
             pending_press_started_ms: None,
+            rewound: None,
         }
     }
 

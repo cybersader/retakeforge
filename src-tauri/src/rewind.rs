@@ -1,0 +1,398 @@
+//! Rewind: the last seconds do not go into the video, and recording goes on at once.
+//!
+//! The running Take ends some groups earlier. The groups after that become an Abandoned Take right
+//! behind it, and a new Take in the same Segment gets everything that is recorded from now on. Export,
+//! chapters, totals and pictures only know Takes, so they need no rule of their own for this.
+//!
+//! A cut is only possible between groups. The group that is open at the press holds the end of the
+//! stumble, so it belongs to the part that is left out, although it arrives later.
+//!
+//! How far one press goes: at least the seconds of the setting, but never further back than the last
+//! pause and never into a Take that the person began on their own. If the running part is shorter than
+//! that, only this part begins again, because the part before it was already found good. Only presses
+//! in a row, without anything said between them, go on into the part before.
+
+use crate::buffer::SourceId;
+use crate::project_commands::{
+    self as commands, insert_take_at_anchor, new_recording_take, next_take_id,
+};
+use crate::types::{Project, Rewound, Take, TakeState};
+use crate::AppState;
+use std::sync::atomic::Ordering::SeqCst;
+
+/// Two presses within this time are one wish to go further back.
+const IN_A_ROW_MS: u64 = 2_000;
+
+/// One group of a recording, as it was saved. Kept in memory as long as the steps of Undo.
+#[derive(Debug, Clone, Copy)]
+pub struct SavedGroup {
+    pub seq: u64,
+    pub source: SourceId,
+    pub pts_ms: u64,
+    pub length_ms: u64,
+    /// The first group after Resume.
+    pub after_pause: bool,
+}
+
+impl SavedGroup {
+    fn end_ms(&self) -> u64 {
+        self.pts_ms + self.length_ms
+    }
+}
+
+/// Every group saved since launch, oldest first. Numbers only go up, also across recordings.
+#[derive(Default)]
+pub struct SavedGroups(Vec<SavedGroup>);
+
+impl SavedGroups {
+    pub fn push(&mut self, group: SavedGroup) {
+        debug_assert!(self.0.last().is_none_or(|last| last.seq < group.seq));
+        self.0.push(group);
+    }
+
+    pub fn get(&self, seq: u64) -> Option<&SavedGroup> {
+        let at = self.0.binary_search_by_key(&seq, |group| group.seq).ok()?;
+        self.0.get(at)
+    }
+}
+
+/// The moment of a press.
+#[derive(Debug, Clone, Copy)]
+pub struct Press {
+    /// How far back, at least.
+    pub back_ms: u64,
+    /// On the clock of the stream.
+    pub at_ms: u64,
+    /// The group that is being filled. `None` while paused: Pause drops it.
+    pub open: Option<u64>,
+    /// Resume was pressed, and no group has arrived since.
+    pub just_resumed: bool,
+}
+
+/// Where a Take is cut.
+struct Cut {
+    /// The first group that is left out. One more than the last if all of them stay.
+    first_out: u64,
+    /// The seconds were not reached because of a pause.
+    at_pause: bool,
+    /// Nothing of the Take stays.
+    all: bool,
+}
+
+fn find(project: &Project, id: u64) -> Option<&Take> {
+    let mut takes = project.segments.iter().flat_map(|s| &s.takes);
+    takes.find(|t| t.id == id)
+}
+
+fn find_mut(project: &mut Project, id: u64) -> Option<&mut Take> {
+    let mut takes = project.segments.iter_mut().flat_map(|s| &mut s.takes);
+    takes.find(|t| t.id == id)
+}
+
+/// Go back from the end of `take` until `back_ms` is reached. `gone_ms` is already left out.
+fn cut(take: &Take, groups: &SavedGroups, gone_ms: u64, back_ms: u64) -> Cut {
+    let range = &take.buffer_range;
+    let mut first_out = range.last_gop_index + 1;
+    let mut gone_ms = gone_ms;
+    let mut at_pause = false;
+    while gone_ms < back_ms && first_out > range.first_gop_index && !at_pause {
+        let Some(group) = groups.get(first_out - 1) else {
+            break;
+        };
+        first_out = group.seq;
+        gone_ms += group.length_ms;
+        at_pause = group.after_pause && gone_ms < back_ms;
+    }
+    Cut {
+        first_out,
+        at_pause,
+        all: first_out <= range.first_gop_index,
+    }
+}
+
+/// Put an empty Take right behind `id`. Returns its number.
+fn add_behind(project: &mut Project, id: u64, state: TakeState, now: &str) -> Option<u64> {
+    let new = next_take_id(project);
+    let segment = project
+        .segments
+        .iter_mut()
+        .find(|s| s.takes.iter().any(|t| t.id == id))?;
+    let at = segment.takes.iter().position(|t| t.id == id)? + 1;
+    let mut take = new_recording_take(new, segment.id, 0, 0, now);
+    take.state = state;
+    segment.takes.insert(at, take);
+    segment.modified_at = now.to_string();
+    Some(new)
+}
+
+fn bump(take: &mut Take, now: &str) {
+    take.media_generation = Some(take.media_generation.unwrap_or(0).saturating_add(1));
+    take.modified_at = now.to_string();
+}
+
+/// Move the groups from `first_out` on, and the marks on them, into an Abandoned Take behind this one.
+/// If the row behind it is the rest of an earlier press, that row grows to the front instead.
+fn split(
+    project: &mut Project,
+    groups: &SavedGroups,
+    id: u64,
+    first_out: u64,
+    now: &str,
+) -> Option<u64> {
+    let take = find(project, id)?;
+    let (first, last) = (first_out, take.buffer_range.last_gop_index);
+    let first_group = *groups.get(first)?;
+    let last_kept = *groups.get(first.checked_sub(1)?)?;
+    let out_ms: u64 = (first..=last)
+        .map(|seq| groups.get(seq).map_or(0, |group| group.length_ms))
+        .sum();
+    let segment = project
+        .segments
+        .iter()
+        .find(|s| s.takes.iter().any(|t| t.id == id))?;
+    let at = segment.takes.iter().position(|t| t.id == id)?;
+    let waiting = project.rewound.as_ref().map(|last| last.rest);
+    let earlier = segment.takes.get(at + 1).filter(|next| {
+        let follows = next.media_source_id == take.media_source_id
+            && next.buffer_range.first_gop_index == last + 1;
+        let still_empty = next.duration_ms == 0 && Some(next.id) == waiting;
+        next.state == TakeState::Abandoned && (still_empty || (next.duration_ms > 0 && follows))
+    });
+    let out = match earlier.map(|next| next.id) {
+        Some(next) => next,
+        None => add_behind(project, id, TakeState::Abandoned, now)?,
+    };
+
+    let take = find_mut(project, id)?;
+    let kept_ms = take.duration_ms.saturating_sub(out_ms);
+    let mut range = take.buffer_range.clone();
+    take.buffer_range.last_gop_index = last_kept.seq;
+    take.buffer_range.end_timestamp_ms = last_kept.pts_ms;
+    take.duration_ms = kept_ms;
+    bump(take, now);
+    let source = take.media_source_id.clone();
+    // A mark on the join belongs to the picture after it.
+    let (mut marks, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut take.markers)
+        .into_iter()
+        .partition(|mark| mark.position_ms >= kept_ms);
+    take.markers = stay;
+    for mark in &mut marks {
+        mark.take_id = out;
+        mark.position_ms -= kept_ms;
+    }
+
+    let rest = find_mut(project, out)?;
+    range.first_gop_index = first;
+    range.start_timestamp_ms = first_group.pts_ms;
+    if rest.duration_ms > 0 {
+        range.last_gop_index = rest.buffer_range.last_gop_index;
+        range.end_timestamp_ms = rest.buffer_range.end_timestamp_ms;
+        for mark in &mut rest.markers {
+            mark.position_ms += out_ms;
+        }
+    }
+    marks.append(&mut rest.markers);
+    rest.markers = marks;
+    rest.buffer_range = range;
+    rest.duration_ms += out_ms;
+    rest.media_source_id = source;
+    bump(rest, now);
+    Some(out)
+}
+
+fn leave_out(project: &mut Project, id: u64, now: &str) {
+    if let Some(take) = find_mut(project, id) {
+        take.state = TakeState::Abandoned;
+        take.modified_at = now.to_string();
+    }
+}
+
+/// One press on Rewind. Returns whether it changed anything.
+pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &str) -> bool {
+    let running = match project.recording_take_id {
+        Some(id) if find(project, id).is_some() => id,
+        // Recording has begun, and the first group is not complete. It becomes the part left out.
+        _ if press.open.is_some() => {
+            let anchor = project.recording_segment_id;
+            let anchored = project.segments.iter().position(|s| Some(s.id) == anchor);
+            let Some(at) = anchored.or(project.segments.len().checked_sub(1)) else {
+                return false;
+            };
+            let id = next_take_id(project);
+            let after = project.recording_insert_after;
+            let mut take = new_recording_take(id, project.segments[at].id, 0, 0, now);
+            take.press_started_ms = project.pending_press_started_ms.take();
+            if insert_take_at_anchor(&mut project.segments[at], take, after, now) {
+                project.recording_insert_after = Some(id);
+            }
+            id
+        }
+        _ => return false,
+    };
+    let Some(take) = find(project, running) else {
+        return false;
+    };
+    let last = project
+        .rewound
+        .clone()
+        .filter(|last| last.going_on == running);
+    let empty = take.duration_ms == 0;
+    let in_a_row = last.as_ref().is_some_and(|last| {
+        let waited = press.at_ms.saturating_sub(last.pressed_ms);
+        // While paused nothing is recorded, however long it takes.
+        waited <= IN_A_ROW_MS || (empty && last.paused && press.open.is_none())
+    });
+
+    let mut before = last.as_ref().and_then(|last| last.before);
+    let mut at_pause = last.as_ref().is_some_and(|last| last.at_pause);
+    let mut used_up = true;
+    let mut changed = true;
+    // The Take that gets the open group.
+    let rest = if empty {
+        match &last {
+            Some(last) => {
+                changed = press.open.is_some();
+                last.rest
+            }
+            None if press.open.is_none() => return false,
+            None => {
+                leave_out(project, running, now);
+                running
+            }
+        }
+    } else {
+        let saved_to = groups.get(take.buffer_range.last_gop_index);
+        let open_ms = match (press.open, saved_to) {
+            (Some(_), Some(group)) => press.at_ms.saturating_sub(group.end_ms()),
+            _ => 0,
+        };
+        let cut = if press.just_resumed {
+            Cut {
+                first_out: take.buffer_range.last_gop_index + 1,
+                at_pause: true,
+                all: false,
+            }
+        } else {
+            cut(take, groups, open_ms, press.back_ms)
+        };
+        if cut.all {
+            leave_out(project, running, now);
+            running
+        } else {
+            used_up = false;
+            before = Some(running);
+            at_pause = cut.at_pause;
+            let rest = if cut.first_out > take.buffer_range.last_gop_index {
+                add_behind(project, running, TakeState::Abandoned, now)
+            } else {
+                split(project, groups, running, cut.first_out, now)
+            };
+            let Some(rest) = rest else {
+                return false;
+            };
+            rest
+        }
+    };
+
+    if let Some(earlier) = before.filter(|_| used_up && in_a_row && !at_pause) {
+        let whole = find(project, earlier)
+            .filter(|take| take.state == TakeState::Active && take.duration_ms > 0)
+            .map(|take| cut(take, groups, 0, press.back_ms));
+        if let Some(cut) = whole {
+            changed = true;
+            at_pause = cut.at_pause;
+            if cut.all {
+                leave_out(project, earlier, now);
+                before = None;
+            } else {
+                split(project, groups, earlier, cut.first_out, now);
+            }
+        }
+    }
+    if !changed {
+        return false;
+    }
+
+    let going_on = if empty && last.is_some() {
+        running
+    } else {
+        let Some(new) = add_behind(project, rest, TakeState::Active, now) else {
+            return false;
+        };
+        new
+    };
+    if project.recording_insert_after == Some(running) {
+        project.recording_insert_after = Some(going_on);
+    }
+    project.recording_take_id = Some(going_on);
+    project.rewound = Some(Rewound {
+        rest,
+        open: press.open,
+        pressed_ms: press.at_ms,
+        paused: press.open.is_none(),
+        before,
+        at_pause,
+        going_on,
+    });
+    project.modified_at = now.to_string();
+    true
+}
+
+/// The rest got no group, because Pause or the end of the stream dropped the open one.
+pub fn drop_empty_rest(project: &mut Project) {
+    let Some(rest) = project.rewound.as_ref().map(|last| last.rest) else {
+        return;
+    };
+    for segment in &mut project.segments {
+        segment
+            .takes
+            .retain(|take| take.id != rest || take.duration_ms > 0);
+    }
+}
+
+/// Rewind the recording by the seconds of the setting.
+pub fn press(app: &AppState) -> Result<Project, String> {
+    let seconds = app
+        .settings
+        .read()
+        .map_err(|error| error.to_string())?
+        .default_rewind_seconds;
+    // The open group is named before the project is locked. If it is saved meanwhile, the Take knows it.
+    let open = app.buffer.next_seq();
+    let at_ms = app.stats.last_timestamp_ms.load(SeqCst);
+    let before = {
+        let mut project = app.project.write().map_err(|error| error.to_string())?;
+        if !app.assignment_started.load(SeqCst) {
+            return Ok(project.clone());
+        }
+        let press = Press {
+            back_ms: ((f64::from(seconds) * 1000.0) as u64).max(1),
+            at_ms,
+            open: (!app.is_paused.load(SeqCst)).then_some(open),
+            just_resumed: app.resume_pending.load(SeqCst),
+        };
+        let groups = app.saved_groups.lock().map_err(|error| error.to_string())?;
+        let before = project.clone();
+        let now = chrono::Utc::now().to_rfc3339();
+        if !rewind(&mut project, &groups, &press, &now) {
+            // A half-made change must not stay.
+            *project = before;
+            return Ok(project.clone());
+        }
+        commands::stamp_press_boundary(&before, &mut project, commands::press_stream_ms(app));
+        before
+    };
+    commands::log_verb(app, "rewind", None, before.recording_take_id);
+    commands::push_undo(app, before);
+    commands::autosaved(app, commands::get_impl(&app.project))
+}
+
+/// Capture verb: leave out the last seconds and go on recording.
+#[tauri::command]
+pub async fn project_rewind(app: tauri::State<'_, AppState>) -> Result<Project, String> {
+    press(app.inner())
+}
+
+#[cfg(test)]
+#[path = "rewind_tests.rs"]
+mod tests;

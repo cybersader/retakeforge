@@ -7,6 +7,7 @@ import { ModuleName } from "../shared/ModuleName";
 import { TAKE_STATE } from "../shared/takeState";
 import { stateLabel } from "../../lib/takeStates";
 import { visibleActionDefs } from "../../lib/actions";
+import { loadRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../../lib/rewindSeconds";
 import { ACTION_CATALOG, keysForEntry } from "../../lib/actionCatalog";
 import { markerTypes, behaviorForKind, MARKER_BEHAVIOR_LABEL, type MarkerBehaviorKind } from "../../lib/markerTypes";
 import { variant } from "../../lib/appearance";
@@ -901,6 +902,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
       log.warn("action", `${commandId} failed: ${error}`),
     );
   };
+  void loadRewindSeconds();
   const actionItems = (): ActionItem[] =>
     visibleActionDefs().map((d) => {
       // Resolve the button's hotkey from the unified action catalog (override or default).
@@ -912,8 +914,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         group: d.group,
         icon: d.id === "pause" ? (isPaused() ? "▶" : "⏸") : d.icon,
         lucide: d.id === "pause" ? (isPaused() ? "play" : "pause") : d.lucide,
-        label: d.id === "pause" ? (isPaused() ? "Resume" : "Pause") : d.label,
-        title: d.title,
+        label: d.id === "pause" ? (isPaused() ? "Resume" : "Pause") : d.id === "rewind" ? rewindLabel(rewindSeconds()) : d.label,
+        title: d.id === "rewind" ? rewindHint(rewindSeconds()) : d.title,
         variant: d.variant,
         // Pause lights up amber while capture is held — the button itself shows the state
         // (was just an icon/label swap that read as "nothing happened").

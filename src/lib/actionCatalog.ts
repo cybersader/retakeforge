@@ -32,7 +32,7 @@ export const ACTION_CATALOG: CatalogEntry[] = [
   { key: "new-segment", label: "New segment", icon: "＋", group: "Structure", commandId: "capture.segment", defaultKeys: ["n"], actionBarId: "segment", markerBehavior: "create-segment" },
   { key: "new-take", label: "New take", icon: "＋", group: "Structure", commandId: "capture.take", defaultKeys: ["t"], actionBarId: "take", markerBehavior: "new-take" },
   { key: "retry", label: "Retry", icon: "↺", group: "Structure", commandId: "capture.retry", defaultKeys: ["r", "mod+shift+t"], actionBarId: "retry", markerBehavior: "retry-take" },
-  { key: "rewind", label: "Rewind / scrap", icon: "⏪", group: "Structure", commandId: "capture.rewind", defaultKeys: ["shift+r", "mod+shift+r"], actionBarId: "rewind" },
+  { key: "rewind", label: "Rewind (leave out the last seconds)", icon: "⏪", group: "Structure", commandId: "capture.rewind", defaultKeys: ["shift+r", "mod+shift+r"], actionBarId: "rewind" },
   { key: "good", label: "Mark Good", icon: "★", group: "Keep-status", commandId: "capture.good", defaultKeys: ["g"], actionBarId: "good", markerBehavior: "mark-good", setsState: "active" },
   { key: "discard", label: "Discard", icon: "✕", group: "Keep-status", commandId: "capture.discard", defaultKeys: ["x"], actionBarId: "discard", markerBehavior: "mark-discard", setsState: "discarded" },
   { key: "marker", label: "Drop marker", icon: "⚐", group: "Annotate", commandId: "capture.marker", defaultKeys: ["m", "mod+shift+m"], actionBarId: "marker" },
