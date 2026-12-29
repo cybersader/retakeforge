@@ -45,6 +45,20 @@ export function spaceMessage(seconds: number): string {
   return `The disk has room for about ${minutes} more ${minutes === 1 ? "minute" : "minutes"} of recording.`;
 }
 
+/**
+ * The page can miss an update of the project. Two answers in a row that contradict it mean that it has
+ * to be read again; one can be a press that is still on its way.
+ */
+export function createProjectCheck(): (armed: boolean | undefined, projectSaysRecording: boolean) => boolean {
+  let contradictions = 0;
+  return (armed, projectSaysRecording) => {
+    contradictions = armed === undefined || armed === projectSaysRecording ? 0 : contradictions + 1;
+    if (contradictions < 2) return false;
+    contradictions = 0;
+    return true;
+  };
+}
+
 export type MonitorState = "preview" | "no-video" | "paused" | "recording" | "live";
 
 /** The label on the picture. Without arriving video nothing is live, paused or being recorded. */

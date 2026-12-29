@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { monitorState, saveFailed, spaceMessage, stopMessage } from "../src/lib/recordingState";
+import { createProjectCheck, monitorState, saveFailed, spaceMessage, stopMessage } from "../src/lib/recordingState";
 
 describe("why recording stopped", () => {
   test("names the reason, the last saved time and what to do", () => {
@@ -34,6 +34,18 @@ test("the space on the disk is given in whole minutes, rounded down", () => {
   expect(spaceMessage(599)).toBe("The disk has room for about 9 more minutes of recording.");
   expect(spaceMessage(119)).toBe("The disk has room for about 1 more minute of recording.");
   expect(spaceMessage(59)).toBe("The disk has room for less than a minute of recording.");
+});
+
+test("the project is read again when the backend contradicts it twice", () => {
+  const outdated = createProjectCheck();
+  expect(outdated(true, true)).toBe(false);
+  expect(outdated(false, true)).toBe(false);
+  expect(outdated(false, true)).toBe(true);
+  expect(outdated(false, true)).toBe(false);
+  expect(outdated(false, false)).toBe(false);
+  expect(outdated(true, false)).toBe(false);
+  expect(outdated(undefined, false)).toBe(false);
+  expect(outdated(true, false)).toBe(false);
 });
 
 test("nothing is live, paused or recorded without arriving video", () => {

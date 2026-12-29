@@ -595,8 +595,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // Recording means assignment has been armed via Start Recording; streaming alone only
   // buffers ingest without growing takes. status === "recording" is set by project_start_recording
   // (or the sim) and cleared on stream stop.
-  // A failed save ends it even if the page missed the update of the project.
-  const isRecording = () => proj.project.status === "recording" && !saveFailed(stream().recording_stop);
+  // The backend knows whether footage is being saved. The project can be older than that.
+  const isRecording = () => stream().recording_armed ?? proj.project.status === "recording";
   const isPaused = () => effectivePaused(stream().is_paused);
   // View context vs raw stream state: "live" only while receiving and not explicitly
   // previewing a take. Previewing flips the viewport, transport, and inspector to playback
@@ -1087,7 +1087,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           onAnchorAfterTake={anchorAfterTake}
           startOverlay={canStartRecording() && variant("start-rec") === "explorer"}
           onStartRecording={startCapture}
-          capturePaused={isPaused() || !isLive()}
+          capturePaused={isPaused() || !isLive() || !isRecording()}
           autoFollow={recView()}
           focused={browserFocus.focused()}
           onActivate={browserFocus.activate}

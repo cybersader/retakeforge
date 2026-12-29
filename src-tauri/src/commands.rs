@@ -705,6 +705,9 @@ pub struct StreamStatsInfo {
     /// Why recording is not going on, and how much of the last Take is saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_stop: Option<crate::recording::RecordingStop>,
+    /// Whether groups go into Takes at this moment. The page shows REC by this alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_armed: Option<bool>,
     /// Seconds of footage that still fit on the disk while recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_space_left_s: Option<u64>,
@@ -811,6 +814,7 @@ pub async fn get_stream_stats(state: State<'_, AppState>) -> Result<StreamStatsI
         ingest_generation: Some(buffer.ingest_generation()),
         recording_integrity_error: Some(state.recording_integrity_error.load(Ordering::SeqCst)),
         recording_stop: state.recording_stop.lock().ok().and_then(|stop| *stop),
+        recording_armed: Some(state.assignment_started.load(Ordering::SeqCst)),
         recording_space_left_s: Some(state.recording_space_left_s.load(Ordering::SeqCst))
             .filter(|seconds| *seconds != crate::recording::SPACE_UNKNOWN),
         autosave_failed: state.autosave_failed.load(Ordering::SeqCst),
@@ -896,39 +900,36 @@ pub async fn rewind_to_position(
 /// Pause buffer ingestion (OBS keeps streaming, we stop buffering)
 /// Auto-segments: ends the current take in the current segment.
 #[tauri::command]
-pub async fn pause_buffer(state: State<'_, AppState>) -> Result<bool, String> {
-    // Drop any un-consumed resume-continue latch (e.g. resume→pause before a GOP landed) so it can't
-    // leak into a later resume and wrongly suppress an auto-split.
-    state.resume_pending.store(false, Ordering::SeqCst);
-    let was_already_paused = state.is_paused.swap(true, Ordering::SeqCst);
-    if was_already_paused {
-        tracing::warn!("pause_buffer called but already paused — no-op");
-    } else {
-        let gop_count = state.buffer.len();
-        let duration = state.buffer.duration();
-
-        // End the current take (set end_pts_ms)
-        let last_pts_ms = {
-            let summaries = state.buffer.get_gop_summaries();
-            summaries.last().map(|s| s.pts_ms).unwrap_or(0)
-        };
-        {
-            let mut session = state.session.write().map_err(|e| e.to_string())?;
-            session.end_current_take(last_pts_ms);
-        }
-
-        tracing::info!(
-            "Buffer ingestion paused | gops={} buffer_duration={:.2}s | ended current take at pts {}ms",
-            gop_count, duration.as_secs_f64(), last_pts_ms
-        );
+pub async fn pause_buffer(
+    recording_only: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    if !crate::recording::pause(&state, recording_only.unwrap_or(false))? {
+        tracing::info!("pause_buffer: already paused, or nothing is recorded");
+        return Ok(state.is_paused.load(Ordering::SeqCst));
     }
+    // End the current take (set end_pts_ms)
+    let last_pts_ms = {
+        let summaries = state.buffer.get_gop_summaries();
+        summaries.last().map(|s| s.pts_ms).unwrap_or(0)
+    };
+    {
+        let mut session = state.session.write().map_err(|e| e.to_string())?;
+        session.end_current_take(last_pts_ms);
+    }
+    tracing::info!(
+        "Buffer ingestion paused | gops={} buffer_duration={:.2}s | ended current take at pts {}ms",
+        state.buffer.len(),
+        state.buffer.duration().as_secs_f64(),
+        last_pts_ms
+    );
     Ok(true)
 }
 
 /// Resume buffer ingestion.
 /// Behavior depends on `pause_creates_segment` setting:
-/// - true (default): creates a new segment on resume (pause = segment boundary)
-/// - false: creates a new take in the current segment (continues same content section)
+/// - true: a recording goes on in a new segment (pause = segment boundary)
+/// - false (default): it goes on in the same take
 #[tauri::command]
 pub async fn resume_buffer(
     app: tauri::AppHandle,
@@ -938,18 +939,8 @@ pub async fn resume_buffer(
         let settings = state.settings.read().map_err(|e| e.to_string())?;
         settings.pause_creates_segment
     };
-
-    // Continue mode (default, `pause_creates_segment == false`): keep extending the current
-    // recording take across the pause. Arm the resume-continue latch before un-pausing so the
-    // first post-resume GOP skips discontinuity auto-splitting race-free. New-segment mode
-    // starts a fresh segment and take via `live_resume` below.
-    if !creates_segment {
-        state.resume_pending.store(true, Ordering::SeqCst);
-    }
-
-    let was_paused = state.is_paused.swap(false, Ordering::SeqCst);
-    if !was_paused {
-        state.resume_pending.store(false, Ordering::SeqCst); // un-arm: wasn't actually paused
+    let resumed = crate::recording::resume(&state, creates_segment)?;
+    if !resumed.was_paused {
         tracing::warn!("resume_buffer called but was not paused — no-op");
         return Ok(false);
     }
@@ -975,23 +966,9 @@ pub async fn resume_buffer(
         }
     }
 
-    // NEW Project model. Continue mode = nothing to do (the take is unchanged; the next GOP continues
-    // it, and `resume_pending` keeps that GOP from auto-splitting). New-segment mode = start a fresh
-    // segment + take via `live_resume`.
-    if creates_segment {
-        let snap = {
-            let now = chrono::Utc::now().to_rfc3339();
-            let press_ms = crate::project_commands::press_stream_ms(&state);
-            let mut proj = state.project.write().map_err(|e| e.to_string())?;
-            let before = proj.clone();
-            crate::project_commands::live_resume(&mut proj, true, &now);
-            // New-segment resume is a structural boundary (unlike continue mode, which keeps
-            // growing the same take), so stamp the press boundary like other structural verbs.
-            crate::project_commands::stamp_press_boundary(&before, &mut proj, press_ms);
-            proj.clone()
-        };
-        crate::project_commands::autosave_project(&state, &snap);
-        let _ = app.emit("project-updated", &snap);
+    if let Some(project) = resumed.project {
+        crate::project_commands::autosave_project(&state, &project);
+        let _ = app.emit("project-updated", &project);
     }
 
     Ok(false)

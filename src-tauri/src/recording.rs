@@ -8,7 +8,7 @@
 use crate::buffer::SourceId;
 use crate::project_commands::{self, EndedTake};
 use crate::spool::GopSpool;
-use crate::types::Project;
+use crate::types::{Project, ProjectStatus};
 use crate::video::Gop;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
@@ -295,11 +295,14 @@ fn end(
     ended_ms: Option<u64>,
     keep_place: bool,
 ) -> (Option<Project>, Option<EndedTake>) {
+    // The flag and the project change under one lock, here and in `arm`. A start that comes at the
+    // same moment is either before or after this, never half.
+    let project = app.project.write();
     app.assignment_started.store(false, SeqCst);
     app.resume_pending.store(false, SeqCst);
     app.is_paused.store(false, SeqCst);
     app.recording_space_left_s.store(SPACE_UNKNOWN, SeqCst);
-    let Ok(mut project) = app.project.write() else {
+    let Ok(mut project) = project else {
         return (None, None);
     };
     let ended = project_commands::live_end_recording(&mut project, ended_ms, keep_place, &now());
@@ -390,7 +393,83 @@ pub fn refused(app: &AppState, failure: &Failure) {
     log_stop(failure.cause, failure.step, failure.os_error, None);
 }
 
-pub fn started(app: &AppState) {
+/// Recording begins with the next group. Returns whether it was going on already.
+pub fn arm(app: &AppState, new_segment: bool) -> Result<bool, String> {
+    let mut project = app.project.write().map_err(|error| error.to_string())?;
+    if app.assignment_started.swap(true, SeqCst) {
+        return Ok(true);
+    }
+    // Nothing of an earlier pause may hold back the first group.
+    app.is_paused.store(false, SeqCst);
+    app.resume_pending.store(false, SeqCst);
+    project_commands::live_start_segment(&mut project, new_segment, &now());
+    // The Take comes with its first group and is stamped with this press then.
+    if let Some(press) = project_commands::press_stream_ms(app) {
+        project.pending_press_started_ms = Some(press);
+    }
+    started(app);
+    Ok(false)
+}
+
+/// Hold the groups back. A press that arrives after the recording has ended changes nothing.
+pub fn pause(app: &AppState, only_a_recording: bool) -> Result<bool, String> {
+    let _project = app.project.write().map_err(|error| error.to_string())?;
+    if only_a_recording && !app.assignment_started.load(SeqCst) {
+        return Ok(false);
+    }
+    app.resume_pending.store(false, SeqCst);
+    Ok(!app.is_paused.swap(true, SeqCst))
+}
+
+pub struct Resumed {
+    pub was_paused: bool,
+    /// The project if Resume opened a new Segment.
+    pub project: Option<Project>,
+}
+
+/// Let the groups through again. Only a recording gets a new Segment from this.
+pub fn resume(app: &AppState, new_segment: bool) -> Result<Resumed, String> {
+    let press = project_commands::press_stream_ms(app);
+    let mut project = app.project.write().map_err(|error| error.to_string())?;
+    let armed = app.assignment_started.load(SeqCst);
+    // The latch comes first, so that the first group already sees it.
+    app.resume_pending.store(armed && !new_segment, SeqCst);
+    if !app.is_paused.swap(false, SeqCst) {
+        app.resume_pending.store(false, SeqCst);
+        return Ok(Resumed {
+            was_paused: false,
+            project: None,
+        });
+    }
+    let mut changed = None;
+    if armed && new_segment {
+        let before = project.clone();
+        project_commands::live_resume(&mut project, true, &now());
+        // Like the other actions that begin a new Take, it is stamped with the press.
+        project_commands::stamp_press_boundary(&before, &mut project, press);
+        changed = Some(project.clone());
+    }
+    Ok(Resumed {
+        was_paused: true,
+        project: changed,
+    })
+}
+
+/// An action that began a Take can meet the end of the recording. Nothing may look recorded then.
+pub fn check_after_action(app: &AppState, project: Project) -> Project {
+    let Ok(mut current) = app.project.write() else {
+        return project;
+    };
+    let claims =
+        current.recording_take_id.is_some() || matches!(current.status, ProjectStatus::Recording);
+    if !claims || app.assignment_started.load(SeqCst) {
+        return project;
+    }
+    project_commands::live_end_recording(&mut current, None, true, &now());
+    current.clone()
+}
+
+fn started(app: &AppState) {
     forget_stop(app);
     app.recording_integrity_error.store(false, SeqCst);
     app.recording_space_left_s.store(SPACE_UNKNOWN, SeqCst);
@@ -444,7 +523,6 @@ pub async fn recording_stop_dismiss(app: tauri::State<'_, AppState>) -> Result<(
 mod tests {
     use super::*;
     use crate::buffer::GopBuffer as _;
-    use crate::types::ProjectStatus;
     use crate::video::MediaFrame;
     use std::time::Duration;
 
@@ -473,10 +551,7 @@ mod tests {
         /// What Start Recording does with the state.
         fn press_start(&self) -> Result<(), Failure> {
             prepare(&self.app).inspect_err(|failure| refused(&self.app, failure))?;
-            self.app.assignment_started.store(true, SeqCst);
-            let mut project = self.app.project.write().unwrap();
-            project_commands::live_start_segment(&mut project, false, &now());
-            started(&self.app);
+            assert_eq!(arm(&self.app, false), Ok(false));
             Ok(())
         }
 
@@ -735,6 +810,70 @@ mod tests {
         // Not a failure, and the new stream does not record by itself.
         assert!(!r.app.recording_integrity_error.load(SeqCst));
         assert!(r.second().project.is_none());
+    }
+
+    #[test]
+    fn a_late_pause_or_resume_does_not_touch_an_ended_recording() {
+        for new_segment in [false, true] {
+            let mut r = Recorder::new();
+            r.press_start().unwrap();
+            r.second();
+            assert_eq!(pause(&r.app, true), Ok(true));
+            stream_stopped(&r.app, r.pts_ms);
+            assert_eq!(pause(&r.app, true), Ok(false));
+            assert!(!r.app.is_paused.load(SeqCst));
+            // The older page may still pause the video itself.
+            assert_eq!(pause(&r.app, false), Ok(true));
+            let resumed = resume(&r.app, new_segment).unwrap();
+            assert!(resumed.was_paused && resumed.project.is_none());
+            assert_eq!(r.project().status, ProjectStatus::Draft);
+            assert_eq!(r.project().segments.len(), 1);
+            assert!(!r.app.resume_pending.load(SeqCst));
+        }
+    }
+
+    #[test]
+    fn resume_goes_on_with_the_take_or_opens_a_segment() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        pause(&r.app, true).unwrap();
+        assert!(resume(&r.app, false).unwrap().project.is_none());
+        r.second();
+        assert_eq!(r.project().segments[0].takes[0].duration_ms, 2_000);
+        pause(&r.app, true).unwrap();
+        assert!(resume(&r.app, true).unwrap().project.is_some());
+        r.second();
+        assert_eq!(r.project().segments[1].takes[0].duration_ms, 1_000);
+    }
+
+    #[test]
+    fn an_action_that_meets_the_end_leaves_nothing_that_looks_recorded() {
+        let mut r = Recorder::new();
+        r.press_start().unwrap();
+        r.second();
+        stream_stopped(&r.app, r.pts_ms);
+        let late = project_commands::retry_impl(&r.app.project, 1).unwrap();
+        assert!(late.recording_take_id.is_some());
+        let shown = check_after_action(&r.app, late);
+        assert_eq!(shown.recording_take_id, None);
+        assert_eq!(shown.segments[0].takes.len(), 1);
+    }
+
+    /// Start and the end of a recording come at the same moment, many times.
+    #[test]
+    fn the_flag_and_the_project_never_disagree() {
+        let r = Recorder::new();
+        let app = &r.app;
+        for _ in 0..200 {
+            std::thread::scope(|scope| {
+                scope.spawn(|| arm(app, false).unwrap());
+                scope.spawn(|| fail(app, &Failure::new(StopCause::Unknown, "test")));
+            });
+            let recording = matches!(r.project().status, ProjectStatus::Recording);
+            assert_eq!(recording, app.assignment_started.load(SeqCst));
+            fail(app, &Failure::new(StopCause::Unknown, "test"));
+        }
     }
 
     #[test]

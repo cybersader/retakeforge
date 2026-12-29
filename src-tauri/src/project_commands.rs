@@ -1701,6 +1701,7 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
 
 /// Wrap a mutation result: autosave on success, pass through either way.
 fn autosaved(app: &crate::AppState, r: Result<Project, String>) -> Result<Project, String> {
+    let r = r.map(|p| crate::recording::check_after_action(app, p));
     if let Ok(p) = &r {
         autosave_project(app, p);
     }
@@ -1967,50 +1968,37 @@ pub async fn project_start_recording(
     log_verb(app.inner(), "start-recording", None, None);
     let mutation_gate = app.obs_automation.mutation_gate();
     let gate = mutation_gate.lock().await;
-    // The footage file has to be ready first. Without it the project would say it is recording while
-    // nothing can be saved.
     if !app.assignment_started.load(SeqCst) {
+        // The stream can have ended while this press waited. Its video would not come any more.
+        let now_us = chrono::Utc::now().timestamp_micros().max(0) as u64;
+        if !app.stats.ingest_is_live(now_us) {
+            return get_impl(&app.project);
+        }
+        // The footage file has to be ready first. Without it the project would say it is recording
+        // while nothing can be saved.
         if let Err(failure) = crate::recording::prepare(app.inner()) {
             crate::recording::refused(app.inner(), &failure);
             return get_impl(&app.project);
         }
     }
-    let was_armed = app.assignment_started.swap(true, SeqCst);
-    // Transcription capture safety: this swap is the only site that arms assignment (the scene
-    // actuator merely mirrors the flag, and pause/resume never re-arm), so it is the authoritative
-    // hold transition. The latch is bumped even on the idempotent re-arm path so any extraction job
-    // that observed "not held" before the swap is preempted rather than published.
-    app.capture_hold.begin_hold("project_start_recording");
-    crate::transcription::commands::preempt_for_capture(&app_handle, app.inner());
-    if let Err(error) = app.obs_automation.assignment_changed(true).await {
-        tracing::warn!(target: "retakeforge::obs", "assignment safety update failed: {error}");
-    }
-    drop(gate);
-    // Read the target setting BEFORE taking the project lock (no nested locks): append to the last
-    // segment by default, or open a new segment when `start_recording_new_segment` is on.
+    // Append to the last segment by default, or open a new one.
     let new_segment = {
         let s = app.settings.read().map_err(|e| e.to_string())?;
         s.start_recording_new_segment
     };
-    let mut p = app.project.write().map_err(|e| e.to_string())?;
-    if !was_armed {
-        let now = now();
-        live_start_segment(&mut p, new_segment, &now); // append-to-last (default) or new segment; first GOP adds the take
-                                                       // This press just armed capture, but the take does not exist yet
-                                                       // (`live_ensure_recording_take` creates it lazily on the first GOP), so arm the
-                                                       // latch to stamp it with this press instant once created. `recording_take_id`
-                                                       // cannot usefully diff here (None -> None), so this is a direct arm rather than
-                                                       // `stamp_press_boundary`. A redundant call (`was_armed` already true) skips this
-                                                       // branch and stamps nothing.
-        if let Some(press_ms) = press_stream_ms(app.inner()) {
-            p.pending_press_started_ms = Some(press_ms);
-        }
+    crate::recording::arm(app.inner(), new_segment)?;
+    // Transcription capture safety: this is the only site that arms assignment (pause/resume never
+    // re-arm), so it is the authoritative hold transition. The latch is bumped even on the
+    // idempotent re-arm path so any extraction job that observed "not held" before is preempted
+    // rather than published.
+    app.capture_hold.begin_hold("project_start_recording");
+    crate::transcription::commands::preempt_for_capture(&app_handle, app.inner());
+    if let Err(error) = app.obs_automation.assignment_changed().await {
+        tracing::warn!(target: "retakeforge::obs", "assignment safety update failed: {error}");
     }
-    let snap = p.clone();
-    drop(p);
-    if !was_armed {
-        crate::recording::started(app.inner());
-    }
+    drop(gate);
+    // Recording can have ended again by now, so the answer is the project as it is, not as it was.
+    let snap = get_impl(&app.project)?;
     autosave_project(app.inner(), &snap);
     Ok(snap)
 }
@@ -2087,6 +2075,9 @@ pub async fn project_abandon_active(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    if !is_recording(app.inner()) {
+        return get_impl(&app.project);
+    }
     log_verb(app.inner(), "rewind-scrap", Some(segment_id), None);
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
     mutated_stamped(
@@ -2104,6 +2095,12 @@ pub async fn project_create_segment(app: State<'_, crate::AppState>) -> Result<P
     mutated_stamped(app.inner(), before, create_segment_impl(&app.project))
 }
 
+/// Actions on the running Take that arrive after the recording has ended change nothing.
+fn is_recording(app: &crate::AppState) -> bool {
+    app.assignment_started
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Capture verb: Retry — redo this take. The take that was recording is kept as an Alternative
 /// (a backup for Cull/Review) and a fresh recording take starts in the segment.
 #[tauri::command]
@@ -2111,6 +2108,9 @@ pub async fn project_retry(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    if !is_recording(app.inner()) {
+        return get_impl(&app.project);
+    }
     log_verb(app.inner(), "retry", Some(segment_id), None);
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
     mutated_stamped(app.inner(), before, retry_impl(&app.project, segment_id))
@@ -2124,6 +2124,9 @@ pub async fn project_new_take(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    if !is_recording(app.inner()) {
+        return get_impl(&app.project);
+    }
     log_verb(app.inner(), "new-take", Some(segment_id), None);
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
     mutated_stamped(app.inner(), before, new_take_impl(&app.project, segment_id))
@@ -2174,6 +2177,9 @@ pub async fn project_record_after_take(
     take_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    if !is_recording(app.inner()) {
+        return get_impl(&app.project);
+    }
     log_verb(
         app.inner(),
         "record-after-take",
@@ -2193,6 +2199,9 @@ pub async fn project_record_into_segment(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    if !is_recording(app.inner()) {
+        return get_impl(&app.project);
+    }
     log_verb(app.inner(), "record-here", Some(segment_id), None);
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
     mutated_stamped(

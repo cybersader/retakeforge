@@ -1284,7 +1284,7 @@ fn main() {
                             );
                             drop(event_apply);
                             if committed.stopped {
-                                if let Err(error) = st.obs_automation.assignment_changed(false).await {
+                                if let Err(error) = st.obs_automation.assignment_changed().await {
                                     tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
                                 }
                             }
@@ -1314,7 +1314,7 @@ fn main() {
                             // Start Recording. The delayed terminal codec header and the tail of the
                             // assignments go to disk here.
                             let snap = recording::stream_stopped(&st, last_pts_ms);
-                            if let Err(error) = st.obs_automation.assignment_changed(false).await {
+                            if let Err(error) = st.obs_automation.assignment_changed().await {
                                 tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
                             }
                             if let Some(p) = snap {
@@ -1336,7 +1336,7 @@ fn main() {
                             tracing::error!("Authoritative GOP receiver lagged by {n} event(s)");
                             let (stopped, snap) = recording::events_lost(&st);
                             if stopped {
-                                if let Err(error) = st.obs_automation.assignment_changed(false).await {
+                                if let Err(error) = st.obs_automation.assignment_changed().await {
                                     tracing::warn!(target: "retakeforge::obs", "assignment safety clear failed: {error}");
                                 }
                             }

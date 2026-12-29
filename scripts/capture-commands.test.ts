@@ -21,6 +21,7 @@ function harness() {
   let sourceStatus: SourceStatus = "live";
   let streaming = true;
   let paused = false;
+  let armed: boolean | undefined;
   let preview: CapturePreviewContext | undefined;
   let modePlayback: PreviewPlayback | undefined;
   const calls: Array<{ action: string; args: unknown[] }> = [];
@@ -45,6 +46,7 @@ function harness() {
       project: () => project,
       sourceStatus: () => sourceStatus,
       streaming: () => streaming,
+      armed: () => armed,
       paused: () => paused,
       preview: () => preview,
       modePlayback: () => modePlayback,
@@ -65,12 +67,26 @@ function harness() {
     setPreview(value: CapturePreviewContext | undefined) { preview = value; },
     setModePlayback(value: PreviewPlayback | undefined) { modePlayback = value; },
     setStreaming(value: boolean) { streaming = value; },
+    setArmed(value: boolean | undefined) { armed = value; },
     setPaused(value: boolean) { paused = value; },
     setSourceStatus(value: SourceStatus) { sourceStatus = value; },
   };
 }
 
 describe("CaptureCommandController", () => {
+  test("the backend decides whether something is recorded, not an old project", async () => {
+    const h = harness();
+    h.setArmed(false);
+    for (const command of ["capture.retry", "capture.take", "capture.rewind", "capture.pause", "capture.pause.on"]) {
+      expect(h.controller.status(command, { source: "global" }).available).toBe(false);
+    }
+    await h.controller.run("capture.start", { source: "ui" });
+    expect(h.calls).toEqual([{ action: "startRecording", args: [] }]);
+    h.setArmed(true);
+    await h.controller.run("capture.start", { source: "ui" });
+    expect(h.calls).toHaveLength(1);
+  });
+
   test("structural Project actions remain available without a mounted preview owner", async () => {
     const h = harness();
     h.setPreview(undefined);

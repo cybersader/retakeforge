@@ -63,7 +63,7 @@ export async function trueTextsTest(page, base) {
   const label = () => read('[data-rf-name="Viewport status"]').then(w => w.text.split(" ·")[0].trim());
   const transport = '[data-rf-name="Transport status"]', stopped = '[data-rf-name="Recording stopped"]';
   const shown = selector => page.evaluate(s => !!document.querySelector(s), selector);
-  const DISK_FULL = { recording_integrity_error: true, recording_stop: { cause: "disk_full", saved_ms: 9_000 } };
+  const DISK_FULL = { recording_armed: false, recording_stop: { cause: "disk_full", saved_ms: 9_000 } };
 
   await run("aFailedSaveIsSaidAtOnce", async () => {
     await again();
@@ -82,9 +82,14 @@ export async function trueTextsTest(page, base) {
     await until(stopped, "the disk is full");
     await page.click(`${stopped} [aria-label="Dismiss"]`);
     await waitFor(page, s => !document.querySelector(s), 5_000, stopped);
+    // The project of this page still says that it is recording. Without the message, REC must not return.
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Capture").click());
+    await stats({ recording_armed: false });
+    await new Promise(done => setTimeout(done, 1_500));
+    const dismissed = { label: await label(), rec: await shown(transport), row: await shown('[data-rf-recording="true"]') };
     await stats({});
-    return { PASS: before.label === "REC" && before.saved && !before.note && after.label === "LIVE" && !/· recording/.test(after.text),
-      before, label: after.label };
+    return { PASS: before.label === "REC" && before.saved && !before.note && after.label === "LIVE" && !/· recording/.test(after.text) &&
+      dismissed.label === "LIVE" && !dismissed.rec && !dismissed.row, before, label: after.label, dismissed };
   });
 
   await run("aLowDiskIsSaidOnce", async () => {

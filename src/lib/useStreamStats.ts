@@ -23,6 +23,8 @@ export interface StreamStats {
   recording_integrity_error?: boolean;
   /** Why the last recording ended, until the person goes on. */
   recording_stop?: RecordingStop | null;
+  /** Whether groups go into Takes at this moment. REC follows this alone; older backends omit it. */
+  recording_armed?: boolean;
   /** Seconds of footage that still fit on the disk; only while recording. */
   recording_space_left_s?: number | null;
   /** The project file on disk is older than what the page shows. */
