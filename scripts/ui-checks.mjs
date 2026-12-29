@@ -35,6 +35,18 @@ export async function uiChecks(p, base) {
   await clickText(p, /^Retry/i);
   await growing(2);
 
+  await section("renameFocus", async () => {
+    await p.focus('[data-rf-name="Collapse segment"]');
+    await p.keyboard.press("Tab");
+    const visible = await waitFor(p, () => {
+      const button = document.activeElement;
+      const style = getComputedStyle(button);
+      return button.title === "Rename segment" && style.opacity === "1" && style.outlineStyle !== "none";
+    }, 2000);
+    return { PASS: visible };
+  });
+  await p.evaluate(() => document.activeElement.blur());
+
   await section("pausedUndo", async () => {
     const reason = () => [...document.querySelectorAll('[role="status"]')]
       .some(el => el.textContent.includes("Stop streaming in OBS before undoing edits"));
@@ -303,6 +315,7 @@ export async function uiChecks(p, base) {
   const expected = [
     "emptyExport",
     "pausedUndo",
+    "renameFocus",
     "studioOracles",
     "exportMenu",
     "theater",
