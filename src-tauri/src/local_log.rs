@@ -142,6 +142,7 @@ impl Write for Daily {
                 .and_then(|s| s.parse().ok())
                 .filter(|&n| n > 0)
                 .unwrap_or(14);
+            let _ = std::fs::create_dir_all(&self.root);
             self.file = rolling::Builder::new()
                 .rotation(rolling::Rotation::DAILY)
                 .filename_prefix(self.prefix)
@@ -551,5 +552,35 @@ mod tests {
             drop(release);
             assert_eq!(dropped > 0, lines > 2048);
         }
+    }
+
+    #[test]
+    fn first_start_missing_log_dir_writes_no_stderr() {
+        if std::env::var_os("RF_TEST_MISSING_DIR_CHILD").is_none() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "local_log::tests::first_start_missing_log_dir_writes_no_stderr",
+                ])
+                .env("RF_TEST_MISSING_DIR_CHILD", "1")
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "child failed: {stderr}");
+            assert!(
+                !stderr.contains("Error reading the log directory/files"),
+                "unexpected rolling appender stderr: {stderr}"
+            );
+            assert!(stderr.is_empty(), "expected empty stderr, got: {stderr}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("fresh").join("logs");
+        assert!(!fresh.exists());
+        start(fresh.clone(), true);
+        tracing::info!(name: "rf.start_check", ok = true);
+        finish("test");
+        let entries: Vec<_> = fs::read_dir(&fresh).unwrap().collect();
+        assert_eq!(entries.len(), 1);
     }
 }
