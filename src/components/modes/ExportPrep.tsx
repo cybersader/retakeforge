@@ -325,11 +325,14 @@ export function ExportPrep() {
       else void playAssembled();
     },
   }));
+  /** Each opening of the preview has its own number, so that a closed one does not come back. */
+  let opening = 0;
   const playAssembled = async () => {
     if (assembled()) { closeAssembled(); return; } // toggle off → back to placeholder
     if (!hasTauri()) { setExportStatus("Assembled preview needs the desktop app (not available in demo/sim)."); return; }
     if (assembledBusy()) return;
     setAssembledBusy(true);
+    const mine = ++opening;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const plan: Array<{ seq: number; baseMs: number }> = [];
@@ -349,6 +352,7 @@ export function ExportPrep() {
           }
         }
       }
+      if (mine !== opening) return; // Closed again while it was read.
       if (!plan.length) {
         setExportStatus("Nothing to preview: no shipping takes have available footage.");
         return;
@@ -361,7 +365,7 @@ export function ExportPrep() {
       log.error("action", `assembled preview failed: ${e}`);
       setExportStatus(`Preview failed: ${e}`);
     } finally {
-      setAssembledBusy(false);
+      if (mine === opening) setAssembledBusy(false);
     }
   };
 
@@ -380,6 +384,7 @@ export function ExportPrep() {
   ];
 
   useCommands([
+    { id: "export.preview.close", title: "Close preview", group: "Export-Prep", keys: ["escape"], run: () => { opening++; setAssembledBusy(false); closeAssembled(); } },
     { id: "export.run", title: "Export MP4", group: "Export-Prep", keys: ["e"], run: doExport },
     { id: "export.marker.next", title: "Next marker", group: "Export-Prep", keys: ["j", "arrowdown"], run: () => moveFocus(1) },
     { id: "export.marker.prev", title: "Previous marker", group: "Export-Prep", keys: ["k", "arrowup"], run: () => moveFocus(-1) },
@@ -586,6 +591,7 @@ export function ExportPrep() {
                     onTime={setAssembledMs}
                     ready={setAssembledApi}
                     onCancel={closeAssembled}
+                    cancelLabel="Close preview"
                   />
                 )}
               </Show>

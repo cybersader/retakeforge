@@ -12,6 +12,7 @@ import { hotkeyCrosslinks } from "./oneoff-hotkey-crosslinks.mjs";
 import { firstRun } from "./oneoff-first-run.mjs";
 import { trueTextsTest } from "./oneoff-true-texts.mjs";
 import { projectDelete } from "./oneoff-project-delete.mjs";
+import { livePreviewTest } from "./live-preview-test.mjs";
 import { monitorSceneWizard } from "./monitor-scene-wizard-test.mjs";
 import { libraryShellTest, libraryUnsavedTest } from "./library-shell-test.mjs";
 import { libraryRemoteGridTest, libraryRemoteLayersTest, libraryRemoteSafetyTest, libraryRemoteWatchTest } from "./library-remote-test.mjs";
@@ -41,6 +42,7 @@ const scenarios = [
   { name: "oneoff-first-run", run: firstRun, heavy: false },
   { name: "oneoff-true-texts", run: trueTextsTest, heavy: false },
   { name: "oneoff-project-delete", run: projectDelete, heavy: false },
+  { name: "live-preview-test", run: livePreviewTest, heavy: false },
   { name: "monitor-scene-wizard-test", run: monitorSceneWizard, heavy: false },
   { name: "library-shell-test", run: libraryShellTest, heavy: false },
   { name: "library-unsaved", file: "library-shell-test", run: libraryUnsavedTest, heavy: false },

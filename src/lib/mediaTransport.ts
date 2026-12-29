@@ -96,19 +96,21 @@ export async function fetchFragment(
   return b64 ? b64ToBuf(b64) : null;
 }
 
-/** Fetch an init segment (+ codec string). Throws when the codec header isn't latched yet —
+/** Fetch an init segment (+ codec string). With `seq`, a video header is that of this group: the stream can
+ *  come back with another size. Throws when the codec header isn't latched yet —
  *  the audio players catch that as the video-only-degrade signal, exactly like the invoke path. */
 export async function fetchInit(
   t: MediaTransport,
   kind: "v" | "a",
+  seq?: number,
 ): Promise<{ buf: ArrayBuffer; codec: string }> {
   if (t.mode === "protocol") {
-    const r = await fetch(`${t.base}/init/${kind}`);
+    const r = await fetch(`${t.base}/init/${kind}${seq === undefined ? "" : `/${seq}`}`);
     if (!r.ok) throw new Error(await r.text().catch(() => `HTTP ${r.status}`));
     return { buf: await r.arrayBuffer(), codec: r.headers.get("x-rf-codec") ?? "" };
   }
   const cmd = kind === "v" ? "get_fmp4_init_segment" : "get_fmp4_audio_init_segment";
-  const res = await invoke<{ data: string; codec: string }>(cmd);
+  const res = await invoke<{ data: string; codec: string }>(cmd, { seq });
   return { buf: b64ToBuf(res.data), codec: res.codec };
 }
 

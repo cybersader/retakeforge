@@ -56,7 +56,7 @@ export function Viewport(): JSX.Element {
       <Match when={variant() === "compact"}>
         <div class="relative h-full w-full overflow-hidden bg-black rounded">
           <Show when={showVideo()}>
-            <VideoPlayer gopCount={gopCount()} gopTotal={gopTotal()} />
+            <VideoPlayer gopTotal={gopTotal()} arriving={isStreaming() && !isPaused()} />
           </Show>
           <Show when={!showVideo()}>
             <div class="flex items-center justify-center h-full text-gray-500 text-xs">
@@ -71,7 +71,7 @@ export function Viewport(): JSX.Element {
           {/* Video layer — fills entire viewport. Once mounted, never unmount (kills MSE). */}
           <Show when={hasEverStreamed()}>
             <div class="absolute inset-0">
-              <VideoPlayer gopCount={gopCount()} gopTotal={gopTotal()} />
+              <VideoPlayer gopTotal={gopTotal()} arriving={isStreaming() && !isPaused()} />
             </div>
           </Show>
 

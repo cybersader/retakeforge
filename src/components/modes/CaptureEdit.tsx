@@ -453,11 +453,14 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const selectToView = () => variant("take-click") === "select";
   const previewActive = () => previewTakeId() != null && (playWanted() || selectToView());
   const session = createMemo(
-    () => (previewActive() ? previewRange() : undefined),
+    // On another page nothing loads or plays.
+    () => (previewActive() && modeActive() ? previewRange() : undefined),
     undefined,
     { equals: (a, b) => a?.key === b?.key },
   );
   createEffect(on(previewTakeId, (id) => { if (id == null) setPlayWanted(false); }));
+  // Whoever comes back does not hear a Take start by itself.
+  createEffect(on(modeActive, (here) => { if (!here) setPlayWanted(false); }));
   // Resident ranges and phase belong to the active player, never to fetch progress.
   const [buffered, setBuffered] = createSignal<BufferedSnapshot | undefined>();
   const [playbackStatus, setPlaybackStatus] = createSignal<PlaybackStatus | undefined>();
@@ -1213,7 +1216,12 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                   box must NOT clip, or it traps the ⋯ ViewportControls popover. */}
               <Show when={hasEverStreamed()}>
                 <div class="absolute inset-0 overflow-hidden">
-                  <VideoPlayer gopCount={stream().gop_count} gopTotal={stream().gops_completed} session={stream().stream_session} />
+                  <VideoPlayer
+                    gopTotal={stream().gops_completed}
+                    session={stream().stream_session}
+                    arriving={monitor() === "live" || monitor() === "recording"}
+                    seen={modeActive() && !previewActive() && !(variant("live-monitor-source") === "virtual-camera" && vcState() === "live")}
+                  />
                 </div>
               </Show>
               {/* Opt-in OBS Virtual Camera live monitor over the GOP player (default off).
