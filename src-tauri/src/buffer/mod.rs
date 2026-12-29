@@ -222,9 +222,9 @@ impl<'de> Deserialize<'de> for SourceId {
 
 /// Raw first/last frame timestamps (any frame kind) actually present in one GOP payload.
 ///
-/// This is measured frame evidence, not `Gop.duration` arithmetic: `Gop.duration` is
-/// `last_video_pts - first_video_pts` (or a fallback), while these bounds also see audio frames
-/// that trail the last video frame. `None` means the GOP holds no frames at all.
+/// This is measured frame evidence, not `Gop.duration` arithmetic: `Gop.duration` also counts the
+/// length of the last frame, while these bounds are the times at which frames begin, audio
+/// included. `None` means the GOP holds no frames at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameBounds {
     pub first_ms: u32,

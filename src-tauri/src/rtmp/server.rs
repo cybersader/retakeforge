@@ -1473,9 +1473,8 @@ mod tests {
         let inter = Bytes::from_static(&[0x27, 0x01, 0, 0, 0, 0xA2]);
 
         assert!(process_video_packet(&mut builder, &buffer, avc_a.clone(), 0).is_none());
-        let header_only_a =
-            process_video_packet(&mut builder, &buffer, keyframe.clone(), 1).unwrap();
-        assert_eq!(header_only_a.0.epoch_id, 0);
+        // The header alone is no footage. It stays with the keyframe it describes.
+        assert!(process_video_packet(&mut builder, &buffer, keyframe.clone(), 1).is_none());
         assert!(process_video_packet(&mut builder, &buffer, inter, 33).is_none());
 
         let preceding_a = process_video_packet(&mut builder, &buffer, avc_b.clone(), 1_000)
@@ -1491,8 +1490,9 @@ mod tests {
             Some((Some(avc_a.to_vec()), None))
         );
 
-        let following_b = process_video_packet(&mut builder, &buffer, keyframe, 1_001)
-            .expect("next keyframe completes the B-header GOP");
+        assert!(process_video_packet(&mut builder, &buffer, keyframe.clone(), 1_001).is_none());
+        let following_b = process_video_packet(&mut builder, &buffer, keyframe, 2_001)
+            .expect("next keyframe completes the first B GOP");
         assert_eq!(following_b.0.epoch_id, 1);
         assert_eq!(
             buffer.codec_headers_for_epoch(1),

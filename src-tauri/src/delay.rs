@@ -367,7 +367,7 @@ fn build_gop_window(state: &AppState, now_seq: u64, max_span_ms: u64) -> Vec<Gop
         let Some(gop) = crate::commands::resolve_playback_gop(state, seq) else {
             break;
         };
-        let duration_ms = gop.duration.as_millis() as u64;
+        let duration_ms = gop.first_to_last_picture().as_millis() as u64;
         entries.push(GopEntry {
             seq,
             pts_ms: gop.pts.as_millis() as u64,

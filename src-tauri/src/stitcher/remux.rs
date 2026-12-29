@@ -2,6 +2,7 @@
 //!
 //! Exports GOPs to a seamless output file through the selected media engine.
 
+use super::clock::OutputClock;
 use crate::buffer::GopBuffer;
 pub use crate::media_backend::OutputChapter;
 use crate::media_backend::{self, MediaBackend};
@@ -80,7 +81,10 @@ pub fn export_to_file(
 
     // Generate chapter metadata file for GOP boundaries
     let metadata_path = temp_dir.path().join("chapters.txt");
-    let requested_chapters = write_chapter_metadata(&gops, &metadata_path)?;
+    let parts: Vec<_> = (0..gops.len())
+        .map(|i| (i, format!("Segment {}", i + 1)))
+        .collect();
+    let requested_chapters = write_chapters(&chapters_at(&gops, &parts), &metadata_path)?;
 
     // Remux FLV to the output with chapters.
     let warning = media_backend::export(
@@ -137,23 +141,7 @@ pub fn export_gops_with_chapters(
     write_combined_flv(&gops, avc_sequence_header, aac_sequence_header, &flv_path)?;
 
     let metadata_path = temp_dir.path().join("project-chapters.txt");
-    let mut content = String::from(";FFMETADATA1\n");
-    let mut requested_chapters = Vec::with_capacity(chapters.len());
-    for c in chapters {
-        let title = c.title.replace(['\n', '\r'], " ");
-        // ffmetadata requires END > START; clamp degenerate chapters to 1ms.
-        let end = c.end_ms.max(c.start_ms + 1);
-        requested_chapters.push(OutputChapter {
-            start_ms: c.start_ms,
-            end_ms: end,
-            title: title.clone(),
-        });
-        content.push_str(&format!(
-            "\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={}\n",
-            c.start_ms, end, title
-        ));
-    }
-    std::fs::write(&metadata_path, &content)?;
+    let requested_chapters = write_chapters(chapters, &metadata_path)?;
 
     let warning = media_backend::export(
         backend,
@@ -197,8 +185,7 @@ pub fn export_session<B: GopBuffer>(
     // Resolve each active take to its GOPs from the buffer
     let all_summaries = buffer.get_gop_summaries();
     let mut export_gops: Vec<Gop> = Vec::new();
-    let mut segment_labels: Vec<String> = Vec::new();
-    let mut segment_gop_counts: Vec<usize> = Vec::new();
+    let mut parts: Vec<(usize, String)> = Vec::new();
 
     for take in &export_takes {
         let start = take.start_pts_ms.unwrap_or(0);
@@ -247,8 +234,7 @@ pub fn export_session<B: GopBuffer>(
             take.id
         );
 
-        segment_labels.push(label);
-        segment_gop_counts.push(gop_count);
+        parts.push((export_gops.len(), label));
         export_gops.extend(take_gops);
     }
 
@@ -269,12 +255,7 @@ pub fn export_session<B: GopBuffer>(
 
     // Write chapter metadata using segment labels
     let metadata_path = temp_dir.path().join("chapters.txt");
-    let requested_chapters = write_session_chapter_metadata(
-        &export_gops,
-        &segment_labels,
-        &segment_gop_counts,
-        &metadata_path,
-    )?;
+    let requested_chapters = write_chapters(&chapters_at(&export_gops, &parts), &metadata_path)?;
 
     let warning = media_backend::export(
         backend,
@@ -292,72 +273,48 @@ pub fn export_session<B: GopBuffer>(
     })
 }
 
-/// Write FFMETADATA chapters using segment labels from session metadata
-fn write_session_chapter_metadata(
-    gops: &[Gop],
-    segment_labels: &[String],
-    segment_gop_counts: &[usize],
+/// One chapter per part, each beginning at the first picture of its first GOP.
+fn chapters_at(gops: &[Gop], parts: &[(usize, String)]) -> Vec<OutputChapter> {
+    let clock = OutputClock::of(gops);
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, (first, title))| OutputChapter {
+            start_ms: clock.file_ms(*first, 0),
+            end_ms: match parts.get(i + 1) {
+                Some((next, _)) => clock.file_ms(*next, 0),
+                None => clock.end_ms(),
+            },
+            title: title.clone(),
+        })
+        .collect()
+}
+
+/// Write the FFMETADATA chapter file. DaVinci Resolve and other editors read these as timeline
+/// markers. Returns the chapters as written.
+fn write_chapters(
+    chapters: &[OutputChapter],
     path: &Path,
 ) -> Result<Vec<OutputChapter>, StitcherError> {
     let mut content = String::from(";FFMETADATA1\n");
-    let mut requested_chapters = Vec::new();
-    let mut time_ms: u64 = 1;
-    let mut gop_index = 0;
-
-    for (seg_idx, (label, &gop_count)) in segment_labels.iter().zip(segment_gop_counts).enumerate()
-    {
-        let start_ms = time_ms;
-
-        // Sum the duration of all GOPs in this segment
-        for _ in 0..gop_count {
-            if gop_index >= gops.len() {
-                break;
-            }
-            let gop = &gops[gop_index];
-            let gop_min_ts = gop
-                .frames
-                .iter()
-                .map(|f| f.timestamp_ms as u64)
-                .min()
-                .unwrap_or(0);
-            let gop_max_ts = gop
-                .frames
-                .iter()
-                .map(|f| f.timestamp_ms as u64)
-                .max()
-                .unwrap_or(0);
-            time_ms += gop_max_ts.saturating_sub(gop_min_ts) + 1;
-            gop_index += 1;
-        }
-
-        let end_ms = time_ms.saturating_sub(1);
-        requested_chapters.push(OutputChapter {
-            start_ms,
-            end_ms,
-            title: label.clone(),
-        });
+    let mut written = Vec::with_capacity(chapters.len());
+    for c in chapters {
+        let title = c.title.replace(['\n', '\r'], " ");
+        // ffmetadata requires END > START; clamp degenerate chapters to 1ms.
+        let end = c.end_ms.max(c.start_ms + 1);
         content.push_str(&format!(
             "\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={}\n",
-            start_ms, end_ms, label
+            c.start_ms, end, title
         ));
-
-        tracing::debug!(
-            "Chapter {}: '{}' {}ms-{}ms ({} GOPs)",
-            seg_idx + 1,
-            label,
-            start_ms,
-            end_ms,
-            gop_count
-        );
+        written.push(OutputChapter {
+            start_ms: c.start_ms,
+            end_ms: end,
+            title,
+        });
     }
-
     std::fs::write(path, &content)?;
-    tracing::info!(
-        "Wrote session chapter metadata: {} chapters to {:?}",
-        segment_labels.len(),
-        path
-    );
-    Ok(requested_chapters)
+    tracing::info!("Wrote {} chapters to {:?}", written.len(), path);
+    Ok(written)
 }
 
 /// Check if FFmpeg is available in PATH
@@ -413,55 +370,18 @@ fn write_combined_flv(
         write_flv_tag(&mut file, 0x08, aac_header, 0)?;
     }
 
-    // Process each GOP and normalize timestamps to be continuous
-    // This is critical: after rewind, GOPs may have gaps in timestamps
-    // e.g., GOP 0 at 0ms, GOP 1 at 16666ms - we need to close that gap
-
+    // Close the gaps that rewinds, pauses and cuts leave. Footage that follows on keeps its
+    // original packet times.
+    let clock = OutputClock::of(gops);
     let mut normalized_frames: Vec<NormalizedFrame> = Vec::new();
-    // Start at 1ms to avoid collision with sequence headers at ts 0
-    let mut output_time_ms: u32 = 1;
-
     for (i, gop) in gops.iter().enumerate() {
-        if gop.frames.is_empty() {
-            continue;
-        }
-
-        // Find the timestamp range within this GOP
-        let gop_min_ts = gop.frames.iter().map(|f| f.timestamp_ms).min().unwrap_or(0);
-        let gop_max_ts = gop.frames.iter().map(|f| f.timestamp_ms).max().unwrap_or(0);
-        let video_frames = gop.frames.iter().filter(|f| f.is_video).count();
-        let audio_frames = gop.frames.iter().filter(|f| !f.is_video).count();
-
-        tracing::info!(
-            "GOP {}: {} video + {} audio frames, original ts {}ms-{}ms → output starts at {}ms",
-            i,
-            video_frames,
-            audio_frames,
-            gop_min_ts,
-            gop_max_ts,
-            output_time_ms
-        );
-
-        // For each frame in this GOP, calculate its normalized timestamp
-        // offset = frame's position relative to GOP start + where this GOP starts in output
         for frame in &gop.frames {
-            let frame_offset_within_gop = frame.timestamp_ms.saturating_sub(gop_min_ts);
-            let normalized_ts = output_time_ms + frame_offset_within_gop;
-
             normalized_frames.push(NormalizedFrame {
                 data: &frame.data,
-                normalized_ts,
+                normalized_ts: clock.packet_ms(i, frame.timestamp_ms),
                 is_video: frame.is_video,
             });
         }
-
-        // Move output timeline forward by this GOP's duration
-        // Use the actual timestamp span, not the declared duration
-        let gop_span = gop_max_ts.saturating_sub(gop_min_ts);
-        output_time_ms += gop_span;
-
-        // Add a small gap (1ms) between GOPs to avoid timestamp collision
-        output_time_ms += 1;
     }
 
     // Sort normalized frames by their new timestamps
@@ -531,55 +451,6 @@ fn write_flv_tag(
     file.write_all(&prev_tag_size.to_be_bytes())?;
 
     Ok(())
-}
-
-/// Write FFMETADATA chapter file for GOP boundaries
-/// DaVinci Resolve and other editors read these as timeline markers
-fn write_chapter_metadata(gops: &[Gop], path: &Path) -> Result<Vec<OutputChapter>, StitcherError> {
-    let mut content = String::from(";FFMETADATA1\n");
-
-    let mut requested_chapters = Vec::new();
-    let mut time_ms: u64 = 1; // Start at 1ms (after sequence headers at 0)
-
-    for (i, gop) in gops.iter().enumerate() {
-        let start_ms = time_ms;
-        let gop_min_ts = gop
-            .frames
-            .iter()
-            .map(|f| f.timestamp_ms as u64)
-            .min()
-            .unwrap_or(0);
-        let gop_max_ts = gop
-            .frames
-            .iter()
-            .map(|f| f.timestamp_ms as u64)
-            .max()
-            .unwrap_or(0);
-        let gop_span = gop_max_ts.saturating_sub(gop_min_ts);
-        let end_ms = start_ms + gop_span;
-        requested_chapters.push(OutputChapter {
-            start_ms,
-            end_ms,
-            title: format!("Segment {}", i + 1),
-        });
-
-        content.push_str(&format!(
-            "\n[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle=Segment {}\n",
-            start_ms,
-            end_ms,
-            i + 1
-        ));
-
-        time_ms = end_ms + 1;
-    }
-
-    std::fs::write(path, &content)?;
-    tracing::info!(
-        "Wrote chapter metadata: {} chapters to {:?}",
-        gops.len(),
-        path
-    );
-    Ok(requested_chapters)
 }
 
 /// Run FFmpeg to remux FLV to output format with chapter metadata

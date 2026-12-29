@@ -540,7 +540,7 @@ pub fn live_ensure_recording_take(
 // take is frozen and a fresh one started so no take spans a discontinuity and every take stays a
 // contiguous, seekable run.
 //
-// The forward threshold is adaptive: it scales with this GOP's own intra-frame span
+// The forward threshold is adaptive: it scales with this GOP's own length
 // (`gop_duration_ms`, approximately the keyframe cadence), so a legitimately long keyframe
 // interval never shatters a recording into one-GOP takes (as a fixed 4s threshold would for
 // intervals above ~2s). A normal gap is roughly 1x the cadence; only a multi-fold jump clears
@@ -552,9 +552,9 @@ const SPLIT_GAP_FACTOR: u64 = 4;
 /// Anchors the start on the FIRST GOP of a verb-created take (placeholder range, start==0),
 /// so a Retry/+Take/New-Segment take created before any GOP gets the correct start time.
 ///
-/// Duration = the SUM of each GOP's OWN intra-frame span (`gop_duration_ms`, ≈966ms for a 1s
-/// keyframe). This is gap-free BY CONSTRUCTION — an inter-GOP discontinuity is never counted,
-/// because we never measure the gap BETWEEN GOPs — so it matches what the player computes from
+/// Duration = the SUM of each GOP's OWN length (`gop_duration_ms`, 1000ms for a 1s keyframe
+/// interval). `GopBuilder` measures it up to the next keyframe and leaves out a break or a pause
+/// between GOPs, so it matches what the player computes from
 /// `get_gop_durations` and is immune to OBS's absolute-pts jumps (no clamp, no slow-drift
 /// re-inflation). The discontinuity itself is handled by `live_apply_gop`'s auto-split, which
 /// guarantees a take never spans one. `end_timestamp_ms` keeps the TRUE absolute pts (for split
@@ -696,7 +696,7 @@ fn live_split_reason(
 /// Apply ONE live GOP to the project — the whole per-GOP decision the RTMP handler makes,
 /// extracted so it's unit-testable (incl. pause + auto-split). Returns `true` if the project
 /// changed. `paused` = pause ASSIGNMENT: keep ingesting/buffering, but don't grow takes while
-/// paused. `gop_duration_ms` = this GOP's own intra-frame span (real footage it contributes).
+/// paused. `gop_duration_ms` = this GOP's own length (real footage it contributes).
 /// `source_id` = the identity stamped on the committed GOP (see `live_extend_take`); an identity
 /// mismatch is returned as `Err` with the Project untouched, never turned into a split.
 pub fn live_apply_gop(

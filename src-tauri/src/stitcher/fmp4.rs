@@ -510,6 +510,18 @@ pub fn create_media_segment(
     sequence_number: u32,
     base_decode_time: u64,
 ) -> Result<Vec<u8>, String> {
+    create_media_segment_lasting(frames, sequence_number, base_decode_time, 0)
+}
+
+/// `create_media_segment` for a GOP of known length: the last picture stays until the GOP ends,
+/// so the player finds no hole before the next one. Lengths that do not reach past the last
+/// picture (older recordings, 0) use the frame rate instead.
+pub fn create_media_segment_lasting(
+    frames: &[MediaFrame],
+    sequence_number: u32,
+    base_decode_time: u64,
+    gop_ms: u64,
+) -> Result<Vec<u8>, String> {
     // Collect video-only NALU frames (skip sequence headers — avc_packet_type 0x00)
     let video_frames: Vec<&MediaFrame> = frames
         .iter()
@@ -539,6 +551,13 @@ pub fn create_media_segment(
         })
         .collect();
     let cadence = deltas.iter().copied().find(|&d| d > 0).unwrap_or(3000);
+    let first_to_last = video_frames[video_frames.len() - 1]
+        .timestamp_ms
+        .wrapping_sub(video_frames[0].timestamp_ms);
+    let last_duration = match gop_ms.saturating_sub(u64::from(first_to_last)) {
+        0 => cadence,
+        ms => (ms * 90).min(u64::from(u32::MAX)) as u32,
+    };
 
     for (i, frame) in video_frames.iter().enumerate() {
         let frame_type = (frame.data[0] >> 4) & 0x0F;
@@ -562,8 +581,8 @@ pub fn create_media_segment(
             );
         }
 
-        // Duration: delta to next frame; holes (last frame, repeated timestamps) use the
-        // GOP's own real frame cadence (its first nonzero delta) instead of a hardcoded
+        // Duration: delta to next frame, or up to the end of the GOP for the last one. Holes
+        // (repeated timestamps, a last frame of unknown length) use the GOP's own real frame cadence (its first nonzero delta) instead of a hardcoded
         // guess, falling back to 3000 (1/30s at 90kHz) only for a single-frame GOP.
         let duration = if i + 1 < video_frames.len() {
             let d = deltas[i];
@@ -573,7 +592,7 @@ pub fn create_media_segment(
                 d
             }
         } else {
-            cadence
+            last_duration
         };
 
         // Composition time offset (bytes 2-4 of the RTMP packet, 24-bit signed BE)
