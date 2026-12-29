@@ -167,6 +167,9 @@ if ! flock -n 9; then
     fi
 fi
 
+# Old build files are never deleted by Cargo. A problem here is no reason not to build.
+TRIM_LOCKED=1 "$SCRIPT_DIR/trim-build-output.sh" || log "the build output could not be trimmed"
+
 min_kib="$(gib_to_kib "$MEM_MIN")" || {
     log "REFUSED: invalid MEM_MIN value: $MEM_MIN"
     exit 75
