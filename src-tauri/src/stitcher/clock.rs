@@ -427,7 +427,8 @@ mod tests {
         for (n, at) in times.iter().enumerate() {
             assert_eq!(*at, 1 + STEADY.picture(n as u64) as i64);
         }
-        assert_eq!(one_take(&gops).end_ms(), 20_000);
+        // The last sound packet ends up to 21 ms after the last picture.
+        assert!((20_000..=20_021).contains(&one_take(&gops).end_ms()));
     }
 
     #[test]
