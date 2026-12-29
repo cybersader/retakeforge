@@ -189,7 +189,11 @@ pub fn export<E: From<anyhow::Error>>(
         .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"));
     #[cfg(any(feature = "media-craft", feature = "media-libav"))]
     let playback_check_failed = std::cell::Cell::new(false);
-    let existed = writable_target(output)?.is_some();
+    // Resolve a selected link once. Keep the requested format even if the real
+    // file has another extension, but stage on the real file's filesystem.
+    let destination = resolve_destination(output).map_err(anyhow::Error::from)?;
+    let stage_name = destination.with_file_name(output.file_name().unwrap_or_default());
+    let original = writable_target(&destination)?;
     let (stage, warning) = dispatch(
         selected,
         MediaJob::Export,
@@ -197,7 +201,7 @@ pub fn export<E: From<anyhow::Error>>(
             #[cfg(any(feature = "media-craft", feature = "media-libav"))]
             {
                 anyhow::ensure!(is_mp4, "The built-in exporter only supports MP4");
-                let stage = StagedExport::new(output)?;
+                let stage = StagedExport::new(&stage_name)?;
                 match backend {
                     #[cfg(feature = "media-libav")]
                     MediaBackend::FfmpegBuiltin => libav::remux(input, metadata, &stage.path)?,
@@ -218,7 +222,7 @@ pub fn export<E: From<anyhow::Error>>(
             }
         },
         || -> Result<_, E> {
-            let stage = StagedExport::new(output)?;
+            let stage = StagedExport::new(&stage_name)?;
             cli(&stage.path)?;
             #[cfg(any(feature = "media-craft", feature = "media-libav"))]
             if playback_check_failed.get() {
@@ -230,16 +234,15 @@ pub fn export<E: From<anyhow::Error>>(
                         Ok(false) => anyhow::anyhow!("No playback verifier was available."),
                         Err(error) => error,
                     };
-                    anyhow::bail!(
-                        "Fallback MP4 was not saved. Switch Media backend to FFmpeg program to export without this check. {error}"
-                    );
-                }).map_err(E::from);
+                    anyhow::bail!(PlaybackFailure(error));
+                })
+                .map_err(E::from);
             }
             Ok((stage, None))
         },
     )?;
     // A failed rename is a destination problem. Never retry it with another encoder.
-    stage.publish(output, existed)?;
+    stage.publish(&destination, original)?;
     Ok(warning)
 }
 
@@ -266,17 +269,64 @@ pub fn export_scratch_dir(
 #[cfg(any(feature = "media-craft", feature = "media-libav"))]
 const UNVERIFIED_EXPORT: &str = "Playback unverified. Open the MP4 to check it.";
 
-// Renaming over a read-only file can succeed on Unix when writing it would fail.
-// Reject links and devices too, rather than replacing them with a video.
-fn writable_target(output: &Path) -> anyhow::Result<Option<std::fs::Metadata>> {
+pub(crate) const PLAYBACK_FAILURE: &str = "Fallback MP4 was not saved. Switch Media backend to FFmpeg program to export without this check.";
+
+#[derive(Debug, thiserror::Error)]
+#[error("{PLAYBACK_FAILURE} {0}")]
+pub(crate) struct PlaybackFailure(anyhow::Error);
+
+#[derive(Debug, thiserror::Error)]
+#[error("The destination appeared during export. Choose another name or folder.")]
+pub(crate) struct DestinationAppeared;
+
+fn resolve_destination(output: &Path) -> std::io::Result<std::path::PathBuf> {
+    match std::fs::symlink_metadata(output) {
+        Ok(info) if info.is_symlink() => output.canonicalize(),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(output.to_owned()),
+    }
+}
+
+// Keep the original inode alive on Unix. Windows can defer deletion until the
+// last handle closes, so remember the file ID without retaining that handle.
+#[cfg(unix)]
+struct Target(std::fs::File);
+#[cfg(windows)]
+#[derive(PartialEq)]
+struct Target(u32, u32, u32);
+
+#[cfg(windows)]
+fn identify(file: std::fs::File) -> std::io::Result<Target> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the file owns a live handle and info is writable for this call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(Target(
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+// Directory write access alone can allow replacing a read-only file on Unix.
+fn writable_target(output: &Path) -> anyhow::Result<Option<Target>> {
     use std::io::ErrorKind;
     match std::fs::symlink_metadata(output) {
         Ok(info) => {
             if !info.is_file() || info.permissions().readonly() {
                 return Err(std::io::Error::from(ErrorKind::PermissionDenied).into());
             }
-            std::fs::OpenOptions::new().write(true).open(output)?;
-            Ok(Some(info))
+            let file = std::fs::OpenOptions::new().write(true).open(output)?;
+            #[cfg(unix)]
+            let target = Target(file);
+            #[cfg(windows)]
+            let target = identify(file)?;
+            Ok(Some(target))
         }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -313,7 +363,7 @@ impl StagedExport {
         })
     }
 
-    fn publish(mut self, output: &Path, existed: bool) -> anyhow::Result<()> {
+    fn publish(mut self, output: &Path, original: Option<Target>) -> anyhow::Result<()> {
         let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
         anyhow::ensure!(
             file.metadata()?.len() > 0,
@@ -321,21 +371,42 @@ impl StagedExport {
         );
         file.sync_all()?;
         drop(file);
-        let target = writable_target(output)?;
-        if existed && target.is_none() {
-            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        let current = if original.is_some() {
+            writable_target(output)?
+        } else {
+            None
+        };
+        if let Some((original, current)) = original.zip(current) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let old = original.0.metadata()?;
+                let now = current.0.metadata()?;
+                anyhow::ensure!(
+                    old.dev() == now.dev() && old.ino() == now.ino(),
+                    DestinationAppeared
+                );
+                if let Err(error) = std::fs::set_permissions(&self.path, now.permissions()) {
+                    tracing::warn!(target: TARGET, %error, "Could not copy export permissions");
+                }
+            }
+            #[cfg(windows)]
+            anyhow::ensure!(original == current, DestinationAppeared);
+            // Never unlink the existing video first, even on Windows.
+            std::fs::rename(&self.path, output)?;
+        } else {
+            // The name started free or the old video was moved. Claim the name
+            // without replacing anything created since our last check.
+            tempfile::TempPath::from_path(&self.path)
+                .persist_noclobber(output)
+                .map_err(|failure| {
+                    if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
+                        anyhow::Error::from(DestinationAppeared)
+                    } else {
+                        failure.error.into()
+                    }
+                })?;
         }
-        anyhow::ensure!(
-            existed || target.is_none(),
-            "The destination appeared during export"
-        );
-        #[cfg(unix)]
-        if let Some(existing) = target {
-            std::fs::set_permissions(&self.path, existing.permissions())?;
-        }
-        // Same filesystem. Rust uses replace-existing semantics on Windows too.
-        // Never unlink the old file first, including when Windows refuses a busy file.
-        std::fs::rename(&self.path, output)?;
         self.published = true;
         Ok(())
     }

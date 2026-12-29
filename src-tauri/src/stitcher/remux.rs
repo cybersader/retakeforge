@@ -38,8 +38,31 @@ impl StitcherError {
         use std::io::ErrorKind;
         let kind = match self {
             Self::FfmpegNotFound => return self.to_string(),
-            Self::Io(error) => Some(error.kind()),
-            Self::Publication(error) => error.downcast_ref::<std::io::Error>().map(|e| e.kind()),
+            // Direct I/O writes the intermediate FLV and chapter files. The
+            // destination stage and rename go through Publication instead.
+            Self::Io(error) => {
+                return match error.kind() {
+                    ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                        "The system drive is full. Free space for temporary files and try again."
+                    }
+                    _ => "Could not prepare the video for export. Check the log for details.",
+                }
+                .to_owned()
+            }
+            Self::Publication(error) => {
+                if error.is::<media_backend::PlaybackFailure>() {
+                    return media_backend::PLAYBACK_FAILURE.to_owned();
+                }
+                if let Some(reason) = error.downcast_ref::<media_backend::DestinationAppeared>() {
+                    return reason.to_string();
+                }
+                let io = error.downcast_ref::<std::io::Error>();
+                #[cfg(windows)]
+                if matches!(io.and_then(std::io::Error::raw_os_error), Some(32 | 33)) {
+                    return "The video is open in another program.".to_owned();
+                }
+                io.map(std::io::Error::kind)
+            }
             Self::FfmpegError(stderr) => ffmpeg_write_error(stderr),
             _ => None,
         };
@@ -48,9 +71,14 @@ impl StitcherError {
                 "The drive is full. Choose another drive."
             }
             Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => {
-                "Can't write here. Choose another folder."
+                "Can't write here. Choose another name or folder."
             }
-            Some(ErrorKind::NotFound) => "The destination is gone. Choose another location.",
+            Some(ErrorKind::NotFound) if matches!(self, Self::Publication(_)) => {
+                "The destination is gone. Choose another location."
+            }
+            Some(ErrorKind::NotFound) => {
+                "FFmpeg could not find a file it needed. Try exporting again."
+            }
             _ => "Could not save the video. Check the log for details.",
         }
         .to_owned()
@@ -702,10 +730,42 @@ mod tests {
         );
         assert!(StitcherError::FfmpegError("Permission denied".into())
             .user_message()
-            .contains("another folder"));
+            .contains("another name or folder"));
         assert!(!StitcherError::FfmpegError("private file path".into())
             .user_message()
             .contains("private"));
+    }
+
+    #[test]
+    fn export_temporary_space_is_not_destination_space() {
+        for kind in [
+            std::io::ErrorKind::StorageFull,
+            std::io::ErrorKind::QuotaExceeded,
+        ] {
+            let message = StitcherError::Io(kind.into()).user_message();
+            assert!(message.contains("system drive is full"));
+            assert!(!message.contains("another drive"));
+        }
+    }
+
+    #[test]
+    fn export_missing_input_is_not_a_missing_destination() {
+        let error =
+            StitcherError::FfmpegError("/private/input.flv: No such file or directory".into());
+        assert!(!error.user_message().contains("destination"));
+        assert!(!error.user_message().contains("private"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn export_sharing_violations_explain_the_open_video() {
+        for code in [32, 33] {
+            let error = StitcherError::Publication(std::io::Error::from_raw_os_error(code).into());
+            assert_eq!(
+                error.user_message(),
+                "The video is open in another program."
+            );
+        }
     }
 
     fn make_test_gop() -> Gop {

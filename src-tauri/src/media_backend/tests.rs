@@ -113,7 +113,7 @@ fn cli_does_not_publish_a_partial_or_empty_video() {
 }
 
 #[test]
-fn cli_replaces_only_a_writable_destination_that_is_still_there() {
+fn cli_replaces_writable_or_removed_destination() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("video.mp4");
     let run = |remove: bool| {
@@ -142,8 +142,65 @@ fn cli_replaces_only_a_writable_destination_that_is_still_there() {
     std::fs::set_permissions(&output, original).unwrap();
     run(false).unwrap();
     assert_eq!(std::fs::read(&output).unwrap(), b"new");
-    assert!(run(true).is_err());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    run(true).unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), b"new");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn cli_does_not_overwrite_a_file_that_appeared_during_export() {
+    for replace in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("video.mp4");
+        if replace {
+            std::fs::write(&output, b"old").unwrap();
+        }
+        let error = export::<anyhow::Error>(
+            MediaBackend::FfmpegCli,
+            &output,
+            &output,
+            &[],
+            &output,
+            |stage| {
+                std::fs::write(stage, b"new")?;
+                if replace {
+                    std::fs::remove_file(&output)?;
+                }
+                std::fs::write(&output, b"other")?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(std::fs::read(&output).unwrap(), b"other");
+        let message = crate::stitcher::remux::StitcherError::Publication(error).user_message();
+        assert!(message.contains("The destination appeared during export"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_follows_a_relative_link_and_stages_beside_the_real_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("videos");
+    std::fs::create_dir(&folder).unwrap();
+    let real = folder.join("original");
+    let link = dir.path().join("video.mp4");
+    std::fs::write(&real, b"old").unwrap();
+    std::os::unix::fs::symlink("videos/original", &link).unwrap();
+    export::<anyhow::Error>(MediaBackend::FfmpegCli, &link, &link, &[], &link, |stage| {
+        assert_eq!(
+            stage.parent().unwrap().parent().unwrap(),
+            folder.canonicalize().unwrap()
+        );
+        assert_eq!(stage.extension().unwrap(), "mp4");
+        std::fs::write(stage, b"new")?;
+        assert_eq!(std::fs::read(&real)?, b"old");
+        Ok(())
+    })
+    .unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&real).unwrap(), b"new");
 }
 
 #[test]
@@ -775,7 +832,9 @@ mod fixture {
         let (stage, warning) =
             checked(staged, |path| validate_playback(path, missing.as_os_str())).unwrap();
         assert_eq!(warning, Some(UNVERIFIED_EXPORT));
-        stage.publish(&dest, true).unwrap();
+        stage
+            .publish(&dest, writable_target(&dest).unwrap())
+            .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"native output");
     }
 
@@ -913,6 +972,9 @@ mod fixture {
                     .contains("Switch Media backend to FFmpeg program"),
                 "{id:?}: {err}"
             );
+            let message = err.user_message();
+            assert!(message.contains("Switch Media backend to FFmpeg program"));
+            assert!(!message.contains("Independent MP4 playback check failed"));
             assert_eq!(std::fs::read(&dest).unwrap(), known_good);
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
 
