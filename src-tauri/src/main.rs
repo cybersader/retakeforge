@@ -1744,6 +1744,17 @@ fn main() {
                     let app_handle = app_handle.clone();
                     let exit_latch = Arc::clone(&exit_latch);
                     tauri::async_runtime::spawn(async move {
+                        // First of all, a recording ends as it does when OBS stops, and the newest
+                        // project is written. Nothing below may come before that.
+                        let recorder = app_handle.clone();
+                        let _no_new_stream = recording::end_the_stream(&recorder.state()).await;
+                        let last = app_handle.clone();
+                        let saved = recording::in_time(recording::EXIT_LIMIT, move || {
+                            recording::finish(&last.state())
+                        });
+                        if !saved.await {
+                            tracing::error!(name: "rf.exit_unsaved", "The disk did not take the last save in time");
+                        }
                         transcription::commands::shutdown_and_wait(&app_handle).await;
                         let state = app_handle.state::<AppState>();
                         #[cfg(feature = "remote-share-iroh")]
@@ -1751,27 +1762,6 @@ fn main() {
                         state.kwin_sensor.shutdown().await;
                         state.obs_automation.shutdown().await;
                         state.diag.shutdown();
-                        // Flush the active spool's codec sidecar before exit. Periodic checkpoints
-                        // run every 64 GOPs / 30 s, so quitting a short session without a terminal
-                        // flush would leave empty `ranges` on disk and break codec provenance on
-                        // restart. Uses the same terminal merge as StreamStopped.
-                        let terminal_flush = match state.spool.lock() {
-                            Err(error) => Err(format!("GOP spool lock poisoned: {error}")),
-                            Ok(mut slot) => match slot.as_mut() {
-                                None => Ok(()),
-                                Some(spool) => spool
-                                    .merge_codec_sidecar(&state.buffer.codec_epochs())
-                                    .and_then(|()| spool.flush_codec_sidecar())
-                                    .map_err(|error| error.to_string()),
-                            },
-                        };
-                        if let Err(error) = terminal_flush {
-                            tracing::error!(
-                                "Recording integrity failure while finalizing codec sidecar at exit: {}",
-                                error
-                            );
-                        }
-                        recording::settle(&state);
                         exit_latch.allow_controlled_exit();
                         app_handle.exit(0);
                     });

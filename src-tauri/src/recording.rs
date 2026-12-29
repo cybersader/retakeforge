@@ -7,6 +7,7 @@
 
 use crate::buffer::SourceId;
 use crate::project_commands::{self, EndedTake};
+use crate::rtmp::CameraTurn;
 use crate::spool::GopSpool;
 use crate::types::{Project, ProjectStatus, TakeState};
 use crate::video::Gop;
@@ -342,6 +343,41 @@ pub fn stream_stopped(app: &AppState, last_pts_ms: u64) -> Option<Project> {
         log_stop(cause, step, os_error, ended);
     }
     project
+}
+
+/// How long quitting waits for the last footage of a stream, and then for the disk.
+const STREAM_LIMIT: Duration = Duration::from_secs(2);
+pub const EXIT_LIMIT: Duration = Duration::from_secs(8);
+
+/// Quitting ends the connection to OBS, so that the pictures since the last keyframe become a group too
+/// and the recording ends like any other. No new stream comes in while the result is held.
+pub async fn end_the_stream(app: &AppState) -> CameraTurn {
+    let receiving = app.rtmp_server.obs_is_here();
+    let held = app.rtmp_server.camera_turn();
+    let until = Instant::now() + STREAM_LIMIT;
+    while receiving && app.assignment_started.load(SeqCst) && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    held
+}
+
+/// The last word before the app ends: no Take grows, the index is complete, and the newest project is on
+/// the disk. A save that is still running comes first.
+pub fn finish(app: &AppState) {
+    if app.assignment_started.load(SeqCst) {
+        stream_stopped(app, app.stats.last_timestamp_ms.load(SeqCst));
+    } else if let Err(failure) = finish_index(app) {
+        log_stop(failure.cause, failure.step, failure.os_error, None);
+    }
+    settle(app);
+    app.saver.close();
+    project_commands::autosave_project(app);
+}
+
+/// Do blocking work, but wait for it no longer than `limit`. Returns whether it was done by then.
+pub async fn in_time(limit: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    let done = tokio::time::timeout(limit, tokio::task::spawn_blocking(work)).await;
+    matches!(done, Ok(Ok(())))
 }
 
 /// Late codec headers and the last assignments go into the index beside the footage.
@@ -854,6 +890,65 @@ mod tests {
             takes_on_disk(r.dir.path(), &project),
             [vec![0, 1, 2, 3], vec![5, 6]]
         );
+    }
+
+    #[test]
+    fn quitting_in_the_middle_of_a_take_keeps_all_of_it() {
+        for paused in [false, true] {
+            let mut r = Recorder::new();
+            let id = project_commands::create_project_impl(&r.app, "Quit")
+                .unwrap()
+                .id;
+            r.press_start().unwrap();
+            for _ in 0..3 {
+                r.second();
+            }
+            // The last groups are not in the project file yet, and its disk is slow.
+            r.saves_itself = false;
+            r.app.slow_save_ms.store(100, SeqCst);
+            for _ in 0..2 {
+                r.second();
+            }
+            if paused {
+                pause(&r.app, true).unwrap();
+            }
+            finish(&r.app);
+
+            let dir = project_commands::project_dir_for(r.dir.path(), id);
+            let saved = crate::storage::load_project(&dir).unwrap();
+            assert_eq!(saved.status, ProjectStatus::Draft);
+            assert_eq!(saved.recording_take_id, None);
+            assert_eq!(
+                takes_on_disk(r.dir.path(), &saved),
+                [vec![0, 1, 2, 3, 4]],
+                "paused: {paused}"
+            );
+        }
+    }
+
+    #[test]
+    fn quitting_waits_for_a_save_that_is_under_way() {
+        let r = Recorder::new();
+        let app = &r.app;
+        app.slow_save_ms.store(300, SeqCst);
+        std::thread::scope(|scope| {
+            scope.spawn(|| project_commands::autosave_project(app));
+            std::thread::sleep(Duration::from_millis(50));
+            app.project.write().unwrap().name = "Newest".into();
+            finish(app);
+        });
+        let saved = crate::storage::load_project(&r.dir.path().join("autosave")).unwrap();
+        assert_eq!(saved.name, "Newest");
+        assert_eq!(app.saves.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn quitting_does_not_wait_for_ever() {
+        let began = Instant::now();
+        let limit = Duration::from_millis(100);
+        assert!(!in_time(limit, || std::thread::sleep(Duration::from_millis(700))).await);
+        assert!(began.elapsed() < Duration::from_millis(500));
+        assert!(in_time(limit, || {}).await);
     }
 
     /// Prints the numbers for the pull request: `--nocapture`.
