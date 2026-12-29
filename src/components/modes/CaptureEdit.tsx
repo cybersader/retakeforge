@@ -19,6 +19,7 @@ import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause"
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
 import { resolveCaptureTargetTake } from "../../lib/captureTarget";
 import { setAllSegsCollapsed } from "../../lib/segmentCollapse";
+import { createProjectExport } from "../../lib/projectExport";
 import { hasTauri } from "../../lib/globalKeymap";
 import { tauriThumb } from "../../lib/thumbScheduler";
 import { log } from "../../logger";
@@ -298,7 +299,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
       </div>
       <div ref={exportRoot} class="relative flex shrink-0 items-center gap-2">
         <Show when={props.exportMsg}>
-          <span class="max-w-[140px] truncate text-[10px] text-text-secondary" title={props.exportMsg}>{props.exportMsg}</span>
+          <span role="status" class="text-[10px] text-text-secondary">{props.exportMsg}</span>
         </Show>
         <div class="flex">
           <button
@@ -838,36 +839,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     log.info("action", "export → Export-Prep");
     void dispatchCommandById(registry?.commands() ?? [], "mode.export-prep", { source: "ui" });
   };
-  // Direct MP4 export from the split-button dropdown using the same export_project backend
-  // path as Export-Prep (all shipping takes concatenated) without leaving Capture-Edit.
-  const [exportMsg, setExportMsg] = createSignal("");
-  const [exportWarning, setExportWarning] = createSignal("");
-  const quickExportNow = async () => {
-    if (!hasTauri()) { setExportMsg("Export needs the desktop app."); return; }
-    try {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      const { invoke } = await import("@tauri-apps/api/core");
-      const path = await save({ title: "Quick export MP4", defaultPath: "retake-export.mp4", filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
-      if (!path) return;
-      setExportWarning("");
-      setExportMsg("Exporting…");
-      log.info("action", "quick export now → export_project");
-      const res = await invoke<{ success: boolean; error?: string; warning?: string }>("export_project", { outputPath: path });
-      log.info("action", `quick export result: ${JSON.stringify(res)}`);
-      if (!res.success) {
-        setExportMsg(`Export failed: ${res.error ?? "Unknown error"}`);
-      } else if (res.warning) {
-        setExportMsg("");
-        setExportWarning(res.warning);
-      } else {
-        setExportMsg("Exported");
-        setTimeout(() => setExportMsg((current) => current === "Exported" ? "" : current), 4000);
-      }
-    } catch (e) {
-      log.error("action", `quick export failed: ${e}`);
-      setExportMsg(`Export failed: ${e}`);
-    }
-  };
+  const { run: quickExportNow, status: exportMsg, warning: exportWarning } =
+    createProjectExport(proj.totalOutputMs, true);
   const actionCommand = (actionBarId: string) =>
     ACTION_CATALOG.find((entry) => entry.actionBarId === actionBarId)?.commandId;
   const actionStatus = (actionBarId: string) => {

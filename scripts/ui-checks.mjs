@@ -17,12 +17,23 @@ export async function uiChecks(p, base) {
   const { results, run: section } = createSectionRunner(p, "ui-checks");
 
   await openProject(p, base);
+  const quickExport = async () => {
+    await clickText(p, /export options/i, "button", "title");
+    await clickText(p, /Quick export to MP4/i, '[role="menuitem"]');
+  };
+  const fullMessage = text => [...document.querySelectorAll('[role="status"]')].some(el =>
+    el.textContent.includes(text) && el.clientWidth > 0 && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight);
+  await section("emptyQuickExport", async () => {
+    await quickExport();
+    return { PASS: await p.evaluate(fullMessage, "Nothing to export. Record a Take or mark one Good.") };
+  });
   await section("emptyExport", async () => {
     await clickText(p, /^Export-Prep/i, "button", "title");
     await p.keyboard.press("e");
-    const message = await waitFor(p, () => [...document.querySelectorAll('[role="status"]')]
-      .find(el => el.textContent.includes("Nothing to export"))?.textContent);
-    return { message, PASS: message.includes("Record a Take or mark one Good") };
+    const message = "Nothing to export. Record a Take or mark one Good.";
+    await waitFor(p, fullMessage, 2000, message);
+    await new Promise(resolve => setTimeout(resolve, 8200));
+    return { message, PASS: await p.evaluate(fullMessage, message) };
   });
   await clickText(p, /^Capture-Edit/i, "button", "title");
   await p.$eval('[data-rf-name="Start recording"]', el => el.click());
@@ -34,6 +45,30 @@ export async function uiChecks(p, base) {
   await growing(1);
   await clickText(p, /^Retry/i);
   await growing(2);
+
+  await section("quickExportFeedback", async () => {
+    const changed = "Project changed during export setup. Check the project and retry.";
+    const warning = "Playback unverified. Open the MP4 to check it.";
+    // Only mock desktop IPC for these clicks. The simulated project keeps running.
+    await p.evaluate((changed, warning) => {
+      let attempt = 0;
+      window.__TAURI_INTERNALS__ = { invoke: async command => {
+        if (command === "plugin:dialog|save") return "video.mp4";
+        if (command !== "export_project") return;
+        if (++attempt === 1) throw changed;
+        return { success: true, warning };
+      } };
+    }, changed, warning);
+    try {
+      await quickExport();
+      await waitFor(p, fullMessage, 2500, changed);
+      await quickExport();
+      await waitFor(p, fullMessage, 2500, warning);
+      return { PASS: !await p.evaluate(fullMessage, changed) };
+    } finally {
+      await p.evaluate(() => { delete window.__TAURI_INTERNALS__; });
+    }
+  });
 
   await section("renameFocus", async () => {
     await p.focus('[data-rf-name="Collapse segment"]');
@@ -313,7 +348,9 @@ export async function uiChecks(p, base) {
   });
 
   const expected = [
+    "emptyQuickExport",
     "emptyExport",
+    "quickExportFeedback",
     "pausedUndo",
     "renameFocus",
     "studioOracles",
