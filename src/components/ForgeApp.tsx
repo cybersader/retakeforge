@@ -43,6 +43,7 @@ export function ForgeApp(props: { source?: ProjectSource }) {
       <AppFrame
         source={props.source}
         onHome={() => { log.warn("forge", "onHome() → setOpened(undefined) [brand clicked?]"); setOpened(undefined); }}
+        onOpenProject={(id) => setOpened(id)}
       />
     </Show>
   );

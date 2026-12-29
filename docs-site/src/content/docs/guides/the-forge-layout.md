@@ -1,38 +1,42 @@
 ---
 title: The Forge Layout
-description: How the Workspace Picker, four workflow modes, and Capture-Edit panels fit together in RetakeForge.
+description: How the project picker, four workflow modes, top bar, and Capture panels fit together in RetakeForge.
 ---
 
-When you open RetakeForge in Creator Mode, you start on the **Workspace Picker**, where you create or open a project. Once a project is open, RetakeForge uses a four-mode workspace shell called **The Forge** (`AppFrame`).
+When you open RetakeForge in Creator Mode, you start on the **Choose a project** screen (with the **Welcome to RetakeForge** setup guide shown on first launch, and available again via **Setup guide** at the top right). Once you open a project, RetakeForge shows its four-mode workspace called **The Forge**.
 
-## Four Workflow Modes
+## Top Bar and Four Workflow Modes
 
-Switch modes from the top bar, with **Ctrl/Cmd+1** through **Ctrl/Cmd+4**, or with **[** and **]**:
+The top bar contains the RetakeForge mark (click to return to **Choose a project**), your editable project name, the **File**, **Edit**, **View**, and **Help** menus, the mode tabs, **Library**, and status controls on the right (**Undo**, **Redo**, **Settings**, `saved` autosave indicator, video status pill **LIVE VIDEO** or **NO VIDEO**, and the **OBS** menu).
 
-| Mode | Shortcut | Purpose |
-|------|----------|---------|
-| **Capture-Edit** | `Ctrl/Cmd+1` | Primary workspace for live capture, retakes, markers, and quick take preview |
-| **Cull** *(experimental)* | `Ctrl/Cmd+2` | Fast take triage across segments |
-| **Review** *(experimental)* | `Ctrl/Cmd+3` | Playback review and side-by-side take comparison |
-| **Export-Prep** | `Ctrl/Cmd+4` | Assembled cut preview, chapter editing, marker promotion, and MP4 export |
+Switch modes from the top bar, with **Ctrl+1** through **Ctrl+4** (**Cmd+1** through **Cmd+4** on macOS), or with **[** and **]**:
 
-The primary creator flow today is **Capture-Edit** into **Export-Prep**.
+| Tab Label | Full Mode Name | Shortcut | Purpose |
+|-----------|----------------|----------|---------|
+| **Capture** | Capture-Edit | `Ctrl/Cmd+1` | Primary workspace for live capture, retakes, markers, notes, and Take preview |
+| **Cull** `EXP` | Cull *(experimental)* | `Ctrl/Cmd+2` | Grid triage of Takes across Segments |
+| **Review** `EXP` | Review *(experimental)* | `Ctrl/Cmd+3` | Single-Take view and side-by-side Compare overlay |
+| **Export** | Export-Prep | `Ctrl/Cmd+4` | Assembled cut preview, chapter editing, marker promotion, and MP4 export |
 
-## Capture-Edit Workspace
+The primary creator flow uses **Capture** and **Export**. Clicking **Library** opens your saved clips library overlay; click back to return to your project.
 
-**Capture-Edit** brings the core recording and curation tools into one view:
+## Capture Workspace
+
+**Capture** brings live recording and quick Take review into one view:
 
 | Panel | Purpose |
 |-------|---------|
-| **Segment Browser** | Segment cards with take rows, keep-status badges, and recording anchor selection |
-| **Viewport** | Live feed during capture, or take preview with frame-step scrubbing (`Left` / `Right`) |
-| **Take Inspector** | Details, markers, and keep-status actions for the focused take |
-| **Action Bar** | Capture controls for New Segment, +Take, Retry, Rewind, Pause, markers, and Quick Export |
+| **Segment Browser** (`SEGMENTS`) | Segment cards with Take rows, state badges, combined Good Take duration, inline rename, drag reorder, and delete confirmation |
+| **Viewport and Transport** | Live preview from OBS (running about one keyframe interval plus a second behind OBS) or playback of an opened Take with **PREVIEW ESC** at top left, **Start Recording** when video arrives before recording begins, scrubber, and frame-step popover |
+| **Take Inspector** | Current Take header, auto-saving **Note** box, transcript controls (where available), and editable **Markers in this take** list |
+| **Action Bar** | Default visible buttons for **Rewind**, **+ Segment**, **+ Take**, **Retry**, **Discard**, **Marker**, **Label** (disabled), **Pause**/**Resume**, and the **Export** split button (with **Quick export to MP4…** in its menu). **Good** and **Chapter** are hidden from the bar by default and can be enabled in **Settings > Action bar**; their hotkeys (**G** and **C**) always work in Capture |
 
-You can adjust the viewport size preset or use the manual resize handle to give more room to the viewport or segment list.
+Use the **⋯** button at the top right of the Viewport to pick a column size preset (**S**, **M**, **L**), force aspect ratio, toggle the stats overlay, or enter **Manual resize** mode to drag the divider between the Segment Browser and the right column. Click the expand icon beside **⋯** to enter theater mode (**Esc** exits).
+
+RetakeForge supports windows down to 800 by 500 pixels. At smaller window sizes, the live preview keeps its picture, the Action Bar scrolls horizontally while keeping **Export** pinned on the right, and the **Export** dropdown menu opens upward above the bar.
 
 :::note
-Draggable zone borders, layout presets (**F5** / **F6** / **F7**), and the Layout Editor (**E**) belong only to the retained legacy layout prototype (`?ui=legacy`). In the default Forge workspace, **E** runs **Export MP4** when you are in Export-Prep.
+Draggable zone borders, layout presets (**F5**, **F6**, **F7**), and the Layout Editor (**E**) belong only to the retained legacy layout prototype (`?ui=legacy`). In the default Forge workspace, **E** runs **Export MP4** when you are in **Export-Prep**.
 :::
 
 ## Planned Layout Capabilities

@@ -1,3 +1,4 @@
+import type { Hints } from "../../lib/hint";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import {
   AlertTriangle,
@@ -37,6 +38,8 @@ export interface GalleryKeys {
 }
 
 export interface LibraryGalleryProps {
+  hints: Hints;
+  covered: boolean;
   packs: ReviewPacks;
   meta: TakeMetaController;
   thumbs: TakeThumbsController;
@@ -435,11 +438,14 @@ export function LibraryGallery(props: LibraryGalleryProps) {
     if (windowOnTop() || (now && (scroller.contains(now) || couchTop?.contains(now)) && now !== scroller)) return;
     if (!c.loading()) focusChosen();
   }
+  const hasClips = () => !!props.takes.length && !c.loading() && !c.error();
+  const hint = props.hints.during(() => props.couch && hasClips() && !props.covered && !props.interactionLocked ? "gallery" : undefined);
   function key(pressed: RemoteKey, repeat: boolean): boolean {
     const now = document.activeElement as HTMLButtonElement;
     if (pressed === "ok") {
       if (!props.couch) return false; // Reached with Tab, so Enter presses it as always.
       if (now instanceof HTMLButtonElement && (scroller.contains(now) || couchTop?.contains(now))) {
+        props.hints.learned("gallery");
         props.onRemotePress(now);
         return true;
       }
@@ -452,7 +458,7 @@ export function LibraryGallery(props: LibraryGalleryProps) {
       if (pressed === "left" || pressed === "right") column = undefined;
       else column ??= middle(now);
       const next = nextInGrid(all.map(el => el.getBoundingClientRect()), at, pressed, column ?? 0);
-      if (next !== undefined) choose(all[next], all);
+      if (next !== undefined) { props.hints.learned("gallery"); choose(all[next], all); }
       // A held key stops at the first row.
       else if (pressed === "up" && !repeat) topButtons()[0]?.focus();
       return true;
@@ -764,8 +770,8 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         </Show>
       </div>
       <Show when={props.couch}>
-        <footer class="rf-couch-foot">
-          <p>{props.takes.length ? "The arrows choose a clip, and OK plays it. Back goes to the camera."
+        <footer class="rf-couch-foot" style={{ visibility: !hasClips() || hint() ? "visible" : "hidden" }}>
+          <p>{hasClips() ? "The arrows choose a clip, and OK plays it. Back goes to the camera."
             : narrowed() ? "OK shows all clips. Back goes to the camera." : "OK or Back goes to the camera."}</p>
           <Show when={props.takes.length}>
             <p>To name, trim, tag or search clips, use the mouse and keyboard.</p>

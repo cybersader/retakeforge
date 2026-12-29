@@ -1,4 +1,5 @@
 import { Show, type JSX } from "solid-js";
+import type { Hints } from "../../lib/hint";
 import { MIN_PLAY_MS, wholeSeconds } from "../../types/delayLoop";
 
 export const seconds = (ms: number) => { const n = wholeSeconds(ms); return n === 1 ? "1 second" : `${n} seconds`; };
@@ -23,7 +24,8 @@ export function StartBar(props: {
   sameTime: boolean;
   waiting: string;
   /** What the button is for, as long as somebody may not know it. */
-  hint: string;
+  hints: Hints;
+  arriving: boolean;
   /** Play was pressed before there was enough video. */
   pressed: boolean;
   play: (event: MouseEvent) => void;
@@ -32,13 +34,16 @@ export function StartBar(props: {
   notes: JSX.Element;
 }) {
   const delay = () => Math.min(props.latest, Math.max(MIN_PLAY_MS, props.waited ?? 0));
-  const note = () => {
+  const message = () => {
     const waited = props.waited, left = props.latest - (waited ?? 0);
     if (waited === undefined) return props.waiting;
     if (props.pressed) return "Starts in a moment";
     if (props.sameTime) return `Starts by itself at ${seconds(props.latest)}`;
-    return left <= LAST_SECONDS_MS ? `Starts by itself in ${seconds(Math.ceil(Math.max(left, 1) / 1000) * 1000)}` : props.hint;
+    return left <= LAST_SECONDS_MS ? `Starts by itself in ${seconds(Math.ceil(Math.max(left, 1) / 1000) * 1000)}` : undefined;
   };
+  const play = props.hints.during(() => props.held && props.arriving && !message() ? "play" : undefined);
+  const prompt = "Press when you are ready to watch";
+  const note = () => message() ?? (play() ? prompt : "");
   return <div class="rf-start" data-fr="rf-capture-slate" data-rf-start={props.held ? "held" : "live"} data-rf-holding={props.held ? "true" : undefined}
     data-rf-elapsed={props.held ? Math.round(props.waited ?? 0) : undefined}>
     <Show when={props.why}><p class="rf-start-why" data-rf-why="true">{props.why}</p></Show>
@@ -59,7 +64,7 @@ export function StartBar(props: {
           <button type="button" class="rf-cap-btn rf-start-quiet" data-rf-hold-stop="true" data-rf-stop="true" onClick={props.stop}>Stop</button>
         </Show>
         <div class="rf-start-end" data-rf-start-end="true">
-          <Show when={props.held} fallback={props.camera}><span class="rf-start-note rf-num" role="status" data-rf-hold-note="true" data-empty={note() ? undefined : "true"}>{note()}</span></Show>
+          <Show when={props.held} fallback={props.camera}><span class="rf-start-note rf-num" role="status" data-rf-hold-note="true" data-prompt={prompt} data-empty={note() ? undefined : "true"}>{note()}</span></Show>
         </div>
       </div>
     </div>

@@ -30,6 +30,8 @@ const KNOWN: &[(&str, &[&str])] = &[
     (LAST_DELAY, &["none", "12", "45"]),
     // Nobody sets this one. It says whether Live Delay last showed the video from OBS.
     ("videoFrom", &["auto", "obs"]),
+    // One yes/no flag per hint, in the order in hint.ts.
+    ("learnedHints", &["0000000000000", "1111111111111"]),
 ];
 /// Someone may have limited what people can do on the TV. If that cannot be read, the limit stays.
 const LIMIT: (&str, &str) = ("adjustOnTv", "off");
@@ -60,6 +62,9 @@ fn known(name: &str, value: &str) -> Option<(&'static str, String)> {
     let (name, values) = KNOWN.iter().find(|(known, _)| *known == name)?;
     let possible = MIN_PLAY_MS..=MAX_PLAY_MS;
     let fits = values.contains(&value)
+        || (*name == "learnedHints"
+            && value.len() == 13
+            && value.bytes().all(|b| matches!(b, b'0' | b'1')))
         || (*name == LAST_DELAY && seconds(value).is_some_and(|ms| possible.contains(&ms)));
     fits.then(|| (*name, value.into()))
 }
@@ -354,6 +359,24 @@ mod tests {
     }
 
     #[test]
+    fn learning_and_resetting_hints_preserves_older_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        file(
+            path,
+            r#"{"version":1,"settings":{"adjustOnTv":"off","delaySeconds":"7"}}"#,
+        );
+        assert_eq!(ask(&loaded(path)).chosen["learnedHints"], "0000000000000");
+        for flags in ["1010010000000", "0000000000000"] {
+            set(&loaded(path), "learnedHints", flags);
+            let saved = content(path).unwrap().unwrap();
+            assert_eq!(saved["adjustOnTv"], "off");
+            assert_eq!(saved["delaySeconds"], "7");
+            assert_eq!(ask(&loaded(path)).chosen["learnedHints"], flags);
+        }
+    }
+
+    #[test]
     fn the_page_and_this_file_know_the_same_settings() {
         let shared: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
             "../../../scripts/fixtures/replay-settings.json"
@@ -382,6 +405,9 @@ mod tests {
             ("delaySeconds", "7.1234"),
             ("delaySeconds", "+7"),
             ("delaySeconds", "7e0"),
+            ("learnedHints", "000000000000"),
+            ("learnedHints", "00000000000001"),
+            ("learnedHints", "000000000000x"),
             ("title", "A name"),
             ("", ""),
         ] {

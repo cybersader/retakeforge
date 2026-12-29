@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createSignal, onCleanup, type JSX } from "solid-js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { ChevronRight } from "../library/LibraryIcons";
 import {
   RELEASES_PAGE,
   compareVersions,
@@ -635,9 +636,10 @@ export function UpdateSettings(props: UpdateSettingsProps) {
                 </p>
               </fieldset>
 
-              <details class="rounded border border-border">
-                <summary class="cursor-pointer px-3 py-2 text-sm text-text-primary">
-                  For technicians: other update sources and file details
+              <details class="group rounded border border-border">
+                <summary class="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-sm text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden [&::marker]:hidden">
+                  <ChevronRight class="h-3.5 w-3.5 shrink-0 transition-transform motion-reduce:transition-none group-open:rotate-90" />
+                  <span>For technicians: other update sources and file details</span>
                 </summary>
                 <div class="flex flex-col gap-4 border-t border-border p-3">
                   <div class="flex flex-col gap-1.5">

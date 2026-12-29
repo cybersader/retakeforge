@@ -17,6 +17,77 @@ export async function uiChecks(p, base) {
   const { results, run: section } = createSectionRunner(p, "ui-checks");
 
   await openProject(p, base);
+  const toggle = 'button[title="Export options"]';
+  const menu = '[data-module="action-bar"] [role="menu"]';
+  const quickExport = async () => {
+    await p.click(toggle);
+    const item = await p.$eval(`${menu} [role="menuitem"]:last-child`, el => {
+      const rect = el.getBoundingClientRect();
+      const panel = el.closest('[role="menu"]').getBoundingClientRect();
+      const bar = el.closest('[data-module="action-bar"]');
+      const scroll = bar.querySelector('.overflow-x-auto').getBoundingClientRect();
+      const split = bar.querySelector('button[title^="Export "]').getBoundingClientRect();
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+      return {
+        x, y, hit: el.contains(document.elementFromPoint(x, y)),
+        visible: panel.left >= 0 && panel.right <= innerWidth && panel.top >= 0 && panel.bottom <= bar.getBoundingClientRect().top,
+        separate: scroll.right <= split.left,
+      };
+    });
+    // A DOM click would activate the item even if a parent clipped the menu.
+    await p.mouse.click(item.x, item.y);
+    return { ...item, closed: !await p.$(menu) };
+  };
+  const fullMessage = text => [...document.querySelectorAll('[role="status"]')].some(el =>
+    el.textContent.includes(text) && el.clientWidth > 0 && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight);
+  await section("emptyQuickExport", async () => {
+    const original = p.viewport();
+    const sizes = [];
+    try {
+      for (const [width, height] of [[1440, 900], [800, 500]]) {
+        await p.setViewport({ width, height });
+        await waitForSettledLayout(p, { selectors: [toggle] });
+        const item = await quickExport();
+        const message = await p.evaluate(fullMessage, "Nothing to export. Record a Take or mark one Good.");
+        sizes.push({ width, ...item, message });
+        if (!item.closed) await p.keyboard.press("Escape");
+      }
+    } finally {
+      await p.setViewport(original);
+    }
+    return { sizes, PASS: sizes.every(s => s.hit && s.visible && s.separate && s.closed && s.message) };
+  });
+  await section("exportMenuKeys", async () => {
+    await p.focus(toggle);
+    await p.keyboard.press("Enter");
+    const focused = text => {
+      const item = document.activeElement;
+      return item.textContent.includes(text) && getComputedStyle(item).outlineStyle !== "none";
+    };
+    const first = await p.evaluate(focused, "Review in Export-Prep");
+    await p.keyboard.press("ArrowDown");
+    const second = await p.evaluate(focused, "Quick export to MP4");
+    await p.keyboard.press("Escape");
+    const restored = !await p.$(menu) && await p.$eval(toggle, el => el === document.activeElement);
+    await p.keyboard.press("Enter");
+    await p.keyboard.press("Tab");
+    const tab = await p.evaluate(focused, "Quick export to MP4");
+    await p.keyboard.press("Enter");
+    const activated = !await p.$(menu) && await p.$eval(toggle, el => el === document.activeElement);
+    await p.click(toggle);
+    await p.mouse.click(2, 100);
+    const outside = !await p.$(menu);
+    return { first, second, restored, tab, activated, outside, PASS: first && second && restored && tab && activated && outside };
+  });
+  await section("emptyExport", async () => {
+    await clickText(p, /^Export-Prep/i, "button", "title");
+    await p.keyboard.press("e");
+    const message = "Nothing to export. Record a Take or mark one Good.";
+    await waitFor(p, fullMessage, 2000, message);
+    await new Promise(resolve => setTimeout(resolve, 8200));
+    return { message, PASS: await p.evaluate(fullMessage, message) };
+  });
+  await clickText(p, /^Capture-Edit/i, "button", "title");
   await p.$eval('[data-rf-name="Start recording"]', el => el.click());
   // Retry must have a non-empty take to demote; the new take must ship in the cut.
   const growing = n => waitFor(p, count => {
@@ -26,6 +97,65 @@ export async function uiChecks(p, base) {
   await growing(1);
   await clickText(p, /^Retry/i);
   await growing(2);
+
+  await section("quickExportFeedback", async () => {
+    const changed = "Project changed during export setup. Check the project and retry.";
+    const warning = "Playback unverified. Open the MP4 to check it.";
+    // Only mock desktop IPC for these clicks. The simulated project keeps running.
+    await p.evaluate((changed, warning) => {
+      let attempt = 0;
+      window.__TAURI_INTERNALS__ = { invoke: async command => {
+        if (command === "plugin:dialog|save") return "video.mp4";
+        if (command !== "export_project") return;
+        if (++attempt === 1) throw changed;
+        return { success: true, warning };
+      } };
+    }, changed, warning);
+    try {
+      await quickExport();
+      await waitFor(p, fullMessage, 2500, changed);
+      await quickExport();
+      await waitFor(p, fullMessage, 2500, warning);
+      return { PASS: !await p.evaluate(fullMessage, changed) };
+    } finally {
+      await p.evaluate(() => { delete window.__TAURI_INTERNALS__; });
+    }
+  });
+
+  await section("renameFocus", async () => {
+    await p.focus('[data-rf-name="Collapse segment"]');
+    await p.keyboard.press("Tab");
+    const visible = await waitFor(p, () => {
+      const button = document.activeElement;
+      const style = getComputedStyle(button);
+      return button.title === "Rename segment" && style.opacity === "1" && style.outlineStyle !== "none";
+    }, 2000);
+    return { PASS: visible };
+  });
+  await p.evaluate(() => document.activeElement.blur());
+
+  await section("pausedUndo", async () => {
+    const region = await p.$('[role="status"][data-rf-name="Undo status"]');
+    const reason = el => el.isConnected && el.textContent.includes("Stop streaming in OBS before undoing edits");
+    const empty = el => el.isConnected && !el.textContent.trim();
+    const mounted = region && await region.evaluate(empty);
+    await p.keyboard.press("Space");
+    await p.waitForSelector('[data-rf-name="Capture paused"]', { timeout: 2000 });
+    await p.keyboard.down("Control");
+    await p.keyboard.press("z");
+    await p.keyboard.up("Control");
+    const keys = mounted && await waitFor(p, reason, 1500, region);
+    await waitFor(p, () => !document.body.textContent.includes("Stop streaming in OBS before undoing edits"));
+    const cleared = mounted && await region.evaluate(empty);
+    // The simulated pause expires after three seconds. Pause again for the button.
+    await p.keyboard.press("Space");
+    await p.waitForSelector('[data-rf-name="Capture paused"]', { timeout: 2000 });
+    await p.click('[data-rf-name="Undo"]');
+    const button = mounted && await waitFor(p, reason, 1500, region);
+    await p.keyboard.press("Space");
+    await region?.dispose();
+    return { mounted, keys, cleared, button, PASS: !!(keys && cleared && button) };
+  });
 
   // Studio-wide geometry, accessibility, and media-plane invariance on Capture-Edit + Export-Prep
   await section("studioOracles", async () => {
@@ -70,7 +200,7 @@ export async function uiChecks(p, base) {
       const items = [...document.querySelectorAll('[role="menuitem"]')].map((e) => (e.textContent || "").trim());
       return { count: items.length, hasQuick: items.some((t) => /Quick export to MP4/i.test(t)), hasReview: items.some((t) => /Review in Export-Prep/i.test(t)) };
     });
-    await clickText(p, /Review in Export-Prep/i, '[role="menuitem"]');
+    await p.click('[data-module="action-bar"] [role="menuitem"]:first-child');
     const switched = await waitFor(p, () => !!document.querySelector('[data-rf-name="Assembled timeline"]'));
     // Compact layouts shorten the mode labels. The full name stays in the title.
     await clickText(p, /^Capture-Edit/i, "button", "title");
@@ -148,8 +278,14 @@ export async function uiChecks(p, base) {
       if (!current || current === previous) return false;
       return { blocks: document.querySelectorAll('[data-rf-name="Assembled timeline"] button').length };
     }, 10_000, duration, initial);
-    const PASS = after.blocks === before + 1 && after.flashing === 1 && reconciledBlocks === after.blocks;
-    return { before, after, reconciledBlocks, PASS };
+    // Capture stays mounted behind Export-Prep. Both totals should now include the retry
+    // and the earlier Take we just made Good. Read both in the same rendering frame.
+    const totals = await p.evaluate(() => ({
+      segment: document.querySelector('[data-rf-name="Segment duration"]')?.textContent,
+      output: document.querySelector('[data-rf-name="Assembled timeline"] > span')?.textContent,
+    }));
+    const PASS = !!totals.output && totals.segment === totals.output.padStart(5, "0") && after.blocks === before + 1 && after.flashing === 1 && reconciledBlocks === after.blocks;
+    return { before, after, reconciledBlocks, totals, PASS };
   });
 
   await section("trickPlay", async () => {
@@ -268,6 +404,12 @@ export async function uiChecks(p, base) {
   });
 
   const expected = [
+    "emptyQuickExport",
+    "exportMenuKeys",
+    "emptyExport",
+    "quickExportFeedback",
+    "pausedUndo",
+    "renameFocus",
     "studioOracles",
     "exportMenu",
     "theater",

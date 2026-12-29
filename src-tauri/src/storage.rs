@@ -4,7 +4,10 @@
 
 use crate::types::{Project, SettingsPatch, Workspace};
 use std::fs;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -28,12 +31,38 @@ fn rf_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), StorageError> {
+    let temp = write_beside(path, value)?;
+    install(&temp, path)
+}
+
+/// Write the whole document next to `path` first, so that a full disk leaves the old one as it is.
+fn write_beside<T: serde::Serialize>(path: &Path, value: &T) -> Result<PathBuf, StorageError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(value)?;
-    fs::write(path, json)?;
-    Ok(())
+    let temp = path.with_extension(format!(
+        "json.tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(json.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(temp)
+}
+
+fn install(temp: &Path, path: &Path) -> Result<(), StorageError> {
+    fs::rename(temp, path).map_err(|error| {
+        let _ = fs::remove_file(temp);
+        error.into()
+    })
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
@@ -41,22 +70,69 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StorageEr
     Ok(serde_json::from_str(&s)?)
 }
 
-// project_dir/.retakeforge/project.json
-pub fn save_project(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
-    write_json(&rf_path(project_dir, "project.json"), p)
-}
-pub fn load_project(project_dir: &Path) -> Result<Project, StorageError> {
-    read_json(&rf_path(project_dir, "project.json"))
+/// Project files are written one after another. Whoever comes second reads after the first has written.
+static SAVES: Mutex<()> = Mutex::new(());
+
+fn saving() -> MutexGuard<'static, ()> {
+    SAVES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Save with one-deep backup rotation: moves the previous `project.json` to
-/// `project.json.bak` first so a mid-write crash leaves the prior snapshot recoverable.
-pub fn save_project_with_backup(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
-    let path = rf_path(project_dir, "project.json");
-    if path.exists() {
-        let _ = fs::rename(&path, rf_path(project_dir, "project.json.bak"));
+// project_dir/.retakeforge/project.json
+pub fn save_project(project_dir: &Path, p: &Project) -> Result<(), StorageError> {
+    let _saving = saving();
+    write_json(&rf_path(project_dir, "project.json"), p)
+}
+
+/// If only the backup is there, it is the project.
+pub fn load_project(project_dir: &Path) -> Result<Project, StorageError> {
+    match read_json(&rf_path(project_dir, "project.json")) {
+        Err(StorageError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+            read_json(&rf_path(project_dir, "project.json.bak")).map_err(|_| error.into())
+        }
+        read => read,
     }
-    write_json(&path, p)
+}
+
+pub fn has_project(project_dir: &Path) -> bool {
+    ["project.json", "project.json.bak"]
+        .iter()
+        .any(|name| rf_path(project_dir, name).exists())
+}
+
+/// Save what `read` returns, and keep the version before as `project.json.bak`. `read` runs when it is
+/// this save's turn, so the newest project is always written last. `report` runs before the next save
+/// may begin, so what the page says about saving always belongs to the newest one.
+pub fn save_newest(
+    read: impl FnOnce() -> Option<(PathBuf, Project)>,
+    report: impl FnOnce(&Result<(), StorageError>),
+) -> Result<(), StorageError> {
+    let _saving = saving();
+    let saved = read()
+        .ok_or_else(|| std::io::Error::other("the project cannot be read").into())
+        .and_then(|(project_dir, project)| {
+            let path = rf_path(&project_dir, "project.json");
+            let temp = write_beside(&path, &project)?;
+            keep_backup(&path);
+            install(&temp, &path)
+        });
+    report(&saved);
+    saved
+}
+
+/// `project.json` stays where it is until the new version takes its place. A second name for the same
+/// bytes becomes the backup. Without one the older backup stays, which is better than no save.
+fn keep_backup(path: &Path) {
+    let temp = path.with_extension(format!("json.bak-{}", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    if fs::hard_link(path, &temp).is_err() && fs::copy(path, &temp).is_err() {
+        let _ = fs::remove_file(&temp);
+        return;
+    }
+    if fs::rename(&temp, path.with_extension("json.bak")).is_err() {
+        let _ = fs::remove_file(&temp);
+    }
 }
 
 // workspace_root/.retakeforge/workspace.json
@@ -237,6 +313,28 @@ pub fn non_archived_project_seq_ranges(
     }
 }
 
+/// The highest group that any project names, open, deleted or only in its backup. A group with that
+/// number may be missing on the disk, but no other group may ever get it.
+pub fn highest_project_group(data_dir: &Path) -> Option<u64> {
+    let folders = |root: &str| {
+        fs::read_dir(data_dir.join(root))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    folders("projects")
+        .chain(folders("archived-projects"))
+        .chain([data_dir.join("autosave")])
+        .flat_map(|dir| ["project.json", "project.json.bak"].map(|name| rf_path(&dir, name)))
+        .filter_map(|path| read_json::<Project>(&path).ok())
+        .flat_map(|project| project.segments)
+        .flat_map(|segment| segment.takes)
+        .map(|take| take.buffer_range.last_gop_index)
+        .filter(crate::spool::is_plausible)
+        .max()
+}
+
 pub fn sweep_spools_with_project_pins(data_dir: &Path, keep: usize) -> Vec<PathBuf> {
     match non_archived_project_seq_ranges(data_dir) {
         Ok(ranges) => crate::spool::GopSpool::sweep_keep_newest_pinned(data_dir, keep, &ranges),
@@ -390,10 +488,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("project");
         let mut p = rich_project();
-        save_project_with_backup(&dir, &p).unwrap(); // first save: no .bak yet
+        save_newest(|| Some((dir.clone(), p.clone())), |_| {}).unwrap(); // first save: no .bak yet
         assert!(!dir.join(".retakeforge").join("project.json.bak").exists());
         p.name = "Episode 1 (renamed)".into();
-        save_project_with_backup(&dir, &p).unwrap(); // second save: prior rotates to .bak
+        save_newest(|| Some((dir.clone(), p.clone())), |_| {}).unwrap(); // second save: prior rotates to .bak
         let bak = fs::read_to_string(dir.join(".retakeforge").join("project.json.bak")).unwrap();
         assert!(bak.contains("\"Episode 1\""));
         assert_eq!(load_project(&dir).unwrap().name, "Episode 1 (renamed)");
@@ -431,6 +529,108 @@ mod tests {
             ]
         );
         let _ = fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn a_project_that_only_has_its_backup_is_still_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        save_project(dir.path(), &rich_project()).unwrap();
+        fs::rename(
+            rf_path(dir.path(), "project.json"),
+            rf_path(dir.path(), "project.json.bak"),
+        )
+        .unwrap();
+        assert!(has_project(dir.path()));
+        assert_eq!(load_project(dir.path()).unwrap().name, rich_project().name);
+        // Damage is not the same as nothing. The backup must not hide it.
+        fs::write(rf_path(dir.path(), "project.json"), b"{").unwrap();
+        assert!(load_project(dir.path()).is_err());
+    }
+
+    /// The first save is slow. The second one began later, so its project has to stay.
+    #[test]
+    fn an_older_save_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |name: &str| {
+            let mut project = rich_project();
+            project.name = name.into();
+            Some((dir.path().to_path_buf(), project))
+        };
+        let named = &named;
+        let (reading, read) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                save_newest(
+                    || {
+                        let older = named("older");
+                        reading.send(()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        older
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            });
+            read.recv().unwrap();
+            save_newest(|| named("newer"), |_| {}).unwrap();
+        });
+        assert_eq!(load_project(dir.path()).unwrap().name, "newer");
+    }
+
+    /// A save works, and the next one fails before the first has said so.
+    #[test]
+    fn the_last_word_about_saving_belongs_to_the_newest_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = dir.path().to_path_buf();
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let failed = &failed;
+        let (reporting, reported) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                save_newest(
+                    || Some((place, rich_project())),
+                    |saved| {
+                        reporting.send(()).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        failed.store(saved.is_err(), Ordering::SeqCst);
+                    },
+                )
+                .unwrap();
+            });
+            reported.recv().unwrap();
+            let newest = save_newest(
+                || None,
+                |saved| failed.store(saved.is_err(), Ordering::SeqCst),
+            );
+            assert!(newest.is_err());
+        });
+        assert!(failed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn project_json_is_never_gone_while_it_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        save_project(dir.path(), &rich_project()).unwrap();
+        let path = rf_path(dir.path(), "project.json");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..60 {
+                    save_newest(|| Some((dir.path().to_path_buf(), rich_project())), |_| {})
+                        .unwrap();
+                }
+                done.store(true, Ordering::SeqCst);
+            });
+            while !done.load(Ordering::SeqCst) {
+                let gone = matches!(fs::metadata(&path), Err(e) if e.kind() == ErrorKind::NotFound);
+                assert!(!gone);
+            }
+        });
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
     }
 
     #[test]

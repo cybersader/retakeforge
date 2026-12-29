@@ -455,6 +455,18 @@ impl RingBuffer {
             .collect()
     }
 
+    /// Like `collect_seq_range`, but the groups are shared with the ring and not copied.
+    pub fn share_seq_range(&self, first_seq: u64, last_seq: u64) -> Vec<Arc<SequencedGop>> {
+        self.inner
+            .read()
+            .unwrap()
+            .gops
+            .iter()
+            .filter(|item| (first_seq..=last_seq).contains(&item.seq))
+            .cloned()
+            .collect()
+    }
+
     /// Copy only requested timing/identity rows and exact codec evidence under one brief lock.
     /// Media frame payloads stay in the ring and are never cloned by this metadata snapshot.
     pub fn snapshot_seq_range(
@@ -575,7 +587,7 @@ impl RingBuffer {
 }
 
 impl GopBuffer for RingBuffer {
-    fn push_next(&self, gop: Gop) -> PushedGop {
+    fn push_shared(&self, gop: Gop) -> (PushedGop, Arc<SequencedGop>) {
         let gop_size = gop.total_size();
         let mut inner = self.inner.write().unwrap();
         let seq = inner.next_seq;
@@ -602,13 +614,14 @@ impl GopBuffer for RingBuffer {
                 newest.seq
             );
         }
-        inner.gops.push_back(Arc::new(SequencedGop {
+        let item = Arc::new(SequencedGop {
             seq,
             generation,
             epoch_id,
             source_id,
             gop,
-        }));
+        });
+        inner.gops.push_back(item.clone());
         self.memory_bytes.fetch_add(gop_size, Ordering::SeqCst);
         self.enforce_limits(&mut inner.gops);
 
@@ -622,7 +635,7 @@ impl GopBuffer for RingBuffer {
                 .sum::<Duration>(),
             self.memory_bytes.load(Ordering::SeqCst)
         );
-        pushed
+        (pushed, item)
     }
 
     fn ingest_evidence(&self, seq: u64) -> Option<GopIngestEvidence> {
@@ -751,8 +764,13 @@ impl GopBuffer for RingBuffer {
                 pts_ms: item.gop.pts.as_millis() as u64,
                 duration_ms: item.gop.duration.as_millis() as u64,
                 size_bytes: item.gop.total_size(),
-                video_frames: item.gop.frames.iter().filter(|f| f.is_video).count(),
-                audio_frames: item.gop.frames.iter().filter(|f| !f.is_video).count(),
+                video_frames: item.gop.frames.iter().filter(|f| f.is_picture()).count(),
+                audio_frames: item
+                    .gop
+                    .frames
+                    .iter()
+                    .filter(|f| !f.is_video && f.is_media())
+                    .count(),
                 is_excluded: false,
             })
             .collect()
@@ -775,8 +793,7 @@ impl GopBuffer for RingBuffer {
             .gops
             .iter()
             .find(|item| item.gop.pts.as_millis() as u64 == pts_ms)?;
-        let keyframe = gop.gop.frames.iter().find(|f| f.is_video)?;
-        Some(keyframe.data.clone())
+        gop.gop.keyframe().map(|frame| frame.data.clone())
     }
 
     fn rewind_to_index(&self, keep_count: usize) -> Duration {
@@ -985,7 +1002,9 @@ mod tests {
             observed.frame_bounds,
             Some(FrameBounds {
                 first_ms: 0,
-                last_ms: 0
+                last_ms: 0,
+                picture_end_ms: 0,
+                sound_end_ms: 0
             })
         );
     }
@@ -1038,7 +1057,9 @@ mod tests {
             observed.frame_bounds,
             Some(FrameBounds {
                 first_ms: 1000,
-                last_ms: 2020
+                last_ms: 2020,
+                picture_end_ms: 1000,
+                sound_end_ms: 3035
             })
         );
     }
@@ -1290,5 +1311,40 @@ mod tests {
         }
         assert_eq!(buffer.codec_epochs().len(), 1);
         assert_eq!(buffer.epoch_ids_for_seq_range(0, 1), vec![0]);
+    }
+
+    /// A new recording begins with its codec header, some relays send it with time 0, and some
+    /// senders close with an end mark. None of them is a picture.
+    #[test]
+    fn headers_and_end_marks_are_neither_shown_nor_counted_nor_measured() {
+        let frame = |data: Vec<u8>, timestamp_ms, is_video| MediaFrame {
+            data,
+            timestamp_ms,
+            is_video,
+        };
+        let mut gop = make_test_gop(0, 5_000, 1_000);
+        gop.frames = vec![
+            frame(vec![0x17, 0, 0, 0, 0], 0, true),
+            frame(vec![0xAF, 0, 1], 0, false),
+            frame(vec![0x17, 1, 0, 0, 0, 9], 5_000, true),
+            frame(vec![0xAF, 1, 7], 5_010, false),
+            frame(vec![0x27, 1, 0, 0, 0, 8], 5_500, true),
+            frame(vec![0x17, 2, 0, 0, 0], 9_000, true),
+        ];
+        let buffer = RingBuffer::with_defaults();
+        buffer.push_next(gop);
+        assert_eq!(buffer.get_keyframe_data(5_000).unwrap()[5], 9);
+        let summary = &buffer.get_gop_summaries()[0];
+        assert_eq!((summary.video_frames, summary.audio_frames), (2, 1));
+        let (observed, _) = buffer.observe_seq(0).unwrap().unwrap();
+        assert_eq!(
+            observed.frame_bounds,
+            Some(FrameBounds {
+                first_ms: 5_000,
+                last_ms: 5_500,
+                picture_end_ms: 6_000,
+                sound_end_ms: 5_010
+            })
+        );
     }
 }

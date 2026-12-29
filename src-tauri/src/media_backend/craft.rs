@@ -45,6 +45,18 @@ pub(super) fn thumbnail(avcc: &[u8], sample: &[u8]) -> Result<Picture> {
     })
 }
 
+/// The footage changes its encoder settings on the way, which one MP4 track cannot describe.
+#[derive(Debug)]
+pub(super) struct MixedSettings;
+
+impl std::fmt::Display for MixedSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FLV decoder configuration changed")
+    }
+}
+
+impl std::error::Error for MixedSettings {}
+
 #[derive(Clone, Copy)]
 struct Packet {
     offset: u64,
@@ -113,10 +125,9 @@ impl FlvIndex {
                         };
                         let mut fresh = vec![0; size];
                         reader.read_exact(&mut fresh)?;
-                        ensure!(
-                            config.is_empty() || *config == fresh,
-                            "FLV decoder configuration changed"
-                        );
+                        if !config.is_empty() && *config != fresh {
+                            return Err(MixedSettings.into());
+                        }
                         *config = fresh;
                     }
                     1 => {
@@ -336,6 +347,7 @@ pub(super) fn remux(input: &Path, chapters: &[super::OutputChapter], output: &Pa
     };
     let mut sample = Vec::new();
     for p in input.packets {
+        super::stop::EXPORTS.check()?;
         let (track, timing) = if p.video {
             (video_id, video_samples.next())
         } else {

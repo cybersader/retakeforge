@@ -1,5 +1,6 @@
 import { createSignal, createMemo, For, Show } from "solid-js";
 import { TakeTile, type TakeTileData } from "../shared/TakeTile";
+import { Icon } from "../shared/Icon";
 import { type CullGroupView } from "../../demo/sampleProject";
 import { useProject } from "../../state/projectStore";
 import { useCommands } from "../../lib/commands";
@@ -178,15 +179,15 @@ export function Cull() {
           <span class="text-sm text-text-primary">{selected().size} selected</span>
           <div class="flex-1" />
           <Show when={selected().size === 1}>
-            <button onClick={setActiveSel} class="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-contrast hover:bg-accent-hover">
-              ★ Set active <span class="font-mono text-[10px] opacity-70">A</span>
+            <button onClick={setActiveSel} class="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-contrast hover:bg-accent-hover">
+              <Icon name="star" size={13} /> Set active <span class="font-mono text-[10px] opacity-70">A</span>
             </button>
           </Show>
           <button onClick={() => applyState("alternative")} class="rounded-md border border-border px-3 py-1.5 text-sm text-text-primary hover:bg-surface-inset">
             Alternative <span class="font-mono text-[10px] text-text-secondary">G</span>
           </button>
-          <button onClick={() => applyState("discarded")} class="rounded-md border border-border px-3 py-1.5 text-sm text-text-primary hover:bg-surface-inset">
-            🗑 Discard <span class="font-mono text-[10px] text-text-secondary">D</span>
+          <button onClick={() => applyState("discarded")} class="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm text-text-primary hover:bg-surface-inset">
+            <Icon name="trash" size={13} /> Discard <span class="font-mono text-[10px] text-text-secondary">D</span>
           </button>
           <button onClick={clearSel} class="rounded-md px-3 py-1.5 text-sm text-text-secondary hover:text-text-primary">
             Clear <span class="font-mono text-[10px]">Esc</span>

@@ -1,9 +1,11 @@
+import { createHints, type Hints } from "../../lib/hint";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { hasTauriDiagHost } from "../../ipc/diag";
 import { hasTauriRemoteShareHost, type RemoteSharePort } from "../../ipc/remoteShare";
 import { goBack, registerBackHandler } from "../../lib/backNav";
 import { closeWindow, holdWindowOpen } from "../../lib/closeGuard";
 import { flightRecorder } from "../../lib/flightRecorder";
+import { fmtKeys } from "../../lib/commands";
 import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { ArrowLeft, ChevronLeft, Eye, Info, Maximize, Package, RefreshCw, Wrench } from "./LibraryIcons";
@@ -40,6 +42,7 @@ const listed = (parts: readonly UnsavedPart[]) => {
 };
 
 export interface LibraryShellProps {
+  hints?: Hints;
   controller: PrivateReviewController;
   source?: LibrarySource;
   initialMode?: LibraryViewMode;
@@ -83,6 +86,7 @@ export function LibraryShell(props: LibraryShellProps) {
     (Boolean(props.remoteSharePort) || hasTauriRemoteShareHost());
   /** Creator Mode keeps its own page and keys. */
   const forTv = source.kind === "dvr";
+  const hints = props.hints ?? createHints();
   /** An open menu or export question. It stays visible, keeps its keys and takes Back first. */
   const panelOpen = () => moreMenuOpen() || packs.menuOpen() || packs.summaryOpen() || exportOpen();
   const couch = () => forTv && remoteInUse() && !panelOpen();
@@ -458,11 +462,15 @@ export function LibraryShell(props: LibraryShellProps) {
       returnToLibrary();
       return true;
     }
-    if (forTv && !backToCameraDisabled(packs)) leaveLibrary();
+    if (forTv && !backToCameraDisabled(packs)) {
+      if (couch()) hints.learned("gallery");
+      leaveLibrary();
+    }
     return forTv;
   }
 
   const question = createMemo(() => !!leaving() || !!keptWork());
+  const covered = () => question() || issueSheetOpen() || !!remoteShareTarget() || panelOpen();
   let holdOkUntil = 0;
   /** Whatever lies in front of the person now. */
   const place: (() => unknown)[] = [mode, full, question, c.availability, createMemo(panelOpen), issueSheetOpen, () => !!remoteShareTarget()];
@@ -741,7 +749,7 @@ export function LibraryShell(props: LibraryShellProps) {
                 class="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-text-primary hover:bg-surface-hover"
               >
                 <span>Report a problem</span>
-                <span class="text-[10px] text-text-secondary">Ctrl+Shift+I</span>
+                <span class="text-[10px] text-text-secondary">{fmtKeys("mod+shift+i")}</span>
               </button>
             </div>
           </Show>
@@ -784,6 +792,7 @@ export function LibraryShell(props: LibraryShellProps) {
           when={mode() !== "library"}
           fallback={
             <LibraryGallery
+              hints={hints} covered={covered()}
               packs={packs}
               meta={meta}
               thumbs={thumbs}
@@ -939,6 +948,7 @@ export function LibraryShell(props: LibraryShellProps) {
                       full={!!full()}
                       bindPlayer={bindPlayer}
                       onProblem={setPlayProblem}
+                      onLeave={goBack}
                       onPicture={() => setPictureReady(true)}
                       packs={packs}
                       meta={meta}
@@ -991,6 +1001,7 @@ export function LibraryShell(props: LibraryShellProps) {
             </div>
             <Show when={full()}>
               <LibraryFullScreen
+                hints={hints} covered={covered()}
                 controller={queueController}
                 title={shownTitle()}
                 position={selectedIndexInQueue() + 1}

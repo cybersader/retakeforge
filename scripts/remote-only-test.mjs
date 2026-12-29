@@ -214,11 +214,17 @@ export async function remoteAroundLiveDelayTest(page, base) {
   });
 
   await run("theMenuClosesByItself", async () => {
-    await menu(); await sleep(15_000); await press("ArrowDown"); await sleep(8000);
+    await menu(); await sleep(15_000); await press("ArrowDown");
+    // Only input restarts the 20 seconds. Two player restarts must not extend it.
+    const pressed = performance.now();
+    for (let i = 0; i < 2; i++) {
+      await sleep(4000); await fixture("failPlayer"); await badge("Live Delay 12s", 3000);
+    }
     const kept = await look();
     await waitFor(page, () => !document.querySelector("[data-rf-live-menu]"), 15_000);
-    const after = await look();
-    return { PASS: kept.menu && after.badge.includes("Live Delay 12s") && after.stops === kept.stops && !after.on, kept, after };
+    const elapsed = performance.now() - pressed, after = await look();
+    return { PASS: kept.menu && elapsed >= 19_500 && elapsed < 23_000 && after.badge.includes("Live Delay 12s") &&
+      after.stops === kept.stops && !after.on, elapsed, kept, after };
   });
   return finish(results);
 }
@@ -286,6 +292,72 @@ export async function remoteEdgesTest(page, base) {
     await badge("Live Delay 12s");
     const twice = await look();
     return { PASS: seen.every(s => !s.menuAtOnce && !s.menu && s.mode === "live") && !twice.menu, seen, twice };
+  });
+
+  // A stalled player is replaced without losing the camera. Hold the replacement's first picture until we choose.
+  async function stallBehindMenu(choice) {
+    await menu(choice === "Saved clips" ? "desk" : "tv");
+    await press("ArrowDown"); await selected(choice);
+    await fixture("setSeekStall", true); await fixture("failPlayer");
+    await waitFor(page, () => document.querySelector("[data-rf-stage-canvas]:not([data-pts]):not([data-rf-live-host] *)"), 2500);
+    // The waiting screen has its own Stop. Even a direct request for focus must not steal the next OK.
+    const waiting = await page.evaluate(() => {
+      const stop = document.querySelector(".rf-capture-slate [data-rf-stop]");
+      stop?.focus();
+      return !!stop && !document.querySelector(".lb");
+    });
+    const held = await look();
+    if (!waiting || !held.menu || held.on !== choice || !held.ring || held.mode !== "live")
+      throw new Error(`While the player restarted with ${choice} selected: ${JSON.stringify(held)}`);
+    return held;
+  }
+
+  await run("theMenuKeepsStopThroughAStall", async () => {
+    const held = await stallBehindMenu("Stop Live Delay");
+    await fixture("setSeekStall", false); await badge("Live Delay 12s", 3000);
+    const back = await look();
+    await press("Enter"); await selected("Start the delay");
+    const stopped = await look();
+    return { PASS: back.menu && back.on === held.on && back.ring && !stopped.menu && stopped.mode === "idle" &&
+      stopped.stops === held.stops + 1 && !stopped.saves, held, back, stopped };
+  });
+
+  await run("stopWhileThePictureIsStalled", async () => {
+    const held = await stallBehindMenu("Stop Live Delay");
+    // Like the waiting screen without a menu, there is no picture to save or offer to put back.
+    await press("s", 2); await press("Enter"); await selected("Start the delay");
+    const stopped = await look();
+    const saves = (await fixture("getLog")).filter(e => e.category.startsWith("save."));
+    const undo = await page.evaluate(() => !!document.querySelector('[data-rf-undo][data-on="true"]'));
+    return { PASS: !stopped.menu && stopped.mode === "idle" && stopped.stops === held.stops + 1 && !saves.length && !undo,
+      stopped, saves, undo };
+  });
+
+  await run("savedClipsWhileThePictureIsStalled", async () => {
+    await stallBehindMenu("Saved clips");
+    await press("Enter");
+    await waitFor(page, () => document.querySelectorAll("button[data-take-id]").length === 4, 8000);
+    const opens = (await fixture("getLog")).filter(e => e.category === "review.open").length;
+    const clips = await look();
+    return { PASS: opens === 1 && !clips.menu && clips.mode === "idle" && !clips.saves, opens, clips };
+  });
+
+  const waitingWithFocus = ms => waitFor(page, () => !document.querySelector("[data-rf-live-menu], .lb") &&
+    document.activeElement?.matches(".rf-capture-slate [data-rf-stop]"), ms);
+
+  await run("backWhileThePictureIsStalled", async () => {
+    const held = await stallBehindMenu("Stop Live Delay");
+    await press("Escape"); await waitingWithFocus(1000);
+    const waiting = await look();
+    await fixture("setSeekStall", false); await badge("Live Delay 12s");
+    const closed = await look();
+    return { PASS: waiting.ring && !closed.menu && closed.mode === "live" && closed.stops === held.stops && !closed.saves, waiting, closed };
+  });
+
+  await run("aLongStallClearsTheMenu", async () => {
+    await stallBehindMenu("Stop Live Delay"); await waitingWithFocus(5000);
+    const lost = await look();
+    return { PASS: lost.ring && !lost.saves, lost };
   });
 
   await run("theVideoDropsOutBehindTheMenu", async () => {

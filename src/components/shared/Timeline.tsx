@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import { ModuleName } from "./ModuleName";
+import { fmtKeys } from "../../lib/commands";
 import { Icon } from "./Icon";
 import type { TakeTileData } from "./TakeTile";
 import { playbackStatusText, type BufferedInterval, type PlaybackStatus } from "../../lib/playbackBuffer";
@@ -32,6 +33,8 @@ export interface TimelineProps {
   /** Show Start Recording in the transport when a stream is ingesting and recording is
    *  not yet armed, keeping the arming control beside recording status. */
   canStart?: boolean;
+  /** Said beside it instead of the hint about takes, while nothing is being recorded. */
+  idleNote?: string;
   onStart?: () => void;
   /** Real playback wiring: play/pause toggles the preview session and scrubber clicks seek.
    *  Absent in demo/sim mode where controls stay inert. */
@@ -97,7 +100,7 @@ function TakeScale(props: TimelineProps) {
           when={props.take}
           fallback={
             <div class="flex w-full items-center justify-center px-1 text-xs italic text-text-secondary opacity-70">
-              Click a take in the browser to preview it here
+              {props.idleNote ?? "Click a take in the browser to preview it here"}
             </div>
           }
         >
@@ -175,17 +178,17 @@ function TakeScale(props: TimelineProps) {
         <div class="relative shrink-0">
           <button
             onClick={() => setStepOpen((v) => !v)}
-            title="Frame step (←/→ · Shift+←/→ for 5)"
+            title={`Frame step (${fmtKeys("arrowleft")}/${fmtKeys("arrowright")}, ${fmtKeys("shift+arrowleft")}/${fmtKeys("shift+arrowright")} for 5)`}
             class={"flex h-7 w-7 items-center justify-center rounded " + (stepOpen() ? "bg-surface-inset text-text-primary" : "text-text-secondary hover:bg-surface-inset hover:text-text-primary")}
           >
             <Icon name="frame-step" size={14} />
           </button>
           <Show when={stepOpen()}>
             <div class="absolute bottom-full right-0 z-30 mb-1 flex items-center gap-0.5 rounded-lg border border-border bg-surface-overlay p-1 shadow-xl">
-              <button class={stepBtn} title="Back 5 frames (Shift+←)" onClick={() => props.onStep(-5)}><Icon name="chevron-left" size={11} />5</button>
-              <button class={stepBtn} title="Back 1 frame (←)" onClick={() => props.onStep(-1)}><Icon name="chevron-left" size={11} />1</button>
-              <button class={stepBtn} title="Forward 1 frame (→)" onClick={() => props.onStep(1)}>1<Icon name="chevron-right" size={11} /></button>
-              <button class={stepBtn} title="Forward 5 frames (Shift+→)" onClick={() => props.onStep(5)}>5<Icon name="chevron-right" size={11} /></button>
+              <button class={stepBtn} title={`Back 5 frames (${fmtKeys("shift+arrowleft")})`} onClick={() => props.onStep(-5)}><Icon name="chevron-left" size={11} />5</button>
+              <button class={stepBtn} title={`Back 1 frame (${fmtKeys("arrowleft")})`} onClick={() => props.onStep(-1)}><Icon name="chevron-left" size={11} />1</button>
+              <button class={stepBtn} title={`Forward 1 frame (${fmtKeys("arrowright")})`} onClick={() => props.onStep(1)}>1<Icon name="chevron-right" size={11} /></button>
+              <button class={stepBtn} title={`Forward 5 frames (${fmtKeys("shift+arrowright")})`} onClick={() => props.onStep(5)}>5<Icon name="chevron-right" size={11} /></button>
             </div>
           </Show>
         </div>

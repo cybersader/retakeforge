@@ -207,7 +207,7 @@ await p.evaluate(() => document.querySelector("[data-seg-id]")?.querySelector('[
 await waitFn((n) => (document.querySelector("[data-seg-id]")?.querySelectorAll('[data-rf-name="Take row"]').length ?? 0) === n + 1, 10000, beforeInsert.rows);
 const afterInsert = await seg1Probe();
 await waitRecGrowing(); // +Take is idempotent on an empty recording take — let the inserted one grow first
-await p.evaluate(() => [...document.querySelectorAll('[data-module="action-bar"] button')].find((e) => /New part/.test(e.getAttribute("title") || ""))?.click());
+await p.evaluate(() => [...document.querySelectorAll('[data-module="action-bar"] button')].find((e) => /start a fresh take in this segment/.test(e.getAttribute("title") || ""))?.click());
 // chained: +Take lands AFTER the inserted take, still mid-list
 await waitFn((n) => (document.querySelector("[data-seg-id]")?.querySelectorAll('[data-rf-name="Take row"]').length ?? 0) === n + 2, 10000, beforeInsert.rows);
 const afterChain = await seg1Probe();

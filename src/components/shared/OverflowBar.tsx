@@ -7,6 +7,7 @@ import {
   Show,
   type JSX,
 } from "solid-js";
+import { Icon } from "./Icon";
 
 /**
  * OverflowBar renders a horizontal button row that collapses items that do not fit into
@@ -138,7 +139,7 @@ export function OverflowBar(props: { items: OverflowItem[]; class?: string }) {
                 : "border-border text-text-primary hover:bg-surface-inset")
             }
           >
-            ⋯
+            <Icon name="more" size={14} />
           </button>
           <Show when={menuOpen()}>
             <div

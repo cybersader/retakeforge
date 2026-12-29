@@ -9,12 +9,12 @@ export async function unhideFeedback(page, base) {
   await clickText(page, /^Settings/i, "button", "title");
   await clickText(page, /^Actions$/);
   const hiddenGood = () => [...document.querySelectorAll("button")]
-    .filter(e => /Good/.test(e.textContent) && /＋/.test(e.textContent)).length;
+    .filter(e => /Good/.test(e.textContent) && e.title === "Add this button to the Action bar").length;
   const hiddenBefore = await waitFor(page, hiddenGood);
   // Show, capture the transient confirmation and undo it in one browser turn.
   const afterShow = await page.evaluate(() => {
     const buttons = () => [...document.querySelectorAll("button")];
-    buttons().find(e => /Good/.test(e.textContent) && /＋/.test(e.textContent)).click();
+    buttons().find(e => /Good/.test(e.textContent) && e.title === "Add this button to the Action bar").click();
     const undo = buttons().find(e => e.textContent.trim() === "Undo");
     const confirm = /added to the action bar/.test(document.body.textContent);
     undo?.click();

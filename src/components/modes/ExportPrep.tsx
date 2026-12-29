@@ -8,6 +8,7 @@ import { fmtChapter, type LaneView } from "../../demo/sampleProject";
 import { useProject } from "../../state/projectStore";
 import { useCommands } from "../../lib/commands";
 import { useModePlayback } from "../../context/CaptureCommandProvider";
+import { createProjectExport } from "../../lib/projectExport";
 import { shipsToOutput } from "../../lib/takeStates";
 import { TakePlayer, type TakePlayerApi, type PreviewState } from "../modules/Viewport/TakePlayer";
 import { hasTauri } from "../../lib/globalKeymap";
@@ -194,8 +195,7 @@ function OutputRail() {
         <span class="flex items-center gap-2"><Icon name="film" size={12} /> MP4, codec copy</span>
       </div>
       <div class="rounded-md border border-border bg-surface-inset p-2 text-xs text-text-secondary">
-        No re-encode: lossless and fast. Chapters embed as metadata
-        (DaVinci-compatible).
+        No re-encode: lossless and fast. Chapters embed as MP4 metadata.
       </div>
     </div>
   );
@@ -203,6 +203,7 @@ function OutputRail() {
 
 export function ExportPrep() {
   const proj = useProject();
+  const chapters = () => `${proj.chapterCount()} ${proj.chapterCount() === 1 ? "chapter" : "chapters"}`;
   // flat marker list (across lanes) for keyboard focus + promote.
   const markers = createMemo(() => proj.exportLanes().flatMap((l) => l.markers));
   const [focusedMarkerId, setFocusedMarkerId] = createSignal<number | undefined>();
@@ -324,11 +325,14 @@ export function ExportPrep() {
       else void playAssembled();
     },
   }));
+  /** Each opening of the preview has its own number, so that a closed one does not come back. */
+  let opening = 0;
   const playAssembled = async () => {
     if (assembled()) { closeAssembled(); return; } // toggle off → back to placeholder
     if (!hasTauri()) { setExportStatus("Assembled preview needs the desktop app (not available in demo/sim)."); return; }
     if (assembledBusy()) return;
     setAssembledBusy(true);
+    const mine = ++opening;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const plan: Array<{ seq: number; baseMs: number }> = [];
@@ -348,6 +352,7 @@ export function ExportPrep() {
           }
         }
       }
+      if (mine !== opening) return; // Closed again while it was read.
       if (!plan.length) {
         setExportStatus("Nothing to preview: no shipping takes have available footage.");
         return;
@@ -360,50 +365,26 @@ export function ExportPrep() {
       log.error("action", `assembled preview failed: ${e}`);
       setExportStatus(`Preview failed: ${e}`);
     } finally {
-      setAssembledBusy(false);
+      if (mine === opening) setAssembledBusy(false);
     }
   };
 
-  // Export status line (no toast system) — surfaces save-dialog/export progress + result.
-  const [exportStatus, setExportStatus] = createSignal("");
-  const [exportWarning, setExportWarning] = createSignal("");
-  // Export MP4 via native save dialog and backend `export_project`: walks the derived EDL
-  // in segment order, concatenates every shipping take, and embeds chapter metadata from
-  // segment starts and promoted markers.
-  const doExport = async () => {
-    log.info("action", "export project → save dialog");
-    if (!hasTauri()) { setExportStatus("Export needs the desktop app (not available in demo/sim)."); return; }
-    try {
-      const { save } = await import("@tauri-apps/plugin-dialog");
-      const { invoke } = await import("@tauri-apps/api/core");
-      const path = await save({ title: "Export MP4", defaultPath: "retake-export.mp4", filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
-      if (!path) { setExportStatus(""); return; } // cancelled
-      setExportWarning("");
-      setExportStatus("Exporting the curated cut…");
-      const res = await invoke<{ success: boolean; output_path?: string; error?: string; warning?: string; gops_exported: number }>(
-        "export_project", { outputPath: path },
-      );
-      log.info("action", `export_project result: ${JSON.stringify(res)}`);
-      setExportStatus(res?.success ? `Exported ${res.gops_exported} GOPs → ${res.output_path}` : `Export failed: ${res?.error ?? "unknown"}`);
-      if (res?.success) setExportWarning(res.warning ?? "");
-    } catch (e) {
-      log.error("action", `export failed: ${e}`);
-      setExportStatus(`Export failed: ${e}`);
-    }
-  };
+  const { run: doExport, status: exportStatus, warning: exportWarning, showAction: setExportStatus } =
+    createProjectExport(proj.totalOutputMs);
   const copyChapters = async () => {
     log.info("action", "copy chapters");
-    const text = proj.exportLanes().map((l) => l.chapter).filter(Boolean).join("\n");
-    try { await navigator.clipboard.writeText(text); setExportStatus(`Copied ${proj.chapterCount()} chapters`); }
+    const names = proj.exportLanes().map((l) => l.chapter).filter(Boolean);
+    const copied = names.length === 1 ? "Copied the name of 1 Segment" : `Copied the names of ${names.length} Segments`;
+    try { await navigator.clipboard.writeText(names.join("\n")); setExportStatus(copied); }
     catch { setExportStatus("Couldn't copy to clipboard"); }
   };
   const exportActions = (): OverflowItem[] => [
     { id: "export", label: "Export MP4", icon: <Icon name="export" size={13} />, variant: "primary", title: "Export the recording to an MP4 (E)", onClick: doExport },
-    { id: "copy", label: "Copy chapters", icon: <Icon name="copy" size={13} />, title: "Copy the chapter list to the clipboard", onClick: copyChapters },
-    { id: "settings", label: "Output settings", icon: <Icon name="settings" size={13} />, title: "Output settings (coming soon)", onClick: () => { setExportStatus("Output settings coming soon"); log.info("action", "output-settings: not implemented"); } },
+    { id: "copy", label: "Copy chapters", icon: <Icon name="copy" size={13} />, title: "Copy the names of the Segments to the clipboard", onClick: copyChapters },
   ];
 
   useCommands([
+    { id: "export.preview.close", title: "Close preview", group: "Export-Prep", keys: ["escape"], run: () => { opening++; setAssembledBusy(false); closeAssembled(); } },
     { id: "export.run", title: "Export MP4", group: "Export-Prep", keys: ["e"], run: doExport },
     { id: "export.marker.next", title: "Next marker", group: "Export-Prep", keys: ["j", "arrowdown"], run: () => moveFocus(1) },
     { id: "export.marker.prev", title: "Previous marker", group: "Export-Prep", keys: ["k", "arrowup"], run: () => moveFocus(-1) },
@@ -481,7 +462,7 @@ export function ExportPrep() {
         )}
       </Show>
       <div class="flex shrink-0 items-center gap-3 border-b border-border px-3 py-1.5">
-        <span class="text-xs text-text-secondary">{proj.chapterCount()} chapters · {fmtChapter(proj.totalOutputMs())} output</span>
+        <span class="text-xs text-text-secondary">{chapters()} · {fmtChapter(proj.totalOutputMs())} output</span>
       </div>
 
       <Show when={exportWarning()}>
@@ -578,10 +559,12 @@ export function ExportPrep() {
               }
               style={{ "aspect-ratio": ASPECT_CSS[vp.forceAspect] }}
             >
-              <div class="absolute left-1.5 top-1.5 z-10 rounded bg-black/55 px-2 py-0.5 text-xs text-white backdrop-blur-sm">
-                Assembled preview · {fmtChapter(proj.totalOutputMs())}
+              <div class="absolute left-1.5 top-1.5 z-10 flex items-center gap-1.5 rounded bg-black/55 px-2 py-0.5 text-xs text-white backdrop-blur-sm">
+                Assembled preview, {fmtChapter(proj.totalOutputMs())}
                 <Show when={assembled()}>
-                  <button onClick={closeAssembled} title="Close preview (back to placeholder)" class="ml-2 text-white/70 hover:text-white">✕</button>
+                  <button onClick={closeAssembled} title="Close preview (back to placeholder)" aria-label="Close preview" class="ml-1 inline-flex items-center text-white/70 hover:text-white">
+                    <Icon name="x" size={11} />
+                  </button>
                 </Show>
               </div>
               <Show
@@ -610,6 +593,7 @@ export function ExportPrep() {
                     onTime={setAssembledMs}
                     ready={setAssembledApi}
                     onCancel={closeAssembled}
+                    cancelLabel="Close preview"
                   />
                 )}
               </Show>
@@ -764,10 +748,10 @@ export function ExportPrep() {
 
         <OutputRail />
 
-        <div class="flex items-center gap-3 bg-surface-raised px-3" style={{ "grid-area": "actionbar" }}>
+        <div class="flex min-w-0 items-center gap-3 bg-surface-raised px-3" style={{ "grid-area": "actionbar" }}>
           <OverflowBar items={exportActions()} class="flex-1" />
-          <span class="shrink-0 truncate text-xs text-text-secondary" title={exportStatus()}>
-            {exportStatus() || `${proj.chapterCount()} chapters`}
+          <span role="status" class="min-w-0 max-w-[60%] truncate text-xs text-text-secondary" title={exportStatus()}>
+            {exportStatus() || chapters()}
           </span>
         </div>
       </div>
