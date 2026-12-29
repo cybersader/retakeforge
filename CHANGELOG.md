@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Less text in the bar:** The time marks are short, for example "10 s" instead of "10s earlier". Text that only repeated what the buttons show is gone. "Drag an edge to change the clip." shows for eight seconds in all, and goes for good as soon as you change a clip.
 
 ### Fixed
+- The welcome window starts with keyboard focus on “Create my first project” so you can press Enter to begin.
 - When you Tab to a rename button, the pencil and its focus ring are now visible.
 - If you try to undo an edit while recording or paused, the button and shortcut now explain that you need to stop streaming in OBS first.
 - Each Segment now shows the combined time of all its Good Takes, just as Export-Prep does.

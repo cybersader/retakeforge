@@ -11,6 +11,7 @@ export async function firstRun(page, base) {
   await clickText(page, /setup guide/i);
   await page.waitForSelector(overlay);
   const content = await page.$eval(overlay, el => ({
+    focused: el.contains(document.activeElement) && document.activeElement.textContent.trim() === "Create my first project",
     rtmp: el.textContent.includes("rtmp://localhost:1935/live"),
     key: el.textContent.includes("retake"),
     encoder: /Keyframe interval/.test(el.textContent) && /B-frames/.test(el.textContent),
@@ -19,12 +20,13 @@ export async function firstRun(page, base) {
   await clickText(page, /skip for now/i);
   const dismissed = await waitFor(page, selector => !document.querySelector(selector), 10_000, overlay);
   await clickText(page, /setup guide/i);
-  await clickText(page, /create my first project/i);
+  await page.waitForSelector(overlay);
+  await page.keyboard.press("Enter");
   const after = await waitFor(page, selector => {
     const overlayGone = !document.querySelector(selector);
     const hasCard = /Open\s*→/i.test(document.body.textContent);
     return overlayGone && hasCard && { overlayGone, hasCard };
   }, 10_000, overlay);
-  const PASS = noAutoShow && content.rtmp && content.key && content.encoder && content.copyButtons >= 4 && dismissed && after.hasCard;
+  const PASS = noAutoShow && content.focused && content.rtmp && content.key && content.encoder && content.copyButtons >= 4 && dismissed && after.hasCard;
   return { noAutoShow, content, dismissed, after, PASS };
 }
