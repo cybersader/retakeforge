@@ -1470,11 +1470,16 @@ mod tests {
         r.second();
         project_commands::create_segment_impl(&r.app.project).unwrap();
         r.second();
+        // The next recording goes to the end without anyone choosing a place for it.
+        stream_stopped(&r.app, r.pts_ms);
+        r.press_start().unwrap();
+        r.second();
         project_commands::move_segment_impl(&r.app.project, 2, -1).unwrap();
-        press_discard(&r, 2, 2, 2_000);
+        press_discard(&r, 2, 3, 3_000);
         r.second();
         r.second();
         let takes = [
+            (2, 1_000, Active),
             (2, 1_000, Discarded),
             (2, 2_000, Active),
             (1, 1_000, Active),
@@ -1502,9 +1507,11 @@ mod tests {
             let takes = [(1, 1_000, Active), (2, 1_000, prior), (2, 2_000, Active)];
             assert_eq!(states(&r.project()), takes);
             stream_stopped(&r.app, r.pts_ms);
-            // Nothing is recorded any more, so nothing begins.
+            // Nothing is recorded any more, so nothing begins, and Undo has nothing new to take back.
+            let steps = r.app.undo_stack.lock().unwrap().len();
             project_commands::execute_marker(&r.app, 1, 1, None, &behavior).unwrap();
             assert_eq!(states(&r.project()), takes);
+            assert_eq!(r.app.undo_stack.lock().unwrap().len(), steps);
         }
     }
 
