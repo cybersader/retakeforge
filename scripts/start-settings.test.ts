@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   browserStartSettings, delayFrom, openStartSettings, parseStartSettingsReply, rememberDelay, rememberVideo, startSettingValues, type SettingName, type StartSettingsPort,
 } from "../src/ipc/startSettings";
+import { createHints, type HintName } from "../src/lib/hint";
 import { NativeStartSettings, usualChoices } from "./fixtures/start-settings-native";
 
 const names = Object.keys(startSettingValues) as SettingName[];
@@ -34,6 +35,36 @@ describe("the settings of Replay", () => {
     const second = await open(native);
     expect(names.map(name => second.get(name))).toEqual(names.map(name => startSettingValues[name][1]));
     expect([second.unreadable(), ...names.map(second.notStored)]).toEqual([false, ...names.map(() => false)]);
+  });
+
+  test("learning two hints and asking to see them again survives closing Replay", async () => {
+    const native = new NativeStartSettings('{"version":1,"settings":{"adjustOnTv":"off","delaySeconds":"7"}}');
+    const first = createHints(await open(native));
+    first.learned("play"); first.learned("start"); first.learned("start"); await wait();
+    const second = createHints(await open(native));
+    const places: HintName[] = ["play", "drag", "start", "end", "save", "buttons"];
+    expect(places.map(name => second.during(() => name)())).toEqual([undefined, "drag", undefined, "end", "save", "buttons"]);
+    expect(native.writes.length).toBe(2);
+    second.again(); await wait();
+    const settings = await open(native), third = createHints(settings);
+    expect(places.map(name => third.during(() => name)())).toEqual(places);
+    expect([settings.get("adjustOnTv"), settings.get("delaySeconds")]).toEqual(["off", "7"]);
+    for (const bad of ["", "1", "111111111111x", "11111111111111", 1111111111111]) {
+      expect(() => parseStartSettingsReply({ ...native.read(), chosen: { ...usualChoices(), learnedHints: bad } })).toThrow();
+    }
+  });
+
+  test("a failed hint write stays local and a damaged file is left alone", async () => {
+    const native = new NativeStartSettings();
+    native.full = true;
+    const settings = await open(native), hints = createHints(settings);
+    hints.learned("picture"); await wait();
+    expect(settings.get("learnedHints")).toBe("0010000000000");
+    expect(names.filter(settings.notStored)).toEqual(["learnedHints"]);
+    expect((await open(native)).get("learnedHints")).toBe("0000000000000");
+    const broken = new NativeStartSettings("{"), safe = await open(broken);
+    createHints(safe).learned("drag"); await wait();
+    expect([safe.unreadable(), broken.file, broken.writes]).toEqual([true, "{", []]);
   });
 
   test("Save on the TV stays limited whenever nobody can say what was chosen", async () => {

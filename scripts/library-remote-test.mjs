@@ -100,7 +100,8 @@ export async function libraryRemoteGridTest(page, base) {
     }
     // Clips 4, 3 and 2 are from today and clip 1 alone is from yesterday. The third column stays the third column.
     const expected = ["Clip 3", "Clip 2", "Clip 1", "Clip 2", "Clip 1", "Clip 1", "Clip 2"];
-    return { PASS: path.join() === expected.join() && first.ring >= 3, path };
+    return { PASS: path.join() === expected.join() && first.ring >= 3 && first.text.includes("The arrows choose") &&
+      !(await state()).text.includes("The arrows choose"), path };
   });
 
   await run("theTopButtonsAndTheWayBack", async () => {
@@ -263,6 +264,7 @@ export async function libraryRemoteWatchTest(page, base) {
   await run("watchWithOnlyTheRemote", async () => {
     await openClip("&media=real");
     await plays();
+    const picture = await state();
     await snap("6-playing");
     await until("the controls go away", () => document.querySelector("[data-rf-full-screen]").dataset.controls === "hidden", undefined, 7000);
     const clean = await state();
@@ -275,6 +277,7 @@ export async function libraryRemoteWatchTest(page, base) {
     await plays();
     await press("ArrowDown");
     await focusOn("1x");
+    const buttons = await state();
     await press("ArrowRight");
     await focusOn("0.5x");
     await press("Enter");
@@ -298,6 +301,8 @@ export async function libraryRemoteWatchTest(page, base) {
     await press("Escape");
     await returned();
     return { PASS: clean.video.width === 1280 && clean.video.height === 720 && clean.on === "picture" && !clean.video.paused &&
+      picture.words.includes("Down goes to the buttons") && !paused.words.includes("Down goes to the buttons") &&
+      buttons.words.includes("OK chooses") && !slow.words.includes("OK chooses") &&
       paused.message === "Paused" && paused.controls === "shown" && newest === "This is the newest clip." && !slow.video.paused && next.video.rate === 0.25 && grid.ring >= 3,
       clean: clean.video, paused: paused.message, newest, slow: slow.video, next: next.video };
   });

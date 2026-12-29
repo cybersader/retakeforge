@@ -161,7 +161,7 @@ describe("Save with and without a chosen range", () => {
   });
 });
 
-function harness() {
+function harness(changedBy?: (how: string) => void) {
   const log: string[] = [];
   const s = { mode: "live", frames: false, shield: false, paused: false, choosing: false, cursor: 58_000, bounds: buffer(), locked: false, known: true };
   let fire: (() => void) | undefined;
@@ -175,7 +175,7 @@ function harness() {
     passed() { s.mode = "live"; s.frames = s.choosing = false; log.push("passed"); },
     choose(hold) { s.choosing = true; log.push(`hold ${hold}`); },
     playPart(part, restart = true) { log.push(`play ${part.start_ms} ${part.end_ms} ${restart}`); },
-  }, () => s.known ? { bounds: s.bounds, span: span(52_000, 58_000) } : undefined, () => s.locked, (_, cb) => { fire = cb; return () => { fire = undefined; }; });
+  }, () => s.known ? { bounds: s.bounds, span: span(52_000, 58_000) } : undefined, () => s.locked, (_, cb) => { fire = cb; return () => { fire = undefined; }; }, undefined, changedBy);
   return { c, s, log, settle: () => fire?.(), present() { s.shield = false; c.sync(); } };
 }
 
@@ -189,10 +189,13 @@ describe("choosing", () => {
     expect(c.span()).toBeUndefined(); expect(log).toEqual(["frames", "frames"]);
   });
   test("a key pressed before the range is known is kept, not lost", () => {
-    const { c, s } = harness(); s.known = false; c.show(); c.nudge(-1); c.nudge(-1);
+    const changes: string[] = [];
+    const { c, s } = harness(how => changes.push(how)); s.known = false; c.show(); c.nudge(-1); c.nudge(-1);
     c.setPart("end"); c.nudge(-1); c.setPart("start");
     expect(c.span()).toBeUndefined();
+    expect(changes).toEqual([]);
     s.known = true; c.sync(); expect(c.span()).toEqual(span(50_000, 57_000)); expect(c.part()).toBe("start");
+    expect(changes).toEqual(["start", "start", "end"]);
   });
   test("letting go of a chosen range follows the picture again", () => {
     const { c, settle, log } = harness(); c.show(); c.nudge(-1); c.clear(); log.length = 0; settle();

@@ -1,3 +1,4 @@
+import type { Hints } from "../../lib/hint";
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { reviewSpeeds, type PrivateReviewController } from "../../lib/privateReview";
 import { pointerMoved, type RemoteKey } from "./libraryRemote";
@@ -13,6 +14,7 @@ export interface FullScreenKeys {
 }
 
 export interface LibraryFullScreenProps {
+  hints: Hints;
   controller: PrivateReviewController;
   title: string;
   /** From 1, or 0 while no clip is chosen. */
@@ -85,18 +87,22 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
         : props.byAge ? `This is the ${next ? "oldest" : "newest"} clip.` : `This is the ${next ? "last" : "first"} clip.`);
     }
   }
+  const lesson = props.hints.during(() => !visible() || props.problem || props.ended ? undefined : inButtons() ? "buttons" : "clip");
   function key(pressed: RemoteKey, repeat: boolean) {
     wake();
     const at = buttons().indexOf(document.activeElement as HTMLButtonElement);
     if (at >= 0) {
+      const next = pressed === "left" ? buttons()[at - 1] : pressed === "right" ? buttons()[at + 1] : undefined;
+      if (pressed === "ok" || pressed === "up" || next) props.hints.learned("buttons");
       if (pressed === "ok") return false; // The button does it.
       if (pressed === "up") focusPicture();
-      else if (pressed !== "down") buttons()[at + (pressed === "left" ? -1 : 1)]?.focus();
+      else next?.focus();
       return true;
     }
     if (document.activeElement !== stage) focusPicture();
     // A held key must not race through the clips.
     if (repeat) return true;
+    if (!props.problem && !props.ended) props.hints.learned("clip");
     if (pressed === "ok") {
       if (props.problem) props.onRetry();
       else props.onToggle();
@@ -155,7 +161,7 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
             <strong class="rf-num">
               {props.title}<Show when={props.position > 0}>, {props.position} of {props.count}</Show>
             </strong>
-            <span>{hint()}</span>
+            <span style={{ visibility: props.problem || props.ended || lesson() ? "visible" : "hidden" }}>{hint()}</span>
           </div>
           <div
             ref={row}

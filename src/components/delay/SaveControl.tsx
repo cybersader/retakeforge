@@ -17,7 +17,7 @@ import {
 } from "../../lib/delaySave";
 import { createFilmPictures } from "../../lib/filmPictures";
 import { saveOffLabel } from "../../lib/clipLibrary";
-import { createHint } from "../../lib/hint";
+import { createHints } from "../../lib/hint";
 import { createPressGuard } from "../../lib/onePress";
 import type { PublicPlayback } from "../../lib/publicPlayback";
 import { seconds, type Span } from "../../lib/saveSpan";
@@ -33,7 +33,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
   /** Live Delay has ended, so a clip that is not on the disk yet can never be made. */
   over = () => false,
   /** The TV shows the saved clips. A Save from a phone does not wait until they are closed. */
-  aside = () => false) {
+  aside = () => false, hints = createHints()) {
   const [state, setState] = createSignal<SaveState>({ kind: "hidden" });
   const [source, setSource] = createSignal<SaveSource>();
   const [continuity, setContinuity] = createSignal<string>();
@@ -140,7 +140,7 @@ export function createRoomSave(port: DelayPort, playing: () => boolean, step: Sa
     film: createFilmPictures(),
     /** The controls come up by themselves once, the first time Live Delay is steady. */
     intro: { done: false },
-    dragHint: createHint("Drag an edge to change the clip.", 8000),
+    hints,
     /** Why the last press of Save saved nothing, if it never became a Save. It belongs to the room, because the panel can be rebuilt meanwhile. */
     missed,
     before,

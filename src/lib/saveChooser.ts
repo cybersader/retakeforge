@@ -14,7 +14,7 @@ const SOON_MS = 8000;
  * freezes that range and plays it as a Look-Back. Nothing here saves. */
 export function createSaveChooser(player: Player, quick: () => QuickSave | undefined, locked: () => boolean,
   timer = (ms: number, fire: () => void) => { const id = setTimeout(fire, ms); return () => clearTimeout(id); },
-  adjusting = () => {}) {
+  adjusting = () => {}, changedBy: (how: SpanPart | "drag") => void = () => {}) {
   const [open, setOpen] = createSignal(false);
   const [span, setSpan] = createSignal<Span>();
   const [view, setView] = createSignal<Span>();
@@ -136,7 +136,8 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
     let next = span()!;
     if (b && v) for (let i = 0; i < times; i++) next = nudgeSpan(b, v, next, part(), direction);
     setShortened(false);
-    change(next); preview(); settle();
+    if (change(next)) changedBy(part());
+    preview(); settle();
   }
   return {
     clear, nudge, locked,
@@ -164,7 +165,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
     },
     dragTo(ms: number) {
       const b = bounds(), v = view(), s = part() === "whole" ? origin : span();
-      if (dragging() && !locked() && b && v && s && change(moveSpan(b, v, s, part(), ms))) preview();
+      if (dragging() && !locked() && b && v && s && change(moveSpan(b, v, s, part(), ms))) { changedBy("drag"); preview(); }
     },
     drop() {
       if (!dragging()) return;
@@ -175,7 +176,7 @@ export function createSaveChooser(player: Player, quick: () => QuickSave | undef
     toLimit(direction: -1 | 1) {
       if (dragging() || !take()) return;
       const b = bounds(), v = view();
-      if (b && v) change(moveSpan(b, v, span()!, part(), direction < 0 ? v.start_ms : v.end_ms));
+      if (b && v && change(moveSpan(b, v, span()!, part(), direction < 0 ? v.start_ms : v.end_ms))) changedBy(part());
       preview(); settle();
     },
     /** Remember which range a Save took, so the same clip is not offered twice. */

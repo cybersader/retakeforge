@@ -213,13 +213,27 @@ def step(text):
     print(f"{time.strftime('%H:%M:%S')}  {text}", flush=True)
 
 
-def back_to_start():
+def back_to_start(expect_hint=None):
     """Escape opens the menu over the delayed picture. The first one may only hide the controls."""
     time.sleep(11)  # For ten seconds after a press, Escape takes it back instead.
     for _ in range(6):
         key("Escape")
-        spot = place("Stop", [w for w in words() if w[0] == "Stop"])
+        time.sleep(0.4)
+        seen = words(shot("menu-first" if expect_hint else "menu-reopened")) if expect_hint is not None else words()
+        spot = place("Stop", [w for w in seen if w[0] == "Stop"])
         if spot:
+            if expect_hint is not None:
+                if not place("Show the hints again", seen):
+                    sys.exit("The menu did not offer to show the hints again.")
+                shown = bool(place("Back closes", seen) or place("OK chooses", seen))
+                if shown != expect_hint:
+                    sys.exit(f"Expected menu help: {expect_hint}. Read: {' '.join(w[0] for w in seen)}")
+                if shown:
+                    step("The menu explains the keys. Down moves the selection and retires the hint")
+                    key("Down")
+                    expect_hint = None  # A second attempt would already know it.
+                else:
+                    step("After closing and reopening Replay the menu still works without the learned hint")
             subprocess.run(["xdotool", "mousemove", str(round(spot[0])), str(round(spot[1])), "click", "1"], check=True, env=env)
             if wait_for("the start screen", lambda: place("Same as before", words()), 12):
                 return
@@ -274,7 +288,7 @@ def back():
     start()
     delayed("camera")
     shot("camera-back-delayed")
-    back_to_start()
+    back_to_start(expect_hint=True)
     reads("Same as before")
     click("Test camera")
     reads("Where the picture comes from")
@@ -336,7 +350,7 @@ def again():
     play()
     delayed("obs")
     shot("obs-remembered-delayed")
-    back_to_start()
+    back_to_start(expect_hint=False)
     step("And back to the camera, while OBS goes on sending")
     click("Video from OBS")
     click("Video from OBS")

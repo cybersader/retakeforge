@@ -1,3 +1,4 @@
+import { createHints, type Hints } from "../../lib/hint";
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show, untrack } from "solid-js";
 import { hasTauriDiagHost } from "../../ipc/diag";
 import { hasTauriRemoteShareHost, type RemoteSharePort } from "../../ipc/remoteShare";
@@ -40,6 +41,7 @@ const listed = (parts: readonly UnsavedPart[]) => {
 };
 
 export interface LibraryShellProps {
+  hints?: Hints;
   controller: PrivateReviewController;
   source?: LibrarySource;
   initialMode?: LibraryViewMode;
@@ -83,6 +85,7 @@ export function LibraryShell(props: LibraryShellProps) {
     (Boolean(props.remoteSharePort) || hasTauriRemoteShareHost());
   /** Creator Mode keeps its own page and keys. */
   const forTv = source.kind === "dvr";
+  const hints = props.hints ?? createHints();
   /** An open menu or export question. It stays visible, keeps its keys and takes Back first. */
   const panelOpen = () => moreMenuOpen() || packs.menuOpen() || packs.summaryOpen() || exportOpen();
   const couch = () => forTv && remoteInUse() && !panelOpen();
@@ -458,7 +461,10 @@ export function LibraryShell(props: LibraryShellProps) {
       returnToLibrary();
       return true;
     }
-    if (forTv && !backToCameraDisabled(packs)) leaveLibrary();
+    if (forTv && !backToCameraDisabled(packs)) {
+      if (couch()) hints.learned("gallery");
+      leaveLibrary();
+    }
     return forTv;
   }
 
@@ -784,6 +790,7 @@ export function LibraryShell(props: LibraryShellProps) {
           when={mode() !== "library"}
           fallback={
             <LibraryGallery
+              hints={hints}
               packs={packs}
               meta={meta}
               thumbs={thumbs}
@@ -991,6 +998,7 @@ export function LibraryShell(props: LibraryShellProps) {
             </div>
             <Show when={full()}>
               <LibraryFullScreen
+                hints={hints}
                 controller={queueController}
                 title={shownTitle()}
                 position={selectedIndexInQueue() + 1}
