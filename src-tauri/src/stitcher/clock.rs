@@ -1,19 +1,47 @@
 //! The time axis of an exported file. Packets and chapters both take their times from here, so a
 //! chapter cannot disagree with the picture it names.
 
-use crate::video::{ms_since, Gop, GopShape};
+use crate::buffer::SourceId;
+use crate::video::{ms_since, Gop, GopShape, MediaFrame};
 
 /// The first packet of the FLV. The sequence headers sit at 0.
 const FIRST_PACKET_MS: i64 = 1;
 /// What older recordings stored as the length of a group with one picture.
 const OLD_LONE_PICTURE_MS: i64 = 2000;
 
+/// The recording a group comes from. Old recordings have no name, only a place in the list of
+/// files that were open during this export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GopSource {
+    Session(SourceId),
+    Unnamed(usize),
+}
+
+/// Where a group of the export was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GopOrigin {
+    /// Position of its Take in the cut.
+    pub take: usize,
+    pub source: GopSource,
+    pub seq: u64,
+}
+
+impl GopOrigin {
+    /// Only neighbours in the same Take and the same recording can be continuous. Timestamps
+    /// cannot tell: the clock of another stream may happen to fit.
+    fn continues_in(&self, next: &Self) -> bool {
+        self.take == next.take
+            && self.source == next.source
+            && self.seq.checked_add(1) == Some(next.seq)
+    }
+}
+
 struct Placed {
     /// Time of the first picture's packet in the FLV.
     start: i64,
     /// Same moment as seen in the finished file.
     shown: i64,
-    length: i64,
+    last_picture: i64,
     stamp: u32,
 }
 
@@ -29,61 +57,74 @@ pub struct OutputClock {
 }
 
 impl OutputClock {
-    pub fn of(gops: &[Gop]) -> Self {
+    /// `origins` has one entry per group.
+    pub fn new(gops: &[Gop], origins: &[GopOrigin]) -> Self {
+        assert_eq!(gops.len(), origins.len());
         let mut placed: Vec<Placed> = Vec::with_capacity(gops.len());
-        let mut previous: Option<(&Gop, GopShape)> = None;
-        let mut sound_end = i64::MIN;
+        let mut previous: Option<(usize, GopShape)> = None;
+        // Where the last group ends: its packets, its pictures as shown, and its sound.
+        let (mut end, mut shown_end) = (FIRST_PACKET_MS, FIRST_PACKET_MS);
+        let mut sound_end = FIRST_PACKET_MS;
         let mut lone_picture = None;
         let mut origin = i64::MAX;
-        let mut end = 0;
-        for gop in gops {
+        let mut file_end = 0;
+        for (i, gop) in gops.iter().enumerate() {
             let Some(shape) = GopShape::of(&gop.frames) else {
-                let at = placed
-                    .last()
-                    .map_or(FIRST_PACKET_MS, |p| p.start + p.length);
+                // Older recordings hold codec headers as a group of their own.
                 placed.push(Placed {
-                    start: at,
-                    shown: at,
-                    length: 0,
+                    start: end,
+                    shown: end,
+                    last_picture: 0,
                     stamp: 0,
                 });
-                previous = None;
                 continue;
             };
-            let start = match (placed.last_mut(), &previous) {
-                (Some(before), Some((gop, earlier))) => {
-                    match distance_to_next(gop, earlier, shape.start) {
+            let start = match previous {
+                None => FIRST_PACKET_MS - shape.first_packet,
+                Some((before, earlier)) => {
+                    let distance = origins[before]
+                        .continues_in(&origins[i])
+                        .then(|| distance_to_next(&gops[before], &earlier, shape.start))
+                        .flatten();
+                    match distance {
                         Some(distance) => {
-                            // A group that follows on lasts until the next one begins.
-                            before.length = distance;
-                            lone_picture = Some(distance - earlier.last_picture);
-                            before.start + distance
+                            lone_picture = earlier.picture_hint(distance).or(lone_picture);
+                            placed[before].start + distance
                         }
                         None => {
-                            let sound = shape
-                                .audio
-                                .map_or(i64::MIN, |(first, ..)| sound_end.saturating_sub(first));
-                            sound.max(before.start + before.length)
+                            // After the last shown picture, which B-frames show later than its
+                            // packet, and never before the packets of the group in front.
+                            let pictures = end.max(shown_end - shape.first_shown);
+                            match shape.audio.map(|(first, ..)| sound_end - first) {
+                                // One millisecond is the rounding of RTMP timestamps.
+                                Some(sound) if sound > pictures + 1 => sound,
+                                _ => pictures,
+                            }
                         }
                     }
                 }
-                (Some(before), None) => before.start + before.length,
-                (None, _) => FIRST_PACKET_MS - shape.first_packet,
             };
             if let Some((_, last, length)) = shape.audio {
                 sound_end = sound_end.max(start + last + length);
             }
-            origin = origin.min(start + shape.first_presented);
             let length = length_of(gop, &shape, lone_picture);
-            let shown = start + shape.first_shown;
-            end = shown + length;
+            let last_length = shape
+                .last_picture_ms()
+                .or(lone_picture)
+                .unwrap_or(length - shape.last_picture)
+                .min(length - shape.last_picture);
+            end = start + length;
+            shown_end = start + (shape.first_shown + length).max(shape.last_shown + last_length);
+            // Nothing holds the last picture of a file longer than usual, except its sound.
+            file_end = (start + shape.last_shown + last_length).max(sound_end);
+            origin = origin.min(start + shape.first_presented);
             placed.push(Placed {
                 start,
-                shown,
-                length,
+                shown: start + shape.first_shown,
+                last_picture: shape.last_picture,
                 stamp: shape.start,
             });
-            previous = Some((gop, shape));
+            previous = Some((i, shape));
         }
         // FFmpeg and both built-in exporters move the earliest packet of the file to 0.
         let origin = if origin == i64::MAX { 0 } else { origin };
@@ -92,29 +133,42 @@ impl OutputClock {
         }
         Self {
             gops: placed,
-            end: end - origin,
+            end: file_end - origin,
         }
     }
 
-    /// Time of one packet in the FLV handed to the exporter.
-    pub fn packet_ms(&self, gop: usize, timestamp_ms: u32) -> u32 {
+    /// Times of the packets of one group in the FLV handed to the exporter. Codec headers have no
+    /// time of their own and take the one of the packet before them.
+    pub fn packet_times<'a>(
+        &'a self,
+        gop: usize,
+        frames: &'a [MediaFrame],
+    ) -> impl Iterator<Item = u32> + 'a {
         let placed = &self.gops[gop];
-        (placed.start + ms_since(placed.stamp, timestamp_ms)).max(0) as u32
+        let mut last = placed.start;
+        frames.iter().map(move |frame| {
+            if frame.is_media() {
+                last = placed.start + ms_since(placed.stamp, frame.timestamp_ms);
+            }
+            last.max(0) as u32
+        })
     }
 
-    /// Time in the finished file, `offset_ms` after the first picture of a group. The very first
-    /// one is 0 even if sound begins a moment before the picture, because the first chapter has
-    /// to start with the file.
+    /// Time in the finished file, `offset_ms` after the first picture of a group, but not after
+    /// the start of its last picture. The very first one is 0 even if sound begins a moment before
+    /// the picture, because the first chapter has to start with the file.
     pub fn file_ms(&self, gop: usize, offset_ms: u64) -> u64 {
         let placed = &self.gops[gop];
-        let offset = (offset_ms as i64).min((placed.length - 1).max(0));
+        let offset = i64::try_from(offset_ms)
+            .unwrap_or(i64::MAX)
+            .min(placed.last_picture);
         if gop == 0 && offset == 0 {
             return 0;
         }
         (placed.shown + offset).max(0) as u64
     }
 
-    /// Where the last picture ends.
+    /// The end of the file: of its last picture, or of its sound if that is later.
     pub fn end_ms(&self) -> u64 {
         self.end.max(0) as u64
     }
@@ -126,13 +180,12 @@ fn knows_its_end(gop: &Gop, shape: &GopShape) -> bool {
     shape.pictures > 1 && gop.duration.as_millis() as i64 > shape.last_picture
 }
 
+/// For two groups recorded one after the other.
 fn distance_to_next(gop: &Gop, shape: &GopShape, next_start: u32) -> Option<i64> {
     let distance = ms_since(shape.start, next_start);
-    if distance > 0 && gop.duration.as_millis() as i64 == distance {
-        return Some(distance);
-    }
     if knows_its_end(gop, shape) {
-        return None; // Paused, cut or interrupted here.
+        // Any other distance is a pause or an interruption.
+        return (distance == gop.duration.as_millis() as i64).then_some(distance);
     }
     shape.follows_on(next_start)
 }
@@ -241,18 +294,35 @@ mod tests {
         (gops, parts)
     }
 
+    /// Groups recorded one after the other, as one Take.
+    fn one_take(gops: &[Gop]) -> OutputClock {
+        OutputClock::new(gops, &origins(0, 1, 0, gops.len()))
+    }
+
+    fn origins(take: usize, source: u128, first_seq: u64, count: usize) -> Vec<GopOrigin> {
+        (0..count as u64)
+            .map(|n| GopOrigin {
+                take,
+                source: GopSource::Session(SourceId::from_u128(source).unwrap()),
+                seq: first_seq + n,
+            })
+            .collect()
+    }
+
     fn times(gops: &[Gop], video: bool) -> Vec<i64> {
-        let clock = OutputClock::of(gops);
+        times_on(&one_take(gops), gops, video)
+    }
+
+    fn times_on(clock: &OutputClock, gops: &[Gop], video: bool) -> Vec<i64> {
         gops.iter()
             .enumerate()
             .flat_map(|(i, g)| {
-                g.frames
-                    .iter()
-                    .filter(move |f| f.is_video == video)
-                    .map(|f| (i, f.timestamp_ms))
-                    .collect::<Vec<_>>()
+                clock
+                    .packet_times(i, &g.frames)
+                    .zip(&g.frames)
+                    .filter(move |(_, f)| f.is_video == video)
+                    .map(|(ms, _)| i64::from(ms))
             })
-            .map(|(i, ms)| i64::from(clock.packet_ms(i, ms)))
             .collect()
     }
 
@@ -285,7 +355,7 @@ mod tests {
                 if gops_are_old {
                     gops = old(gops);
                 }
-                let clock = OutputClock::of(&gops);
+                let clock = one_take(&gops);
                 let video = times(&gops, true);
                 let sound = times(&gops, false);
                 let packets: usize = gops.iter().map(|g| g.frames.len()).sum();
@@ -319,19 +389,17 @@ mod tests {
                 let origin = (video[0] + late).min(sound[0]);
                 assert_eq!(clock.file_ms(0, 0), 0);
                 for part in parts.into_iter().skip(1) {
-                    let first = i64::from(clock.packet_ms(part, gops[part].pts.as_millis() as u32));
+                    let first =
+                        i64::from(clock.packet_times(part, &gops[part].frames).next().unwrap());
                     let shown = clock.file_ms(part, 0) as i64;
                     assert_eq!(shown, first - origin + late);
                 }
 
                 // Every group moves as one, so sound and picture keep their recorded offset.
                 for (i, gop) in gops.iter().enumerate() {
-                    let start = gop.pts.as_millis() as u32;
-                    for frame in &gop.frames {
-                        assert_eq!(
-                            clock.packet_ms(i, frame.timestamp_ms) - clock.packet_ms(i, start),
-                            frame.timestamp_ms - start
-                        );
+                    let start = clock.packet_times(i, &gop.frames).next().unwrap();
+                    for (ms, frame) in clock.packet_times(i, &gop.frames).zip(&gop.frames) {
+                        assert_eq!(ms - start, frame.timestamp_ms - gop.frames[0].timestamp_ms);
                     }
                 }
             }
@@ -359,16 +427,176 @@ mod tests {
         for (n, at) in times.iter().enumerate() {
             assert_eq!(*at, 1 + STEADY.picture(n as u64) as i64);
         }
-        assert_eq!(OutputClock::of(&gops).end_ms(), 20_000);
+        assert_eq!(one_take(&gops).end_ms(), 20_000);
     }
 
     #[test]
     fn a_position_inside_a_group_stays_inside_it() {
         let gops = STEADY.gops(5, 6);
-        let clock = OutputClock::of(&gops);
+        let clock = one_take(&gops);
         assert_eq!(clock.file_ms(0, 400), 400);
-        assert_eq!(clock.file_ms(0, 5_000), 999);
+        // The start of the last picture.
+        assert_eq!(clock.file_ms(0, 5_000), 967);
         assert_eq!(clock.file_ms(1, 0), 1000);
-        assert_eq!(OutputClock::of(&[]).end_ms(), 0);
+        assert_eq!(one_take(&[]).end_ms(), 0);
+    }
+
+    /// Pictures never overlap or run backward, and neither does sound.
+    fn assert_in_order(clock: &OutputClock, gops: &[Gop]) {
+        for (video, shortest) in [(true, 33), (false, 20)] {
+            let times = times_on(clock, gops, video);
+            assert!(times.iter().all(|ms| *ms >= FIRST_PACKET_MS));
+            for pair in times.windows(2) {
+                assert!(pair[1] - pair[0] >= shortest, "video {video}: {pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_that_happens_to_fit_is_still_another_recording() {
+        // The first stream stops in its last second. Another one begins 400 ms after the start of
+        // that second on its own clock.
+        for are_old in [false, true] {
+            for (take, source, seq) in [(1, 1, 11), (0, 2, 11), (0, 1, 12)] {
+                let mut gops = STEADY.gops(0, 10);
+                let mut second = STEADY.gops(10, 12);
+                for gop in &mut second {
+                    for frame in &mut gop.frames {
+                        frame.timestamp_ms += 400;
+                    }
+                }
+                gops.extend(second);
+                if are_old {
+                    gops = old(gops);
+                }
+                let mut from = origins(0, 1, 0, 11);
+                from.extend(origins(take, source, seq, 3));
+                let clock = OutputClock::new(&gops, &from);
+                assert_in_order(&clock, &gops);
+                assert!((11_000..=11_024).contains(&clock.file_ms(11, 0)));
+            }
+        }
+    }
+
+    #[test]
+    fn takes_in_another_order_do_not_overlap() {
+        for are_old in [false, true] {
+            let mut gops = Vec::new();
+            let mut from = Vec::new();
+            // Four Takes of one stream, recorded without a pause and put in another order.
+            for (take, first) in [30_u64, 10, 40, 20].into_iter().enumerate() {
+                gops.extend(STEADY.gops(first, first + 9));
+                from.extend(origins(take, 1, first, 10));
+            }
+            if are_old {
+                gops = old(gops);
+            }
+            let clock = OutputClock::new(&gops, &from);
+            assert_in_order(&clock, &gops);
+            assert!(
+                (40_000..=40_100).contains(&clock.end_ms()),
+                "{}",
+                clock.end_ms()
+            );
+        }
+    }
+
+    #[test]
+    fn the_next_part_waits_for_the_last_shown_picture() {
+        let with_b = Source {
+            b_frames: true,
+            ..STEADY
+        };
+        for are_old in [false, true] {
+            let mut gops = with_b.gops(0, 4);
+            gops.extend(STEADY.gops(20, 24));
+            if are_old {
+                gops = old(gops);
+            }
+            let mut from = origins(0, 1, 0, 5);
+            from.extend(origins(1, 1, 5, 5));
+            let clock = OutputClock::new(&gops, &from);
+            assert_in_order(&clock, &gops);
+            // The last picture is sent at 4,967 and shown from 5,034 to 5,067.
+            let sent = i64::from(clock.packet_times(5, &gops[5].frames).next().unwrap());
+            assert!(sent >= FIRST_PACKET_MS + 5_067, "{sent}");
+        }
+    }
+
+    #[test]
+    fn sound_before_the_first_picture_of_a_later_part_stays_in_the_file() {
+        // The first part is short and silent. The sound of the second one begins 1.5 s early.
+        let mut gops = STEADY.gops(0, 0);
+        gops[0].frames.retain(|f| f.is_video);
+        let mut second = STEADY.gops(10, 11);
+        for (n, ms) in (8_500..10_000).step_by(20).enumerate() {
+            second[0].frames.insert(
+                n + 1,
+                MediaFrame {
+                    data: vec![0xAF, 1, 9],
+                    timestamp_ms: ms,
+                    is_video: false,
+                },
+            );
+        }
+        gops.extend(second);
+        let mut from = origins(0, 1, 0, 1);
+        from.extend(origins(1, 1, 1, 2));
+        let clock = OutputClock::new(&gops, &from);
+        assert_in_order(&clock, &gops);
+        assert_eq!(clock.file_ms(1, 0), 1_500);
+        assert_eq!(clock.file_ms(2, 0), 2_500);
+    }
+
+    #[test]
+    fn headers_with_time_zero_stay_with_their_group() {
+        // As older versions stored them.
+        let mut gops = old(STEADY.gops(50, 59));
+        for at in [0, 5] {
+            for (data, is_video) in [(vec![0x17, 0, 0, 0, 0], true), (vec![0xAF, 0, 1], false)] {
+                gops[at].frames.insert(
+                    0,
+                    MediaFrame {
+                        data,
+                        timestamp_ms: 0,
+                        is_video,
+                    },
+                );
+            }
+        }
+        let clock = one_take(&gops);
+        assert_eq!(clock.file_ms(5, 0), 5_000);
+        assert_eq!(clock.end_ms() / 100, 100);
+        let first: Vec<_> = clock.packet_times(5, &gops[5].frames).take(3).collect();
+        assert_eq!(first, [5_001; 3]);
+    }
+
+    #[test]
+    fn a_standing_picture_is_not_counted_twice() {
+        let mut gops = STEADY.gops(0, 2);
+        // In the last group the pictures stop after 200 ms and the sound goes on for 3 s.
+        gops[2]
+            .frames
+            .retain(|f| !f.is_video || f.timestamp_ms <= 2_200);
+        for ms in (3_010..5_000).step_by(20) {
+            gops[2].frames.push(MediaFrame {
+                data: vec![0xAF, 1, 9],
+                timestamp_ms: ms,
+                is_video: false,
+            });
+        }
+        for stored in [200, 3_000] {
+            gops[2].duration = Duration::from_millis(stored);
+            let mut all = gops.clone();
+            all.extend(STEADY.gops(40, 41));
+            let mut from = origins(0, 1, 0, 3);
+            from.extend(origins(1, 1, 3, 2));
+            let clock = OutputClock::new(&all, &from);
+            assert!(
+                (5_000..=5_030).contains(&clock.file_ms(3, 0)),
+                "{}",
+                clock.file_ms(3, 0)
+            );
+        }
     }
 }

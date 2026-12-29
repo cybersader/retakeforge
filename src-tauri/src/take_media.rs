@@ -1418,8 +1418,9 @@ fn duration_ms(
 /// `stream_start`/`duration` are the logical capture axis. `Gop.duration` reaches to the next
 /// GOP's first picture; older recordings stored `last_video_pts - first_video_pts`, or 2000 ms for
 /// a single-frame GOP. `raw_coverage` is the measured first/last frame timestamp of every stored
-/// frame (audio and video). If all of them lie inside the stored duration, the coverage ends with
-/// the GOP, because the last frame lasts that long. `build_take_time_map` then decides per GOP whether that coverage is
+/// frame (audio and video). The last frame lasts longer than its timestamp, so the coverage ends
+/// with the stored duration, but only if the frames themselves lead to that end. A stored length
+/// that they do not support leaves the measured timestamp and is found. `build_take_time_map` then decides per GOP whether that coverage is
 /// exact (starts at `stream_start`, spans exactly the stored duration, and `first < last`), so:
 /// * a single-frame GOP measures `first == last` and is InsufficientEvidence;
 /// * an older GOP whose audio trails its last video frame measures a longer span and is
@@ -1433,6 +1434,8 @@ fn timing_from_evidence(
     duration: Duration,
     frame_bounds: Option<FrameBounds>,
 ) -> Result<ResolvedGopTiming, TakeMediaError> {
+    /// Timestamps are whole milliseconds, and a step between two of them can be off by one each.
+    const ROUNDING: u64 = 2;
     let stream_start = duration_ms(pts, source, seq, TimingField::StreamStart)?;
     let duration = duration_ms(duration, source, seq, TimingField::Duration)?;
     Ok(ResolvedGopTiming {
@@ -1442,9 +1445,12 @@ fn timing_from_evidence(
         raw_coverage: frame_bounds.map(|bounds| {
             let (first, last) = (u64::from(bounds.first_ms), u64::from(bounds.last_ms));
             let end = stream_start.saturating_add(duration);
+            let picture_end = u64::from(bounds.picture_end_ms);
+            let latest = picture_end.max(u64::from(bounds.sound_end_ms));
+            let measured = end >= last && end + ROUNDING >= picture_end && end <= latest + ROUNDING;
             RawCoverage {
                 first: StreamPts(first),
-                last: StreamPts(if first < last { last.max(end) } else { last }),
+                last: StreamPts(if first < last && measured { end } else { last }),
             }
         }),
     })
@@ -2846,9 +2852,8 @@ mod tests {
         assert_eq!(via_spool.timing_table_digest, snapshot.timing_table_digest);
     }
 
-    /// One GOP with an audio frame trailing the last video frame, which the next keyframe closes,
-    /// and one single-frame GOP at the end. The length of the single frame is only an estimate, so
-    /// the take is InsufficientEvidence, not fabricated.
+    /// One GOP whose last video frame stands until the next keyframe, which its own frames do not
+    /// show, and one single-frame GOP at the end. Both are InsufficientEvidence, not fabricated.
     #[test]
     fn audio_tail_and_single_frame_fallback_are_insufficient_evidence() {
         let mut builder = GopBuilder::new();
@@ -2885,7 +2890,7 @@ mod tests {
             snapshot.timings[0].raw_coverage,
             Some(RawCoverage {
                 first: StreamPts(0),
-                last: StreamPts(1000),
+                last: StreamPts(900),
             })
         );
         assert_eq!(
@@ -2901,6 +2906,28 @@ mod tests {
         );
         // The logical axis is untouched by the raw verdict.
         assert_eq!(snapshot.time_map.total(), DurationMs(1750));
+    }
+
+    // The stored length is a claim. The frames have to support it.
+    #[test]
+    fn a_wrong_stored_length_is_found() {
+        let gop = &build_gops(2, 0)[0];
+        for (stored_ms, supported) in [(1000, true), (900, false), (1100, false), (5000, false)] {
+            let timing = timing_from_evidence(
+                Seq(1),
+                &TakeMediaSource::Ring,
+                gop.pts,
+                Duration::from_millis(stored_ms),
+                FrameBounds::of(gop),
+            )
+            .unwrap();
+            let coverage = timing.raw_coverage.unwrap();
+            assert_eq!(
+                coverage.last.0 - coverage.first.0 == stored_ms,
+                supported,
+                "{stored_ms} ms"
+            );
+        }
     }
 
     // A backward pts jump (resume re-based earlier than the previous GOP) is NonMonotonic.

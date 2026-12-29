@@ -26,6 +26,16 @@ impl MediaFrame {
         self.is_video && !matches!(avc_packet_type(&self.data), Some(0 | 2))
     }
 
+    /// Codec headers and the end-of-sequence mark carry no media. Their timestamps mean nothing:
+    /// some relays send every header with 0.
+    pub fn is_media(&self) -> bool {
+        if self.is_video {
+            self.is_picture()
+        } else {
+            !(self.data.len() >= 2 && self.data[0] >> 4 == 10 && self.data[1] == 0)
+        }
+    }
+
     /// Milliseconds between the packet's own time and the moment its picture is shown (B-frames).
     fn composition_ms(&self) -> i64 {
         match self.data.get(..5) {
@@ -44,14 +54,16 @@ pub fn ms_since(start: u32, at: u32) -> i64 {
 
 /// If nothing arrived for longer than this before the next picture, the footage has a break.
 const BREAK_MS: i64 = 250;
-/// A group with one picture shows no frame rate, so only a clear stop counts as a break. This is
-/// the shortest gap at which a recording is split into a new Take.
+/// A group with one picture and no sound shows no rhythm, so only a clear stop counts as a break.
+/// This is the shortest gap at which a recording is split into a new Take.
 const LONE_PICTURE_BREAK_MS: i64 = 4000;
+/// A longer step between two pictures is a stall. It says nothing about the next picture.
+const STALL_MS: i64 = 1000;
 /// The length of a picture when nothing in the footage tells it.
 const UNKNOWN_PICTURE_MS: i64 = 33;
 
-/// The times inside one group, measured from its packets. All values are milliseconds from the
-/// first picture (from the first packet if the group has no picture).
+/// The times inside one group, measured from its pictures and sound. All values are milliseconds
+/// from the first picture (from the first sound if the group has no picture).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GopShape {
     pub start: u32,
@@ -61,11 +73,12 @@ pub struct GopShape {
     pub last_picture: i64,
     /// First and last sound packet, and the length of one.
     pub audio: Option<(i64, i64, i64)>,
-    /// When the first picture is shown.
+    /// When the first picture is shown, and the one that is shown last.
     pub first_shown: i64,
+    pub last_shown: i64,
     /// The earliest moment at which this group shows or plays anything.
     pub first_presented: i64,
-    longest_picture: i64,
+    usual_step: i64,
     last_step: i64,
 }
 
@@ -74,7 +87,7 @@ impl GopShape {
         let first = frames
             .iter()
             .find(|f| f.is_picture())
-            .or_else(|| frames.first())?;
+            .or_else(|| frames.iter().find(|f| f.is_media()))?;
         let mut shape = Self {
             start: first.timestamp_ms,
             first_packet: 0,
@@ -83,30 +96,36 @@ impl GopShape {
             last_picture: 0,
             audio: None,
             first_shown: first.composition_ms(),
+            last_shown: first.composition_ms(),
             first_presented: i64::MAX,
-            longest_picture: 0,
+            usual_step: 0,
             last_step: 0,
         };
         let mut sounds = 0;
-        for frame in frames {
+        let mut steps = Vec::new();
+        for frame in frames.iter().filter(|f| f.is_media()) {
             let at = ms_since(shape.start, frame.timestamp_ms);
             shape.first_packet = shape.first_packet.min(at);
             shape.last_packet = shape.last_packet.max(at);
             if frame.is_picture() {
                 if shape.pictures > 0 {
-                    shape.last_step = at - shape.last_picture;
-                    shape.longest_picture = shape.longest_picture.max(shape.last_step);
+                    shape.last_step = (at - shape.last_picture).max(0);
+                    steps.push(shape.last_step);
                 }
+                let shown = at + frame.composition_ms();
                 shape.pictures += 1;
                 shape.last_picture = shape.last_picture.max(at);
-                shape.first_presented = shape.first_presented.min(at + frame.composition_ms());
-            } else if !frame.is_video && !(frame.data.len() >= 2 && frame.data[1] == 0) {
+                shape.last_shown = shape.last_shown.max(shown);
+                shape.first_presented = shape.first_presented.min(shown);
+            } else {
                 sounds += 1;
                 let first = shape.audio.map_or(at, |(first, ..)| first);
                 shape.audio = Some((first, at, 0));
                 shape.first_presented = shape.first_presented.min(at);
             }
         }
+        steps.sort_unstable();
+        shape.usual_step = steps.get(steps.len() / 2).copied().unwrap_or(0);
         if let Some((first, last, length)) = shape.audio.as_mut() {
             // 1024 samples are 21.3 ms at 48 kHz and 23.2 ms at 44.1 kHz. Timestamps are whole
             // milliseconds, so the mean over the group is closer than any single step.
@@ -116,14 +135,11 @@ impl GopShape {
                 21
             };
         }
-        if shape.first_presented == i64::MAX {
-            shape.first_presented = 0;
-        }
         Some(shape)
     }
 
-    /// Length of the last picture, from the pictures before it.
-    fn last_picture_ms(&self) -> Option<i64> {
+    /// Length of the last picture, from the pictures before it. A stall is not a frame rate.
+    pub fn last_picture_ms(&self) -> Option<i64> {
         let steps = self.pictures - 1;
         if steps < 1 {
             return None;
@@ -133,34 +149,49 @@ impl GopShape {
             // 30 fps alternates between 33 and 34 ms. The mean keeps the group at 1000 ms.
             (self.last_picture * self.pictures + steps / 2) / steps - self.last_picture
         } else {
-            self.last_step
+            self.last_step.min(self.usual_step)
         };
-        Some(ms.max(1))
+        (1..=STALL_MS).contains(&ms).then_some(ms)
     }
 
-    /// Length of the group when nothing follows it. `lone_picture_ms` is used if the group has
-    /// only one picture.
+    /// Length of the group when nothing follows it. `lone_picture_ms` is used if the group does
+    /// not tell the length of a picture. A picture that stands while the sound goes on lasts as
+    /// long as the sound.
     pub fn length_alone(&self, lone_picture_ms: Option<i64>) -> i64 {
-        if self.pictures == 0 {
-            return 0;
+        let pictures = if self.pictures == 0 {
+            0
+        } else {
+            self.last_picture
+                + self
+                    .last_picture_ms()
+                    .or(lone_picture_ms)
+                    .unwrap_or(UNKNOWN_PICTURE_MS)
+        };
+        match self.audio {
+            Some((_, last, length)) if self.pictures > 0 && last - pictures > BREAK_MS => {
+                last + length
+            }
+            _ => pictures,
         }
-        self.last_picture
-            + self
-                .last_picture_ms()
-                .or(lone_picture_ms)
-                .unwrap_or(UNKNOWN_PICTURE_MS)
+    }
+
+    /// The length of a single picture that a group of this length suggests for its neighbours.
+    pub fn picture_hint(&self, length: i64) -> Option<i64> {
+        let ms = length - self.last_picture;
+        (1..=STALL_MS).contains(&ms).then_some(ms)
     }
 
     /// Distance to the next group's first picture if the footage runs on without a break. Sound
-    /// that continues while pictures are missing (frames dropped by the sender) is no break.
+    /// that continues while pictures are missing (frames dropped by the sender) is no break. Only
+    /// meaningful for two groups that were recorded one after the other.
     pub fn follows_on(&self, next_start: u32) -> Option<i64> {
         let distance = ms_since(self.start, next_start);
-        let limit = if self.pictures == 1 {
+        let limit = if self.pictures == 1 && self.audio.is_none() {
             LONE_PICTURE_BREAK_MS
         } else {
-            BREAK_MS.max(3 * self.longest_picture)
+            BREAK_MS.max(3 * self.usual_step.min(STALL_MS))
         };
-        (distance > 0 && distance - self.last_packet <= limit).then_some(distance)
+        (distance > self.last_picture && distance - self.last_packet <= limit).then_some(distance)
     }
 }
 
@@ -309,6 +340,8 @@ pub struct GopBuilder {
     start_dts: Option<Duration>,
     /// Length of the last picture before this group, for a group that has only one picture.
     picture_ms: Option<i64>,
+    /// The latest sequence header. It belongs to the next keyframe.
+    header: Option<Vec<u8>>,
     /// When true, skip all inter frames until a keyframe arrives.
     /// Set after reset (e.g., pause/resume) to ensure GOPs start cleanly.
     waiting_for_keyframe: bool,
@@ -324,6 +357,7 @@ impl Default for GopBuilder {
             start_pts: None,
             start_dts: None,
             picture_ms: None,
+            header: None,
             waiting_for_keyframe: true, // Always start by waiting for a keyframe
             video_codec: VideoCodec::default(),
             audio_codec: AudioCodec::default(),
@@ -360,24 +394,30 @@ impl GopBuilder {
         // Byte 0: Frame type (4 bits) + Codec ID (4 bits)
         // Frame type 1 = keyframe, 2 = inter frame
         let frame_type = (data[0] >> 4) & 0x0F;
-        // The end-of-sequence mark has the keyframe type but no picture. It belongs to the footage
-        // before it.
-        let is_picture = !matches!(avc_packet_type(data), Some(0 | 2));
-        let is_keyframe = frame_type == 1 && avc_packet_type(data) != Some(2);
+        match avc_packet_type(data) {
+            // A header neither opens, closes nor measures a GOP. It waits for its keyframe.
+            Some(0) => {
+                self.header = Some(data.to_vec());
+                return None;
+            }
+            // The end-of-sequence mark belongs to the footage before it.
+            Some(2) => {
+                self.push_unmeasured(data, true);
+                return None;
+            }
+            _ => {}
+        }
+        let is_keyframe = frame_type == 1;
 
         // After reset, skip inter frames until we see a keyframe.
         // Inter frames (P-frames) reference previous frames that don't exist
         // after a reset, so including them creates undecodable GOPs.
         if self.waiting_for_keyframe && !is_keyframe {
-            // Skip sequence headers (frame_type 1, codec_id 7, packet_type 0)
-            // but drop inter frames
-            if data[1] != 0x00 {
-                tracing::debug!(
-                    "Skipping inter frame at {}ms (waiting for keyframe after reset)",
-                    timestamp.as_millis()
-                );
-                return None;
-            }
+            tracing::debug!(
+                "Skipping inter frame at {}ms (waiting for keyframe after reset)",
+                timestamp.as_millis()
+            );
+            return None;
         }
 
         if is_keyframe {
@@ -390,8 +430,7 @@ impl GopBuilder {
             self.waiting_for_keyframe = false;
         }
 
-        // If this is a keyframe and we have pictures, complete the current GOP. A sequence header
-        // alone is not footage: it stays in front of the keyframe it describes.
+        // If this is a keyframe and we have pictures, complete the current GOP
         let completed_gop = if is_keyframe && self.start_pts.is_some() {
             let gop = self.build_internal(Some(timestamp.as_millis() as u32));
             self.reset_internal(); // Use internal reset that doesn't set waiting_for_keyframe
@@ -400,10 +439,17 @@ impl GopBuilder {
             None
         };
 
-        // The GOP starts with its first picture
-        if is_picture && self.start_pts.is_none() {
+        // The GOP starts with its keyframe, and the header in front of it takes the same time
+        if self.start_pts.is_none() {
             self.start_pts = Some(timestamp);
             self.start_dts = Some(timestamp);
+            if let Some(data) = self.header.take() {
+                self.frames.push(MediaFrame {
+                    data,
+                    timestamp_ms: timestamp.as_millis() as u32,
+                    is_video: true,
+                });
+            }
         }
 
         // Track the codec from the RTMP packet header (low nibble of byte 0).
@@ -432,6 +478,11 @@ impl GopBuilder {
             self.audio_codec = AudioCodec::from_rtmp_codec_id((data[0] >> 4) & 0x0F);
         }
 
+        if data.len() >= 2 && data[0] >> 4 == 10 && data[1] == 0 {
+            self.push_unmeasured(data, false);
+            return;
+        }
+
         // Store audio frame with its timestamp
         self.frames.push(MediaFrame {
             data: data.to_vec(),
@@ -440,9 +491,25 @@ impl GopBuilder {
         });
     }
 
+    /// Store a packet without media at the time of the packet before it.
+    fn push_unmeasured(&mut self, data: &[u8], is_video: bool) {
+        if let Some(timestamp_ms) = self.frames.last().map(|f| f.timestamp_ms) {
+            self.frames.push(MediaFrame {
+                data: data.to_vec(),
+                timestamp_ms,
+                is_video,
+            });
+        }
+    }
+
     /// Check if builder has any data
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
+    }
+
+    /// Has a GOP begun with its keyframe?
+    pub fn is_open(&self) -> bool {
+        self.start_pts.is_some()
     }
 
     /// Build the GOP internally without consuming self. `next` is the time of the keyframe that
@@ -454,7 +521,7 @@ impl GopBuilder {
         let length = next
             .and_then(|next| shape.follows_on(next))
             .unwrap_or_else(|| shape.length_alone(self.picture_ms));
-        self.picture_ms = Some(length - shape.last_picture);
+        self.picture_ms = shape.picture_hint(length).or(self.picture_ms);
         let duration = Duration::from_millis(length.max(1) as u64);
 
         // Stamp host arrival time once, when the GOP is assembled.
@@ -714,5 +781,74 @@ mod tests {
             40
         );
         assert_eq!(builder.flush().unwrap().duration.as_millis(), 40);
+    }
+
+    #[test]
+    fn a_header_neither_opens_nor_closes_nor_measures_a_group() {
+        let mut builder = GopBuilder::new();
+        // A relay sends its headers with time 0 and then goes on in the middle of a group.
+        assert!(video(&mut builder, HEADER, 0).is_none());
+        assert!(video(&mut builder, INTER, 50_000).is_none());
+        assert!(builder.is_empty(), "a picture without its keyframe");
+        video(&mut builder, KEY, 50_500);
+        builder.push_audio_data(&Bytes::from_static(&[0xAF, 0, 1]), Duration::ZERO);
+        for n in 1..30 {
+            video(&mut builder, INTER, 50_500 + (n * 1000 + 15) / 30);
+        }
+        assert!(
+            video(&mut builder, HEADER, 0).is_none(),
+            "closed by a header"
+        );
+        let first = video(&mut builder, KEY, 51_500).unwrap();
+        assert_eq!(first.pts.as_millis(), 50_500);
+        assert_eq!(first.duration.as_millis(), 1000);
+        assert_eq!(first.frames.len(), 32);
+        assert!(first.frames.iter().all(|f| f.timestamp_ms >= 50_500));
+        let second = builder.flush().unwrap();
+        assert_eq!(second.frames[0].data, HEADER);
+        assert_eq!(second.frames[0].timestamp_ms, 51_500);
+    }
+
+    #[test]
+    fn a_picture_that_stands_counts_once() {
+        let sound = |builder: &mut GopBuilder, from: u64, to: u64| {
+            for ms in (from..to).step_by(20) {
+                builder.push_audio_data(
+                    &Bytes::from_static(&[0xAF, 1, 1]),
+                    Duration::from_millis(ms),
+                );
+            }
+        };
+        // The stream ends two minutes after the last picture, while the sound went on.
+        let mut builder = GopBuilder::new();
+        video(&mut builder, KEY, 0);
+        video(&mut builder, INTER, 33);
+        sound(&mut builder, 0, 120_000);
+        assert_eq!(builder.flush().unwrap().duration.as_millis(), 120_000);
+
+        // The picture changes once more after two minutes.
+        let mut builder = GopBuilder::new();
+        video(&mut builder, KEY, 0);
+        sound(&mut builder, 0, 120_000);
+        video(&mut builder, INTER, 120_000);
+        assert_eq!(builder.flush().unwrap().duration.as_millis(), 120_033);
+
+        // A stall before the last picture of a group.
+        let mut builder = GopBuilder::new();
+        for (data, ms) in [(KEY, 0), (INTER, 33), (INTER, 67), (INTER, 2_067)] {
+            video(&mut builder, data, ms);
+        }
+        assert_eq!(builder.flush().unwrap().duration.as_millis(), 2_101);
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_gives_no_negative_length() {
+        let mut builder = GopBuilder::new();
+        for (data, ms) in [(KEY, 1_000), (INTER, 1_033), (INTER, 1_067)] {
+            video(&mut builder, data, ms);
+        }
+        let gop = video(&mut builder, KEY, 1_020).unwrap();
+        assert_eq!(gop.duration.as_millis(), 101);
+        assert_eq!(builder.flush().unwrap().duration.as_millis(), 34);
     }
 }

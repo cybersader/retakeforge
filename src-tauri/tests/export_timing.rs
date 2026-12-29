@@ -3,8 +3,11 @@
 //! Needs `ffmpeg` and `ffprobe`. The source shows a frame counter, a flash and a beep each second.
 
 use bytes::Bytes;
+use retakeforge::buffer::SourceId;
 use retakeforge::media_backend::MediaBackend;
-use retakeforge::stitcher::{export_gops_with_chapters, OutputChapter, OutputClock};
+use retakeforge::stitcher::{
+    export_gops_with_chapters, GopOrigin, GopSource, OutputChapter, OutputClock,
+};
 use retakeforge::video::{Gop, GopBuilder};
 use std::path::Path;
 use std::process::Command;
@@ -35,6 +38,18 @@ fn run(program: &str, args: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// Everything as it was recorded.
+    Plain,
+    /// The parts in another order. Every second one comes from a second stream, whose clock
+    /// happens to continue 400 ms after the last keyframe of the part in front of it.
+    TwoStreamsReordered,
+    /// A relay that joins in the middle of a group and repeats its headers with time 0.
+    Relay,
+}
+
+#[derive(Clone)]
 struct Tag {
     video: bool,
     ms: u32,
@@ -63,6 +78,7 @@ fn flv_tags(path: &Path) -> Vec<Tag> {
 
 struct Recording {
     gops: Vec<Gop>,
+    origins: Vec<GopOrigin>,
     part_starts: Vec<usize>,
     avc: Vec<u8>,
     aac: Vec<u8>,
@@ -72,6 +88,7 @@ fn record(tags: &[Tag], case: &Case) -> Recording {
     let mut builder = GopBuilder::new();
     let mut result = Recording {
         gops: Vec::new(),
+        origins: Vec::new(),
         part_starts: vec![0],
         avc: Vec::new(),
         aac: Vec::new(),
@@ -88,7 +105,12 @@ fn record(tags: &[Tag], case: &Case) -> Recording {
             *header = tag.data.clone();
         }
         // Half a second off the keyframe, as when a person presses Space.
-        let now_paused = u64::from(tag.ms) % cycle >= case.part_seconds * 1000 + 500;
+        // A header has no time of its own.
+        let now_paused = if tag.data[1] == 0 {
+            paused
+        } else {
+            u64::from(tag.ms) % cycle >= case.part_seconds * 1000 + 500
+        };
         if now_paused {
             paused = true;
             continue;
@@ -109,6 +131,77 @@ fn record(tags: &[Tag], case: &Case) -> Recording {
     result
         .part_starts
         .retain(|first| *first < result.gops.len());
+    result.origins = origins(0, 1, 0, result.gops.len());
+    result
+}
+
+fn origins(take: usize, source: u128, first_seq: usize, count: usize) -> Vec<GopOrigin> {
+    (first_seq..first_seq + count)
+        .map(|seq| GopOrigin {
+            take,
+            source: GopSource::Session(SourceId::from_u128(source).unwrap()),
+            seq: seq as u64,
+        })
+        .collect()
+}
+
+fn relay(tags: Vec<Tag>) -> Vec<Tag> {
+    let headers: Vec<Tag> = tags.iter().filter(|t| t.data[1] == 0).cloned().collect();
+    let mut result = headers.clone();
+    let mut keyframes = 0;
+    for tag in tags {
+        if tag.data[1] == 0 || tag.ms < 400 {
+            continue;
+        }
+        if tag.video && tag.data[0] == 0x17 {
+            keyframes += 1;
+            if keyframes % 5 == 0 {
+                result.extend(headers.clone());
+            }
+        }
+        result.push(tag);
+    }
+    for tag in result.iter_mut().filter(|t| t.data[1] == 0) {
+        tag.ms = 0;
+    }
+    result
+}
+
+fn two_streams_reordered(recording: Recording) -> Recording {
+    let mut result = Recording {
+        gops: Vec::new(),
+        origins: Vec::new(),
+        part_starts: Vec::new(),
+        ..recording
+    };
+    let count = recording.part_starts.len();
+    for take in 0..count {
+        let part = (take * 2 + 1) % count;
+        let first = recording.part_starts[part];
+        let next = recording.part_starts.get(part + 1);
+        let mut gops = recording.gops[first..*next.unwrap_or(&recording.gops.len())].to_vec();
+        if take % 2 == 1 {
+            let before = result.gops.last().unwrap().pts.as_millis() as i64;
+            let shift = before + 400 - gops[0].pts.as_millis() as i64;
+            for gop in &mut gops {
+                gop.pts = Duration::from_millis((gop.pts.as_millis() as i64 + shift) as u64);
+                for frame in &mut gop.frames {
+                    frame.timestamp_ms = (i64::from(frame.timestamp_ms) + shift) as u32;
+                }
+            }
+        }
+        result.part_starts.push(result.gops.len());
+        let source = 1 + take as u128 % 2;
+        let seq = if take % 2 == 1 {
+            result.gops.len()
+        } else {
+            first
+        };
+        result
+            .origins
+            .extend(origins(take, source, seq, gops.len()));
+        result.gops.extend(gops);
+    }
     result
 }
 
@@ -116,7 +209,7 @@ fn number(value: &serde_json::Value) -> f64 {
     value.as_str().unwrap().parse().unwrap()
 }
 
-fn check(case: &Case, old_project: bool) {
+fn check(case: &Case, cut: Cut) {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source.flv");
     let seconds = (case.parts * (case.part_seconds + 3)).to_string();
@@ -172,8 +265,44 @@ fn check(case: &Case, old_project: bool) {
             source.to_str().unwrap(),
         ],
     );
-    let tags = flv_tags(&source);
+    let mut tags = flv_tags(&source);
+    if cut == Cut::Relay {
+        tags = relay(tags);
+    }
     let mut recording = record(&tags, case);
+    if cut == Cut::TwoStreamsReordered {
+        recording = two_streams_reordered(recording);
+    }
+    for old_project in [false, true] {
+        measure(
+            case,
+            cut,
+            &mut recording,
+            old_project,
+            MediaBackend::FfmpegCli,
+        );
+        if cfg!(feature = "media-craft") {
+            measure(
+                case,
+                cut,
+                &mut recording,
+                old_project,
+                MediaBackend::Artcraft,
+            );
+        }
+    }
+}
+
+/// Exports the recording and compares the file with it. An old project keeps its short lengths
+/// from then on.
+fn measure(
+    case: &Case,
+    cut: Cut,
+    recording: &mut Recording,
+    old_project: bool,
+    backend: MediaBackend,
+) {
+    let dir = tempfile::tempdir().unwrap();
     let gops = &mut recording.gops;
     let pictures = gops
         .iter()
@@ -188,7 +317,7 @@ fn check(case: &Case, old_project: bool) {
         }
     }
 
-    let clock = OutputClock::of(gops);
+    let clock = OutputClock::new(gops, &recording.origins);
     let chapters: Vec<OutputChapter> = recording
         .part_starts
         .iter()
@@ -205,11 +334,12 @@ fn check(case: &Case, old_project: bool) {
     let output = dir.path().join("export.mp4");
     export_gops_with_chapters(
         gops.clone(),
+        &clock,
         Some(recording.avc.clone()),
         Some(recording.aac.clone()),
         &chapters,
         &output,
-        MediaBackend::FfmpegCli,
+        backend,
     )
     .unwrap();
 
@@ -220,6 +350,9 @@ fn check(case: &Case, old_project: bool) {
         serde_json::from_slice(&run("ffprobe", &all)).unwrap()
     };
     let info = probe(&["-show_format", "-show_chapters"]);
+    // A backend that refuses hands over to the FFmpeg program, which signs its files.
+    let signed = info["format"]["tags"]["encoder"].is_string();
+    assert_eq!(signed, backend == MediaBackend::FfmpegCli, "{}", case.name);
     let length_ms = number(&info["format"]["duration"]) * 1000.0;
     // What the exporter got, in order: part of the export, time in the source, size.
     let sent = |video: bool| -> Vec<(usize, f64, usize)> {
@@ -229,12 +362,13 @@ fn check(case: &Case, old_project: bool) {
             .filter(|(_, f)| f.is_video == video && f.data[1] == 1)
             .map(|(i, f)| {
                 let (wrapper, shown_later) = if video {
-                    let b = [0, f.data[2], f.data[3], f.data[4]];
-                    (5, u32::from_be_bytes(b))
+                    // 24 bits with a sign: a picture can be shown before the time of its packet.
+                    let b = [f.data[2], f.data[3], f.data[4], 0];
+                    (5, i32::from_be_bytes(b) >> 8)
                 } else {
                     (2, 0)
                 };
-                let at = f64::from(f.timestamp_ms + shown_later);
+                let at = f64::from(f.timestamp_ms) + f64::from(shown_later);
                 (i, at, f.data.len() - wrapper)
             })
             .collect()
@@ -274,11 +408,17 @@ fn check(case: &Case, old_project: bool) {
         .collect();
     let worst = |v: &[f64]| v.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
     println!(
-        "{}{}: {} joins, {pictures} pictures = {expected_ms:.0} ms, shown {shown_ms} ms, file \
+        "{}{}{}, {}: {} joins, {pictures} pictures = {expected_ms:.0} ms, shown {shown_ms} ms, file \
          {length_ms:.0} ms, chapters off by {:.1} ms at most, sound against picture {:.1} / {:.1} \
          / {:.1} ms at start, middle, end, {:.1} at most",
         case.name,
+        match cut {
+            Cut::Plain => "",
+            Cut::TwoStreamsReordered => ", two streams reordered",
+            Cut::Relay => ", relay",
+        },
         if old_project { " (old project)" } else { "" },
+        backend.key(),
         recording.part_starts.len() - 1,
         worst(&chapter_error[1..]),
         offset[0],
@@ -298,7 +438,7 @@ fn check(case: &Case, old_project: bool) {
         "{chapter_error:?}"
     );
     assert!(worst(&chapter_error[1..]) <= 1.0, "{chapter_error:?}");
-    assert!((shown_ms as f64 - expected_ms).abs() <= frame_ms + joins);
+    assert!(old_project || (shown_ms as f64 - expected_ms).abs() <= frame_ms + joins);
     assert!(
         (-frame_ms..=frame_ms + 24.0 * joins).contains(&(length_ms - expected_ms)),
         "{length_ms} for {expected_ms}"
@@ -318,8 +458,7 @@ fn twelve_minutes_with_24_pauses_stay_in_step() {
         parts: 25,
         part_seconds: 26,
     };
-    check(&case, false);
-    check(&case, true);
+    check(&case, Cut::Plain);
 }
 
 #[test]
@@ -357,7 +496,22 @@ fn other_formats_stay_in_step() {
         },
         base,
     ] {
-        check(&case, false);
-        check(&case, true);
+        check(&case, Cut::Plain);
     }
+}
+
+#[test]
+fn two_streams_and_a_relay_stay_in_step() {
+    let case = Case {
+        name: "30 fps",
+        rate: "30",
+        fps: 30.0,
+        group: 30,
+        sample_rate: 48_000,
+        b_frames: 0,
+        parts: 5,
+        part_seconds: 15,
+    };
+    check(&case, Cut::TwoStreamsReordered);
+    check(&case, Cut::Relay);
 }

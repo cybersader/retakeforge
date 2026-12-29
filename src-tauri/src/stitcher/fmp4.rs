@@ -554,9 +554,13 @@ pub fn create_media_segment_lasting(
     let first_to_last = video_frames[video_frames.len() - 1]
         .timestamp_ms
         .wrapping_sub(video_frames[0].timestamp_ms);
+    // A repeated timestamp gets a frame of its own below, which the last one gives up again.
+    let repeated = deltas.iter().filter(|&&d| d == 0).count() as u64 * u64::from(cadence);
     let last_duration = match gop_ms.saturating_sub(u64::from(first_to_last)) {
         0 => cadence,
-        ms => (ms * 90).min(u64::from(u32::MAX)) as u32,
+        ms => (ms * 90)
+            .saturating_sub(repeated)
+            .clamp(1, u64::from(u32::MAX)) as u32,
     };
 
     for (i, frame) in video_frames.iter().enumerate() {
