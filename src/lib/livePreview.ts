@@ -58,6 +58,8 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
   /** Ends the player that runs now. Each has its own, so a late answer cannot reach the next one. */
   let round: { ended?: Ended; end?: (why: Ended) => void; last: number; longest: number } = { last: 0, longest: 0 };
   let wake: (() => void) | undefined, cutPause: (() => void) | undefined;
+  /** Where the last jump led. The time there proves no picture, only one that goes on from it does. */
+  let jumpedTo: number | undefined;
   let pictureAt = 0, groups = 0, checkedAt = -Infinity;
 
   function show(next: LivePreviewState) {
@@ -110,7 +112,7 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
 
   async function play() {
     const mine = round = { last: 0, longest: 0 } as typeof round;
-    pictureAt = startedAt = io.now(); groups = 0; shownSince = undefined;
+    pictureAt = startedAt = io.now(); groups = 0; shownSince = jumpedTo = undefined;
     while (arrived.total <= from) await more();
     pictureAt = startedAt = io.now();
     note("start", { attempt: failures + 1 });
@@ -164,7 +166,7 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
       mine.last = newest;
       groups++;
       // A slow computer fell behind. By now pictures were out, so a jump is safe.
-      if (shownSince !== undefined && !unseen() && behind()) video.currentTime = Math.max(0, newest - mine.longest);
+      if (shownSince !== undefined && !unseen() && behind()) video.currentTime = jumpedTo = Math.max(0, newest - mine.longest);
       // The web view can pause a player by itself.
       if (video.paused) video.play().catch(error => {
         if (refused || round !== mine || mine.ended) return;
@@ -217,6 +219,8 @@ export function createLivePreview(io: LivePreviewIO, report: (state: LivePreview
     },
     /** A decoded picture was really drawn. */
     drew() {
+      if (jumpedTo !== undefined && Math.abs(media!.video.currentTime - jumpedTo) < 0.01) return;
+      jumpedTo = undefined;
       const now = io.now();
       pictureAt = now; groups = 0;
       if (shownSince === undefined) { shownSince = now; note("picture", { after_ms: Math.round(now - startedAt) }); }
