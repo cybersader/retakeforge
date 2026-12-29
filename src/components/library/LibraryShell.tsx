@@ -5,6 +5,7 @@ import { hasTauriRemoteShareHost, type RemoteSharePort } from "../../ipc/remoteS
 import { goBack, registerBackHandler } from "../../lib/backNav";
 import { closeWindow, holdWindowOpen } from "../../lib/closeGuard";
 import { flightRecorder } from "../../lib/flightRecorder";
+import { fmtKeys } from "../../lib/commands";
 import { IssueCaptureSheet } from "../shared/IssueCaptureSheet";
 import { RemoteShareSheet } from "../shared/RemoteShareSheet";
 import { ArrowLeft, ChevronLeft, Eye, Info, Maximize, Package, RefreshCw, Wrench } from "./LibraryIcons";
@@ -748,7 +749,7 @@ export function LibraryShell(props: LibraryShellProps) {
                 class="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-text-primary hover:bg-surface-hover"
               >
                 <span>Report a problem</span>
-                <span class="text-[10px] text-text-secondary">Ctrl+Shift+I</span>
+                <span class="text-[10px] text-text-secondary">{fmtKeys("mod+shift+i")}</span>
               </button>
             </div>
           </Show>

@@ -62,6 +62,8 @@ on:
       - "README.md"
       - "THIRD_PARTY_NOTICES.txt"
       - "docs-site/scripts/physical-remotes.test.mjs"
+      - "docs-site/src/content/docs/guides/keyboard-shortcuts.md"
+      - "docs-site/src/content/docs/reference/hotkeys.md"
       - "scripts/appimage/**"
       - "scripts/generate-desktop-entries.mjs"
       - "scripts/generate-third-party-notices.mjs"

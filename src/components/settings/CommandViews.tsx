@@ -11,6 +11,7 @@ import { setActionVisible } from "../../lib/actions";
 import { STAGE_SHORT, STAGE_LABEL, markerTypes } from "../../lib/markerTypes";
 import { stateLabel, TAKE_STATE_DEFS, PROJECTION_LABEL, type TakeStateDef } from "../../lib/takeStates";
 import { fmtKeys } from "../../lib/commands";
+import { Icon } from "../shared/Icon";
 
 /**
  * CommandViews renders the Settings > Actions toolkit view.
@@ -226,9 +227,10 @@ export function CommandViews(props: {
                   <button
                     onClick={(ev) => { ev.stopPropagation(); toggleVisible(e, false); }}
                     title="Remove this button from the action bar"
-                    class="absolute -right-1.5 -top-1.5 hidden h-4 w-4 items-center justify-center rounded-full border border-border bg-surface text-[9px] text-text-secondary shadow group-hover/chip:flex hover:border-danger hover:text-danger"
+                    aria-label="Remove this button from the action bar"
+                    class="absolute -right-1.5 -top-1.5 hidden h-4 w-4 items-center justify-center rounded-full border border-border bg-surface text-text-secondary shadow group-hover/chip:flex hover:border-danger hover:text-danger"
                   >
-                    ✕
+                    <Icon name="x" size={10} />
                   </button>
                 </span>
               )}
@@ -238,7 +240,7 @@ export function CommandViews(props: {
             <div class="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border pt-2">
               <span class="text-[9px] uppercase tracking-wider text-text-secondary opacity-60">hidden</span>
               <For each={ACTION_CATALOG.filter((e) => e.actionBarId && !barVisibleForEntry(e))}>
-                {(e) => <button onClick={() => toggleVisible(e, true)} title="Add this button to the Action bar" class="flex items-center gap-1 rounded-md border border-dashed border-border px-2 py-0.5 text-[10px] text-text-secondary hover:border-accent hover:text-text-primary"><span>{e.icon}</span>{e.label}<span class="text-accent">＋</span></button>}
+                {(e) => <button onClick={() => toggleVisible(e, true)} title="Add this button to the Action bar" class="flex items-center gap-1 rounded-md border border-dashed border-border px-2 py-0.5 text-[10px] text-text-secondary hover:border-accent hover:text-text-primary">{e.label}<Icon name="plus" size={10} class="text-accent" /></button>}
               </For>
             </div>
           </Show>

@@ -1,4 +1,5 @@
 import { For, Show, createSignal, onMount, type Accessor, type JSX } from "solid-js";
+import { countLabel } from "../../lib/countLabel";
 import {
   obsAutomationIpc,
   type AutomationOutcome,
@@ -920,8 +921,8 @@ export function AutomationSettings(props: {
                       Fewer dedicated scenes than displays
                     </div>
                     <p class="mt-1 text-[10px] leading-relaxed text-text-secondary">
-                      This collection has {setupState()?.obs?.sceneNames.length ?? 0} scenes for{" "}
-                      {sensor()?.outputs.length ?? 0} displays. Sharing one scene across multiple
+                      This collection has {countLabel(setupState()?.obs?.sceneNames.length ?? 0, "scene")} for{" "}
+                      {countLabel(sensor()?.outputs.length ?? 0, "display")}. Sharing one scene across multiple
                       displays is valid. Creating dedicated empty scenes is optional.
                     </p>
                   </div>
@@ -936,7 +937,7 @@ export function AutomationSettings(props: {
                   </button>
                 </div>
                 <p class="mt-1.5 text-[10px] leading-relaxed text-text-secondary opacity-80">
-                  The proposal creates {preview().creationCount} scenes, one named scene for each
+                  The proposal creates {countLabel(preview().creationCount, "scene")}, one named scene for each
                   current display. You review every exact name before OBS changes.
                 </p>
               </div>

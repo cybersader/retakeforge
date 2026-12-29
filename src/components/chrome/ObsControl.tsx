@@ -72,7 +72,7 @@ function CopyRow(props: { label: string; value: string }) {
         title={`Copy ${props.label}`}
         class="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] text-text-secondary hover:border-accent-border hover:text-accent"
       >
-        {copied() ? "✓" : "copy"}
+        {copied() ? <Icon name="check" size={11} /> : "copy"}
       </button>
     </div>
   );
@@ -268,7 +268,7 @@ export function ObsControl() {
                   data-rf-name="Dismiss OBS action error"
                   class="absolute right-1 top-1 shrink-0 rounded px-1.5 py-0.5 text-sm leading-none text-text-secondary hover:bg-surface-inset hover:text-text-primary"
                 >
-                  ✕
+                  <Icon name="x" size={12} />
                 </button>
                 <p class="font-semibold">{f().summary}</p>
                 <p class="mt-0.5">{f().explanation}</p>

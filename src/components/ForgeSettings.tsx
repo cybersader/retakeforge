@@ -310,7 +310,7 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
     { name: "Action bar buttons", hint: "Show, hide, and reorder the action bar buttons", tab: "actions", keys: "action bar buttons toolbar reorder hide show retry new segment pause mark" },
     { name: "Markers", hint: "Marker types, behaviors, and which stages they feed", tab: "markers", keys: "marker flag chapter note highlight cut behavior taxonomy feeds" },
     { name: "Keyboard shortcuts", hint: "View and rebind hotkeys, including global ones", tab: "hotkeys", keys: "hotkey shortcut keyboard keybinding rebind global keys" },
-    { name: "Automation", hint: "Read-only OBS check: reachability, versions, and scenes", tab: "automation", keys: "automation obs scene switcher advanced diagnostic probe websocket version scenes" },
+    { name: "Automation", hint: "OBS check and monitor follow scene switching", tab: "automation", keys: "automation obs scene switcher monitor follow advanced diagnostic probe websocket version scenes" },
     { name: "Buffer length", hint: "How much recent video is kept in memory", tab: "buffer", keys: "buffer length memory seconds rewind ring rolling" },
     { name: "Media backend", hint: "Choose FFmpeg or ArtCraft", tab: "media", keys: "advanced ffmpeg artcraft codec export thumbnails" },
     { name: "General", hint: "App-wide preferences", tab: "general", keys: "general preferences app misc" },
@@ -715,7 +715,9 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                         </For>
                       </div>
                       <Show when={m.custom} fallback={<span class="w-5 shrink-0" />}>
-                        <button onClick={() => removeMarkerType(m.id)} title="Remove custom flag" class="w-5 shrink-0 text-text-secondary hover:text-danger">✕</button>
+                        <button onClick={() => removeMarkerType(m.id)} title="Remove custom flag" aria-label="Remove custom flag" class="flex w-5 shrink-0 items-center justify-center text-text-secondary hover:text-danger">
+                          <Icon name="x" size={12} />
+                        </button>
                       </Show>
                     </div>
                   )}
@@ -747,9 +749,9 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
               <p class="mb-3 text-xs text-text-secondary">
                 Click a binding to rebind (press the new key, Esc to cancel). Active for the
                 current context. <kbd class="rounded border border-border bg-surface-inset px-1">?</kbd> shows them as an overlay.
-                Capture actions also offer <span class="text-success">+ global</span>, an OS-level
-                hotkey that fires even while OBS is focused (and that a macro pad / Stream Deck can
-                send, including F13–F24). Green = registered; <span class="text-danger">red</span> = {
+                Capture, OBS, and Automation actions also offer <span class="text-success">+ global</span>, an OS-level
+                hotkey that fires even while OBS is focused (and that a macro pad or Stream Deck can
+                send, including F13 to F24). Green = registered; <span class="text-danger">red</span> = {
                   globalBackend() === "portal"
                     ? "your desktop declined it or has no key for it (hover the chip for why)."
                     : "the combo is already taken by another app, pick another."
@@ -892,7 +894,7 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                             )}
                           </Show>
                           <Show when={conflicts().length}>
-                            <span class="ml-2 text-[10px] text-warn">⚠ conflicts</span>
+                            <span class="ml-2 inline-flex items-center gap-1 text-[10px] text-warn"><Icon name="alert" size={11} /> conflicts</span>
                           </Show>
                         </span>
                         <span class="flex shrink-0 items-center gap-1">
@@ -914,7 +916,7 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                               title="Reset to default"
                               class="rounded px-1 text-[11px] text-text-secondary hover:text-accent"
                             >
-                              ↺
+                              <Icon name="replay" size={11} />
                             </button>
                           </Show>
                           {/* OS registration and current RetakeForge availability are separate.
@@ -978,9 +980,10 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                                   <button
                                     onClick={() => clearGlobal(c.id)}
                                     title="Remove global hotkey (stays as an in-app binding)"
-                                    class="rounded px-1 text-[11px] text-text-secondary hover:text-danger"
+                                    aria-label="Remove global hotkey"
+                                    class="inline-flex items-center rounded p-1 text-text-secondary hover:text-danger"
                                   >
-                                    ✕
+                                    <Icon name="x" size={11} />
                                   </button>
                                 </Show>
                               }
@@ -996,9 +999,10 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                                   <button
                                     onClick={() => clearGlobal(c.id)}
                                     title="Remove this saved global key"
-                                    class="rounded px-1 text-[11px] text-text-secondary hover:text-danger"
+                                    aria-label="Remove this saved global key"
+                                    class="inline-flex items-center rounded p-1 text-text-secondary hover:text-danger"
                                   >
-                                    ✕
+                                    <Icon name="x" size={11} />
                                   </button>
                                 </>
                               )}
@@ -1043,8 +1047,8 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                     <div class="min-w-0">
                       <div class="text-sm text-text-primary">Rolling window</div>
                       <div class="text-xs text-text-secondary">
-                        How much recent footage stays in memory for instant rewind/preview (~100 MB per
-                        30 s at 1080p30). Recordings are NOT limited by this: every recorded take is
+                        How much recent footage stays in memory for instant rewind/preview (about 30 MB per
+                        30 s at 8 Mbit/s). Recordings are NOT limited by this: every recorded take is
                         kept on disk. Applies on the next launch.
                       </div>
                     </div>
@@ -1236,7 +1240,7 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
             title="Close (Esc)"
             aria-label="Close settings"
           >
-            ✕
+            <Icon name="x" size={16} />
           </button>
         </div>
       </div>

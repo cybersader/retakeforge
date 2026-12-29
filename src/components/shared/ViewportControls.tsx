@@ -1,4 +1,5 @@
 import { createSignal, createEffect, onCleanup, For, Show, type JSX } from "solid-js";
+import { Icon } from "./Icon";
 
 /**
  * ViewportControls renders the shared viewport options popover across modes that display
@@ -102,7 +103,11 @@ function CheckToggle(props: {
         (props.on ? "text-accent" : "text-text-secondary")
       }
     >
-      <span class="w-2 text-center">{props.on ? "✓" : ""}</span>
+      <span class="inline-flex w-3 items-center justify-center">
+        <Show when={props.on}>
+          <Icon name="check" size={11} />
+        </Show>
+      </span>
       {props.on ? props.onLabel : props.offLabel}
     </span>
   );
@@ -170,24 +175,26 @@ export function ViewportControls(props: ViewportControlsProps) {
         <button
           type="button"
           title="Fullscreen (F)"
+          aria-label="Fullscreen"
           onClick={() => props.onFullscreen?.()}
-          class="pointer-events-auto absolute right-10 top-1.5 rounded bg-black/55 px-2 py-0.5 text-sm leading-tight text-white backdrop-blur-sm transition-colors hover:bg-accent hover:text-accent-contrast"
+          class="pointer-events-auto absolute right-10 top-1.5 flex h-6 w-6 items-center justify-center rounded bg-black/55 text-white backdrop-blur-sm transition-colors hover:bg-accent hover:text-accent-contrast"
         >
-          ⤢
+          <Icon name="maximize" size={13} />
         </button>
       </Show>
       <button
         type="button"
         title="Viewport options"
+        aria-label="Viewport options"
         aria-haspopup="menu"
         aria-expanded={open()}
         onClick={toggle}
         class={
-          "pointer-events-auto absolute right-1.5 top-1.5 rounded px-2 py-0.5 text-sm leading-tight text-white backdrop-blur-sm transition-colors " +
+          "pointer-events-auto absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded text-white backdrop-blur-sm transition-colors " +
           (open() ? "bg-accent text-accent-contrast" : "bg-black/55 hover:bg-accent hover:text-accent-contrast")
         }
       >
-        ⋯
+        <Icon name="more" size={14} />
       </button>
 
       <Show when={open()}>
@@ -253,7 +260,7 @@ export function ViewportControls(props: ViewportControlsProps) {
                   Force 2-col
                   <br />
                   <span class="text-[8px] font-normal normal-case tracking-normal text-text-secondary">
-                    {props.force2ColScope ?? "project"} · scope ▾
+                    {props.force2ColScope ?? "project"} scope
                   </span>
                 </>
               }
@@ -280,7 +287,7 @@ export function ViewportControls(props: ViewportControlsProps) {
               }}
               class="flex w-full items-center gap-2 rounded px-1.5 py-1 text-sm text-text-primary hover:bg-surface-inset"
             >
-              ⤢ Fullscreen
+              <Icon name="maximize" size={13} /> Fullscreen
               <span class="ml-auto rounded bg-surface-inset px-1.5 text-[10px] text-text-secondary">
                 F
               </span>
