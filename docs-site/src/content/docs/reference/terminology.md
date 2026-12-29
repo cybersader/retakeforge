@@ -92,6 +92,30 @@ The user-facing word for a shipping take is **Good** (the data model's stable ke
 
 **Good / Discard:** Set the previewed take's keep-status. Good ships it; Discard files it. (Takes are Good by default, so most flows never need the Good button.)
 
+## RetakeForge Replay
+
+These are the words you see on screen in RetakeForge Replay:
+
+**Start the delay:** Holds the current moment on the start screen so you can set how late the TV picture should play.
+
+**Play from here:** Starts **Live Delay** from the held moment. The time you waited (from 4 to 45 seconds) becomes the delay.
+
+**Same as before:** Appears on the start screen after a previous run and starts **Live Delay** by itself with that same delay length.
+
+**Live Delay:** Continuous delayed playback of your camera or OBS feed.
+
+**Look-Back:** Temporary rewind, pause, or slow motion (`0.5x`, `0.25x`) inside the rolling buffer. Watching in Look-Back never saves anything, and Replay returns to **Live Delay** by itself after 60 seconds without input.
+
+**Save:** Copies the marked clip from the buffer to your computer without stopping **Live Delay**. By default it keeps the last 6 seconds, and you can adjust the strip to keep up to 12 seconds. Wait for **Saved clip** in the corner before counting a clip as kept.
+
+**Saved clips:** The clips kept on this computer. Open **Saved clips** from the start screen, from the top right during playback on a private screen, or from the **Back** menu.
+
+**Undo:** The button at the bottom right (or **Back** for about 10 seconds after a press) that takes back your last start, play, stop, or return to Live Delay.
+
+**Use a phone as the remote:** The window under the three dots menu on the start screen that pairs a phone on your local Wi-Fi to control playback and press **Save**.
+
+**Packs:** Optional add-ons in **Saved clips** (Linux only in alpha), such as Diving Forge, that add sport-specific labels and filters.
+
 ## Abbreviations
 
 | Abbrev | Full Term |
