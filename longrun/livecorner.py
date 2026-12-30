@@ -92,10 +92,39 @@ while time.time() - began < minutes * 60:
     rows.append((t, *now))
     if len(rows) % 5 == 2 or os.environ.get("KINDS"): print(time.strftime("%H:%M:%S", time.gmtime()), end=" "); print("        kinds of memory:", kinds(), flush=True)
 time.sleep(4); text = tools("cat", log, stdout=subprocess.PIPE).stdout.decode("utf-8", "replace")
-gaps = sorted((float(x) for x in re.findall(r"freeze_duration: ([\d.]+)", text)), reverse=True)
+gap_events = []
+cur_start = None
+for line in text.splitlines():
+    ms = re.search(r"freeze_start:\s*([\d.]+)", line)
+    if ms:
+        cur_start = float(ms.group(1))
+    md = re.search(r"freeze_duration:\s*([\d.]+)", line)
+    if md:
+        gap_events.append((cur_start if cur_start is not None else -1.0, float(md.group(1))))
+        cur_start = None
+gaps = sorted((d for _, d in gap_events), reverse=True)
 over = [g for g in gaps if g > .25]
 frames = re.findall(r"frame= *(\d+)", text)
 print(f"gaps of the delayed picture on the screen: {len(gaps)} of 0.12 s or more, {len(over)} over 0.25 s, longest {gaps[:5]}, pictures looked at {frames[-1:] or 0}")
+replay_log_text = app("find /rf -xdev -name 'replay.log*' -type f | sort | xargs cat 2>/dev/null || true")
+log_entries = []
+for lline in replay_log_text.splitlines():
+    mt = re.match(r"^\S*T(\d\d):(\d\d):(\d\d\.\d+)", lline)
+    if mt:
+        sec_of_day = int(mt.group(1)) * 3600 + int(mt.group(2)) * 60 + float(mt.group(3))
+        log_entries.append((sec_of_day, lline.strip()))
+for gi, (gs, gd) in enumerate(gap_events, 1):
+    gmin = gs / 60.0 if gs >= 0 else -1.0
+    gepoch = began + max(0.0, gs)
+    gutc = time.strftime("%H:%M:%S", time.gmtime(gepoch))
+    gsec = (gepoch % 86400.0)
+    near_row = min(rows[1:], key=lambda r: abs(r[0] - gmin)) if len(rows) > 1 else rows[0]
+    idx_r = rows.index(near_row)
+    cpu_pct = 100.0 * (near_row[3] - rows[idx_r - 1][3]) / max(1.0, 60.0 * (near_row[0] - rows[idx_r - 1][0])) if idx_r > 0 else 0.0
+    print(f"GAP #{gi:02d}: minute={gmin:6.2f} utc={gutc} dur={gd:.3f}s page={near_row[1]}MB rest={near_row[2]}MB cpu={cpu_pct:.0f}%", flush=True)
+    near_logs = [ln for sod, ln in log_entries if min(abs(sod - gsec), 86400.0 - abs(sod - gsec)) <= 3.0]
+    for ln in near_logs[:8]:
+        print(f"   log: {ln[:220]}", flush=True)
 pages = [r[1] for r in rows]; print(f"page memory: first {pages[0]}, highest {max(pages)}, last {pages[-1]} MB")
 say("still playing at the end", moving() if mode == "before" else steady()); shot(f"{mode}-end")
 if mode == "stay": say("the live picture still moves in the corner", corner())

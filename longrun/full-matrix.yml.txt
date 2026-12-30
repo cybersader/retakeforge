@@ -205,6 +205,8 @@ jobs:
           fi
           docker cp rep-app:/rf/app.log out/app.log >/dev/null 2>&1 || true
           docker cp rep-app:/rf/app2.log out/app2.log >/dev/null 2>&1 || true
+          docker cp rep-tools:/rf/gaps.log out/gaps.log >/dev/null 2>&1 || true
+          docker exec rep-app sh -c "find /rf -xdev -name 'replay.log*' -type f | sort | xargs cat" > out/replay.log 2>/dev/null || true
           ! grep -qE "^WRONG\b|THE APP IS GONE" out/result.txt
       - if: ${{ !cancelled() }}
         shell: bash

@@ -264,6 +264,9 @@ def main():
 
     # Compare export against project.json and independent book
     proj = lib.read_project()
+    if proj is not None:
+        with open(os.path.join(lib.OUT, "random-project.json"), "w") as f:
+            json.dump(proj, f, indent=2)
     proj_active_ms = 0
     proj_active_takes = 0
     for s in (proj or {}).get("segments", []):
