@@ -85,7 +85,7 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
     noticeTimer = setTimeout(() => setNotice(""), NOTICE_MS);
   }
   createEffect(on(mayHide, may => { if (may) wake(); }, { defer: true }));
-  createEffect(on(c.selectedId, () => { setNotice(""); setMenu(false); wake(); }));
+  createEffect(on(c.selectedId, () => { setNotice(""); wake(); }));
   createEffect(on(c.playing, playing => {
     if (playing) setNotice(text => text === "Paused" ? "" : text);
     // At its end a clip stops too, but nobody paused it.

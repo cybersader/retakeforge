@@ -365,7 +365,7 @@ export function LibraryShell(props: LibraryShellProps) {
     },
     playbackEnded: () => {
       const next = props.controller.playbackEnded(
-        packs.editorOpen() || metaDirty() || meta.saving(),
+        packs.editorOpen() || metaDirty() || meta.saving() || clipMenuOpen(),
         () => queueController.nextTake(),
       );
       if (!next) setPlayedOut(true);
@@ -491,8 +491,8 @@ export function LibraryShell(props: LibraryShellProps) {
   createEffect(on(place, () => {
     if (remoteInUse() || goingBack) holdOkUntil = performance.now() + SCREEN_CHANGE_HOLD_MS;
   }));
-  // A short clip can end within that second. Then the screen offers OK, so OK has to work.
-  createEffect(() => { if (clipEnded()) holdOkUntil = 0; });
+  // A short clip can end within that second. Then the screen offers OK, so OK has to work (unless Clip menu is open).
+  createEffect(() => { if (clipEnded() && !clipMenuOpen()) holdOkUntil = 0; });
   // Something is always chosen while a remote is in use, and never behind an open window.
   createEffect(on([couch, ...place], () => {
     if (!couch()) {

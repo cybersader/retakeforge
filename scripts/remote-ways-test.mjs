@@ -271,10 +271,12 @@ export async function remoteWaysBrowserTest(page, base) {
     await waitFor(page, () => !document.querySelector("[data-rf-clip-menu]"), 4000);
     assert.ok(await page.$("[data-rf-full-screen]"));
 
-    // Up -> wait 1 s OK guard -> OK returns to All clips!
+    // Up -> clip finishes while Clip menu is open -> Clip menu stays open -> wait 1 s OK guard -> OK returns to All clips!
     await press("ArrowUp");
     await waitFor(page, () => !!document.querySelector("[data-rf-clip-menu]"), 4000);
+    await page.evaluate(() => { const v = document.querySelector("video"); if (v) v.currentTime = Math.max(0, v.duration - 0.15); });
     await sleep(1100);
+    assert.ok(await page.$("[data-rf-clip-menu]"), "Clip menu must stay open when the clip ends behind it");
     await press("Enter");
     await waitFor(page, () => !document.querySelector("[data-rf-full-screen]"), 5000);
 

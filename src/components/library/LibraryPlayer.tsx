@@ -213,9 +213,10 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
   function rewind10s() {
     if (!current()) return;
     const start = c.activeStartMs();
-    const target = Math.max(start, c.currentTimeMs() - 10_000);
+    const nowMs = !isSynthetic() && !creatorMedia() && video ? video.currentTime * 1000 : c.currentTimeMs();
+    const target = Math.max(start, nowMs - 10_000);
     seek(target);
-    if (!c.playing()) void playMedia();
+    if (!c.playing() || (!isSynthetic() && !creatorMedia() && video?.paused)) void playMedia();
   }
 
   const handle: PlayerHandle = { toggle: togglePlay, rewind10s };
