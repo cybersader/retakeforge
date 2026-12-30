@@ -101,9 +101,11 @@ export async function trueTextsTest(page, base) {
     await stats({ recording_armed: true, is_streaming: false });
     await until('[data-rf-name="No video"]', "Nothing is being recorded.");
     const dropped = await row();
+    await stats({ recording_armed: true, is_paused: false });
+    const during = await undoOff();
     await stats({ recording_armed: true, is_paused: true });
     await until('[data-rf-name="Take row"]', "PAUSE");
-    const during = await undoOff();
+    await waitFor(page, () => document.querySelector('[data-rf-name="Undo"]').getAttribute("aria-disabled") !== "true", 5_000);
     // The project of this page still says "recording". Undo follows the backend.
     await stats({ recording_armed: false });
     await waitFor(page, () => document.querySelector('[data-rf-name="Undo"]').getAttribute("aria-disabled") !== "true", 5_000);

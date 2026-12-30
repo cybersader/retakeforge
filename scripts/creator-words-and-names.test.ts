@@ -173,7 +173,7 @@ describe("ForgeMenuBar dispatches through the command registry with matching con
       commands,
       dispatch: (id) => dispatched.push(id),
       undoBlocked: false,
-      undoReason: "Undo and Redo work after you stop streaming in OBS.",
+      undoReason: "Undo and Redo work while recording is paused, or after you stop streaming in OBS.",
       inExportPrep: false,
       moduleLabelsOn: false,
       toggleModuleLabels: () => undefined,
@@ -199,7 +199,7 @@ describe("ForgeMenuBar dispatches through the command registry with matching con
       commands,
       dispatch: (id) => dispatched.push(id),
       undoBlocked: true,
-      undoReason: "Undo and Redo work after you stop streaming in OBS.",
+      undoReason: "Undo and Redo work while recording is paused, or after you stop streaming in OBS.",
       inExportPrep: true,
       moduleLabelsOn: false,
       toggleModuleLabels: () => undefined,
@@ -217,7 +217,7 @@ describe("ForgeMenuBar dispatches through the command registry with matching con
     const recUndo = recEdit.items.find((i) => i.kind === "item" && i.label === "Undo");
     const recRedo = recEdit.items.find((i) => i.kind === "item" && i.label === "Redo");
     expect(recUndo && recUndo.kind === "item" && recUndo.softDisabled && !recUndo.disabled).toBe(true);
-    expect(recUndo && recUndo.kind === "item" && recUndo.title).toBe("Undo and Redo work after you stop streaming in OBS.");
+    expect(recUndo && recUndo.kind === "item" && recUndo.title).toBe("Undo and Redo work while recording is paused, or after you stop streaming in OBS.");
     if (recUndo?.kind === "item") recUndo.run?.();
     if (recRedo?.kind === "item") recRedo.run?.();
     expect(dispatched).toEqual(["export.run", "app.undo", "app.redo"]);

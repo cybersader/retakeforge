@@ -59,6 +59,7 @@ impl Step {
         &self,
         live: &Project,
         recording: bool,
+        paused: bool,
         groups: &SavedGroups,
     ) -> Result<Project, String> {
         let mut target = self.project.clone();
@@ -83,7 +84,11 @@ impl Step {
             last.is_some_and(|last| last.going_on == running.id)
         });
         if let Some(running) = running {
-            if running.duration_ms == 0 && number_of(&target, running).is_none() && !from_rewind {
+            if !paused
+                && running.duration_ms == 0
+                && number_of(&target, running).is_none()
+                && !from_rewind
+            {
                 return Err("Can't undo/redo while recording: it would remove the take \
                             currently in progress. Stop recording first."
                     .into());
@@ -237,8 +242,10 @@ impl Step {
             Some(t.id) == target.recording_take_id
                 && (t.duration_ms == 0 || Some(t.buffer_range.last_gop_index) == newest)
         });
-        let as_in_step =
-            (running.is_some() && goes_on.is_none()) || (end_is_undone && step_can_go_on);
+        let as_in_step = (running.is_some()
+            && goes_on.is_none()
+            && (step_can_go_on || (target.recording_take_id.is_none() && from_rewind)))
+            || (end_is_undone && step_can_go_on);
         let after = live.recording_insert_after.and_then(moved);
         if !as_in_step {
             target.recording_take_id = goes_on;
@@ -672,5 +679,191 @@ mod tests {
         assert_eq!(undone.status, ProjectStatus::Recording);
         record(&app, 20..22);
         assert_eq!(lengths(&app.project.read().unwrap()), [10, 2]);
+    }
+
+    fn record_saved(app: &AppState, groups: std::ops::Range<u64>, after_pause: bool) {
+        let mut project = app.project.write().unwrap();
+        for (i, seq) in groups.enumerate() {
+            let resumed = after_pause && i == 0;
+            let last_end_ms = {
+                let mut saved = app.saved_groups.lock().unwrap();
+                let end = saved.end_of_running(&project);
+                saved.push(crate::rewind::SavedGroup {
+                    seq,
+                    source: SOURCE,
+                    pts_ms: seq * 1000,
+                    length_ms: 1000,
+                    after_pause: resumed,
+                });
+                end
+            };
+            live_apply_gop(
+                &mut project,
+                false,
+                seq,
+                seq * 1000,
+                1000,
+                last_end_ms,
+                resumed,
+                SOURCE,
+                "now",
+            )
+            .unwrap();
+        }
+    }
+
+    fn all_placed_seqs(project: &Project) -> Vec<u64> {
+        project
+            .segments
+            .iter()
+            .flat_map(|s| &s.takes)
+            .filter(|t| t.duration_ms > 0)
+            .flat_map(|t| t.buffer_range.first_gop_index..=t.buffer_range.last_gop_index)
+            .collect()
+    }
+
+    #[test]
+    fn undo_while_streaming_and_paused_keeps_footage_and_resumes_cleanly() {
+        let (app, _dir) = app();
+        start(&app);
+        record_saved(&app, 1..6, false);
+
+        // Retry creates an empty running Take, then Pause halts recording while OBS still streams.
+        act(&app, |p| {
+            retry_impl(p, 1).unwrap();
+        });
+        assert_eq!(recording::pause(&app, true), Ok(true));
+
+        // While actively recording this would be refused; while paused it removes only the empty Take.
+        let undone = undo_when_idle_impl(&app).unwrap();
+        assert_eq!(lengths(&undone), [5]);
+        assert_eq!(
+            undone.segments[0].takes[0].state,
+            crate::types::TakeState::Active
+        );
+        assert_eq!(undone.recording_take_id, Some(1));
+        assert_eq!(all_placed_seqs(&undone), (1..=5).collect::<Vec<_>>());
+
+        // Resume and record more footage: Take 1 continues cleanly without losing or splitting anything.
+        assert!(recording::resume(&app, false).unwrap().was_paused);
+        record_saved(&app, 6..10, true);
+        let now = app.project.read().unwrap().clone();
+        assert_eq!(lengths(&now), [9]);
+        assert_eq!(all_placed_seqs(&now), (1..=9).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn undo_right_after_stopping_a_take_keeps_all_recorded_footage() {
+        // Case 1: Discard stops the running Take, then Pause + immediate Undo restores it with its footage.
+        let (app, _dir) = app();
+        start(&app);
+        record_saved(&app, 1..6, false);
+        set_take_state(&app, 1, 1, crate::types::TakeState::Discarded).unwrap();
+        assert_eq!(app.project.read().unwrap().recording_take_id, None);
+        assert_eq!(recording::pause(&app, true), Ok(true));
+
+        let undone = undo_when_idle_impl(&app).unwrap();
+        assert_eq!(
+            undone.segments[0].takes[0].state,
+            crate::types::TakeState::Active
+        );
+        assert_eq!(lengths(&undone), [5]);
+        assert_eq!(undone.recording_take_id, Some(1));
+
+        // Case 2: New Segment stops Take 1, then Pause + Undo drops the empty Segment 2 and keeps Take 1.
+        act(&app, |p| {
+            create_segment_impl(p).unwrap();
+        });
+        let undone = undo_when_idle_impl(&app).unwrap();
+        assert_eq!(undone.segments.len(), 1);
+        assert_eq!(lengths(&undone), [5]);
+        assert_eq!(undone.recording_take_id, Some(1));
+
+        // Case 3: Stream stops right after a Take + edit; Undo works immediately and keeps every group.
+        assert!(recording::resume(&app, false).unwrap().was_paused);
+        act(&app, rename);
+        record_saved(&app, 6..9, true);
+        recording::stream_stopped(&app, 9_000);
+        let undone = undo_when_idle_impl(&app).unwrap();
+        assert_eq!(undone.segments[0].label, None);
+        assert_eq!(lengths(&undone), [8]);
+        assert_eq!(all_placed_seqs(&undone), (1..=8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn redo_after_new_footage_arrives_keeps_every_recorded_group() {
+        // Scenario A: Retry -> Pause -> Undo -> Resume (new footage extends Take 1) -> Pause -> Redo.
+        let (app, _dir) = app();
+        start(&app);
+        record_saved(&app, 1..6, false);
+        act(&app, |p| {
+            retry_impl(p, 1).unwrap();
+        });
+        assert_eq!(recording::pause(&app, true), Ok(true));
+        let undone = undo_when_idle_impl(&app).unwrap();
+        assert_eq!(lengths(&undone), [5]);
+        assert_eq!(undone.recording_take_id, Some(1));
+
+        // New footage arrives while OBS keeps streaming.
+        assert!(recording::resume(&app, false).unwrap().was_paused);
+        record_saved(&app, 6..10, true);
+        assert_eq!(lengths(&app.project.read().unwrap()), [9]);
+
+        // Pause again and Redo: Take 1 returns to Alternative (5s) and the new 4s live in Take 2.
+        assert_eq!(recording::pause(&app, true), Ok(true));
+        let redone = redo_when_idle_impl(&app).unwrap();
+        assert_eq!(lengths(&redone), [5, 4]);
+        assert_eq!(
+            redone.segments[0].takes[0].state,
+            crate::types::TakeState::Alternative
+        );
+        assert_eq!(
+            redone.segments[0].takes[1].state,
+            crate::types::TakeState::Active
+        );
+        assert_eq!(all_placed_seqs(&redone), (1..=9).collect::<Vec<_>>());
+
+        // Scenario B: Rename -> Pause -> Undo -> Resume with new Segment (Take 3) -> Stop -> Redo.
+        act(&app, rename);
+        let undone = undo_when_idle_impl(&app).unwrap();
+        assert_eq!(undone.segments[0].label, None);
+        assert!(recording::resume(&app, true).unwrap().was_paused);
+        record_saved(&app, 10..13, false);
+        recording::stream_stopped(&app, 13_000);
+        let redone = redo_when_idle_impl(&app).unwrap();
+        assert_eq!(redone.segments[0].label.as_deref(), Some("Named"));
+        assert_eq!(lengths(&redone), [5, 4, 3]);
+        assert_eq!(all_placed_seqs(&redone), (1..=12).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn undo_and_redo_refuse_while_actively_recording_and_allow_once_paused() {
+        let (app, _dir) = app();
+        start(&app);
+        record_saved(&app, 1..4, false);
+        act(&app, rename);
+
+        // Actively recording (not paused): refused without consuming the undo stack.
+        let err = undo_when_idle_impl(&app).unwrap_err();
+        assert_eq!(err, UNDO_WHILE_RECORDING_REASON);
+        assert_eq!(app.undo_stack.lock().unwrap().len(), 1);
+
+        // Pause while OBS still streams: Undo succeeds, then Resume blocks Redo, then Pause allows Redo.
+        assert_eq!(recording::pause(&app, true), Ok(true));
+        let undone = undo_when_idle_impl(&app).unwrap();
+        assert_eq!(undone.segments[0].label, None);
+        assert_eq!(lengths(&undone), [3]);
+
+        assert!(recording::resume(&app, false).unwrap().was_paused);
+        record_saved(&app, 4..6, true);
+        let err = redo_when_idle_impl(&app).unwrap_err();
+        assert_eq!(err, UNDO_WHILE_RECORDING_REASON);
+        assert_eq!(app.redo_stack.lock().unwrap().len(), 1);
+
+        assert_eq!(recording::pause(&app, true), Ok(true));
+        let redone = redo_when_idle_impl(&app).unwrap();
+        assert_eq!(redone.segments[0].label.as_deref(), Some("Named"));
+        assert_eq!(lengths(&redone), [5]);
+        assert_eq!(all_placed_seqs(&redone), (1..=5).collect::<Vec<_>>());
     }
 }

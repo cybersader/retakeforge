@@ -49,7 +49,7 @@ After the stream stops, click any Take in the **SEGMENTS** list to play it back.
 
 - Press **G** to mark an opened Take **Good** so it is included in the export.
 - Press **X** (or click **Discard**) to exclude an opened Take from the export.
-- Press **Ctrl+Z** (**Cmd+Z** on macOS) to **Undo**, or **Ctrl+Shift+Z** (**Cmd+Shift+Z** on macOS) to **Redo**. Undo and Redo work only after streaming in OBS has stopped.
+- Press **Ctrl+Z** (**Cmd+Z** on macOS) to **Undo**, or **Ctrl+Shift+Z** (**Cmd+Shift+Z** on macOS) to **Redo**. Undo and Redo work while recording is paused, or after streaming in OBS has stopped.
 
 If a Segment has more than one **Good** Take, every **Good** Take in that Segment plays in order in the exported video, and the Segment header shows their combined length. Discard any Take you do not want in the final cut.
 

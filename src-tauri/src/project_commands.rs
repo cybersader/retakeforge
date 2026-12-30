@@ -1939,6 +1939,9 @@ pub fn mutated_stamped(
     mutated(app, before, r)
 }
 
+pub const UNDO_WHILE_RECORDING_REASON: &str =
+    "Undo and Redo work while recording is paused, or after you stop streaming in OBS.";
+
 /// Lock-order invariant: `undo_impl` and `redo_impl` both touch `undo_stack`, `redo_stack`, and
 /// `project`. Acquiring them in opposite orders across the two functions would create an AB-BA
 /// deadlock under concurrent Cmd+Z / Cmd+Shift+Z invocations on Tauri's multi-thread runtime.
@@ -1962,7 +1965,12 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
     // Released at once. Saving, below, waits for the project, and a group that arrives holds it first.
     let restored = {
         let groups = app.saved_groups.lock().map_err(|e| e.to_string())?;
-        step.restore(&p, app.assignment_started.load(SeqCst), &groups)
+        step.restore(
+            &p,
+            app.assignment_started.load(SeqCst),
+            app.is_paused.load(SeqCst),
+            &groups,
+        )
     };
     let previous = match restored {
         Ok(project) => project,
@@ -2006,7 +2014,12 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     // Released at once. Saving, below, waits for the project, and a group that arrives holds it first.
     let restored = {
         let groups = app.saved_groups.lock().map_err(|e| e.to_string())?;
-        step.restore(&p, app.assignment_started.load(SeqCst), &groups)
+        step.restore(
+            &p,
+            app.assignment_started.load(SeqCst),
+            app.is_paused.load(SeqCst),
+            &groups,
+        )
     };
     let next = match restored {
         Ok(project) => project,
@@ -2034,6 +2047,24 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     crate::recording::check_footage(app);
     autosave_project(app);
     Ok(snap)
+}
+
+/// Undo only when nothing is actively being written into a Take (either not recording, or paused).
+pub fn undo_when_idle_impl(app: &crate::AppState) -> Result<Project, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if app.assignment_started.load(SeqCst) && !app.is_paused.load(SeqCst) {
+        return Err(UNDO_WHILE_RECORDING_REASON.into());
+    }
+    undo_impl(app)
+}
+
+/// Redo only when nothing is actively being written into a Take (either not recording, or paused).
+pub fn redo_when_idle_impl(app: &crate::AppState) -> Result<Project, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if app.assignment_started.load(SeqCst) && !app.is_paused.load(SeqCst) {
+        return Err(UNDO_WHILE_RECORDING_REASON.into());
+    }
+    redo_impl(app)
 }
 
 /// Restore normalization: transient recording state must not survive a relaunch, because the
@@ -3385,8 +3416,8 @@ pub async fn project_new(
     result
 }
 
-/// Undo the last user verb. Returns an explicit error if the snapshot cannot preserve the active
-/// recording take, and returns the current project unchanged when the stack is empty.
+/// Undo the last user verb while recording is paused or stopped. Serializes with incoming GOP
+/// commits so an in-flight group finishes before the project is restored.
 #[tauri::command]
 pub async fn project_undo(
     app_handle: tauri::AppHandle,
@@ -3398,14 +3429,16 @@ pub async fn project_undo(
         crate::transcription::coordinator::LifecycleScope::All,
     )
     .await?;
+    let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
     let _transition = mutation.begin_transition()?;
-    let result = undo_impl(app.inner());
+    let result = undo_when_idle_impl(app.inner());
     drop(_transition);
+    drop(_event_apply);
     drop(barrier);
     result
 }
 
-/// Redo the last undone verb. Same no-op semantics as undo.
+/// Redo the last undone verb while recording is paused or stopped. Same serialization as undo.
 #[tauri::command]
 pub async fn project_redo(
     app_handle: tauri::AppHandle,
@@ -3417,9 +3450,11 @@ pub async fn project_redo(
         crate::transcription::coordinator::LifecycleScope::All,
     )
     .await?;
+    let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
     let _transition = mutation.begin_transition()?;
-    let result = redo_impl(app.inner());
+    let result = redo_when_idle_impl(app.inner());
     drop(_transition);
+    drop(_event_apply);
     drop(barrier);
     result
 }

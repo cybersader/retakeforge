@@ -68,8 +68,8 @@ export interface ProjectActions {
   /** While recording: anchor after the take and start a fresh take inserted there. */
   recordAfterTake: (segmentId: number, takeId: number) => void;
   /** Backend-authoritative undo/redo of the last user verb; no-op in demo mode. */
-  undo: () => void;
-  redo: () => void;
+  undo: (onBlocked?: () => void) => void;
+  redo: (onBlocked?: () => void) => void;
   /** Read the project again. Does nothing in demo mode. */
   refresh: () => void;
   /** Run a marker's bound behavior on the backend Project model. Backend-authoritative
@@ -487,19 +487,43 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     setProject("recordingInsertAfter", takeId);
     void sync(source?.setAnchorTake?.(segmentId, takeId));
   };
-  // Backend-authoritative undo/redo (no optimistic local edit). The app bar offers neither while
-  // recording, and the backend refuses what would touch the running Take.
-  const undo: ProjectActions["undo"] = () => {
+  // Backend-authoritative undo/redo (no optimistic local edit). While actively recording into a
+  // Take, the app bar blocks both; if a race still hits the backend refusal, surface the same
+  // gentle status message instead of flipping the project store into a backend error state.
+  const isUndoBlockedError = (error: unknown): boolean =>
+    String(error).includes("Undo and Redo work while recording is paused");
+  const syncHistory = (p: Promise<Project> | undefined, command: string, onBlocked?: () => void) =>
+    p
+      ?.then((auth) => {
+        setProject(reconcile(auth));
+        setSourceError(undefined);
+        setSourceStatus("live");
+        refreshDurations(auth);
+      })
+      .catch((e) => {
+        if (isUndoBlockedError(e)) {
+          onBlocked?.();
+          return;
+        }
+        log.warn("project", "Project change not synced", {
+          command,
+          project: project.id,
+          error: sanitizeLogError(e),
+        });
+        setSourceError(projectSyncError(e, false));
+        setSourceStatus("error");
+      });
+  const undo: ProjectActions["undo"] = (onBlocked) => {
     log.info("action", "undo");
-    void sync(source?.undo?.());
+    void syncHistory(source?.undo?.(), "project_undo", onBlocked);
   };
   const refresh: ProjectActions["refresh"] = () => {
     log.info("action", "refresh project");
     void sync(source?.load());
   };
-  const redo: ProjectActions["redo"] = () => {
+  const redo: ProjectActions["redo"] = (onBlocked) => {
     log.info("action", "redo");
-    void sync(source?.redo?.());
+    void syncHistory(source?.redo?.(), "project_redo", onBlocked);
   };
   const recordAfterTake: ProjectActions["recordAfterTake"] = (segmentId, takeId) => {
     log.info("action", `record-after-take segment=${segmentId} take=${takeId}`);

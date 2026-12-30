@@ -57,7 +57,7 @@ You stumbled in the last sentence, and everything before it was good. Press **Re
 - As soon as the length is known, a line beside **Export** says how much was left out, for example `Left out: 11 seconds`. It stays for about 5 seconds. In a small window with no room for it, look at the **OUT** row.
 - You can press Rewind as soon as **REC** shows, also before the first Take is in the list. The seconds since Start are then left out.
 - Markers in the seconds that are left out do not go into the video.
-- Nothing is deleted. After you stop the stream, **Undo** puts the seconds back.
+- Nothing is deleted. While recording is paused or after you stop the stream, **Undo** puts the seconds back.
 
 ## Which Take a Command Acts On
 
@@ -78,12 +78,12 @@ Pressing **X** (or clicking **Discard**) while a Take is recording marks the run
 ### Markers, Chapters, and Notes
 
 - **Markers (M) and Chapters (C):** While recording, pressing **M** or **C** attaches the mark to the picture arriving at the moment of the press. When you have an older Take open in the preview, the mark is placed at the preview player's current position.
-- **Take Notes:** The **Note** field in the right-hand Take Inspector saves automatically as you type or leave the field. Notes stay attached to that Take, support **Undo** after streaming stops, and stay inside RetakeForge without appearing in the exported video.
+- **Take Notes:** The **Note** field in the right-hand Take Inspector saves automatically as you type or leave the field. Notes stay attached to that Take, support **Undo** while recording is paused or after streaming stops, and stay inside RetakeForge without appearing in the exported video.
 
 ### Undo, Redo, and Deleting Takes
 
-- **Undo (Ctrl+Z / Cmd+Z) and Redo (Ctrl+Shift+Z / Cmd+Shift+Z):** Available only after streaming in OBS has stopped. Trying to undo or redo while recording or paused displays `Undo and Redo work after you stop streaming in OBS.` Undoing an edit preserves footage recorded after the undone step, and an opened Take stays selected across Undo.
-- **Deleting a Take:** Hover over a non-recording Take row, click the trash icon, and click **Delete?** within 2.5 seconds to confirm. Deleting removes the Take from the project and can be undone after stopping the stream.
+- **Undo (Ctrl+Z / Cmd+Z) and Redo (Ctrl+Shift+Z / Cmd+Shift+Z):** Available while recording is paused, or after streaming in OBS has stopped. Trying to undo or redo while actively recording displays `Undo and Redo work while recording is paused, or after you stop streaming in OBS.` Undoing an edit preserves footage recorded after the undone step, and an opened Take stays selected across Undo.
+- **Deleting a Take:** Hover over a non-recording Take row, click the trash icon, and click **Delete?** within 2.5 seconds to confirm. Deleting removes the Take from the project and can be undone while recording is paused or after stopping the stream.
 
 ## Recording Safety
 

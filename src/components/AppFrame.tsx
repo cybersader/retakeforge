@@ -12,6 +12,7 @@ import { shellUtilityCommands } from "../lib/shellCommands";
 import { noObsPort, obsServer } from "../lib/obsAddress";
 import { obsLocalTargetCopy } from "../lib/obsPresentation";
 import { useStreamStats } from "../lib/useStreamStats";
+import { effectivePaused, reconcilePauseOverride, waitForPauseSettled } from "../lib/capturePause";
 import { runCreateProject } from "../lib/creatorUi";
 import { saveFailed } from "../lib/recordingState";
 import { createKeyframeResolveTracker, keyframeIntervalAdvice } from "../lib/keyframeAdvice";
@@ -151,6 +152,8 @@ function Shell(props: {
   // The project can be older than what the backend does. Memoized so 1.5s stats polls
   // do not notify consumers like ForgeMenuBar when recording state has not changed.
   const recording = createMemo(() => liveStats().recording_armed ?? proj.project.status === "recording");
+  const paused = createMemo(() => effectivePaused(liveStats().is_paused));
+  createEffect(() => reconcilePauseOverride(liveStats().is_paused));
   // "LIVE" only while video arrives.
   const noVideo = () => proj.sourceStatus() === "live" && !liveStats().is_streaming;
   const sourceBadge = () => SRC_BADGE[noVideo() ? "no-video" : proj.sourceStatus()];
@@ -210,21 +213,27 @@ function Shell(props: {
   });
   const showIngestNag = () => ingestMismatch() && !ingestNagDismissed();
 
-  // Pause leaves the recording open. Keep the store guard and explain the refusal
-  // through the same path for a click, the command palette and the keyboard.
-  const undoBlocked = () => recording();
-  const undoReason = "Undo and Redo work after you stop streaming in OBS.";
+  // Undo and Redo are allowed whenever nothing is actively being written into a Take:
+  // before Start Recording, while recording is paused, or after OBS stops streaming.
+  const undoBlocked = () => recording() && !paused();
+  const undoReason = "Undo and Redo work while recording is paused, or after you stop streaming in OBS.";
   const [showUndoReason, setShowUndoReason] = createSignal(false);
   let undoTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(undoTimer));
-  const attempt = (step: () => void) => () => {
-    if (!undoBlocked()) return step();
+  const showBlocked = () => {
     clearTimeout(undoTimer);
     setShowUndoReason(true);
     undoTimer = setTimeout(() => setShowUndoReason(false), 4500);
   };
-  const attemptUndo = attempt(() => proj.actions.undo());
-  const attemptRedo = attempt(() => proj.actions.redo());
+  const attempt = (step: (onBlocked: () => void) => void) => () => {
+    if (undoBlocked()) return showBlocked();
+    void waitForPauseSettled().then(() => {
+      if (undoBlocked()) return showBlocked();
+      step(showBlocked);
+    });
+  };
+  const attemptUndo = attempt((onBlocked) => proj.actions.undo(onBlocked));
+  const attemptRedo = attempt((onBlocked) => proj.actions.redo(onBlocked));
 
   const [newProjectError, setNewProjectError] = createSignal<string>();
   const createNewProject = async () => {
