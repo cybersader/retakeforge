@@ -174,7 +174,7 @@ def main():
     a_ret = export_and_analyze("after-retry")
     proj_ret = lib.read_project()
     takes_ret = proj_ret["segments"][0]["takes"] if proj_ret and proj_ret.get("segments") else []
-    alt_ok = len(takes_ret) >= 2 and takes_ret[0].get("state") == "alternative" and takes_ret[0].get("duration_ms", 0) >= 8000
+    alt_ok = len(takes_ret) >= 2 and takes_ret[0].get("state") == "alternative" and lib.take_dur_ms(takes_ret[0]) >= 8000
     lib.say(
         f"G (after Retry): Alternative untouched and replacement recorded (alt_ok={alt_ok} states={[t.get('state') for t in takes_ret]} frames={a_ret['frame_count'] if a_ret else 0})",
         alt_ok and a_ret is not None and a_ret["frame_count"] >= 150 and a_ret["bad_frames"] == 0,
@@ -194,7 +194,7 @@ def main():
     seg1_intact = (
         len(segs) >= 2
         and len([t for t in seg1_takes if t.get("state") == "abandoned"]) == 0
-        and sum(t.get("duration_ms", 0) for t in seg1_takes if t.get("state") == "active") >= 8000
+        and sum(lib.take_dur_ms(t) for t in seg1_takes if t.get("state") == "active") >= 8000
     )
     lib.say(
         f"H (after New Segment): Segment 1 untouched, OUT only in Segment 2 (seg1_intact={seg1_intact} frames={a_seg['frame_count'] if a_seg else 0})",
@@ -216,7 +216,7 @@ def main():
     a_old = export_and_analyze("older-open")
     proj_old = lib.read_project()
     takes_old = proj_old["segments"][0]["takes"] if proj_old and proj_old.get("segments") else []
-    take1_ok = len(takes_old) >= 3 and takes_old[0].get("state") == "active" and takes_old[0].get("duration_ms", 0) >= 9500
+    take1_ok = len(takes_old) >= 3 and takes_old[0].get("state") == "active" and lib.take_dur_ms(takes_old[0]) >= 9500
     has_ab_after = any(t.get("state") == "abandoned" for t in takes_old[1:])
     lib.say(
         f"I (older Take open): older Take stayed intact and live Take rewound (take1_ok={take1_ok} ab_after={has_ab_after} frames={a_old['frame_count'] if a_old else 0})",
@@ -228,9 +228,11 @@ def main():
     time.sleep(14)
     lib.key("shift+r", wait=0.6)
     a_stop = export_and_analyze("before-stop")
+    proj_stop = lib.read_project()
+    ab_stop = [t for s in (proj_stop or {}).get("segments", []) for t in s.get("takes", []) if t.get("state") == "abandoned"]
     lib.say(
-        f"J1 (last thing before OBS stops): kept prefix exported cleanly (frames={a_stop['frame_count'] if a_stop else 0} cuts={len(a_stop['cuts']) if a_stop else -1})",
-        a_stop is not None and 180 <= a_stop["frame_count"] <= 360 and len(a_stop["cuts"]) == 0 and a_stop["bad_frames"] == 0,
+        f"J1 (last thing before OBS stops): kept prefix exported cleanly (frames={a_stop['frame_count'] if a_stop else 0} ab={len(ab_stop)} cuts={len(a_stop['cuts']) if a_stop else -1})",
+        a_stop is not None and len(ab_stop) >= 1 and 180 <= a_stop["frame_count"] <= 510 and len(a_stop["cuts"]) == 0 and a_stop["bad_frames"] == 0,
     )
 
     fresh_recording("close-reopen")

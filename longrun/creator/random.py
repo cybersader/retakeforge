@@ -263,8 +263,9 @@ def main():
     proj_active_takes = 0
     for s in (proj or {}).get("segments", []):
         for t in s.get("takes", []):
-            if t.get("state") == "active" and t.get("duration_ms", 0) > 0:
-                proj_active_ms += int(t.get("duration_ms", 0))
+            d_ms = lib.take_dur_ms(t)
+            if t.get("state") == "active" and d_ms > 0:
+                proj_active_ms += d_ms
                 proj_active_takes += 1
     proj_active_s = proj_active_ms / 1000.0
 
@@ -279,6 +280,11 @@ def main():
     lib.say(
         f"export decoded cleanly (frames={a['frame_count']} bad={a['bad_frames']} dups={a['duplicates']} backward_cuts={len(bad_cuts)} dur_err={dur_err:.3f}s)",
         a["frame_count"] > 0 and a["bad_frames"] == 0 and a["duplicates"] == 0 and len(bad_cuts) == 0 and dur_err <= 0.35,
+    )
+    av_ok = a["offset_drift_ms"] is not None and abs(a["offset_drift_ms"]) <= 60.0
+    lib.say(
+        f"flash-vs-beep sync stayed steady across cuts (pairs={a['beep_pairs']}/{a['flash_count']} start={a['offset_start_ms']}ms end={a['offset_end_ms']}ms drift={a['offset_drift_ms']}ms)",
+        av_ok,
     )
     lib.say(f"all seeks decoded ({a['seeks_ok']}/{a['seeks_total']})", a["seeks_ok"] == a["seeks_total"])
 
@@ -331,7 +337,7 @@ def main():
 
     lib.finish(
         "random",
-        f"seed={seed} minutes={minutes} presses={len(presses)} frames={a['frame_count']} dur={a['duration_s']}s book={book_kept_s:.1f}s",
+        f"seed={seed} minutes={minutes} presses={len(presses)} frames={a['frame_count']} dur={a['duration_s']}s book={book_kept_s:.1f}s av_drift={a['offset_drift_ms']}ms",
     )
 
 

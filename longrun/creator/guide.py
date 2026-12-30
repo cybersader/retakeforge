@@ -97,7 +97,7 @@ def main():
     # Step 1: Open RetakeForge and Create a Project (Enter on focused Create my first project)
     lib.wait_text(["Welcome to RetakeForge", "Create my first project"], limit=25, name="guide-step1-welcome")
     raw1 = lib.picture("guide-step1-screen")
-    txt1 = lib.ocr_text(lib.words(raw1))
+    txt1 = lib.ocr_text(lib.words(raw1)) + " " + lib.ocr_crop(760, 795, 280, 55, blue=True)
     check_step_words(1, steps, [txt1])
     lib.focus_retakeforge()
     lib.key("Return", wait=1.8)
@@ -160,7 +160,7 @@ def main():
     if icons5:
         lib.click_xy(icons5[0][0], icons5[0][1], wait=1.2)
     raw5b = lib.picture("guide-step5-preview-esc")
-    txt5b = lib.ocr_text(lib.words(raw5b))
+    txt5b = lib.ocr_text(lib.words(raw5b)) + " " + lib.ocr_crop(1045, 165, 220, 42)
     lib.key("Escape", wait=0.8)
     # Stop OBS to verify NO VIDEO and "The stream stopped. Start streaming in OBS."
     lib.stop_obs()

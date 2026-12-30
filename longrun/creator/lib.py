@@ -1107,6 +1107,37 @@ print(json.dumps(out))
     return json.loads(r.stdout.decode("utf8"))
 
 
+def take_dur_ms(take):
+    if not isinstance(take, dict):
+        return 0
+    return int(take.get("durationMs") if take.get("durationMs") is not None else take.get("duration_ms", 0))
+
+
+def mark_pos_ms(mark):
+    if not isinstance(mark, dict):
+        return -1
+    return int(mark.get("positionMs") if mark.get("positionMs") is not None else mark.get("position_ms", -1))
+
+
+def ocr_crop(x, y, w, h, blue=False):
+    """Grab a small screen crop and run 300% upscaled single-line/sparse OCR."""
+    raw = tools(
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "x11grab", "-draw_mouse", "0",
+        "-video_size", f"{w}x{h}", "-i", f":99+{x},{y}", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-",
+        capture=True,
+    ).stdout
+    if not raw:
+        return ""
+    flags = ["-channel", "B", "-separate", "+channel", "-resize", "300%", "-negate"] if blue else ["-colorspace", "Gray", "-resize", "300%", "-negate"]
+    big = tools("nice", "-n", "19", "convert", "-", *flags, "png:-", capture=True, input_bytes=raw).stdout
+    if not big:
+        return ""
+    return tools(
+        "nice", "-n", "19", "tesseract", "-", "-", "--psm", "6",
+        capture=True, input_bytes=big, env={"OMP_THREAD_LIMIT": "1"},
+    ).stdout.decode("utf8", "replace").strip()
+
+
 def read_player_clock():
     """Read the Take player clock 'MM:SS / MM:SS' at bottom-right of the preview pane."""
     raw = tools(
