@@ -69,6 +69,32 @@ export function createProjectCheck(): (armed: boolean | undefined, projectSaysRe
   };
 }
 
+/**
+ * Start Recording has answered with a project that records, and the next report about the stream is up to a
+ * second away. Until then the older report must not make the keys of a recording useless. Only a change in
+ * the open project counts. A project that merely says so when it is opened proves nothing.
+ */
+export function createJustStarted(): {
+  project: (id: number, recording: boolean) => boolean;
+  report: (armed: boolean | undefined) => boolean;
+} {
+  let before: { id: number; recording: boolean } | undefined;
+  let reportsLeft = 0;
+  return {
+    project(id, recording) {
+      if (!recording) reportsLeft = 0;
+      // The first report after the press can have been on its way already.
+      else if (before?.id === id && !before.recording) reportsLeft = 2;
+      before = { id, recording };
+      return reportsLeft > 0;
+    },
+    report(armed) {
+      reportsLeft = armed ? 0 : Math.max(0, reportsLeft - 1);
+      return reportsLeft > 0;
+    },
+  };
+}
+
 export type MonitorState = "preview" | "no-video" | "paused" | "recording" | "live";
 
 /** The label on the picture. Without arriving video nothing is live, paused or being recorded. */

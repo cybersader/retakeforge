@@ -209,6 +209,8 @@ pub struct Rewound {
     pub wall_ms: u64,
     /// The press that made this step for Undo. Later ones can move the end of the open part.
     pub made: u64,
+    /// Another number for every press, whether it made a step or not.
+    pub press: u64,
     pub paused: bool,
     /// The good part before the cut, if one is left.
     pub before: Option<TakeId>,
@@ -216,6 +218,8 @@ pub struct Rewound {
     pub at_pause: bool,
     /// The Take that recording went on with.
     pub going_on: TakeId,
+    /// Every Take that this press and those in a row before it left out.
+    pub out: Vec<TakeId>,
 }
 
 impl Rewound {
@@ -344,6 +348,10 @@ pub struct Take {
     /// system-detected discontinuity rather than a press).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_ended_ms: Option<u64>,
+    /// This Take was discarded while it was recorded. The group that was open then went into the next
+    /// Take, but it is the end of this one. A Take that had already ended leaves nothing behind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discarded_running: bool,
     /// Persistent media source identity: the `SourceId` (32 hex digits) that every GOP in
     /// `buffer_range` was committed under, bound at the take's first assigned GOP and verified on
     /// every later extension. `None` for takes recorded before this field existed; such takes

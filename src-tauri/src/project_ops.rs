@@ -45,6 +45,7 @@ pub fn set_take_state(
         .find(|t| t.id == take_id)
         .ok_or(OpError::TakeNotFound(take_id))?;
     t.state = state;
+    t.discarded_running = false;
     t.modified_at = now.to_string();
     seg.modified_at = now.to_string();
     Ok(())
@@ -88,6 +89,7 @@ mod tests {
             modified_at: NOW.into(),
             press_started_ms: None,
             press_ended_ms: None,
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: None,

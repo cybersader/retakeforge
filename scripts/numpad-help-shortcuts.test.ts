@@ -242,6 +242,37 @@ describe("registry-backed help and module discovery", () => {
   });
 });
 
+describe("how Help says that it closes", () => {
+  test("only a held key is there to be released", () => {
+    const doc = new FakeEventTarget();
+    let open = false;
+    let held = false;
+    installHelpLifecycle({
+      documentTarget: doc,
+      windowTarget: new FakeEventTarget(),
+      open: () => open,
+      keys: () => HELP_DEFAULT_KEYS,
+      close: () => { open = false; },
+      held: (now) => { held = now; },
+    });
+    // From the menu.
+    open = true;
+    expect(held).toBe(false);
+    doc.dispatch("keydown", keyEvent({ key: "Escape", code: "Escape" }) as unknown as Event);
+    expect(open).toBe(false);
+    // With its key.
+    doc.dispatch("keydown", keyEvent({ key: "F1", code: "F1" }) as unknown as Event);
+    open = true;
+    expect(held).toBe(true);
+    doc.dispatch("keyup", keyEvent({ key: "F1", code: "F1" }) as unknown as Event);
+    expect({ open, held }).toEqual({ open: false, held: false });
+    // A key that opened nothing is forgotten.
+    doc.dispatch("keydown", keyEvent({ key: "F1", code: "F1" }) as unknown as Event);
+    doc.dispatch("keyup", keyEvent({ key: "F1", code: "F1" }) as unknown as Event);
+    expect(held).toBe(false);
+  });
+});
+
 /**
  * OS-global capture keeps physical Control and Meta apart so Meta does not collapse
  * into Control on Linux/Windows. The in-app `mod` shorthand is unchanged: only the

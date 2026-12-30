@@ -10,6 +10,7 @@ import {
   PlaybackBuffer, loadPlanEvidence, spanSeqs, playbackStatusText,
   type BufferedSnapshot, type PlanEvidence, type PlaybackPlan, type PlaybackStatus,
 } from "../../../lib/playbackBuffer";
+import { PlaybackEnd } from "../../../lib/playbackEnd";
 import { log } from "../../../logger";
 
 /** WebKitGTK can block the whole page in a jump that is made before the first picture is out. */
@@ -74,6 +75,7 @@ export function TakePlayer(props: {
   let hadPicture = false;
   let waitForPicture: ReturnType<typeof setTimeout> | undefined;
   let lastVideoTime = -1;
+  const end = new PlaybackEnd();
   let initialPosition = true;
   let wanted = !props.startPaused;
   let explicitIntent = false;
@@ -118,7 +120,7 @@ export function TakePlayer(props: {
       // The playing event can fire while seek bookkeeping still says seeking (the seek
       // finished before the element resumed), leaving the icon stuck on Play. Reconcile
       // here instead of waiting for another event.
-      if (!el.seeking) { seeking = false; setState("playing"); setStatus("ready"); }
+      if (!el.seeking) { seeking = false; end.playing(); setState("playing"); setStatus("ready"); }
       return;
     }
     session.play(wanted, () => el.play(), error => {
@@ -144,6 +146,7 @@ export function TakePlayer(props: {
     if (FIRST_PICTURE_BEFORE_JUMP && !hadPicture && beginsHere) return;
     const target = session.pendingSeekMs;
     if (state() === "ended" && !wanted && target == null) return;
+    if (target == null && !seeking && end.stopped(el, session.durationMs)) return; // "ended" comes next.
     if (target != null) {
       // Resident, or resolved to the last commonly playable sample when the request sits past
       // the shorter required track's tail. Still pending → wait, never jump somewhere else.
@@ -198,6 +201,7 @@ export function TakePlayer(props: {
     firstFrameLogged = false;
     stallLogged = false;
     hadPicture = false;
+    end.asked();
     startedAt = performance.now();
     setErrMsg(""); setRetryable(true); setStale(false);
     setStateRaw("loading"); props.onState?.("loading");
@@ -312,6 +316,7 @@ export function TakePlayer(props: {
       if (el.seeking) return;
       seeking = false;
       stallLogged = false; // a fresh episode starts after playback actually resumes
+      end.playing();
       setState("playing"); setStatus("ready");
       ensureAnalyser(); void audioCtx?.resume().catch(() => {});
       // Lifecycle: when the element actually started, so wall-clock gaps between
@@ -326,11 +331,12 @@ export function TakePlayer(props: {
       }
     });
     listen(el, "seeking", () => {
+      if (state() === "ended") return; // Nobody asked for it: the clock went back at the end.
       seeking = true; setStatus("seeking"); session.snapshot();
       log.info("preview", `seek to ${(session.pendingSeekMs ?? el.currentTime * 1000).toFixed(0)}ms`);
     });
     listen(el, "seeked", () => {
-      if (session.pendingSeekMs != null || el.seeking) return;
+      if (session.pendingSeekMs != null || el.seeking || state() === "ended") return;
       seeking = false; session.snapshot();
       setStatus("ready");
       if (wanted) requestPlay(session, el); else setState("paused");
@@ -362,6 +368,8 @@ export function TakePlayer(props: {
     listen(el, "ended", () => {
       if (session.pendingSeekMs != null) return;
       wanted = false;
+      end.ended();
+      el.pause();
       // Stale-session guard: a plan built from media deleted mid-playback appends only
       // surviving fragments, seals early, and ends near 0 of a long planned duration.
       // Surface the stale state instead of reporting a clean finish; closing rebuilds.
@@ -398,6 +406,7 @@ export function TakePlayer(props: {
     pause: () => {
       if (!current?.active) return;
       wanted = false; explicitIntent = true;
+      end.asked();
       current?.cancelPlay();
       videoEl?.pause();
       if (current?.active && state() !== "loading") setState("paused");
@@ -407,6 +416,7 @@ export function TakePlayer(props: {
     seekMs: ms => {
       if (!current?.active || !Number.isFinite(ms)) return;
       retryPosition = Math.max(0, ms);
+      end.asked();
       seeking = true;
       current?.cancelPlay();
       videoEl?.pause(); // never leave the old position audible while filling the target
@@ -431,6 +441,23 @@ export function TakePlayer(props: {
     }
   });
 
+  /** A canvas is empty after its size has changed, and the element no longer has the last picture. */
+  function keepPicture(canvas: HTMLCanvasElement, w: number, h: number) {
+    const picture = document.createElement("canvas");
+    picture.width = canvas.width; picture.height = canvas.height;
+    if (picture.width > 0 && picture.height > 0) picture.getContext("2d")?.drawImage(canvas, 0, 0);
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx || !picture.width || !picture.height || !videoEl) return;
+    // Without the bars around it, which are different in the new shape.
+    const { videoWidth, videoHeight } = videoEl;
+    const from = Math.min(picture.width / videoWidth, picture.height / videoHeight);
+    const to = Math.min(w / videoWidth, h / videoHeight);
+    const [fw, fh, tw, th] = [videoWidth * from, videoHeight * from, videoWidth * to, videoHeight * to];
+    ctx.fillStyle = "black"; ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(picture, (picture.width - fw) / 2, (picture.height - fh) / 2, fw, fh, (w - tw) / 2, (h - th) / 2, tw, th);
+  }
+
   function renderLoop() {
     if (disposed) return;
     const session = current;
@@ -440,16 +467,22 @@ export function TakePlayer(props: {
       const w = Math.min(Math.round((parent?.clientWidth || 640) * dpr), videoEl.videoWidth);
       const h = Math.min(Math.round((parent?.clientHeight || 360) * dpr), videoEl.videoHeight);
       const resized = w > 0 && h > 0 && (canvasEl.width !== w || canvasEl.height !== h);
-      if (resized) { canvasEl.width = w; canvasEl.height = h; }
       const t = videoEl.currentTime;
-      if (t !== lastVideoTime || resized) {
+      const held = session.pendingSeekMs == null && !seeking && end.holds(positionMs(), session.durationMs);
+      if (held) {
+        if (resized) keepPicture(canvasEl, w, h);
+      } else if (t !== lastVideoTime || resized) {
+        if (resized) { canvasEl.width = w; canvasEl.height = h; }
         if (t !== lastVideoTime) {
           lastVideoTime = t;
           if (!firstFrameLogged) {
             firstFrameLogged = true;
             log.info("preview", `First frame in ${Math.round(performance.now() - startedAt)}ms`);
           }
-          if (session.origin != null && session.pendingSeekMs == null && !seeking) props.onTime?.(positionMs());
+          if (session.origin != null && session.pendingSeekMs == null && !seeking) {
+            end.shown(positionMs());
+            props.onTime?.(positionMs());
+          }
         }
         const ctx = canvasEl.getContext("2d");
         if (ctx && w > 0 && h > 0) {

@@ -24,7 +24,9 @@ import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
 import { recordingSegmentId } from "../../lib/captureCommands";
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
-import { numberOf, resolveTakeOnPage, shownPosition } from "../../lib/captureTarget";
+import { numberOf, resolveTakeOnPage } from "../../lib/captureTarget";
+import type { LeftOut } from "../../lib/leftOut";
+import { LeftOutLine } from "../chrome/LeftOutLine";
 import { takeKey } from "../../demo/sampleProject";
 import { setAllSegsCollapsed } from "../../lib/segmentCollapse";
 import { createProjectExport } from "../../lib/projectExport";
@@ -272,7 +274,8 @@ interface ActionItem {
  * registry-driven groups; the left group scrolls horizontally when narrow while the export
  * split stays pinned on the right.
  */
-function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickExport?: () => void; exportMsg?: string }) {
+function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickExport?: () => void; exportMsg?: string; leftOut?: LeftOut | null }) {
+  let buttons: HTMLDivElement | undefined;
   // Export split button: primary click navigates to Export-Prep for review; the chevron
   // menu adds direct quick export to MP4. Uses accent tokens so ink contrast stays legible
   // across all design styles.
@@ -364,8 +367,8 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
       <ModuleName name="Action Bar" pos="right-2 top-1/2 -translate-y-1/2" />
       {/* Clip only the scrolling group. On WebKitGTK its scrollbar must stop
           before the pinned split, but the menu needs to extend above the bar. */}
-      <div class="min-w-0 flex-1 overflow-hidden">
-        <div class="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+      <div class="relative min-w-0 flex-1 overflow-hidden">
+        <div ref={buttons} class="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
           <For each={props.items}>
             {(it, i) => (
               <>
@@ -377,6 +380,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
             )}
           </For>
         </div>
+        <LeftOutLine leftOut={props.leftOut} hidden={!!props.exportMsg} buttons={() => buttons} />
       </div>
       <div class="relative flex shrink-0 items-center gap-2 self-stretch">
         <Show when={props.exportMsg}>
@@ -1320,7 +1324,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       onState={(state) => { if (session() === r && proj.project.id === r.projectId) setPreviewState(state); }}
                       onTime={(ms) => {
                         if (session() !== r || proj.project.id !== r.projectId) return;
-                        setPlayheadMs((before) => Math.round(shownPosition(before, ms, previewRealDurMs() ?? r.dur)));
+                        setPlayheadMs(Math.round(ms));
                       }}
                       onBuffered={(snapshot) => { if (session() === r && proj.project.id === r.projectId) setBuffered(snapshot); }}
                       onStatus={(status, canRetry) => {
@@ -1550,7 +1554,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           />
         </div>
 
-        <ActionBar items={actionItems()} onExport={goExport} onQuickExport={quickExportNow} exportMsg={refusal() || exportMsg()} />
+        <ActionBar items={actionItems()} onExport={goExport} onQuickExport={quickExportNow} exportMsg={refusal() || exportMsg()} leftOut={stream().left_out} />
       </div>
     </div>
   );

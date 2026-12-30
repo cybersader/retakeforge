@@ -145,8 +145,10 @@ pub struct EndedTake {
     pub last_group: u64,
 }
 
-/// Is this only the end of a mistake? A Discard goes on in a new Take, and the first group in that one is
-/// the group that was open at the press. If nothing else came, it is no Take of its own.
+/// Is this only the end of a mistake? A Discard of the running Take goes on in a new Take, and the first
+/// group in that one is the group that was open at the press. If nothing else came, it is no Take of its
+/// own. The times of the presses alone do not tell: New Take, and later a Discard of the Take before it,
+/// leave the same ones.
 pub fn is_end_of_a_discard(project: &Project, take: &Take) -> bool {
     let range = &take.buffer_range;
     let one_group = take.duration_ms > 0 && range.first_gop_index == range.last_gop_index;
@@ -156,7 +158,9 @@ pub fn is_end_of_a_discard(project: &Project, take: &Take) -> bool {
     let mut takes = project.segments.iter().flat_map(|s| &s.takes);
     one_group
         && press.is_some()
-        && takes.any(|t| t.state == TakeState::Discarded && t.press_ended_ms == press)
+        && takes.any(|t| {
+            t.state == TakeState::Discarded && t.discarded_running && t.press_ended_ms == press
+        })
 }
 
 /// The running Take is about to end, and is discarded as well if it is only the end of a mistake.
@@ -340,6 +344,7 @@ pub(crate) fn new_recording_take(id: u64, seg_id: u64, seq: u64, pts_ms: u64, no
         // `pending_press_started_ms` one-shot latch); never set here.
         press_started_ms: None,
         press_ended_ms: None,
+        discarded_running: false,
         media_source_id: None,
         media_generation: None,
         take_ownership_id: best_effort_take_ownership_id(),
@@ -510,6 +515,7 @@ pub fn record_after_take_impl(
         // this returns; the take already exists by then, so no lazy latch is needed.
         press_started_ms: None,
         press_ended_ms: None,
+        discarded_running: false,
         media_source_id: None,
         media_generation: None,
         take_ownership_id: best_effort_take_ownership_id(),
@@ -558,6 +564,7 @@ pub fn live_record_into_segment(project: &mut Project, segment_id: u64, now: &st
             // take already exists by then, so no lazy latch is needed.
             press_started_ms: None,
             press_ended_ms: None,
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: best_effort_take_ownership_id(),
@@ -656,13 +663,10 @@ pub fn live_ensure_recording_take(
 // take is frozen and a fresh one started so no take spans a discontinuity and every take stays a
 // contiguous, seekable run.
 //
-// The forward threshold is adaptive: it scales with this GOP's own length
-// (`gop_duration_ms`, approximately the keyframe cadence), so a legitimately long keyframe
-// interval never shatters a recording into one-GOP takes (as a fixed 4s threshold would for
-// intervals above ~2s). A normal gap is roughly 1x the cadence; only a multi-fold jump clears
-// `FACTOR * cadence`. `FLOOR` keeps a sane minimum for fast keyframes.
-const SPLIT_GAP_FLOOR_MS: u64 = 4000;
-const SPLIT_GAP_FACTOR: u64 = 4;
+// What counts is the time in which nothing was recorded: from the end of the group before to the start of
+// this one. The distance between two starts says less, because a long group before a short one looks like
+// a gap. That is how every recording with long keyframe intervals ends.
+const SPLIT_GAP_MS: u64 = 3000;
 
 /// Extend the active recording take as a GOP arrives: grow its buffer range + duration.
 /// Anchors the start on the FIRST GOP of a verb-created take (placeholder range, start==0),
@@ -772,16 +776,16 @@ impl std::fmt::Display for TakeMediaBindError {
 
 impl std::error::Error for TakeMediaBindError {}
 
-/// If the incoming GOP (`seq`, `pts_ms`, `gop_duration_ms`) should FREEZE the current recording
-/// take and start a fresh one (a stream discontinuity), return `Some((delta_ms, seq_gap))` for
-/// logging; else `None`. Pure read — the caller performs the split. Never splits a take with no
-/// real footage yet (the first GOP, a just-resumed empty take, or a verb-created placeholder), so
-/// a manual pause/resume jump and the very first frame can't trigger a spurious split.
+/// If the incoming GOP (`seq`, `pts_ms`) should FREEZE the current recording take and start a fresh one
+/// (a stream discontinuity), return `Some((delta_ms, seq_gap))` for logging; else `None`. `last_end_ms`
+/// is where the last group of that take ended. Pure read: the caller performs the split. Never splits a
+/// take with no real footage yet (the first GOP, a just-resumed empty take, or a verb-created
+/// placeholder), so a manual pause/resume jump and the very first frame can't trigger a spurious split.
 fn live_split_reason(
     project: &Project,
     seq: u64,
     pts_ms: u64,
-    gop_duration_ms: u64,
+    last_end_ms: Option<u64>,
 ) -> Option<(i64, u64)> {
     let tid = project.recording_take_id?;
     let t = project
@@ -800,9 +804,8 @@ fn live_split_reason(
     if delta <= 0 {
         return Some((delta, seq_gap));
     }
-    // Forward gap, ADAPTIVE to this GOP's own cadence (immediate — no warm-up window needed).
-    let threshold = SPLIT_GAP_FLOOR_MS.max(SPLIT_GAP_FACTOR.saturating_mul(gop_duration_ms));
-    if delta as u64 > threshold {
+    let last_end_ms = last_end_ms.unwrap_or(t.buffer_range.end_timestamp_ms);
+    if pts_ms.saturating_sub(last_end_ms) > SPLIT_GAP_MS {
         Some((delta, seq_gap))
     } else {
         None
@@ -812,7 +815,8 @@ fn live_split_reason(
 /// Apply ONE live GOP to the project — the whole per-GOP decision the RTMP handler makes,
 /// extracted so it's unit-testable (incl. pause + auto-split). Returns `true` if the project
 /// changed. `paused` = pause ASSIGNMENT: keep ingesting/buffering, but don't grow takes while
-/// paused. `gop_duration_ms` = this GOP's own length (real footage it contributes).
+/// paused. `gop_duration_ms` = this GOP's own length (real footage it contributes), `last_end_ms` =
+/// where the last group of the recording take ended (`SavedGroups::end_of_running`).
 /// `source_id` = the identity stamped on the committed GOP (see `live_extend_take`); an identity
 /// mismatch is returned as `Err` with the Project untouched, never turned into a split.
 pub fn live_apply_gop(
@@ -821,6 +825,7 @@ pub fn live_apply_gop(
     seq: u64,
     pts_ms: u64,
     gop_duration_ms: u64,
+    last_end_ms: Option<u64>,
     resume_continue: bool,
     source_id: crate::buffer::SourceId,
     now: &str,
@@ -862,7 +867,7 @@ pub fn live_apply_gop(
     // contiguous and the take stays one contiguous range. An unexpected stream drop has
     // `resume_continue == false` and still splits.
     if !resume_continue {
-        if let Some((delta, seq_gap)) = live_split_reason(project, seq, pts_ms, gop_duration_ms) {
+        if let Some((delta, seq_gap)) = live_split_reason(project, seq, pts_ms, last_end_ms) {
             // Preserve the segment the frozen take was recording into — `live_resume(false)` would
             // otherwise default the fresh take to the LAST segment, which is wrong when capture was
             // anchored into an EARLIER segment (record-into-segment). Same-segment by default.
@@ -966,6 +971,7 @@ fn d_take(id: u64, seg: u64, state: TakeState, dur_sec: u64, markers: Vec<Marker
         modified_at: now(),
         press_started_ms: None,
         press_ended_ms: None,
+        discarded_running: false,
         media_source_id: None,
         media_generation: None,
         take_ownership_id: best_effort_take_ownership_id(),
@@ -1136,15 +1142,20 @@ pub fn set_take_state_impl(
 ) -> Result<Project, String> {
     let mut p = project.write().map_err(|e| e.to_string())?;
     let now = now();
+    let running = p.recording_take_id == Some(take_id);
     {
         let seg = find_seg(&mut p, segment_id).ok_or("segment not found")?;
         project_ops::set_take_state(seg, take_id, state, &now).map_err(|e| format!("{e:?}"))?;
+        if running && state == TakeState::Discarded {
+            let take = seg.takes.iter_mut().find(|t| t.id == take_id);
+            take.ok_or("take not found")?.discarded_running = true;
+        }
     }
     // If the take that's RECORDING was just given a non-recording keep-status (e.g. Discard the take
     // you're recording), stop recording into it — clear the pointer so the next GOP starts a FRESH
     // take. Marking it Good (Active) keeps recording (it's good-so-far).
     // It goes into the same Segment, which can have been moved away from the end.
-    if p.recording_take_id == Some(take_id) && state != TakeState::Active {
+    if running && state != TakeState::Active {
         p.recording_take_id = None;
         p.recording_segment_id = Some(segment_id);
     }
@@ -1435,6 +1446,7 @@ where
         // take already exists by then, so no lazy latch is needed.
         press_started_ms: None,
         press_ended_ms: None,
+        discarded_running: false,
         media_source_id: None,
         media_generation: None,
         take_ownership_id: allocate_ownership(),
@@ -1851,6 +1863,9 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
                 // Shouldn't happen (recording_take_id always points at a real take once set) --
                 // guard by arming the latch anyway rather than silently losing the press.
                 after.pending_press_started_ms = Some(press_ms);
+            } else {
+                // An earlier press that still waited for its Take has been overtaken by this one.
+                after.pending_press_started_ms = None;
             }
         }
         None if before.recording_take_id.is_some() => {
@@ -2028,6 +2043,8 @@ pub fn normalize_restored_project(p: &mut Project) {
     // The lazy press-stamp latch is transient like the pointers: a relaunch means whatever verb
     // armed it is gone and the take it would have stamped did not survive. Leaving it set would
     // mis-stamp the next session's first take with a stale press instant.
+    // If the app was gone before the recording ended, its last Take ends here.
+    leave_out_the_rest(p, p.recording_take_id, &now());
     p.recording_take_id = None;
     p.pending_press_started_ms = None;
     p.rewound = None;
@@ -3431,6 +3448,7 @@ mod tests {
             modified_at: NOW.into(),
             press_started_ms: None,
             press_ended_ms: None,
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: Some(TakeOwnershipId::fixture(u128::from(id) + 1)),
@@ -3480,25 +3498,26 @@ mod tests {
 
     fn push_gop(lock: &RwLock<Project>, seq: u64, pts_ms: u64) {
         // Default synthetic GOP span = 1000ms (a 1s keyframe interval). resume_continue=false.
-        live_apply_gop(
-            &mut lock.write().unwrap(),
-            false,
-            seq,
-            pts_ms,
-            1000,
-            false,
-            TEST_SOURCE,
-            NOW,
-        )
-        .expect("test GOP binds under the fixed test source");
+        push_gop_dur(lock, seq, pts_ms, 1000);
     }
     fn push_gop_dur(lock: &RwLock<Project>, seq: u64, pts_ms: u64, gop_ms: u64) {
+        // Every group before this one was as long, unless the test says otherwise.
+        push_gop_after(lock, seq, pts_ms, gop_ms, gop_ms);
+    }
+    fn push_gop_after(lock: &RwLock<Project>, seq: u64, pts_ms: u64, gop_ms: u64, before_ms: u64) {
+        let mut project = lock.write().unwrap();
+        let running = project.recording_take_id;
+        let mut takes = project.segments.iter().flat_map(|s| &s.takes);
+        let last_end_ms = takes
+            .find(|t| Some(t.id) == running && t.duration_ms > 0)
+            .map(|t| t.buffer_range.end_timestamp_ms + before_ms);
         live_apply_gop(
-            &mut lock.write().unwrap(),
+            &mut project,
             false,
             seq,
             pts_ms,
             gop_ms,
+            last_end_ms,
             false,
             TEST_SOURCE,
             NOW,
@@ -3526,6 +3545,7 @@ mod tests {
                     7,
                     7_000,
                     1_000,
+                    None,
                     false,
                     TEST_SOURCE,
                     NOW,
@@ -3551,6 +3571,7 @@ mod tests {
             seq,
             pts_ms,
             1000,
+            None,
             true,
             TEST_SOURCE,
             NOW,
@@ -3646,10 +3667,8 @@ mod tests {
 
     #[test]
     fn live_does_not_split_a_slow_keyframe_interval() {
-        // ADAPTIVE threshold (the catastrophe-preventer): a legit long keyframe interval (~5s here)
-        // must NOT shatter into 1-GOP takes. Each GOP carries a ~5s real span; the forward gap is
-        // ~1x the cadence, well under FACTOR x the GOP's own span. A FIXED 4s threshold would split
-        // every GOP -> this is the test that proves it can't.
+        // A long keyframe interval (5s here) must not shatter into 1-GOP takes. Two starts are 5s
+        // apart, but nothing is missing between them.
         let lock = RwLock::new(empty_project());
         start_stream(&lock);
         for i in 0..6u64 {
@@ -3662,6 +3681,21 @@ mod tests {
             "a slow keyframe interval stays ONE take"
         );
         assert_eq!(p.segments[0].takes[0].duration_ms, 30000); // 6 x 5s of real footage
+    }
+
+    #[test]
+    fn a_short_last_group_stays_in_its_take_and_a_gap_still_splits() {
+        for (pts_ms, takes) in [(15_000, 1), (15_300, 1), (18_000, 1), (18_001, 2)] {
+            let lock = RwLock::new(empty_project());
+            start_stream(&lock);
+            for i in 0..3u64 {
+                push_gop_dur(&lock, i, 5000 * i, 5000);
+            }
+            // Stop comes soon after a keyframe, so the last group is short.
+            push_gop_after(&lock, 3, pts_ms, 700, 5000);
+            let p = lock.read().unwrap();
+            assert_eq!(p.segments[0].takes.len(), takes, "at {pts_ms}");
+        }
     }
 
     #[test]
@@ -4409,6 +4443,7 @@ mod tests {
             3,
             4000,
             1000,
+            None,
             false,
             TEST_SOURCE,
             NOW,
@@ -6155,6 +6190,7 @@ mod tests {
             seq,
             pts_ms,
             1000,
+            None,
             false,
             source,
             NOW,

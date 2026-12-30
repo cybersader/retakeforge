@@ -18,6 +18,7 @@ export interface CatalogEntry {
   defaultKeys: string[]; // default hotkey combo(s); user overrides via keymap
   actionBarId?: string; // click surface — ACTION_DEFS id (undefined = not a bar button)
   markerBehavior?: MarkerBehaviorKind; // marker surface — the behavior a marker fires to invoke this
+  planned?: boolean; // cannot do anything yet, so Help does not offer its key
   setsState?: TakeState; // take-state surface — the keep-status value this writes (good/discard)
 }
 
@@ -37,7 +38,7 @@ export const ACTION_CATALOG: CatalogEntry[] = [
   { key: "discard", label: "Discard", icon: "✕", group: "Keep-status", commandId: "capture.discard", defaultKeys: ["x"], actionBarId: "discard", markerBehavior: "mark-discard", setsState: "discarded" },
   { key: "marker", label: "Drop marker", icon: "⚐", group: "Annotate", commandId: "capture.marker", defaultKeys: ["m", "mod+shift+m"], actionBarId: "marker" },
   { key: "chapter", label: "Chapter", icon: "◆", group: "Annotate", commandId: "capture.chapter", defaultKeys: ["c"], actionBarId: "chapter", markerBehavior: "promote-to-chapter" },
-  { key: "label", label: "Label moment", icon: "✎", group: "Annotate", commandId: "capture.label", defaultKeys: ["l"], actionBarId: "label" },
+  { key: "label", label: "Label moment", icon: "✎", group: "Annotate", commandId: "capture.label", defaultKeys: ["l"], actionBarId: "label", planned: true },
   { key: "start", label: "Start capture", icon: "●", group: "Capture control", commandId: "capture.start", defaultKeys: [] },
   { key: "pause", label: "Pause / resume capture", icon: "⏸", group: "Capture control", commandId: "capture.pause", defaultKeys: ["space", "mod+shift+p"], actionBarId: "pause" },
   { key: "pause-on", label: "Pause capture", icon: "⏸", group: "Capture control", commandId: "capture.pause.on", defaultKeys: [] },

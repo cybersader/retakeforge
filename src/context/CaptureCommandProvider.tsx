@@ -18,7 +18,7 @@ import {
 } from "../lib/captureCommands";
 import { effectivePaused, reconcilePauseOverride, setCapturePaused, toggleCapturePause } from "../lib/capturePause";
 import { useCommands, type CommandInvocation } from "../lib/commands";
-import { createProjectCheck } from "../lib/recordingState";
+import { createJustStarted, createProjectCheck } from "../lib/recordingState";
 import { useStreamStats } from "../lib/useStreamStats";
 import { useProject } from "../state/projectStore";
 
@@ -52,6 +52,10 @@ export function CaptureCommandProvider(props: ParentProps) {
   createEffect(on(stream, (now) => {
     if (isOutdated(now.recording_armed, project.project.status === "recording")) project.actions.refresh();
   }));
+  const justStarted = createJustStarted();
+  const [started, setStarted] = createSignal(false);
+  createEffect(() => setStarted(justStarted.project(project.project.id, project.project.status === "recording")));
+  createEffect(on(stream, (now) => setStarted(justStarted.report(now.recording_armed)), { defer: true }));
   const paused = () => effectivePaused(stream().is_paused);
 
   const controller = new CaptureCommandController({
@@ -59,7 +63,7 @@ export function CaptureCommandProvider(props: ParentProps) {
       project: () => project.project,
       sourceStatus: project.sourceStatus,
       streaming: () => stream().is_streaming,
-      armed: () => stream().recording_armed,
+      armed: () => started() || stream().recording_armed,
       paused,
       preview: () => previewOwner()?.read(),
       modePlayback: () => claimingPlayback(modeOwners().map((owner) => owner.read)),
@@ -96,6 +100,7 @@ export function CaptureCommandProvider(props: ParentProps) {
       keys: entry.defaultKeys,
       globalEligible: true,
       oncePerPress: true,
+      planned: entry.planned,
       availability: (invocation: CommandInvocation) => api.status(entry.commandId, invocation).available,
       disabledReason: (invocation: CommandInvocation) => api.status(entry.commandId, invocation).reason,
       run: (invocation: CommandInvocation) => api.run(entry.commandId, invocation),

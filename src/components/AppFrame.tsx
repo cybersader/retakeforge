@@ -213,7 +213,7 @@ function Shell(props: {
   // Pause leaves the recording open. Keep the store guard and explain the refusal
   // through the same path for a click, the command palette and the keyboard.
   const undoBlocked = () => recording();
-  const undoReason = "Stop streaming in OBS before undoing edits.";
+  const undoReason = "Undo and Redo work after you stop streaming in OBS.";
   const [showUndoReason, setShowUndoReason] = createSignal(false);
   let undoTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(undoTimer));

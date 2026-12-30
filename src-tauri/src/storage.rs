@@ -570,6 +570,7 @@ mod tests {
             modified_at: NOW.into(),
             press_started_ms: Some(1000),
             press_ended_ms: Some(4000),
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: None,

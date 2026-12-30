@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { numberOf, resolveTakeOnPage, shownPosition } from "../src/lib/captureTarget";
+import { numberOf, resolveTakeOnPage } from "../src/lib/captureTarget";
 import { demoProject, takeKey, takeTiles } from "../src/demo/sampleProject";
 
 /** Three parts, and the third is being recorded. */
@@ -12,20 +12,6 @@ const project = {
     { id: 3, takes: [{ id: 13 }] },
   ],
 };
-
-describe("the position in an opened Take", () => {
-  test("stays at the end when the player falls back to 0 after its last picture", () => {
-    expect(shownPosition(8_967, 0, 9_000)).toBe(9_000);
-    expect(shownPosition(9_000, 0, 9_000)).toBe(9_000);
-  });
-
-  test("follows the player everywhere else", () => {
-    expect(shownPosition(4_000, 4_033, 9_000)).toBe(4_033);
-    // A new start after the end, and a jump back to the beginning, which sets the position first.
-    expect(shownPosition(9_000, 133, 9_000)).toBe(133);
-    expect(shownPosition(0, 0, 9_000)).toBe(0);
-  });
-});
 
 describe("the Take on the page", () => {
   test("is the one that records, as long as the person opened none", () => {

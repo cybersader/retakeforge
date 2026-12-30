@@ -49,16 +49,6 @@ export function numberOf(
   return project.segments.flatMap((s) => s.takes).find((t) => takeKey(t) === key)?.id ?? GONE;
 }
 
-/**
- * Where the opened Take stands. The video element on Linux goes back to 0 by itself when it has played to
- * the end, while its last picture stays. A mark set then belongs to that picture. Whoever goes back to the
- * beginning passes through the first moments, so only a jump from the end to the very start counts.
- */
-export function shownPosition(beforeMs: number, reportedMs: number, lengthMs: number): number {
-  const fellBack = lengthMs > 2_000 && beforeMs >= lengthMs - 1_000 && reportedMs < 100;
-  return fellBack ? lengthMs : reportedMs;
-}
-
 export function resolveTakeOnPage(input: TakeOnPageInput): TakeOnPageResolution {
   const { project, openedTakeId } = input;
   const find = (takeId: number): TakeOnPage | undefined => {

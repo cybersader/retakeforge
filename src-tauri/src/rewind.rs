@@ -61,6 +61,14 @@ impl SavedGroups {
         let at = self.0.binary_search_by_key(&seq, |group| group.seq).ok()?;
         self.0.get(at)
     }
+
+    /// Where the last group of the running Take ends.
+    pub fn end_of_running(&self, project: &Project) -> Option<u64> {
+        let take = find(project, project.recording_take_id?)?;
+        let last = self.get(take.buffer_range.last_gop_index);
+        last.filter(|_| take.duration_ms > 0)
+            .map(SavedGroup::end_ms)
+    }
 }
 
 /// The moment of a press.
@@ -266,6 +274,11 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
     let mut before = last.as_ref().and_then(|last| last.before);
     let mut at_pause = last.as_ref().is_some_and(|last| last.at_pause);
     let mut used_up = true;
+    // The page says how much is left out. Presses in a row are one answer.
+    let mut out = match &last {
+        Some(last) if in_a_row => last.out.clone(),
+        _ => Vec::new(),
+    };
     let mut changed = true;
     // The Take that gets the open group.
     let has_rest = last
@@ -333,6 +346,7 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
             at_pause = cut.at_pause;
             if cut.all {
                 leave_out(project, earlier, now);
+                out.push(earlier);
                 before = None;
             } else {
                 split(project, groups, earlier, cut.first_out, now);
@@ -341,6 +355,9 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
     }
     if !changed {
         return false;
+    }
+    if !out.contains(&rest) {
+        out.push(rest);
     }
 
     let going_on = if empty && has_rest {
@@ -356,6 +373,7 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
     }
     project.recording_take_id = Some(going_on);
     static NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let number = NUMBER.fetch_add(1, SeqCst);
     project.rewound = Some(Rewound {
         rest,
         open: press.open,
@@ -365,11 +383,13 @@ pub fn rewind(project: &mut Project, groups: &SavedGroups, press: &Press, now: &
             .or(press.open),
         pressed_ms: press.at_ms,
         wall_ms: press.wall_ms,
-        made: NUMBER.fetch_add(1, SeqCst),
+        made: number,
+        press: number,
         paused: press.open.is_none(),
         before,
         at_pause,
         going_on,
+        out,
     });
     project.modified_at = now.to_string();
     true
@@ -400,6 +420,31 @@ pub fn drop_empty_rest(project: &mut Project) {
             .takes
             .retain(|take| take.id != rest || take.duration_ms > 0);
     }
+}
+
+/// What the last Rewind left out, for the page to say once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LeftOut {
+    /// Another number for every press.
+    pub press: u64,
+    pub ms: u64,
+    /// The group that was open at the press is in, or will not come any more.
+    pub settled: bool,
+}
+
+pub fn left_out(app: &AppState) -> Option<LeftOut> {
+    let project = app.project.read().ok()?;
+    let last = project.rewound.as_ref()?;
+    let takes = project.segments.iter().flat_map(|s| &s.takes);
+    let out = takes.filter(|take| last.out.contains(&take.id));
+    let newest = app.saved_groups.lock().ok()?.newest();
+    let arrived = last.open.is_none_or(|open| newest >= Some(open));
+    let recording = app.assignment_started.load(SeqCst) && !app.is_paused.load(SeqCst);
+    Some(LeftOut {
+        press: last.press,
+        ms: out.map(|take| take.duration_ms).sum(),
+        settled: arrived || !recording,
+    })
 }
 
 /// Milliseconds since the app began. Only differences count.
