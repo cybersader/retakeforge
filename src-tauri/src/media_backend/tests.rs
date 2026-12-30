@@ -422,6 +422,23 @@ mod fixture {
             .filter(|&id| id != MediaBackend::FfmpegCli && id.compiled_in())
     }
 
+    #[cfg(feature = "media-craft")]
+    #[test]
+    fn cli_thumbnail_falls_back_to_builtin_artcraft_when_ffmpeg_is_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (avc, key) = first_video(FLV, &dir.path().join("keyframe.flv"));
+        let jpeg = keyframe_thumbnail(MediaBackend::FfmpegCli, avc, key, || {
+            Err::<Vec<u8>, _>("FFmpeg not available")
+        })
+        .expect("built-in ArtCraft decoder should decode thumbnail when FFmpeg is absent");
+        assert!(jpeg.starts_with(&[0xff, 0xd8]));
+        let err = keyframe_thumbnail(MediaBackend::FfmpegCli, &[], &[], || {
+            Err::<Vec<u8>, _>("FFmpeg not available")
+        })
+        .unwrap_err();
+        assert_eq!(err, "FFmpeg not available");
+    }
+
     #[test]
     fn fixture_thumbnail_pixels_and_jpeg_compare_with_shipping_cli() {
         if !tools_available() {

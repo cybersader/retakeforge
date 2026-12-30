@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createProjectCheck, monitorState, saveFailed, spaceMessage, stopMessage } from "../src/lib/recordingState";
+import { createJustStarted, createProjectCheck, monitorState, saveFailed, spaceMessage, stopMessage } from "../src/lib/recordingState";
 
 describe("why recording stopped", () => {
   test("names the reason, the last saved time and what to do", () => {
@@ -68,4 +68,38 @@ test("nothing is live, paused or recorded without arriving video", () => {
   expect(monitorState({ preview: false, video: true, paused: true, recording: true })).toBe("paused");
   expect(monitorState({ preview: false, video: true, paused: false, recording: true })).toBe("recording");
   expect(monitorState({ preview: false, video: true, paused: false, recording: false })).toBe("live");
+});
+
+describe("right after Start Recording", () => {
+  test("the project is believed until the next report", () => {
+    const state = createJustStarted();
+    expect(state.project(1, false)).toBe(false);
+    expect(state.report(false)).toBe(false);
+    expect(state.project(1, true)).toBe(true);
+    // This one was on its way before the press.
+    expect(state.report(false)).toBe(true);
+    expect(state.report(true)).toBe(false);
+  });
+
+  test("two reports that say the opposite count more", () => {
+    const state = createJustStarted();
+    state.project(1, false);
+    state.project(1, true);
+    state.report(false);
+    expect(state.report(false)).toBe(false);
+  });
+
+  test("an old project that says it records proves nothing", () => {
+    const state = createJustStarted();
+    expect(state.project(1, true)).toBe(false);
+    state.project(1, false);
+    expect(state.project(2, true)).toBe(false);
+  });
+
+  test("Stop ends it at once", () => {
+    const state = createJustStarted();
+    state.project(1, false);
+    state.project(1, true);
+    expect(state.project(1, false)).toBe(false);
+  });
 });

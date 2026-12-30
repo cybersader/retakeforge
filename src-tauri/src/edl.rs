@@ -271,6 +271,7 @@ mod tests {
             modified_at: ts(),
             press_started_ms: None,
             press_ended_ms: None,
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: None,
@@ -321,6 +322,8 @@ mod tests {
             recording_take_id: None,
             recording_insert_after: None,
             pending_press_started_ms: None,
+            rewound: None,
+            recording_run: 0,
         }
     }
 
@@ -567,6 +570,7 @@ mod tests {
             modified_at: ts(),
             press_started_ms,
             press_ended_ms,
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: None,
@@ -731,6 +735,7 @@ mod tests {
             modified_at: ts(),
             press_started_ms: None,
             press_ended_ms: None,
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: None,

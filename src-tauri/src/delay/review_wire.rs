@@ -74,6 +74,7 @@ pub enum Code {
     InvalidRange,
     StaleRevision,
     Busy,
+    DiskFull,
     StorageError,
     Denied,
     ConsentRequired,
@@ -94,6 +95,7 @@ impl Code {
             Self::InvalidRange => "Keep at least 500 ms within the original Take.",
             Self::StaleRevision => "This trim has changed. Reload the Take and try again.",
             Self::Busy => "Review is busy. Try again shortly.",
+            Self::DiskFull => "The drive is full. Free up space and try again.",
             Self::StorageError => "The local library could not verify or save this Take.",
             Self::ConsentRequired => {
                 "Confirm that you want to export a copy before releasing this Take."
@@ -127,6 +129,25 @@ impl Code {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipProblem {
+    Missing,
+    Damaged,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct BrokenTakeDto {
+    #[serde(deserialize_with = "wire::session")]
+    pub take_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_utc: Option<String>,
+    pub problem: ClipProblem,
+}
+wire::object_only!(BrokenTakeDto);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", deny_unknown_fields)]
@@ -178,6 +199,8 @@ pub enum Reply {
     },
     Takes {
         takes: Vec<ReviewTakeDto>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        broken: Vec<BrokenTakeDto>,
     },
     MediaGrant {
         #[serde(deserialize_with = "wire::session")]

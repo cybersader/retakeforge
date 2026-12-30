@@ -25,12 +25,15 @@ pub const MAX_PLAN_SEQS: usize = 5_000;
 /// How many example sequences travel with a mixed-layout verdict (message material only).
 const SAMPLE_LIMIT: usize = 4;
 
-/// Evidence for one resolved GOP: its own duration and whether it carries audio packets.
+/// Evidence for one resolved GOP: its real playback duration, its stored duration on disk
+/// (shorter in older recordings, used to place stored markers on the same picture), and whether
+/// it carries audio packets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GopEvidence {
     pub seq: u64,
     pub duration_ms: u64,
+    pub stored_duration_ms: u64,
     pub has_audio: bool,
 }
 
@@ -260,6 +263,30 @@ pub fn build(
     video_init: Option<InitSegment>,
     audio_init: Option<InitSegment>,
 ) -> PlaybackPlanEvidence {
+    let with_stored: Vec<Option<(u64, u64, bool)>> = resolved
+        .iter()
+        .map(|entry| entry.map(|(dur, audio)| (dur, dur, audio)))
+        .collect();
+    build_with_stored(
+        requested,
+        &with_stored,
+        audio_header,
+        video_header,
+        video_init,
+        audio_init,
+    )
+}
+
+/// Assemble the response when real playback durations and stored disk durations differ (older
+/// recordings whose stored GOP length left out the last picture).
+pub fn build_with_stored(
+    requested: &[u64],
+    resolved: &[Option<(u64, u64, bool)>],
+    audio_header: HeaderState,
+    video_header: HeaderState,
+    video_init: Option<InitSegment>,
+    audio_init: Option<InitSegment>,
+) -> PlaybackPlanEvidence {
     let mut items = Vec::new();
     let mut missing = Vec::new();
     let mut sample_with_audio = Vec::new();
@@ -267,7 +294,7 @@ pub fn build(
 
     for (i, &seq) in requested.iter().enumerate() {
         match resolved.get(i).copied().flatten() {
-            Some((duration_ms, has_audio)) => {
+            Some((duration_ms, stored_duration_ms, has_audio)) => {
                 if has_audio {
                     if sample_with_audio.len() < SAMPLE_LIMIT {
                         sample_with_audio.push(seq);
@@ -278,6 +305,7 @@ pub fn build(
                 items.push(GopEvidence {
                     seq,
                     duration_ms,
+                    stored_duration_ms,
                     has_audio,
                 });
             }

@@ -6,6 +6,7 @@
 import { createSignal } from "solid-js";
 import { hasTauri } from "./globalKeymap";
 import { log } from "../logger";
+import { sanitizeLogError } from "./failureMessages";
 
 export type CapturePauseInvoke = (paused: boolean) => Promise<void>;
 
@@ -96,7 +97,10 @@ const controller = new CapturePauseController({
   onOptimistic: setOptimistic,
   onFailure: (error) => {
     clearOptimistic();
-    log.warn("action", `capture pause state change failed: ${error}`);
+    log.warn("action", "Capture pause state not changed", {
+      command: "capture.pause",
+      error: sanitizeLogError(error),
+    });
   },
 });
 

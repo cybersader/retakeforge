@@ -1,6 +1,6 @@
 //! Private, single-writer library. Only an operation receipt acknowledges a Take.
 //! Keep objects and manifests immutable, even when a later commit step fails.
-use super::review_wire::{ReviewTakeDto as ReviewTake, MIN_TRIM_MS};
+use super::review_wire::{BrokenTakeDto, ClipProblem, ReviewTakeDto as ReviewTake, MIN_TRIM_MS};
 use super::save::Pin;
 use super::save_wire::{Code, Disabled, Intent, Reply};
 use super::wire;
@@ -16,6 +16,7 @@ use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
+mod filename_key;
 mod gops;
 /// What the library needs from the operating system. Linux keeps its own code in this file and
 /// only gives it the names that the other systems share.
@@ -28,6 +29,10 @@ mod release;
 mod slice;
 pub(super) use meta::MetaStoreError;
 use release::Releases;
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::delay) use release::{
+    export_stem, sanitize_title_stem, short_export_folder, valid_export_filename,
+};
 #[cfg(target_os = "linux")]
 pub(super) use release::{Destination, DestinationIdentity};
 #[allow(unused_imports)]
@@ -146,6 +151,21 @@ fn invalid() -> io::Error {
     ErrorKind::InvalidData.into()
 }
 
+pub(in crate::delay) fn is_disk_full(err: &io::Error) -> bool {
+    if err.kind() == ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(libc::ENOSPC) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(39 | 112)) {
+        return true;
+    }
+    false
+}
+
 fn valid_name(name: &str, suffix: &str) -> bool {
     name.strip_suffix(suffix).is_some_and(|s| {
         s.len() == 64
@@ -206,7 +226,8 @@ fn publish_json(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<Fi
         .prefix(SAVE_TEMP_PREFIX)
         .rand_bytes(SAVE_TEMP_RAND_LEN)
         .tempfile_in(dir)?;
-    serde_json::to_writer(&mut tmp, value)?;
+    let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
+    io::Write::write_all(&mut tmp, &bytes)?;
     tmp.as_file().sync_all()?;
     crash_point();
     let path = dir.join(name);
@@ -413,6 +434,7 @@ pub(crate) enum ReviewStoreError {
     InvalidRange,
     StaleRevision,
     Revoked,
+    DiskFull,
     StorageError,
 }
 
@@ -423,6 +445,7 @@ impl std::fmt::Display for ReviewStoreError {
             Self::InvalidRange => f.write_str("invalid trim range or clip exceeds size limit"),
             Self::StaleRevision => f.write_str("stale trim revision"),
             Self::Revoked => f.write_str("access revoked"),
+            Self::DiskFull => f.write_str("drive is full"),
             Self::StorageError => f.write_str("storage verification failed"),
         }
     }
@@ -432,6 +455,9 @@ impl std::error::Error for ReviewStoreError {}
 
 impl From<io::Error> for ReviewStoreError {
     fn from(error: io::Error) -> Self {
+        if is_disk_full(&error) {
+            return Self::DiskFull;
+        }
         match error.kind() {
             ErrorKind::NotFound => Self::NotFound,
             _ => Self::StorageError,
@@ -1139,8 +1165,29 @@ impl Store {
         &self,
         current: impl Fn() -> bool,
     ) -> Result<Vec<ReviewTake>, ReviewStoreError> {
+        self.list_takes_with_problems(current)
+            .map(|(takes, _)| takes)
+    }
+
+    pub fn list_takes_with_problems(
+        &self,
+        current: impl Fn() -> bool,
+    ) -> Result<(Vec<ReviewTake>, Vec<BrokenTakeDto>), ReviewStoreError> {
+        self.still_in_place()?;
+        if self.saved_count.load(Relaxed) != self.published_count.load(Relaxed) {
+            self.sync_receipts()?;
+        }
         let releases = self.release_index()?;
         let mut takes = Vec::new();
+        let mut broken = Vec::new();
+        let mut seen_ops = std::collections::HashSet::new();
+
+        let classify_io = |e: &io::Error| match e.kind() {
+            ErrorKind::NotFound => ClipProblem::Missing,
+            ErrorKind::PermissionDenied => ClipProblem::Unreadable,
+            _ => ClipProblem::Damaged,
+        };
+
         for item in fs::read_dir(&self.takes)? {
             if !current() {
                 return Err(ReviewStoreError::Revoked);
@@ -1153,26 +1200,68 @@ impl Store {
             let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
                 continue;
             };
-            match self.committed(id).and_then(|m| {
-                self.object(&m)?;
-                self.describe(m, None, &releases)
-            }) {
+            let manifest = match self.committed(id) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            seen_ops.insert(manifest.operation_id.clone());
+            let created_at_utc = manifest.created_at_utc.clone();
+            match self
+                .object(&manifest)
+                .and_then(|_| self.describe(manifest, None, &releases))
+            {
                 Ok(take) => takes.push(take),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::NotFound | ErrorKind::InvalidData | ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    continue
-                }
-                Err(_) => return Err(ReviewStoreError::StorageError),
+                Err(e) => broken.push(BrokenTakeDto {
+                    take_id: id.to_owned(),
+                    created_at_utc: Some(created_at_utc),
+                    problem: classify_io(&e),
+                }),
             }
         }
+
+        // Any committed receipt in ops/ whose manifest was missing, damaged or unreadable stays
+        // visible as a broken clip card so the Start-screen count matches the cards shown.
+        for item in fs::read_dir(&self.ops)? {
+            if !current() {
+                return Err(ReviewStoreError::Revoked);
+            }
+            let item = item?;
+            if !item.file_type()?.is_file() {
+                continue;
+            }
+            let name = item.file_name();
+            let name_str = name.to_string_lossy();
+            if !valid_name(&name_str, ".json") {
+                continue;
+            }
+            let op_id = &name_str[..64];
+            if seen_ops.contains(op_id) {
+                continue;
+            }
+            let take_id = &op_id[..32];
+            let problem = match json::<Receipt>(&item.path()) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => classify_io(&e),
+                Ok(r) if r.schema_version != SCHEMA || r.take_id != take_id => ClipProblem::Damaged,
+                Ok(_) => match json::<Manifest>(&self.takes.join(format!("{take_id}.json"))) {
+                    Err(e) => classify_io(&e),
+                    Ok(_) => ClipProblem::Damaged,
+                },
+            };
+            broken.push(BrokenTakeDto {
+                take_id: take_id.to_owned(),
+                created_at_utc: None,
+                problem,
+            });
+        }
+
         takes.sort_unstable_by(|a, b| {
             (&b.created_at_utc, &b.take_id).cmp(&(&a.created_at_utc, &a.take_id))
         });
-        Ok(takes)
+        broken.sort_unstable_by(|a, b| {
+            (&b.created_at_utc, &b.take_id).cmp(&(&a.created_at_utc, &a.take_id))
+        });
+        Ok((takes, broken))
     }
 
     pub fn prepare_trim(
@@ -1212,7 +1301,8 @@ impl Store {
         let mut tmp = tempfile::Builder::new()
             .prefix(".trim-")
             .tempfile_in(&self.trims)?;
-        serde_json::to_writer(&mut tmp, &trim).map_err(|_| StorageError)?;
+        let bytes = serde_json::to_vec(&trim).map_err(|_| StorageError)?;
+        io::Write::write_all(&mut tmp, &bytes)?;
         tmp.as_file().sync_all()?;
         Ok(PendingTrim {
             _writer,
@@ -1353,6 +1443,10 @@ pub(super) fn with_operation<T>(save: Option<u64>, work: impl FnOnce() -> T) -> 
 impl From<io::Error> for Code {
     fn from(error: io::Error) -> Self {
         tracing::error!(name: "rf.save_io", save=OPERATION.get(), code=?error.kind(), os=?error.raw_os_error());
-        Self::StorageError
+        if is_disk_full(&error) {
+            Self::DiskFull
+        } else {
+            Self::StorageError
+        }
     }
 }

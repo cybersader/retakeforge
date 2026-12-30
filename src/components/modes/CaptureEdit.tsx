@@ -6,22 +6,27 @@ import { FocusIndicator } from "../shared/FocusIndicator";
 import { ModuleName } from "../shared/ModuleName";
 import { TAKE_STATE } from "../shared/takeState";
 import { stateLabel } from "../../lib/takeStates";
-import { actionButtonTitle, visibleActionDefs } from "../../lib/actions";
+import { followRange, footageOf } from "../../lib/previewRange";
+import { actionButtonTitle, keepUnchanged, visibleActionDefs } from "../../lib/actions";
 import { countLabel } from "../../lib/countLabel";
+import { captureActionError, NOTE_NOT_SAVED_HINT, sanitizeLogError } from "../../lib/failureMessages";
 import { inspectorEmptyLabel, takeStateBadgeTitle } from "../../lib/creatorUi";
+import { loadRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../../lib/rewindSeconds";
 import { ACTION_CATALOG, keysForEntry } from "../../lib/actionCatalog";
 import { markerTypes, behaviorForKind, MARKER_BEHAVIOR_LABEL, type MarkerBehaviorKind } from "../../lib/markerTypes";
 import { variant } from "../../lib/appearance";
 import { useObsMeter } from "../../lib/useObsMeter";
 import type { TakeTileData } from "../shared/TakeTile";
 import { useProject } from "../../state/projectStore";
-import { dispatchCommandById, refusedCommand, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
+import { dispatchCommandById, pressAge, refusedCommand, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
 import { useStreamStats } from "../../lib/useStreamStats";
 import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
 import { recordingSegmentId } from "../../lib/captureCommands";
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
-import { numberOf, resolveTakeOnPage, shownPosition } from "../../lib/captureTarget";
+import { numberOf, resolveTakeOnPage } from "../../lib/captureTarget";
+import type { LeftOut } from "../../lib/leftOut";
+import { LeftOutLine } from "../chrome/LeftOutLine";
 import { takeKey } from "../../demo/sampleProject";
 import { setAllSegsCollapsed } from "../../lib/segmentCollapse";
 import { createProjectExport } from "../../lib/projectExport";
@@ -33,7 +38,14 @@ import { VirtualCamMonitor } from "../modules/Viewport/VirtualCamMonitor";
 import { Icon } from "../shared/Icon";
 import { TakePlayer, type TakePlayerApi, type PreviewState } from "../modules/Viewport/TakePlayer";
 import { Timeline } from "../shared/Timeline";
-import type { BufferedSnapshot, PlaybackStatus } from "../../lib/playbackBuffer";
+import {
+  itemIndex,
+  playbackToStoredMs,
+  storedToPlaybackMs,
+  type BufferedSnapshot,
+  type PlaybackItem,
+  type PlaybackStatus,
+} from "../../lib/playbackBuffer";
 import {
   TakeTranscriptControls,
   type TranscriptSelection,
@@ -112,6 +124,7 @@ function TakeInspector(props: {
   noteOf: string | undefined;
   note: string;
   onNote: (takeKey: string, text: string) => void;
+  autosaveFailed?: boolean;
   live: boolean;
   segName: string;
   take: TakeTileData | undefined;
@@ -168,6 +181,11 @@ function TakeInspector(props: {
           fallback={<div class="min-h-12 rounded border border-border bg-surface-inset p-2 text-[11px] text-text-secondary">Open a Take to write a note.</div>}
         >
           {(take) => <TakeNote body={props.note} save={(text) => props.onNote(take, text)} />}
+        </Show>
+        <Show when={props.autosaveFailed && props.noteOf}>
+          <p role="alert" data-rf-name="Note save failed" class="mt-1 text-[10px] leading-snug text-warn">
+            {NOTE_NOT_SAVED_HINT}
+          </p>
         </Show>
         {/* Keep publishing toggles (such as YouTube description inclusion) in Export-Prep
             rather than Capture-Edit; capture notes stay curator-only. */}
@@ -248,7 +266,7 @@ interface ActionItem {
   lucide?: string;
   label?: string;
   title: string;
-  onClick?: () => void;
+  onClick?: (event: Event) => void;
   variant?: "good" | "danger";
   active?: boolean; // toggled-ON state (e.g. Pause showing "Resume" while capture is held) — amber
   group?: number; // divider grouping (registry-driven)
@@ -263,7 +281,8 @@ interface ActionItem {
  * registry-driven groups; the left group scrolls horizontally when narrow while the export
  * split stays pinned on the right.
  */
-function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickExport?: () => void; exportMsg?: string }) {
+function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickExport?: () => void; exportMsg?: string; leftOut?: LeftOut | null }) {
+  let buttons: HTMLDivElement | undefined;
   // Export split button: primary click navigates to Export-Prep for review; the chevron
   // menu adds direct quick export to MP4. Uses accent tokens so ink contrast stays legible
   // across all design styles.
@@ -307,7 +326,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
     <button
       // Blur after click so a focused toolbar button does not capture subsequent Space or
       // Enter presses instead of letting the hotkey dispatcher handle them.
-      onClick={(e) => { it.onClick?.(); e.currentTarget.blur(); }}
+      onClick={(e) => { it.onClick?.(e); e.currentTarget.blur(); }}
       // Prevent double-firing when a focused button handles Space/Enter on keyup while the
       // document-level keydown hotkey dispatcher already ran the action (which would toggle
       // pause and immediately resume). Mouse clicks still trigger onClick normally.
@@ -355,8 +374,8 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
       <ModuleName name="Action Bar" pos="right-2 top-1/2 -translate-y-1/2" />
       {/* Clip only the scrolling group. On WebKitGTK its scrollbar must stop
           before the pinned split, but the menu needs to extend above the bar. */}
-      <div class="min-w-0 flex-1 overflow-hidden">
-        <div class="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+      <div class="relative min-w-0 flex-1 overflow-hidden">
+        <div ref={buttons} class="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
           <For each={props.items}>
             {(it, i) => (
               <>
@@ -368,6 +387,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
             )}
           </For>
         </div>
+        <LeftOutLine leftOut={props.leftOut} hidden={!!props.exportMsg} buttons={() => buttons} />
       </div>
       <div class="relative flex shrink-0 items-center gap-2 self-stretch">
         <Show when={props.exportMsg}>
@@ -475,18 +495,18 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     }
   });
   // The previewed take's GOP range — only in the REAL app (sim/demo have no fMP4 IPC).
-  // `equals` by take id: the object identity is the <Show keyed> remount key, so it must
-  // stay STABLE across project polls (a growing `last` must not remount the session).
-  const previewRange = createMemo(
-    () => {
+  // The object identity is the <Show keyed> remount key, so it stays the same while a Take grows.
+  const follow = followRange<{ take: string; projectId: number; first: number; last: number; growing: boolean; dur: number; name: string }>();
+  const openedRange = () => {
       const id = previewTakeId();
       if (id == null || !hasTauri() || targetContextProjectId() !== proj.project.id) return undefined;
       for (const s of proj.project.segments) {
         const t = s.takes.find((tk) => tk.id === id);
         if (t && t.durationMs > 0) {
           return {
-            key: `${proj.project.id}:${takeKey(t)}`,
+            take: `${proj.project.id}:${takeKey(t)}`,
             projectId: proj.project.id,
+            growing: proj.project.recordingTakeId === id,
             first: t.bufferRange.firstGopIndex,
             last: t.bufferRange.lastGopIndex,
             dur: t.durationMs,
@@ -495,10 +515,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         }
       }
       return undefined;
-    },
-    undefined,
-    { equals: (a, b) => a?.key === b?.key },
-  );
+  };
+  const previewRange = createMemo<ReturnType<typeof follow>>((mounted) => follow(mounted, openedRange()));
   // Whether a Take is open (previewActive) is
   // separate from whether playback is running (playWanted). In the 'select' take-click
   // variant, clicking a take loads it paused at the first frame so play/Space starts
@@ -523,6 +541,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const [playbackRetryable, setPlaybackRetryable] = createSignal(true);
   // REAL media duration of the previewing take (metadata is ~1 GOP short — scrubber fix).
   const [previewRealDurMs, setPreviewRealDurMs] = createSignal<number | undefined>();
+  // Resolved per-GOP plan for the previewing take (maps markers and hover thumbnails to the exact picture).
+  const [previewPlan, setPreviewPlan] = createSignal<readonly PlaybackItem[] | undefined>();
   // Audio level of the preview session — drives the "beside" meter placement variant.
   const [previewLevel, setPreviewLevel] = createSignal(0);
   // Stale-state guard: when the preview session changes or ends, the row buttons and the
@@ -532,6 +552,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     setPlaybackStatus(undefined);
     setPlaybackRetryable(true);
     setPreviewRealDurMs(undefined);
+    setPreviewPlan(undefined);
     setPreviewState(undefined);
     setPreviewLevel(0);
     setPlayerApi(undefined);
@@ -628,18 +649,23 @@ export function CaptureEdit(props: { active?: () => boolean }) {
       takeRef: { project: proj.project.id, segment: on.segmentId, take: on.takeId },
       takeOwnershipId: takeOnPageData()?.takeOwnershipId,
       recordingTake: proj.project.recordingTakeId === on.takeId,
+      footage: footageOf(takeOnPageData()),
     };
   };
-  // marker ticks for the previewed take's scrubber (positionMs → % of take length).
+  // marker ticks for the previewed take's scrubber (stored positionMs → real playback picture → % of take length).
   const previewMarks = () => {
     const tk = takeOnPageData();
     const dur = previewRealDurMs() ?? tk?.durationMs ?? 0;
     if (!tk || !dur) return [];
-    return tk.markers.map((m) => ({
-      pct: Math.min(100, Math.max(0, (m.positionMs / dur) * 100)),
-      type: m.type === "star" ? ("star" as const) : ("flag" as const),
-      label: m.label ?? "",
-    }));
+    const plan = previewPlan();
+    return tk.markers.map((m) => {
+      const at = plan ? storedToPlaybackMs(plan, m.positionMs) : m.positionMs;
+      return {
+        pct: Math.min(100, Math.max(0, (at / dur) * 100)),
+        type: m.type === "star" ? ("star" as const) : ("flag" as const),
+        label: m.label ?? "",
+      };
+    });
   };
   // editable marker list for the inspector (id + formatted time + label).
   // Memoized so the SAME array reference is returned when the markers haven't actually changed
@@ -649,14 +675,16 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     () => {
       const tk = takeOnPageData();
       if (!tk) return [];
+      const plan = previewPlan();
       return tk.markers.map((m) => {
         // The marker's TYPE id doubles as the registry key (default registry ids mirror the
         // MarkerType values); a bound behavior other than "none" earns the row a run button.
         const def = markerTypes().find((d) => d.id === m.type);
+        const at = plan ? storedToPlaybackMs(plan, m.positionMs) : m.positionMs;
         return {
           id: m.id,
           type: m.type === "star" ? ("star" as const) : ("flag" as const),
-          time: mmss(m.positionMs),
+          time: mmss(at),
           label: m.label ?? "",
           behavior: def && def.behavior !== "none" ? def.behavior : undefined,
         };
@@ -695,8 +723,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     const d = (previewRealDurMs() ?? range?.dur ?? 0);
     if (!range || !d || !r.width) return;
     const ms = Math.max(0, Math.min(d, ((e.clientX - r.left) / r.width) * d));
+    const plan = previewPlan();
     const span = Math.max(0, range.last - range.first);
-    const seq = range.first + Math.round((ms / d) * span);
+    const seq = plan?.length
+      ? plan[itemIndex(plan as PlaybackItem[], ms, d)].seq
+      : range.first + Math.round((ms / d) * span);
     const cached = thumbCache.get(seq);
     setHoverThumb({ cx: e.clientX, cy: r.top, t: ms, uri: cached ?? undefined });
     if (thumbCache.has(seq) || thumbInflight || !hasTauri()) return;
@@ -764,9 +795,13 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     !previewActive() &&
     capture.status("capture.start", { source: "ui" }).available;
   const startCapture = () => {
-    void capture.run("capture.start", { source: "ui" }).catch((error) =>
-      log.warn("action", `capture.start failed: ${error}`),
-    );
+    void capture.run("capture.start", { source: "ui" }).catch((error) => {
+      log.warn("action", "Recording did not start", {
+        command: "capture.start",
+        error: sanitizeLogError(error),
+      });
+      showActionNotice(captureActionError("capture.start", error));
+    });
   };
   const [hasEverStreamed, setHasEverStreamed] = createSignal(false);
   createEffect(() => {
@@ -861,18 +896,24 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const annotationTarget = () => {
     const on = takeOnPage();
     if (on.kind === "opened") {
-      return playerReady() ? { segmentId: on.segmentId, takeId: on.takeId, positionMs: playheadMs() } : undefined;
+      if (!playerReady()) return undefined;
+      const plan = previewPlan();
+      const positionMs = plan ? Math.round(playbackToStoredMs(plan, playheadMs())) : playheadMs();
+      return { segmentId: on.segmentId, takeId: on.takeId, positionMs };
     }
     return on.kind !== "deleted" && isRecording() ? ("recording" as const) : undefined;
   };
   // A key that can do nothing says why, in the place where the buttons are.
   const [refusal, setRefusal] = createSignal("");
   let refusalTimer: ReturnType<typeof setTimeout> | undefined;
+  const showActionNotice = (message: string) => {
+    clearTimeout(refusalTimer);
+    setRefusal(message);
+    refusalTimer = setTimeout(() => setRefusal(""), 4500);
+  };
   createEffect(on(refusedCommand, (refused) => {
     if (!modeActive() || !refused?.command.startsWith("capture.")) return;
-    clearTimeout(refusalTimer);
-    setRefusal(refused.reason);
-    refusalTimer = setTimeout(() => setRefusal(""), 4500);
+    showActionNotice(refused.reason);
   }, { defer: true }));
   onCleanup(() => clearTimeout(refusalTimer));
   useCapturePreviewContext(() => ({
@@ -938,15 +979,20 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     const key = entry && keysForEntry(entry)[0];
     return key ? `Press ${fmtKeys(key)} to continue` : "Click Resume to continue";
   };
-  const fireAction = (actionBarId: string) => {
+  const fireAction = (actionBarId: string, press: Event) => {
     const commandId = actionCommand(actionBarId);
     if (!commandId) return;
-    void capture.run(commandId, { source: "ui" }).catch((error) =>
-      log.warn("action", `${commandId} failed: ${error}`),
-    );
+    void capture.run(commandId, { source: "ui", ageMs: pressAge(press) }).catch((error) => {
+      log.warn("action", "Capture command not applied", {
+        command: commandId,
+        error: sanitizeLogError(error),
+      });
+      showActionNotice(captureActionError(commandId, error));
+    });
   };
-  const actionItems = (): ActionItem[] =>
-    visibleActionDefs().map((d) => {
+  void loadRewindSeconds();
+  const actionItems = createMemo<ActionItem[]>((before) =>
+    keepUnchanged(before, visibleActionDefs().map((d) => {
       // Resolve the button's hotkey from the unified action catalog (override or default).
       const ent = ACTION_CATALOG.find((e) => e.actionBarId === d.id);
       const keys = ent ? keysForEntry(ent).map(fmtKeys).join("/") : undefined;
@@ -956,18 +1002,18 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         group: d.group,
         icon: d.id === "pause" ? (isPaused() ? "▶" : "⏸") : d.icon,
         lucide: d.id === "pause" ? (isPaused() ? "play" : "pause") : d.lucide,
-        label: d.id === "pause" ? (isPaused() ? "Resume" : "Pause") : d.label,
-        title: d.title,
+        label: d.id === "pause" ? (isPaused() ? "Resume" : "Pause") : d.id === "rewind" ? rewindLabel(rewindSeconds()) : d.label,
+        title: d.id === "rewind" ? rewindHint(rewindSeconds()) : d.title,
         variant: d.variant,
         // Pause lights up amber while capture is held — the button itself shows the state
         // (was just an icon/label swap that read as "nothing happened").
         active: d.id === "pause" && isPaused(),
-        onClick: () => fireAction(d.id),
+        onClick: (press) => fireAction(d.id, press),
         disabled: !status.available,
         disabledReason: status.reason,
         keys,
       };
-    });
+    })), []);
 
   const moveSel = (d: number) => {
     const list = segments();
@@ -1300,7 +1346,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       onState={(state) => { if (session() === r && proj.project.id === r.projectId) setPreviewState(state); }}
                       onTime={(ms) => {
                         if (session() !== r || proj.project.id !== r.projectId) return;
-                        setPlayheadMs((before) => Math.round(shownPosition(before, ms, previewRealDurMs() ?? r.dur)));
+                        setPlayheadMs(Math.round(ms));
                       }}
                       onBuffered={(snapshot) => { if (session() === r && proj.project.id === r.projectId) setBuffered(snapshot); }}
                       onStatus={(status, canRetry) => {
@@ -1309,6 +1355,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                         setPlaybackRetryable(canRetry);
                       }}
                       onDuration={(ms) => { if (session() === r && proj.project.id === r.projectId) setPreviewRealDurMs(ms); }}
+                      onPlan={(items) => { if (session() === r && proj.project.id === r.projectId) setPreviewPlan(items); }}
                       onLevel={(level) => { if (session() === r && proj.project.id === r.projectId) setPreviewLevel(level); }}
                       onCancel={() => { if (session() === r && proj.project.id === r.projectId) setPreviewTakeId(undefined); }}
                       hasWayBack
@@ -1514,6 +1561,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
               const segment = proj.project.segments.find((s) => s.takes.some((t) => t.id === id));
               if (segment) proj.actions.setTakeNote(segment.id, id, text);
             }}
+            autosaveFailed={Boolean(stream().autosave_failed)}
             take={previewTake()}
             transcriptSelection={transcriptSelection()}
             transcriptDesktopAvailable={hasTauri()}
@@ -1529,7 +1577,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
           />
         </div>
 
-        <ActionBar items={actionItems()} onExport={goExport} onQuickExport={quickExportNow} exportMsg={refusal() || exportMsg()} />
+        <ActionBar items={actionItems()} onExport={goExport} onQuickExport={quickExportNow} exportMsg={refusal() || exportMsg()} leftOut={stream().left_out} />
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { For, Show, onCleanup, onMount } from "solid-js";
+import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { useCommandRegistry, fmtKeys } from "../../lib/commands";
 import { helpShortcutGroups } from "../../lib/creatorUi";
 import { globalBindings } from "../../lib/globalKeymap";
@@ -31,10 +31,16 @@ export function installHelpLifecycle(options: {
   open: () => boolean;
   keys: () => readonly string[];
   close: () => void;
+  /** Is Help open because its key is held down? */
+  held?: (held: boolean) => void;
 }): () => void {
   let heldCode: string | undefined;
+  const hold = (code: string | undefined) => {
+    heldCode = code;
+    options.held?.(code !== undefined);
+  };
   const close = () => {
-    heldCode = undefined;
+    hold(undefined);
     options.close();
   };
   const onKeyDown = ((event: Event) => {
@@ -50,12 +56,13 @@ export function installHelpLifecycle(options: {
       !options.documentTarget.querySelector("[data-overlay]") &&
       isHelpRelease(e, options.keys())
     ) {
-      heldCode = e.code;
+      hold(e.code);
     }
   }) as EventListener;
   const onKeyUp = ((event: Event) => {
     const e = event as KeyboardEvent;
     if (options.open() && ((heldCode && e.code === heldCode) || isHelpRelease(e, options.keys()))) close();
+    else if (e.code === heldCode) hold(undefined);
   }) as EventListener;
   const onBlur = (() => {
     if (options.open()) close();
@@ -84,6 +91,7 @@ export function HotkeyHelp(props: {
   const registry = useCommandRegistry();
   const helpKeys = () => effectiveKeys(HELP_COMMAND_ID, HELP_DEFAULT_KEYS);
   const close = () => props.onClose();
+  const [held, setHeld] = createSignal(false);
   const jump = (tab: string) => {
     close();
     props.onOpenSettings?.(tab);
@@ -97,14 +105,16 @@ export function HotkeyHelp(props: {
       open: () => props.open,
       keys: helpKeys,
       close,
+      held: setHeld,
     });
   });
   onCleanup(() => removeLifecycle?.());
 
   const grouped = () => helpShortcutGroups(registry?.commands() ?? [], { globals: globalBindings() });
-  const releaseHint = () => {
+  // From the menu, no key is held that could be released.
+  const closeHint = () => {
     const labels = helpKeys().map(fmtKeys);
-    if (!labels.length) return "Esc or click outside to close";
+    if (!held() || !labels.length) return "Esc or click outside to close";
     return `Release ${labels.join(" or ")} to close`;
   };
 
@@ -121,7 +131,7 @@ export function HotkeyHelp(props: {
         >
           <div class="mb-4 flex items-center justify-between">
             <h2 class="text-base font-semibold text-text-primary">Keyboard shortcuts</h2>
-            <span class="text-xs text-text-secondary">{releaseHint()}</span>
+            <span class="text-xs text-text-secondary">{closeHint()}</span>
           </div>
           <div class="grid grid-cols-1 gap-5 narrow:grid-cols-2">
             <For each={grouped()}>

@@ -295,4 +295,36 @@ describe("meta_step v1 contract and controller", () => {
       }
     });
   });
+
+  test("disk_full reports drive full without marking the clip details damaged", async () => {
+    await createRoot(async dispose => {
+      try {
+        const sim = createReviewSim("dvr");
+        const review = createPrivateReview(sim.reviewPort);
+        await review.checkAvailability();
+        await review.list();
+
+        const port: typeof sim.metaPort = {
+          step: async request => {
+            if (request.op === "set_meta") {
+              return {
+                kind: "rejected",
+                code: "disk_full",
+                message: "Details were not saved because the drive is full. Free up space and try again.",
+              };
+            }
+            return sim.metaPort.step(request);
+          },
+        };
+        const meta = createTakeMeta(review, port);
+        expect(await meta.refresh()).toBe(true);
+        expect(await meta.save(TAKE_ID, { ...emptyMetaBody(), title: "Full disk" }, "0")).toBe(false);
+        expect(meta.outcome()).toBe("error");
+        expect(meta.error()).toContain("drive is full");
+        expect(meta.isUnreadable(TAKE_ID)).toBe(false);
+      } finally {
+        dispose();
+      }
+    });
+  });
 });

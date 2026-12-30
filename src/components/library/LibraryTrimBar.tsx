@@ -147,7 +147,7 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
         disabled={props.disabled || !byMs()}
         aria-label={`Move ${step.edge === "in" ? "In" : "Out"} ${step.deltaMs < 0 ? "earlier" : "later"} by ${text()} ${text() === "1" ? "second" : "seconds"}`}
         onClick={() => adjustEdge(step.edge, step.deltaMs)}
-        class="rf-num h-7 rounded-md border border-hairline bg-surface-subtle px-2 text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
+        class="rf-num inline-flex h-7 w-[3.25rem] items-center justify-center rounded-md border border-hairline bg-surface-subtle text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
       >
         {step.deltaMs < 0 ? "-" : "+"}{text()}s
       </button>
@@ -387,7 +387,7 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
         </div>
       </Show>
 
-      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div class="flex flex-col gap-1.5 text-xs">
         <div class="rf-num flex flex-wrap items-baseline gap-2">
           <span class="font-semibold text-text-primary">
             {isTrimmed() ? formatSeconds(keptMs()) : `Full clip, ${formatSeconds(props.durationMs)}`}
@@ -434,38 +434,40 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
             <StepButton edge="out" deltaMs={-500} />
             <StepButton edge="out" deltaMs={500} />
 
-            <Show when={c.trimOpen() && c.hasUnsavedTrim()}>
-              <button
-                type="button"
-                disabled={props.disabled || c.draftEndMs() - c.draftStartMs() < c.minTrimMs()}
-                onClick={c.saveTrim}
-                class="ml-1 inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-xs font-semibold text-accent-contrast hover:bg-accent-hover disabled:opacity-40"
-              >
-                <Check class="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{c.savingTrim() ? "Saving…" : "Save trim"}</span>
-              </button>
-              <button
-                type="button"
-                disabled={props.disabled}
-                onClick={c.toggleTrim}
-                class="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface-subtle px-2 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
-              >
-                <X class="h-3 w-3" aria-hidden="true" />
-                <span>Discard</span>
-              </button>
-            </Show>
+            <div class="ml-auto flex items-center gap-1.5">
+              <Show when={c.trimOpen() && c.hasUnsavedTrim()}>
+                <button
+                  type="button"
+                  disabled={props.disabled || c.draftEndMs() - c.draftStartMs() < c.minTrimMs()}
+                  onClick={c.saveTrim}
+                  class="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-xs font-semibold text-accent-contrast hover:bg-accent-hover disabled:opacity-40"
+                >
+                  <Check class="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{c.savingTrim() ? "Saving…" : "Save trim"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={props.disabled}
+                  onClick={c.toggleTrim}
+                  class="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface-subtle px-2 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
+                >
+                  <X class="h-3 w-3" aria-hidden="true" />
+                  <span>Discard</span>
+                </button>
+              </Show>
 
-            <Show when={c.selectedTake()?.trimmed}>
-              <button
-                type="button"
-                disabled={props.disabled}
-                onClick={c.resetTrim}
-                class="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface-subtle px-2 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
-              >
-                <RotateCcw class="h-3 w-3" aria-hidden="true" />
-                <span>Reset</span>
-              </button>
-            </Show>
+              <Show when={c.selectedTake()?.trimmed}>
+                <button
+                  type="button"
+                  disabled={props.disabled}
+                  onClick={c.resetTrim}
+                  class="inline-flex h-7 items-center gap-1 rounded-md border border-hairline bg-surface-subtle px-2 text-xs font-medium text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
+                >
+                  <RotateCcw class="h-3 w-3" aria-hidden="true" />
+                  <span>Reset</span>
+                </button>
+              </Show>
+            </div>
           </div>
         </Show>
       </div>
@@ -474,6 +476,12 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
         <p class="text-[11px] text-text-tertiary">
           {props.approximate && (c.trimIsExact() ? "The handles stop where the video can be cut. " : "The start and the end can still move a little when you save. ")}
           The original clip stays private and unchanged.
+        </p>
+      </Show>
+
+      <Show when={c.trimError()}>
+        <p role="alert" data-rf-trim-error="true" class="rounded-lg border border-danger/40 bg-surface-subtle px-2.5 py-1.5 text-xs text-danger">
+          {c.trimError()}
         </p>
       </Show>
     </div>

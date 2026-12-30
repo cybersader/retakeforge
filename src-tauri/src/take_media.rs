@@ -1630,6 +1630,7 @@ mod tests {
                     modified_at: "2026-08-16T00:00:00Z".into(),
                     press_started_ms: None,
                     press_ended_ms: None,
+                    discarded_running: false,
                     media_source_id,
                     media_generation,
                     take_ownership_id: None,
@@ -1650,6 +1651,8 @@ mod tests {
             recording_take_id: None,
             recording_insert_after: None,
             pending_press_started_ms: None,
+            rewound: None,
+            recording_run: 0,
         }
     }
 

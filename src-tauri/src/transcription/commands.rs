@@ -382,7 +382,8 @@ pub async fn transcription_status(
     app_handle: AppHandle,
 ) -> Result<TranscriptUpdatedPayload, TranscriptionCommandError> {
     let join = tauri::async_runtime::spawn_blocking(move || {
-        status_sync(&app_handle, take_ref, &expected_take_ownership_id)
+        let state = app_handle.state::<AppState>();
+        status_sync(&state, take_ref, &expected_take_ownership_id)
     });
     join.await.map_err(|_| worker_join_error())?
 }
@@ -405,6 +406,8 @@ pub async fn transcript_load(
         )
         .map_err(|_| storage_command_error())?;
         context.ensure_current(&state)?;
+        let range = current_take_range(&state, &take_ref)?;
+        let loaded = loaded.filter(|loaded| describes(&loaded.artifact, range));
         Ok(loaded.map(load_payload))
     });
     join.await.map_err(|_| worker_join_error())?
@@ -471,20 +474,64 @@ pub async fn transcription_model_import(
     join.await.map_err(|_| worker_join_error())?
 }
 
+/// The first and the last group of the Take as it is now.
+fn current_take_range(
+    state: &AppState,
+    take_ref: &TakeRef,
+) -> Result<(u64, u64), TranscriptionCommandError> {
+    let project = state.project.read().map_err(|_| project_command_error())?;
+    let mut takes = project.segments.iter().flat_map(|segment| &segment.takes);
+    let take = takes.find(|take| take.id == take_ref.take);
+    let range = &take.ok_or_else(take_not_found_error)?.buffer_range;
+    Ok((range.first_gop_index, range.last_gop_index))
+}
+
+/// Were these words spoken in exactly this footage? Rewind, Undo and Redo can move the ends of a Take.
+/// A group never changes, so the same ends mean the same footage, also after Undo and Redo again.
+fn describes(artifact: &TranscriptArtifact, range: (u64, u64)) -> bool {
+    let revision = &artifact.media_revision;
+    (revision.first_seq.0, revision.last_seq.0) == range
+}
+
 fn status_sync(
-    app_handle: &AppHandle,
+    state: &AppState,
     take_ref: TakeRef,
     expected_take_ownership_id: &TakeOwnershipId,
 ) -> Result<TranscriptUpdatedPayload, TranscriptionCommandError> {
-    let state = app_handle.state::<AppState>();
-    let context = current_project_context(&state, take_ref.project)?;
-    let take_ownership_id = current_take_ownership(&state, &take_ref, expected_take_ownership_id)?;
+    let payload = stored_status(state, take_ref.clone(), expected_take_ownership_id)?;
+    if payload.status != TranscriptStatus::Ok {
+        return Ok(payload);
+    }
+    let context = current_project_context(state, take_ref.project)?;
+    let owner = current_take_ownership(state, &take_ref, expected_take_ownership_id)?;
+    let take_id = take_ref.take.to_string();
+    let loaded = load_optional_owned_transcript_artifact(&context.project_dir, &take_id, &owner)
+        .map_err(|_| storage_command_error())?;
+    let range = current_take_range(state, &take_ref)?;
+    if loaded.is_none_or(|loaded| describes(&loaded.artifact, range)) {
+        return Ok(payload);
+    }
+    Ok(TranscriptUpdatedPayload {
+        status: TranscriptStatus::None,
+        active_run_id: None,
+        stale_artifact_available: true,
+        ..payload
+    })
+}
+
+fn stored_status(
+    state: &AppState,
+    take_ref: TakeRef,
+    expected_take_ownership_id: &TakeOwnershipId,
+) -> Result<TranscriptUpdatedPayload, TranscriptionCommandError> {
+    let context = current_project_context(state, take_ref.project)?;
+    let take_ownership_id = current_take_ownership(state, &take_ref, expected_take_ownership_id)?;
     if let Some(payload) = state
         .transcription
         .current_payload(&take_ownership_id)
         .map_err(map_coordinator_command_error)?
     {
-        context.ensure_current(&state)?;
+        context.ensure_current(state)?;
         return Ok(payload);
     }
     let take_id = take_ref.take.to_string();
@@ -493,7 +540,7 @@ fn status_sync(
     let loaded =
         load_optional_owned_transcript_artifact(&context.project_dir, &take_id, &take_ownership_id)
             .map_err(|_| storage_command_error())?;
-    context.ensure_current(&state)?;
+    context.ensure_current(state)?;
     Ok(derive_status_payload(take_ref, status, loaded))
 }
 
@@ -1894,6 +1941,7 @@ mod tests {
                 modified_at: "2026-09-07T00:00:00Z".into(),
                 press_started_ms: None,
                 press_ended_ms: None,
+                discarded_running: false,
                 media_source_id: None,
                 media_generation: None,
                 take_ownership_id: current_owner,
@@ -2285,6 +2333,7 @@ mod tests {
                 modified_at: "2026-09-07T00:00:00Z".into(),
                 press_started_ms: None,
                 press_ended_ms: None,
+                discarded_running: false,
                 media_source_id: Some(source_id),
                 media_generation: Some(3),
                 take_ownership_id: Some(take_ownership_id.clone()),
@@ -2367,7 +2416,7 @@ mod tests {
             load_optional_owned_transcript_artifact(&project_dir, "20", &take_ownership_id)
                 .unwrap()
                 .unwrap();
-        let reloaded_status = derive_status_payload(take_ref, durable_status, Some(loaded));
+        let reloaded_status = derive_status_payload(take_ref.clone(), durable_status, Some(loaded));
         assert_eq!(reloaded_status.status, TranscriptStatus::Ok);
         assert_eq!(reloaded_status.generation, job.identity.generation);
         let reloaded = super::super::storage::load_owned_transcript_artifact(
@@ -2380,6 +2429,21 @@ mod tests {
         assert_eq!(reloaded.artifact.words.len(), 2);
         assert_eq!(reloaded.artifact.engine.runtime_name, "fake-runtime");
         assert_eq!(reloaded.artifact.media_revision, job.frozen.media_revision);
+
+        // Undo gives the Take one group more. Its words are not the words of this footage any more, and
+        // Redo makes them right again.
+        let now = || status_sync(&app, take_ref.clone(), &take_ownership_id).unwrap();
+        assert_eq!(now().status, TranscriptStatus::Ok);
+        let last = |by: fn(u64) -> u64| {
+            let mut project = app.project.write().unwrap();
+            let range = &mut project.segments[0].takes[0].buffer_range;
+            range.last_gop_index = by(range.last_gop_index);
+        };
+        last(|seq| seq + 1);
+        assert_eq!(now().status, TranscriptStatus::None);
+        assert!(now().stale_artifact_available);
+        last(|seq| seq - 1);
+        assert_eq!(now().status, TranscriptStatus::Ok);
 
         let events = sink.events.lock().unwrap();
         assert_eq!(events.first().unwrap().phase, Some(TranscriptPhase::Queued));
@@ -4205,6 +4269,7 @@ mod tests {
                 modified_at: now.clone(),
                 press_started_ms: None,
                 press_ended_ms: None,
+                discarded_running: false,
                 media_source_id: Some(source_id.to_hex()),
                 media_generation: Some(1),
                 take_ownership_id: Some(take_ownership_id.clone()),

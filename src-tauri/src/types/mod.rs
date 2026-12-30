@@ -186,6 +186,48 @@ pub struct Project {
     /// and cleared. Never meaningful across a relaunch -- reset in `normalize_restored_project`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_press_started_ms: Option<u64>,
+    /// The last press on Rewind during this recording. Runtime only.
+    #[serde(skip)]
+    pub rewound: Option<Rewound>,
+    /// Which recording since launch this is. Runtime only.
+    #[serde(skip)]
+    pub recording_run: u64,
+}
+
+/// What a press on Rewind leaves behind for the groups and presses after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewound {
+    /// The Take with the seconds that were left out.
+    pub rest: TakeId,
+    /// The group that was open at the press. It goes into `rest`.
+    pub open: Option<u64>,
+    /// The first group that goes into `rest` late. With more presses, more of them do.
+    pub first_open: Option<u64>,
+    /// On the clock of the stream.
+    pub pressed_ms: u64,
+    /// The same moment on a clock that never stands still.
+    pub wall_ms: u64,
+    /// The press that made this step for Undo. Later ones can move the end of the open part.
+    pub made: u64,
+    /// Another number for every press, whether it made a step or not.
+    pub press: u64,
+    pub paused: bool,
+    /// The good part before the cut, if one is left.
+    pub before: Option<TakeId>,
+    /// `before` ends at a pause.
+    pub at_pause: bool,
+    /// The Take that recording went on with.
+    pub going_on: TakeId,
+    /// Every Take that this press and those in a row before it left out.
+    pub out: Vec<TakeId>,
+}
+
+impl Rewound {
+    /// Does this group belong to the part that was left out? A pause drops the open group, and the next
+    /// one gets its number, but begins after the press.
+    pub fn claims(&self, seq: u64, pts_ms: u64) -> bool {
+        self.open.is_some_and(|open| seq <= open) && pts_ms <= self.pressed_ms
+    }
 }
 
 /// Ephemeral in-memory state for the open project. NOT persisted.
@@ -306,6 +348,10 @@ pub struct Take {
     /// system-detected discontinuity rather than a press).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_ended_ms: Option<u64>,
+    /// This Take was discarded while it was recorded. The group that was open then went into the next
+    /// Take, but it is the end of this one. A Take that had already ended leaves nothing behind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discarded_running: bool,
     /// Persistent media source identity: the `SourceId` (32 hex digits) that every GOP in
     /// `buffer_range` was committed under, bound at the take's first assigned GOP and verified on
     /// every later extension. `None` for takes recorded before this field existed; such takes

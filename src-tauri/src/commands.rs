@@ -218,7 +218,11 @@ pub async fn export_recording(
     output_path: String,
     state: State<'_, AppState>,
 ) -> Result<ExportResult, String> {
-    tracing::info!("Export requested to: {}", output_path);
+    tracing::info!(
+        command = "export_recording",
+        target = %crate::local_log::path_hint(std::path::Path::new(&output_path)),
+        "Export requested"
+    );
 
     let buffer = &state.buffer;
     // Get the excluded set from the edit state to filter out soft-deleted segments
@@ -300,7 +304,12 @@ pub async fn export_recording(
     .map_err(|error| format!("Export worker failed: {error}"))?;
     match result {
         Ok(final_path) => {
-            tracing::info!("Export successful: {:?}", final_path.path);
+            tracing::info!(
+                command = "export_recording",
+                gops = gop_count,
+                target = %crate::local_log::path_hint(&final_path.path),
+                "Export completed"
+            );
             Ok(ExportResult {
                 success: true,
                 output_path: Some(final_path.path.to_string_lossy().to_string()),
@@ -310,7 +319,12 @@ pub async fn export_recording(
             })
         }
         Err(e) => {
-            tracing::error!("Export failed: {}", e);
+            tracing::error!(
+                command = "export_recording",
+                gops = gop_count,
+                error = %e.log_summary(),
+                "Video not exported"
+            );
             Ok(ExportResult {
                 success: false,
                 output_path: None,
@@ -658,15 +672,13 @@ fn export_project_core_with(
         allow_overwrite: _,
         backend,
     } = job;
-    // Keep the legacy log format unchanged when `honor_trims` is false.
-    if honor_trims {
-        tracing::info!(
-            "Project export requested to: {} (honor_trims=true)",
-            output_path
-        );
-    } else {
-        tracing::info!("Project export requested to: {}", output_path);
-    }
+    tracing::info!(
+        command = "export_project",
+        project = project.id,
+        honor_trims,
+        target = %crate::local_log::path_hint(std::path::Path::new(&output_path)),
+        "Project export requested"
+    );
     let edl = if honor_trims {
         crate::edl::derive_edl_honoring_trims(&project)
     } else {
@@ -867,7 +879,13 @@ fn export_project_core_with(
             warning: doubt.or(final_path.warning).map(str::to_owned),
         }),
         Err(e) => {
-            tracing::error!("Project export failed: {}", e);
+            tracing::error!(
+                command = "export_project",
+                project = project.id,
+                gops = gop_count,
+                error = %e.log_summary(),
+                "Video not exported"
+            );
             Ok(ExportResult {
                 success: false,
                 output_path: None,
@@ -1208,6 +1226,8 @@ pub struct StreamStatsInfo {
     /// Whether groups go into Takes at this moment. The page shows REC by this alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_armed: Option<bool>,
+    /// What the last Rewind of this recording left out.
+    pub left_out: Option<crate::rewind::LeftOut>,
     /// Seconds of footage that still fit on the disk while recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_space_left_s: Option<u64>,
@@ -1318,6 +1338,7 @@ pub async fn get_stream_stats(state: State<'_, AppState>) -> Result<StreamStatsI
         recording_integrity_error: Some(state.recording_integrity_error.load(Ordering::SeqCst)),
         recording_stop: state.recording_stop.lock().ok().and_then(|stop| *stop),
         recording_armed: Some(state.assignment_started.load(Ordering::SeqCst)),
+        left_out: crate::rewind::left_out(&state),
         recording_space_left_s: Some(state.recording_space_left_s.load(Ordering::SeqCst))
             .filter(|seconds| *seconds != crate::recording::SPACE_UNKNOWN),
         takes_missing_footage: state.takes_missing_footage.load(Ordering::SeqCst),
@@ -2079,7 +2100,7 @@ pub fn log_frontend(
     if matches!(level.as_str(), "event" | "fault") {
         const CODES: &str = "page_error unhandled_rejection display_unavailable freeze drift decoder_restart
             held_picture_ended waiting_press_dropped
-            save_gone save_tooLarge save_otherCamera save_stopped save_waiting save_unsureStopped save_off save_unconfirmed
+            save_gone save_tooLarge save_otherCamera save_stopped save_waiting save_unsureStopped save_off save_diskFull save_unconfirmed
             camera_list_timeout camera_list_busy camera_list_failed camera_probe_cancel camera_stop_failed camera_probe_empty
             camera_probe_timeout camera_preview_lost camera_stream_stopped camera_open_failed camera_disconnected
             camera_status_failed camera_denied camera_stale_catalog camera_stale_run camera_device_unavailable
@@ -2753,21 +2774,28 @@ fn sequence_headers_from_spools(state: &AppState) -> (Option<Vec<u8>>, Option<Ve
     (None, None)
 }
 
-/// Return `(seq, duration_ms)` pairs for a seq range so assembled preview can build a
-/// continuous virtual timeline (`base_ms` per GOP). Unresolvable seqs are omitted.
+/// Return `(seq, duration_ms)` pairs for a seq range using real group lengths (same clock truth
+/// as export) so assembled preview and Library thumbnails align with playback fragments.
 #[tauri::command]
 pub async fn get_gop_durations(
     first_seq: u64,
     last_seq: u64,
     state: State<'_, AppState>,
 ) -> Result<Vec<(u64, u64)>, String> {
-    let mut out = Vec::new();
+    let mut seqs = Vec::new();
+    let mut sources = Vec::new();
+    let mut times = Vec::new();
     for seq in first_seq..=last_seq.min(first_seq.saturating_add(10_000)) {
-        if let Some(gop) = resolve_playback_gop(&state, seq) {
-            out.push((seq, gop.duration.as_millis() as u64));
+        if let Some((gop, source, _)) = resolve_playback_gop_with_owner(&state, seq) {
+            seqs.push(seq);
+            sources.push(source);
+            times.push(crate::stitcher::GopTimes::of(&gop));
         }
     }
-    Ok(out)
+    let lengths = crate::stitcher::clock::real_lengths_ms(&times, |a, b| {
+        sources[a] == sources[b] && seqs[a].checked_add(1) == Some(seqs[b])
+    });
+    Ok(seqs.into_iter().zip(lengths).collect())
 }
 
 /// Per-track header evidence for the SELECTED records of one source, plus the bounded, non-secret
@@ -3189,7 +3217,8 @@ pub async fn get_playback_plan_evidence(
     use crate::playback_plan as plan;
     plan::validate_request(&seqs)?;
 
-    let mut resolved: Vec<Option<(u64, bool)>> = Vec::with_capacity(seqs.len());
+    let mut resolved_meta: Vec<Option<(u64, GopSource, crate::stitcher::GopTimes, u64, bool)>> =
+        Vec::with_capacity(seqs.len());
     // The SELECTED seqs each source answered - grouped into contiguous runs below, never a
     // min..max span that would sweep in excluded records. Each group also carries the owner
     // identity observed AT RESOLUTION, so the evidence pass can prove it is still reading the
@@ -3209,14 +3238,36 @@ pub async fn get_playback_plan_evidence(
                     }
                     None => sources.push((source, vec![seq], owner, row.into_iter().collect())),
                 }
-                resolved.push(Some((
-                    gop.duration.as_millis() as u64,
-                    plan::has_audio_packets(&gop.frames),
-                )));
+                let stored_ms = gop.duration.as_millis() as u64;
+                let has_audio = plan::has_audio_packets(&gop.frames);
+                let gop_times = crate::stitcher::GopTimes::of(&gop);
+                resolved_meta.push(Some((seq, source, gop_times, stored_ms, has_audio)));
             }
-            None => resolved.push(None),
+            None => resolved_meta.push(None),
         }
     }
+    let mut present_seqs = Vec::with_capacity(resolved_meta.len());
+    let mut present_sources = Vec::with_capacity(resolved_meta.len());
+    let mut present_times = Vec::with_capacity(resolved_meta.len());
+    for entry in resolved_meta.iter().flatten() {
+        present_seqs.push(entry.0);
+        present_sources.push(entry.1);
+        present_times.push(entry.2);
+    }
+    let real_lengths = crate::stitcher::clock::real_lengths_ms(&present_times, |a, b| {
+        present_sources[a] == present_sources[b]
+            && present_seqs[a].checked_add(1) == Some(present_seqs[b])
+    });
+    let mut real_iter = real_lengths.into_iter();
+    let resolved: Vec<Option<(u64, u64, bool)>> = resolved_meta
+        .into_iter()
+        .map(|entry| {
+            entry.map(|(_, _, _, stored_ms, has_audio)| {
+                let real_ms = real_iter.next().unwrap_or(stored_ms);
+                (real_ms, stored_ms, has_audio)
+            })
+        })
+        .collect();
 
     let mut per_source: Vec<SourceSelectionEvidence> = Vec::new();
     for (source, selected, owner, rows) in &sources {
@@ -3252,7 +3303,7 @@ pub async fn get_playback_plan_evidence(
             },
         };
 
-    let evidence = plan::build(
+    let evidence = plan::build_with_stored(
         &seqs,
         &resolved,
         audio_header,
@@ -3371,9 +3422,10 @@ pub async fn get_fmp4_audio_init_segment(
 pub async fn get_fmp4_audio_segment(
     gop_index: usize,
     base_ms: Option<u64>,
+    slot_ms: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let raw = serve_audio_fragment(&state, gop_index as u64, base_ms)?;
+    let raw = serve_audio_fragment(&state, gop_index as u64, base_ms, slot_ms)?;
     use base64::Engine;
     Ok(if raw.is_empty() {
         String::new()
@@ -3389,6 +3441,7 @@ pub(crate) fn serve_audio_fragment(
     state: &AppState,
     seq: u64,
     base_ms: Option<u64>,
+    slot_ms: Option<u64>,
 ) -> Result<Vec<u8>, String> {
     use crate::cache::{self, FragKind, FragMeta};
     let project_id = current_project_id(state);
@@ -3399,20 +3452,25 @@ pub(crate) fn serve_audio_fragment(
         .ok()
         .and_then(|mut c| c.get(project_id, seq, FragKind::Audio));
     if let Some((bytes, meta)) = hit {
+        let slot_ok = meta.slot_ms != 0
+            && slot_ms
+                .filter(|&ms| ms > 0)
+                .is_none_or(|ms| meta.slot_ms == ms);
         // Cross-config guard (audio only): the bdt recompute uses meta.sample_rate from mux time.
         // If the audio config in force NOW differs from the fragment's recorded one (a disk hit
         // from an older run), bypass the cache and re-mux with the live header — degrading to
         // exactly today's behavior instead of introducing a new drift flavor. Empty recorded
         // hash (RAM-only fill) skips the check — same run, same config in practice.
-        let cfg_ok = meta.cfg_hash.is_empty() || {
-            match headers_for_seq(state, seq).1 {
-                Some(c) => cache::cfg_hash(&c) == meta.cfg_hash,
-                // No header resolvable AT ALL (spool swept) → serve the cache: the cached
-                // bytes are self-consistent with their meta, and the miss path would only
-                // hard-error on the same missing header. Strictly better than bypassing.
-                None => true,
-            }
-        };
+        let cfg_ok = slot_ok
+            && (meta.cfg_hash.is_empty() || {
+                match headers_for_seq(state, seq).1 {
+                    Some(c) => cache::cfg_hash(&c) == meta.cfg_hash,
+                    // No header resolvable AT ALL (spool swept) → serve the cache: the cached
+                    // bytes are self-consistent with their meta, and the miss path would only
+                    // hard-error on the same missing header. Strictly better than bypassing.
+                    None => true,
+                }
+            });
         if cfg_ok {
             match base_ms {
                 None => return Ok(bytes.to_vec()), // canonical — bit-identical to a direct mux
@@ -3459,19 +3517,20 @@ pub(crate) fn serve_audio_fragment(
     // meta (sample_rate) and the bytes must describe the same config, and the hit-side guard
     // compares against this. (Video differs: its header isn't used in the mux, so its hash is
     // provenance-informational for init pairing.)
+    let gop_ms = slot_ms.filter(|&ms| ms > 0).unwrap_or_else(|| {
+        crate::stitcher::clock::real_length_ms(&crate::stitcher::GopTimes::of(&gop))
+    });
+    let pts_ms = gop.pts.as_millis() as u64;
     let meta = FragMeta {
         kind: FragKind::Audio,
-        pts_ms: gop.pts.as_millis() as u64,
+        pts_ms,
         first_audio_ms,
         sample_rate: cfg.sample_rate,
         cfg_hash: cache::cfg_hash(&hdr),
+        slot_ms: gop_ms,
     };
-    // The fragment's durations are baked at mux time, so the non-overlap clamp must be too:
-    // budget = this GOP's own durationMs converted to audio ticks — the exact slot the
-    // playback plan allots this fragment (the plan advances bases by durationMs). 46-47
-    // nominal 1024-tick AAC frames (981-1003 ms) otherwise overflow a ~967 ms GOP slot and
-    // stall WebKitGTK's GStreamer MSE on overlapping decode times.
-    let audio_slot_ticks = gop.duration.as_micros() as u64 * u64::from(cfg.sample_rate) / 1_000_000;
+    let audio_slot_ticks =
+        crate::stitcher::fmp4::audio_slot_ticks(gop_ms, pts_ms, first_audio_ms, cfg.sample_rate);
     let canonical = crate::stitcher::fmp4::create_audio_media_segment(
         &gop.frames,
         (seq + 1) as u32,
@@ -3539,9 +3598,10 @@ pub(crate) fn serve_audio_fragment(
 pub async fn get_fmp4_media_segment(
     gop_index: usize,
     base_ms: Option<u64>,
+    slot_ms: Option<u64>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let raw = serve_video_fragment(&state, gop_index as u64, base_ms)?;
+    let raw = serve_video_fragment(&state, gop_index as u64, base_ms, slot_ms)?;
     // Return base64 instead of raw bytes — ~4x smaller IPC payload
     use base64::Engine;
     if raw.is_empty() {
@@ -3559,6 +3619,7 @@ pub(crate) fn serve_video_fragment(
     state: &AppState,
     seq: u64,
     base_ms: Option<u64>,
+    slot_ms: Option<u64>,
 ) -> Result<Vec<u8>, String> {
     use crate::cache::{self, FragKind, FragMeta};
     let project_id = current_project_id(state);
@@ -3571,17 +3632,23 @@ pub(crate) fn serve_video_fragment(
         .ok()
         .and_then(|mut c| c.get(project_id, seq, FragKind::Video));
     if let Some((bytes, meta)) = hit {
-        match base_ms {
-            None => return Ok(bytes.to_vec()), // canonical — bit-identical to a direct mux
-            Some(_) => {
-                let mut copy = bytes.to_vec();
-                match cache::patch_tfdt(&mut copy, cache::video_bdt(base_ms, meta.pts_ms)) {
-                    Ok(()) => return Ok(copy),
-                    Err(e) => tracing::warn!(
-                        "fmp4 cache: video tfdt patch failed ({:?}) at seq {} — re-muxing",
-                        e,
-                        seq
-                    ), // fall through to the miss path
+        let slot_ok = meta.slot_ms != 0
+            && slot_ms
+                .filter(|&ms| ms > 0)
+                .is_none_or(|ms| meta.slot_ms == ms);
+        if slot_ok {
+            match base_ms {
+                None => return Ok(bytes.to_vec()), // canonical — bit-identical to a direct mux
+                Some(_) => {
+                    let mut copy = bytes.to_vec();
+                    match cache::patch_tfdt(&mut copy, cache::video_bdt(base_ms, meta.pts_ms)) {
+                        Ok(()) => return Ok(copy),
+                        Err(e) => tracing::warn!(
+                            "fmp4 cache: video tfdt patch failed ({:?}) at seq {} — re-muxing",
+                            e,
+                            seq
+                        ), // fall through to the miss path
+                    }
                 }
             }
         }
@@ -3621,7 +3688,9 @@ pub(crate) fn serve_video_fragment(
     let pts_ms = gop.pts.as_millis() as u64;
 
     // Mux ONCE at the canonical base (the GOP's real pts, 90kHz).
-    let gop_ms = gop.duration.as_millis() as u64;
+    let gop_ms = slot_ms.filter(|&ms| ms > 0).unwrap_or_else(|| {
+        crate::stitcher::clock::real_length_ms(&crate::stitcher::GopTimes::of(&gop))
+    });
     let canonical = crate::stitcher::fmp4::create_media_segment_lasting(
         &gop.frames,
         sequence_number,
@@ -3679,6 +3748,7 @@ pub(crate) fn serve_video_fragment(
                     first_audio_ms: 0,
                     sample_rate: 0,
                     cfg_hash: cfg.clone(),
+                    slot_ms: gop_ms,
                 },
                 persist,
             )
@@ -4429,6 +4499,7 @@ mod tests {
             modified_at: "2026-05-26T00:00:00.000Z".into(),
             press_started_ms,
             press_ended_ms,
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: None,
@@ -4461,6 +4532,8 @@ mod tests {
             recording_take_id: None,
             recording_insert_after: None,
             pending_press_started_ms: None,
+            rewound: None,
+            recording_run: 0,
         }
     }
 

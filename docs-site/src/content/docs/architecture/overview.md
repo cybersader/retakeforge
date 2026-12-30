@@ -51,8 +51,8 @@ Clean Output File (.mp4) + Chapter Metadata
 
 ### Retry and Rewind
 1. User triggers Retry (`R` or `Ctrl+Shift+T`) or Rewind (`Shift+R` or `Ctrl+Shift+R`)
-2. RetakeForge marks the prior take superseded or abandoned at the nearest keyframe boundary without overwriting recorded GOPs
-3. Recording continues cleanly into a fresh take from that keyframe boundary
+2. Retry keeps the whole prior take as an Alternative. Rewind ends it at the last keyframe that lies at least the chosen seconds back, and files the GOPs after that as an `abandoned` take
+3. Recording continues into a fresh take. After Rewind it begins with the next keyframe, because the GOP that was open at the press belongs to the part left out
 
 ### Export
 1. Collect Good Takes from all Segments in order

@@ -116,6 +116,7 @@ pub struct AppSettings {
     /// (false, default — a segment is a sequence of takes; New Segment is the explicit verb).
     #[serde(default)]
     pub start_recording_new_segment: bool,
+    /// Only for the older page (`?ui=legacy`); `rewind.rs` never deletes anything.
     /// Rewind mode: "non-destructive" (default, keeps all GOPs) or "destructive" (deletes rewound GOPs)
     #[serde(default = "default_rewind_mode")]
     pub rewind_mode: String,
@@ -191,7 +192,7 @@ impl AppSettings {
         match std::fs::read_to_string(&path) {
             Ok(contents) => match serde_json::from_str::<AppSettings>(&contents) {
                 Ok(settings) => {
-                    tracing::info!("Loaded settings from {}", path.display());
+                    tracing::info!("Loaded settings.json");
                     settings
                 }
                 Err(e) => {
@@ -212,7 +213,7 @@ impl AppSettings {
         let path = data_dir.join("settings.json");
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(&path, json).map_err(|e| e.to_string())?;
-        tracing::info!("Saved settings to {}", path.display());
+        tracing::info!("Saved settings.json");
         Ok(())
     }
 }

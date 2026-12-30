@@ -14,7 +14,7 @@ fn err_chain(e: &dyn std::error::Error) -> String {
     let mut s = e.to_string();
     let mut src = e.source();
     while let Some(inner) = src {
-        s.push_str(" — ");
+        s.push_str(": ");
         s.push_str(&inner.to_string());
         src = inner.source();
     }
@@ -470,7 +470,7 @@ async fn control_mutation<F>(
 where
     F: std::future::Future<Output = Result<(), String>>,
 {
-    state
+    let result = state
         .obs_session
         .run_control_mutation(
             operation,
@@ -480,7 +480,16 @@ where
             },
             state.obs_automation.obs_state_invalidated(),
         )
-        .await
+        .await;
+    if let Err(ref error) = result {
+        tracing::warn!(
+            target: "retakeforge::obs",
+            command = operation,
+            error = %error,
+            "OBS command not applied"
+        );
+    }
+    result
 }
 
 async fn notify_monitor_follow_obs_state(state: &crate::AppState, password: Option<String>) {

@@ -12,6 +12,7 @@ impl From<MetaStoreError> for Code {
             MetaStoreError::InvalidMeta => Self::InvalidMeta,
             MetaStoreError::StaleRevision => Self::StaleRevision,
             MetaStoreError::Revoked => Self::Denied,
+            MetaStoreError::DiskFull => Self::DiskFull,
             MetaStoreError::StorageError => Self::StorageError,
         }
     }
@@ -64,18 +65,38 @@ impl Fence<'_> {
                     body,
                 } => {
                     let pending = store.prepare_meta(&take_id, expected_revision, body)?;
-                    let meta = self
-                        .check(|| pending.publish())?
-                        .map_err(|_| Code::StorageError)?;
-                    store.sync_meta().map_err(|_| Code::StorageError)?;
+                    let meta = self.check(|| pending.publish())?.map_err(|e| {
+                        if super::save_store::is_disk_full(&e) {
+                            Code::DiskFull
+                        } else {
+                            Code::StorageError
+                        }
+                    })?;
+                    store.sync_meta().map_err(|e| {
+                        if super::save_store::is_disk_full(&e) {
+                            Code::DiskFull
+                        } else {
+                            Code::StorageError
+                        }
+                    })?;
                     Reply::MetaSaved { meta }
                 }
                 Request::ReplaceDamagedMeta { take_id, body } => {
                     let pending = store.prepare_replace_damaged_meta(&take_id, body)?;
-                    let meta = self
-                        .check(|| pending.publish())?
-                        .map_err(|_| Code::StorageError)?;
-                    store.sync_meta().map_err(|_| Code::StorageError)?;
+                    let meta = self.check(|| pending.publish())?.map_err(|e| {
+                        if super::save_store::is_disk_full(&e) {
+                            Code::DiskFull
+                        } else {
+                            Code::StorageError
+                        }
+                    })?;
+                    store.sync_meta().map_err(|e| {
+                        if super::save_store::is_disk_full(&e) {
+                            Code::DiskFull
+                        } else {
+                            Code::StorageError
+                        }
+                    })?;
                     Reply::MetaSaved { meta }
                 }
             },

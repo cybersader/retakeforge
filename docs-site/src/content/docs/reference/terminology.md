@@ -31,7 +31,7 @@ description: A guide to video encoding, workspace controls, and recording terms 
 
 **Take:** One recording attempt inside a Segment. Each Take references a range of recorded GOPs without copying the underlying video data.
 
-**Keep-status:** Whether a Take is included in the exported video: **Good** (included in the cut), **Alternative** (kept as a backup when you Retry), **Discarded** (excluded by you), **Superseded**, or **Abandoned**. Multiple **Good** Takes can coexist in one Segment. See [Take States](../guides/segments-and-takes.md#take-states) for the full table.
+**Keep-status:** Whether a Take is included in the exported video: **Good** (included in the cut), **Alternative** (kept as a backup when you Retry), **Discarded** (excluded by you), **Superseded**, or **Left out** (the seconds that Rewind left out). Multiple **Good** Takes can coexist in one Segment. See [Take States](../guides/segments-and-takes.md#take-states) for the full table.
 
 **The cut:** The assembled output containing every **Good** Take concatenated in Segment and Take order.
 
@@ -43,7 +43,7 @@ description: A guide to video encoding, workspace controls, and recording terms 
 
 **Tag:** A label for organizing Segments or Takes.
 
-**Ring Buffer:** In-memory storage holding the most recent GOPs for quick preview and rewind. Recorded Takes are also written to disk spools so long recordings are not limited by memory.
+**Ring Buffer:** In-memory storage holding the most recent GOPs for quick preview. Recorded Takes are also written to disk spools so long recordings are not limited by memory.
 
 **EDL (Edit Decision List):** The derived list of **Good** Takes and chapters that defines what gets exported. Also the name of an external editor interchange format.
 

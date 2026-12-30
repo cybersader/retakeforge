@@ -4,6 +4,15 @@ import { EditableName } from "./shared/EditableName";
 import { Icon } from "./shared/Icon";
 import { BrandMark } from "./shared/BrandMark";
 import { hasTauri } from "../lib/globalKeymap";
+import { log } from "../logger";
+import {
+  openedBackupNotice,
+  sanitizeLogError,
+  unreadableProjectCardCopy,
+  unreadableProjectsNotice,
+  workspaceActionError,
+  type UnreadableProjectSummary,
+} from "../lib/failureMessages";
 import { theme, setTheme, type Theme } from "../lib/theme";
 import { VARIANT_AXES, variant, setVariant } from "../lib/appearance";
 import { FirstRun, firstRunPending } from "./onboarding/FirstRun";
@@ -122,16 +131,18 @@ function AppearanceMenu() {
   );
 }
 
-export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) {
+export function WorkspacePicker(props: { onOpen: (projectId: number, initialNotice?: string) => void }) {
   const [spaces, setSpaces] = createStore<WorkspaceRow[]>(structuredClone(INITIAL));
   const [wsIdx, setWsIdx] = createSignal(0);
   // First-run welcome: auto-shows once on a fresh install and stays re-openable via
   // the "Setup guide" button as an OBS setup reference. Tauri-only because browser
   // sim/demo sessions start with fresh storage and would otherwise block headless runs.
   const [showWelcome, setShowWelcome] = createSignal(hasTauri() && firstRunPending());
-  // Why an Open didn't take (most often the recording guard). Shown as a banner; cleared on
-  // a successful open. Tauri-only path (sim/demo opens never call the backend).
-  const [openError, setOpenError] = createSignal<string>();
+  // Action failure banner (open, create, rename, delete, restore, list) and unreadable project list.
+  const [pickerError, setPickerError] = createSignal<string>();
+  const [unreadableNotice, setUnreadableNotice] = createSignal<string>();
+  const [unreadableProjects, setUnreadableProjects] = createSignal<UnreadableProjectSummary[]>([]);
+  const [recoveringId, setRecoveringId] = createSignal<number | undefined>();
   const ws = () => spaces[wsIdx()];
   let nextId = 100;
   // Archived view: switches the grid to archived projects so they can be restored or deleted.
@@ -144,20 +155,33 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       setArchived(await invoke<ArchivedWire[]>("archived_projects_list"));
-    } catch (e) { console.error("archived_projects_list failed:", e); }
+    } catch (e) {
+      log.warn("project", "Archived projects not loaded", {
+        command: "archived_projects_list",
+        error: sanitizeLogError(e),
+      });
+      setPickerError(workspaceActionError("list-archived", e));
+    }
   };
   const restoreArchived = async (archive: string) => {
     if (!hasTauri()) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const list = await invoke<ProjectSummaryWire[]>("project_restore", { archive });
+      setPickerError(undefined);
       setSpaces(0, "projects", list.map((p, i) => ({
         id: p.id, name: p.name, segments: p.segments, takes: p.takes,
         updated: fmtUpdated(p.modifiedAt), colorIndex: (i % 5) + 1,
       })));
       await refreshArchived();
       if (!archived().length) setShowArchived(false); // nothing left to show
-    } catch (e) { console.error(`project_restore(${archive}) failed:`, e); }
+    } catch (e) {
+      log.warn("project", "Archived project not restored", {
+        command: "project_restore",
+        error: sanitizeLogError(e),
+      });
+      setPickerError(workspaceActionError("restore", e));
+    }
   };
   // Permanent delete from the archive (the "empty the trash" action) — guarded by a per-card
   // confirm because it's the one place that actually erases from disk.
@@ -167,9 +191,17 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       setArchived(await invoke<ArchivedWire[]>("archived_project_delete", { archive }));
+      setPickerError(undefined);
       setConfirmDelArchive(undefined);
       if (!archived().length) setShowArchived(false);
-    } catch (e) { console.error(`archived_project_delete(${archive}) failed:`, e); }
+    } catch (e) {
+      log.warn("project", "Archived project not deleted", {
+        command: "archived_project_delete",
+        error: sanitizeLogError(e),
+      });
+      setConfirmDelArchive(undefined);
+      setPickerError(workspaceActionError("delete-archived", e));
+    }
   };
 
   // In the Tauri app, list real project files from disk; keep the in-memory list for demo/sim.
@@ -186,23 +218,58 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
         updated: fmtUpdated(p.modifiedAt),
         colorIndex: (i % 5) + 1,
       })));
+      try {
+        const unreadable = await invoke<UnreadableProjectSummary[]>("unreadable_projects_list");
+        setUnreadableProjects(unreadable);
+        setUnreadableNotice(unreadableProjectsNotice(unreadable));
+      } catch {
+        setUnreadableProjects([]);
+        setUnreadableNotice(undefined);
+      }
     } catch (e) {
-      console.error("projects_list failed:", e);
+      log.warn("project", "Projects not loaded", {
+        command: "projects_list",
+        error: sanitizeLogError(e),
+      });
+      setPickerError(workspaceActionError("list", e));
     }
   };
   onMount(() => { void refresh(); void refreshArchived(); });
+
+  const openBackup = async (item: UnreadableProjectSummary) => {
+    if (!hasTauri() || recoveringId() != null) return;
+    setRecoveringId(item.id);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ backupModifiedAt: string }>("project_open_backup", { id: item.id });
+      setPickerError(undefined);
+      props.onOpen(item.id, openedBackupNotice(res.backupModifiedAt || item.backupModifiedAt || ""));
+    } catch (e) {
+      log.warn("project", "Project backup not opened", {
+        command: "project_open_backup",
+        project: item.id,
+        error: sanitizeLogError(e),
+      });
+      setPickerError(workspaceActionError("open-backup", e));
+      void refresh();
+    } finally {
+      setRecoveringId(undefined);
+    }
+  };
 
   const open = async (id: number) => {
     if (hasTauri()) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("project_open", { id }); // loads the file + retargets autosave
-        setOpenError(undefined);
+        setPickerError(undefined);
       } catch (e) {
-        // Surface open failures in the UI instead of logging silently (most commonly the
-        // recording guard blocking project switches while recording is active).
-        console.error(`project_open(${id}) failed:`, e);
-        setOpenError(String((e as { message?: string })?.message ?? e));
+        log.warn("project", "Project not opened", {
+          command: "project_open",
+          project: id,
+          error: sanitizeLogError(e),
+        });
+        setPickerError(workspaceActionError("open", e));
         return; // don't enter the shell on a project that didn't open
       }
     }
@@ -215,7 +282,17 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
     setSpaces(wsIdx(), "projects", pi, "name", name);
     if (hasTauri() && id != null) {
       void import("@tauri-apps/api/core").then(({ invoke }) =>
-        invoke("project_rename_file", { id, name }).catch((e) => console.error("rename failed:", e)),
+        invoke("project_rename_file", { id, name })
+          .then(() => setPickerError(undefined))
+          .catch((e) => {
+            log.warn("project", "Project rename not saved", {
+              command: "project_rename_file",
+              project: id,
+              error: sanitizeLogError(e),
+            });
+            setPickerError(workspaceActionError("rename", e));
+            void refresh();
+          }),
       );
     }
   };
@@ -231,12 +308,18 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         const list = await invoke<ProjectSummaryWire[]>("project_delete", { id });
+        setPickerError(undefined);
         setSpaces(0, "projects", list.map((p, i) => ({
           id: p.id, name: p.name, segments: p.segments, takes: p.takes,
           updated: fmtUpdated(p.modifiedAt), colorIndex: (i % 5) + 1,
         })));
       } catch (e) {
-        console.error(`project_delete(${id}) failed:`, e);
+        log.warn("project", "Project not archived", {
+          command: "project_delete",
+          project: id,
+          error: sanitizeLogError(e),
+        });
+        setPickerError(workspaceActionError("delete", e));
       }
     } else {
       setSpaces(wsIdx(), "projects", (ps) => ps.filter((p) => p.id !== id));
@@ -250,9 +333,14 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         const p = await invoke<{ id: number }>("project_create", { name: "New project" });
+        setPickerError(undefined);
         props.onOpen(p.id);
       } catch (e) {
-        console.error("project_create failed:", e);
+        log.warn("project", "Project not created", {
+          command: "project_create",
+          error: sanitizeLogError(e),
+        });
+        setPickerError(workspaceActionError("create", e));
       }
       return;
     }
@@ -365,14 +453,29 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
             <span class="px-2 text-[10px] text-text-secondary">{showArchived() ? "deleted projects · recoverable" : ws().name}</span>
           </div>
 
-          {/* Open failed — surface WHY (e.g. the recording guard) instead of a silent no-op. */}
-          <Show when={openError()}>
-            <div class="flex items-center justify-between gap-2 border-b border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger">
-              <span>Could not open project: {openError()}</span>
-              <button onClick={() => setOpenError(undefined)} class="flex items-center rounded p-1 text-danger/80 hover:bg-danger/20 hover:text-danger" aria-label="Dismiss">
-                <Icon name="x" size={12} />
-              </button>
-            </div>
+          {/* Action failure or damaged project file banner. */}
+          <Show when={pickerError()}>
+            {(reason) => (
+              <div role="alert" data-rf-name="Project list error" class="flex items-center justify-between gap-2 border-b border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger">
+                <span>{reason()}</span>
+                <button onClick={() => setPickerError(undefined)} class="flex items-center rounded p-1 text-danger/80 hover:bg-danger/20 hover:text-danger" aria-label="Dismiss">
+                  <Icon name="x" size={12} />
+                </button>
+              </div>
+            )}
+          </Show>
+          <Show when={unreadableNotice()}>
+            {(notice) => (
+              <div role="alert" data-rf-name="Damaged project notice" class="flex items-center justify-between gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1.5 text-xs text-text-primary">
+                <span class="flex items-center gap-2">
+                  <Icon name="alert" size={13} class="shrink-0 text-warn" />
+                  <span>{notice()}</span>
+                </span>
+                <button onClick={() => setUnreadableNotice(undefined)} class="flex items-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary" aria-label="Dismiss">
+                  <Icon name="x" size={12} />
+                </button>
+              </div>
+            )}
           </Show>
 
           {/* ARCHIVED body */}
@@ -482,6 +585,36 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
                     </button>
                   </div>
                 )}
+              </For>
+              <For each={unreadableProjects()}>
+                {(item) => {
+                  const copy = () => unreadableProjectCardCopy(item);
+                  return (
+                    <div
+                      data-rf-name="Unreadable project card"
+                      class="flex flex-col gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3"
+                    >
+                      <div class="flex items-center gap-1.5 text-sm font-semibold text-text-primary">
+                        <Icon name="alert" size={14} class="shrink-0 text-warn" />
+                        <span>Project {item.id}</span>
+                      </div>
+                      <div class="text-xs font-medium text-text-primary">{copy().summary}</div>
+                      <div class="text-[11px] leading-snug text-text-secondary">{copy().detail}</div>
+                      <Show when={copy().actionLabel}>
+                        {(label) => (
+                          <button
+                            type="button"
+                            disabled={recoveringId() === item.id}
+                            onClick={() => void openBackup(item)}
+                            class="mt-1 self-start rounded border border-accent-border bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent hover:brightness-110 disabled:opacity-50"
+                          >
+                            {recoveringId() === item.id ? "Opening copy..." : label()}
+                          </button>
+                        )}
+                      </Show>
+                    </div>
+                  );
+                }}
               </For>
               <button
                 onClick={() => void newProject()}

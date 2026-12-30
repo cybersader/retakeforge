@@ -1,11 +1,14 @@
 import { createContext, useContext, createSignal, onCleanup, type ParentProps } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import { log } from "../logger";
+import { projectSyncError, sanitizeLogError } from "../lib/failureMessages";
 import type { MarkerBehavior, Project, TakeState } from "../types/primitives";
 import {
   demoProject, segmentRows, takeTiles, cullGroups, exportLanes,
   chapterCount, totalOutputMs, type CullGroupView, type LaneView,
 } from "../demo/sampleProject";
+import { rewindTake } from "../lib/rewindTake";
+import { rewindSeconds } from "../lib/rewindSeconds";
 import type { SegmentRowData } from "../components/shared/SegmentBrowser";
 import type { TakeTileData } from "../components/shared/TakeTile";
 
@@ -21,13 +24,14 @@ import type { TakeTileData } from "../components/shared/TakeTile";
  * and the authoritative Rust state machine stay semantically identical:
  *  - setTakeState(…, "active")  → demotes the prior active take to "alternative"
  *    (manual re-pick; distinct from retry-supersede). FLAGGED product decision.
- *  - abandonActive  → active take → "abandoned".
+ *  - rewind → the last seconds of the running take become an "abandoned" take of their own.
  *  - togglePromote  → flip a marker's promote-to-chapter behavior.
  */
 
 export interface ProjectActions {
   setTakeState: (segmentId: number, takeId: number, state: TakeState) => void;
-  abandonActive: (segmentId: number) => void;
+  /** Leave out the last seconds of the running take and go on in a new one. */
+  rewind: (ageMs?: number) => void;
   togglePromote: (segmentId: number, takeId: number, markerId: number) => void;
   moveSegment: (segmentId: number, delta: number) => void;
   /** Drag-to-move: drop a segment at an explicit index. */
@@ -80,7 +84,7 @@ export interface ProjectActions {
 export interface ProjectSource {
   load: () => Promise<Project>;
   setTakeState: (segmentId: number, takeId: number, state: TakeState) => Promise<Project>;
-  abandonActive: (segmentId: number) => Promise<Project>;
+  rewind: (ageMs?: number) => Promise<Project>;
   togglePromote: (segmentId: number, takeId: number, markerId: number) => Promise<Project>;
   /** Persist a marker's label (Export-Prep chapter editing). Optimistic-only without it. */
   setTakeNote?: (segmentId: number, takeId: number, text: string) => Promise<Project>;
@@ -152,20 +156,25 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
   // Reconcile the store to the backend's authoritative Project (keyed by id, so
   // it surgically patches rather than replacing — preserves fine-grained reactivity).
   // Tracks whether the backend round-trip actually succeeded (→ live) or failed (→ error).
-  const sync = (p: Promise<Project> | undefined) =>
+  const sync = (p: Promise<Project> | undefined, command = "project_sync") =>
     p
       ?.then((auth) => {
         setProject(reconcile(auth));
+        setSourceError(undefined);
         setSourceStatus("live");
       })
       .catch((e) => {
-        console.error("project sync failed", e);
-        setSourceError(String(e));
+        log.warn("project", "Project change not synced", {
+          command,
+          project: project.id,
+          error: sanitizeLogError(e),
+        });
+        setSourceError(projectSyncError(e, command === "project_load"));
         setSourceStatus("error");
       });
 
   // Seed from the backend if a source is provided (demo seed shows instantly meanwhile).
-  if (source) sync(source.load());
+  if (source) sync(source.load(), "project_load");
 
   // Live push channel (capture): reconcile each backend-pushed Project. Keeps the UI in
   // lockstep with live recording without polling. Unsubscribed when the provider unmounts.
@@ -195,15 +204,11 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     sync(source?.setTakeState(segmentId, takeId, state));
   };
 
-  const abandonActive: ProjectActions["abandonActive"] = (segmentId) => {
-    // Rewind/scrap: abandon the RECORDING take only (not every Good take), then clear the pointer.
-    const recId = project.recordingTakeId;
-    const targetId = recId ?? project.segments.find((s) => s.id === segmentId)?.takes.find((t) => t.state === "active")?.id;
-    if (targetId != null) {
-      setProject("segments", (s) => s.takes.some((t) => t.id === targetId), "takes", (t) => t.id === targetId, "state", "abandoned");
-      if (recId === targetId) setProject("recordingTakeId", undefined);
-    }
-    sync(source?.abandonActive(segmentId));
+  // Only the backend knows the groups, and with them the cut. The demo has a rule of its own.
+  const rewind: ProjectActions["rewind"] = (ageMs = 0) => {
+    log.info("action", "rewind");
+    if (source) sync(source.rewind(ageMs));
+    else setProject(produce((p) => rewindTake(p, rewindSeconds() * 1000, 1000)));
   };
 
   const togglePromote: ProjectActions["togglePromote"] = (segmentId, takeId, markerId) => {
@@ -512,7 +517,7 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     project,
     sourceStatus,
     sourceError,
-    actions: { setTakeState, abandonActive, togglePromote, moveSegment, setMarkerLabel, setTakeNote, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, markRecording, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
+    actions: { setTakeState, rewind, togglePromote, moveSegment, setMarkerLabel, setTakeNote, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, markRecording, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
     segmentRows: () => segmentRows(project),
     takeTiles: (segmentId) => takeTiles(project, segmentId),
     cullGroups: () => cullGroups(project),

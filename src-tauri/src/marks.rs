@@ -75,11 +75,13 @@ pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Pr
     Ok(shown.then_some(before))
 }
 
-/// A group was saved into the running Take, which now ends with it. The marks in it get their place.
+/// A group was saved, and one Take ends with it now. That is the running one, or after Rewind the part that
+/// was left out. The marks in the group get their place there.
 /// Returns the project from before each mark that only appears now.
 pub fn settle(
     app: &AppState,
     project: &mut Project,
+    seq: u64,
     start_ms: u64,
     length_ms: u64,
 ) -> Vec<Project> {
@@ -89,9 +91,10 @@ pub fn settle(
     let Ok(mut open) = app.open_marks.lock() else {
         return steps;
     };
-    let Some(running) = project.recording_take_id else {
-        return steps;
-    };
+    let mut all = project.segments.iter().flat_map(|s| &s.takes);
+    let holder = all
+        .find(|t| t.duration_ms > 0 && t.buffer_range.last_gop_index == seq)
+        .map(|t| t.id);
     // The picture that arrives together with the press can be the first of the next group.
     let (here, later): (Vec<_>, Vec<_>) = open.drain(..).partition(|mark| mark.at_ms < end_ms);
     *open = later;
@@ -105,10 +108,10 @@ pub fn settle(
             // With the name that it may have got since.
             let Some(found) = found else { continue };
             marker = found;
-        } else {
+        } else if holder.is_some() {
             steps.push(project.clone());
         }
-        if let Some(take) = takes(project).find(|t| t.id == running) {
+        if let Some(take) = takes(project).find(|t| Some(t.id) == holder) {
             let before = take.duration_ms.saturating_sub(length_ms);
             marker.take_id = take.id;
             marker.position_ms = before + mark.at_ms.saturating_sub(start_ms);

@@ -218,11 +218,38 @@ export async function libraryShellTest(page, base) {
       return !btn && document.body.innerText.includes("Opening clean run");
     });
 
-    // Trim -> Server-snapped save
+    // Trim -> +1s stays under the pointer when Save trim / Discard mount, then server-snapped save
+    const plusInXBefore = await page.evaluate(
+      () => document.querySelector('button[aria-label^="Move In later by"]')?.getBoundingClientRect().left ?? -1,
+    );
     await page.click('button[aria-label^="Move In later by"]');
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Save trim"));
+    const plusInXAfter = await page.evaluate(
+      () => document.querySelector('button[aria-label^="Move In later by"]')?.getBoundingClientRect().left ?? -999,
+    );
+    const plusInStayedPut = plusInXBefore >= 0 && Math.abs(plusInXAfter - plusInXBefore) <= 1;
     await page.click('button[aria-label^="Move In later by"]');
     await clickButtonByText(page, "Save trim");
     await waitFor(page, () => document.body.innerText.includes("Trim saved."));
+
+    // 800x500 in Replay Forge: picture and playback/trim/inspector controls stay on screen together
+    await page.setViewport({ width: 800, height: 500 });
+    await waitForSettledLayout(page);
+    const dvrForge800x500 = await page.evaluate(() => {
+      const play = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Play" || b.textContent?.trim() === "Pause");
+      const setIn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Set In");
+      const inspector = document.querySelector('aside[aria-label="Forge inspector"]');
+      const pb = play?.getBoundingClientRect();
+      const sb = setIn?.getBoundingClientRect();
+      const ib = inspector?.getBoundingClientRect();
+      return Boolean(
+        pb && pb.bottom <= 500 && pb.top >= 0 &&
+        sb && sb.bottom <= 500 && sb.top >= 0 &&
+        ib && ib.right <= 801 && ib.top < 500,
+      );
+    });
+    await page.setViewport({ width: 1440, height: 900 });
+    await waitForSettledLayout(page);
 
     // Export two-step confirmation + Escape cancel focus survival + confirm receipt (P09)
     await clickButtonByText(page, "Export");
@@ -311,6 +338,12 @@ export async function libraryShellTest(page, base) {
       },
     );
 
+    // Single clear icon: search box must not use native type="search" (WebKitGTK renders a second clear glyph)
+    const searchSingleClear = await page.evaluate(() => {
+      const input = document.querySelector('input[aria-label="Search clips"]');
+      return Boolean(input && input.getAttribute("type") === "text" && input.getAttribute("role") === "searchbox");
+    });
+
     // Multi-viewport matrix across 1440 / 728 / 390 / 360 on Library gallery
     const galleryMatrix = await assertViewportMatrix(page, {
       contain: ["button[data-take-id]"],
@@ -318,6 +351,7 @@ export async function libraryShellTest(page, base) {
 
     return {
       PASS:
+        searchSingleClear &&
         initial.cards === 4 &&
         coldPosters.count === 4 &&
         coldPosters.distinct === 4 &&
@@ -346,6 +380,8 @@ export async function libraryShellTest(page, base) {
         noFrameStep &&
         markerPinVisible &&
         unsavedKeepsButtonsOn &&
+        plusInStayedPut &&
+        dvrForge800x500 &&
         exportFilenamePrivate &&
         hasMomentsStripAndMeta &&
         exportTabSelected &&
@@ -513,8 +549,19 @@ export async function libraryShellTest(page, base) {
       () => document.querySelector('[data-rf-name="Take row"]')?.getAttribute("title") ?? "",
     );
 
+    const openLibNoTitle = await page.evaluate(
+      () => !document.querySelector('[data-rf-name="Open library"]')?.hasAttribute("title"),
+    );
+
     await page.click('[data-rf-name="Open library"]');
     await waitFor(page, () => document.querySelectorAll("button[data-take-id]").length === 18);
+
+    // Arrow keys move focus across cards inside Creator Library's [data-overlay]
+    await page.keyboard.press("ArrowRight");
+    const firstFocusedId = await page.evaluate(() => (document.activeElement)?.getAttribute?.("data-take-id") ?? "");
+    await page.keyboard.press("ArrowRight");
+    const secondFocusedId = await page.evaluate(() => (document.activeElement)?.getAttribute?.("data-take-id") ?? "");
+    const creatorArrowsWork = Boolean(firstFocusedId && secondFocusedId && firstFocusedId !== secondFocusedId);
 
     await waitFor(
       page,
@@ -601,7 +648,30 @@ export async function libraryShellTest(page, base) {
       return btn?.getAttribute("aria-pressed") === "true" && !btn.disabled;
     });
 
-    await clickButtonByText(page, "Back to Forge");
+    // 800x500 in Creator Forge: picture, playback, trim, and inspector stay on screen together
+    await page.setViewport({ width: 800, height: 500 });
+    await waitForSettledLayout(page);
+    const creatorForge800x500 = await page.evaluate(() => {
+      const play = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Play" || b.textContent?.trim() === "Pause");
+      const setIn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Set In");
+      const inspector = document.querySelector('aside[aria-label="Forge inspector"]');
+      const pb = play?.getBoundingClientRect();
+      const sb = setIn?.getBoundingClientRect();
+      const ib = inspector?.getBoundingClientRect();
+      return Boolean(
+        pb && pb.bottom <= 500 && pb.top >= 0 &&
+        sb && sb.bottom <= 500 && sb.top >= 0 &&
+        ib && ib.right <= 801 && ib.top < 500,
+      );
+    });
+    await page.setViewport({ width: 1440, height: 900 });
+    await waitForSettledLayout(page);
+
+    // Escape returns from clip -> gallery -> Forge in Creator Library
+    await page.evaluate(() => (document.activeElement)?.blur?.());
+    await page.keyboard.press("Escape");
+    await waitFor(page, () => document.querySelectorAll("button[data-take-id]").length === 18);
+    await page.keyboard.press("Escape");
     await waitFor(page, () => !document.querySelector("[data-overlay]"));
     const afterFirstTakeTitle = await page.evaluate(
       () => document.querySelector('[data-rf-name="Take row"]')?.getAttribute("title") ?? "",
@@ -611,6 +681,9 @@ export async function libraryShellTest(page, base) {
 
     return {
       PASS:
+        openLibNoTitle &&
+        creatorArrowsWork &&
+        creatorForge800x500 &&
         galleryCheck.cardCount === 18 &&
         galleryCheck.posterCount >= 4 &&
         galleryCheck.distinctPosters === galleryCheck.posterCount &&
@@ -1316,6 +1389,44 @@ export async function libraryUnsavedTest(page, base) {
     await page.evaluate(() => document.querySelector("dt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
     const menus = await page.evaluate(() => window.__menus);
     return { PASS: menus.join() === "false,true,false,false,true", menus };
+  });
+
+  await run("brokenClipCardSaysProblemOnce", async () => {
+    await navigate(page, `${base}/?fixture=library`);
+    await waitFor(page, () => Boolean(window.__RF_LIBRARY_FIXTURE__) && document.querySelectorAll("button[data-take-id]").length > 0);
+    await loseTheScreen();
+    await page.evaluate(() => {
+      const fixture = window.__RF_LIBRARY_FIXTURE__;
+      fixture.intercept = async req => {
+        if (req.op === "list") {
+          const reply = await fixture.library.reviewPort.step(req);
+          if (reply.kind === "takes") {
+            return {
+              ...reply,
+              broken: [
+                { take_id: "b".repeat(32), created_at_utc: "2026-12-28T12:00:00.000Z", problem: "missing" },
+              ],
+            };
+          }
+        }
+        return undefined;
+      };
+    });
+    await clickButtonByText(page, "Reopen Library");
+    await page.waitForSelector('[data-broken-clip="missing"]', { timeout: 10_000 });
+    const check = await page.evaluate(() => {
+      const card = document.querySelector('[data-broken-clip="missing"]');
+      const media = card?.querySelector(".rf-media-edge")?.textContent ?? "";
+      const words = card?.querySelector(".rf-clip-words")?.textContent ?? "";
+      const all = card?.textContent ?? "";
+      const matches = all.match(/Video file is missing/g) ?? [];
+      return {
+        count: matches.length,
+        inMedia: media.includes("Video file is missing"),
+        inWords: words.includes("Video file is missing"),
+      };
+    });
+    return { PASS: check.count === 1 && check.inMedia && !check.inWords, ...check };
   });
 
   return { PASS: Object.values(results).every(r => r.PASS), results };

@@ -96,12 +96,21 @@ def words(path=None):
 
 
 def place(text, seen):
+    """The reader sometimes loses the space between two words, so "LiveDelay 12s" counts as well."""
     wanted = text.split()
-    for at in range(len(seen) - len(wanted) + 1):
-        part = seen[at:at + len(wanted)]
-        if all(word.lower() in got[0].lower() for word, got in zip(wanted, part)):
-            right = part[-1]
-            return (part[0][1] + right[1] + right[3]) / 2, (part[0][2] + right[2] + right[4]) / 2
+    glued = "".join(wanted).lower()
+    for at in range(len(seen)):
+        for count in range(len(wanted), 0, -1):
+            part = seen[at:at + count]
+            if len(part) < count:
+                continue
+            if count == len(wanted):
+                found = all(word.lower() in got[0].lower() for word, got in zip(wanted, part))
+            else:
+                found = glued in "".join(got[0] for got in part).lower()
+            if found:
+                right = part[-1]
+                return (part[0][1] + right[1] + right[3]) / 2, (part[0][2] + right[2] + right[4]) / 2
     return None
 
 

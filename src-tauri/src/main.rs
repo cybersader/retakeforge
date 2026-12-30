@@ -13,6 +13,7 @@ mod history;
 mod launcher;
 mod local_log;
 mod log_paths;
+mod log_redact;
 mod marks;
 mod mirror;
 mod obs_automation;
@@ -25,6 +26,7 @@ mod project_ops;
 mod protocol;
 mod recording;
 mod remote_share_ipc;
+mod rewind;
 mod saver;
 mod settings_scope;
 mod spool;
@@ -135,6 +137,9 @@ pub struct AppState {
     /// growth) and bounded in size.
     pub undo_stack: std::sync::Mutex<Vec<history::Step>>,
     pub redo_stack: std::sync::Mutex<Vec<history::Step>>,
+    /// Times of the groups saved since launch, for Rewind and for undoing it. Pause, Resume, clearing
+    /// the buffer and a new recording leave it alone: the steps above can still name these groups.
+    pub saved_groups: std::sync::Mutex<rewind::SavedGroups>,
     /// Active project's directory where autosave writes; `None` until opened/created (falls back
     /// to the legacy single autosave slot).
     pub current_project_dir: std::sync::Mutex<Option<PathBuf>>,
@@ -486,6 +491,7 @@ impl AppState {
             saves: AtomicU64::new(0),
             undo_stack: std::sync::Mutex::new(Vec::new()),
             redo_stack: std::sync::Mutex::new(Vec::new()),
+            saved_groups: Default::default(),
             current_project_dir: std::sync::Mutex::new(current_dir),
             project_lifecycle: project_commands::ProjectLifecycle::new(),
             obs_integration_report: obs_session::integration_report::IntegrationReportService::new(
@@ -539,7 +545,11 @@ impl AppState {
             .filter_map(|p| match spool::GopSpool::open(p) {
                 Ok(sp) => Some(sp),
                 Err(e) => {
-                    tracing::warn!("Could not open archived spool {:?}: {}", p, e);
+                    tracing::warn!(
+                        spool = %local_log::path_hint(p),
+                        error = ?e.kind(),
+                        "Archived spool not opened"
+                    );
                     None
                 }
             })
@@ -587,16 +597,21 @@ impl AppState {
                             );
                         }
                         tracing::info!(
-                            "Booted into project-{id} \"{}\": {} segment(s), {} take(s)",
-                            p.name,
-                            p.segments.len(),
-                            p.segments.iter().map(|s| s.takes.len()).sum::<usize>()
+                            project = id,
+                            segments = p.segments.len(),
+                            takes = p.segments.iter().map(|s| s.takes.len()).sum::<usize>(),
+                            "Booted into project-{id}"
                         );
                         current_dir = Some(dir);
                         Some(p)
                     }
                     Err(e) => {
-                        tracing::warn!("Could not load last project-{id}: {e:?}");
+                        tracing::warn!(
+                            command = "startup_load_project",
+                            project = id,
+                            error = %e.log_summary(),
+                            "Last project not loaded on startup"
+                        );
                         None
                     }
                 }
@@ -710,21 +725,21 @@ fn other_card_has_screen(drm: &std::path::Path) -> bool {
         })
 }
 
-/// The live picture in the corner takes and frees many blocks of video memory for hours. glibc keeps more and
-/// more of them for later, unless its limits are fixed. Fixed limits give large blocks back to the system at once.
+/// Both the live preview in Capture and the live corner in Replay take and free many blocks of video memory for
+/// hours. glibc keeps more and more of them for later, unless its limits are fixed. Fixed limits give large blocks
+/// back to the system at once.
 ///
 /// Only WebKit gets these, because glibc reads them when a program starts. Whoever sets one of the two variables,
 /// even to nothing, turns this off.
 #[cfg(target_os = "linux")]
 fn webview_memory_settings(
-    replay: bool,
     is_set: impl Fn(&str) -> bool,
 ) -> &'static [(&'static str, &'static str)] {
     const FIXED: &[(&str, &str)] = &[
         ("MALLOC_MMAP_THRESHOLD_", "131072"),
         ("MALLOC_TRIM_THRESHOLD_", "131072"),
     ];
-    if replay && !FIXED.iter().any(|(name, _)| is_set(name)) {
+    if !FIXED.iter().any(|(name, _)| is_set(name)) {
         FIXED
     } else {
         &[]
@@ -1107,9 +1122,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     webkit2gtk::glib::set_prgname(Some(profile.desktop_entry()));
     #[cfg(target_os = "linux")]
-    for (name, value) in
-        webview_memory_settings(profile.is_replay(), |name| std::env::var_os(name).is_some())
-    {
+    for (name, value) in webview_memory_settings(|name| std::env::var_os(name).is_some()) {
         // SAFETY: no other thread has started yet.
         unsafe { retakeforge::host_command::set_for_app_only(name, value) };
     }
@@ -1146,9 +1159,8 @@ fn main() {
     }
 
     tracing::info!(
-        "Logs writing to: {} ({})",
-        log_dir.display(),
-        log_root_kind.as_str()
+        log_root = log_root_kind.as_str(),
+        "Logs writing to app log directory"
     );
     if applied_nvidia_explicit_sync_workaround {
         tracing::warn!(
@@ -1179,7 +1191,7 @@ fn main() {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| {
                 std::env::current_dir().unwrap_or_default().join("retakeforge-data")
             });
-            tracing::info!("App data directory: {}", data_dir.display());
+            tracing::info!("App data directory resolved");
 
             commands::remove_export_leftovers(data_dir.clone());
             // Create and manage app state with data_dir
@@ -1632,7 +1644,7 @@ fn main() {
             project_commands::project_set_take_state,
             project_commands::project_move_segment,
             project_commands::project_rename_segment,
-            project_commands::project_abandon_active,
+            rewind::project_rewind,
             project_commands::project_toggle_promote,
             project_commands::project_set_marker_label,
             project_commands::project_set_take_note,
@@ -1653,8 +1665,10 @@ fn main() {
             project_commands::project_new,
             project_commands::project_move_segment_to,
             project_commands::projects_list,
+            project_commands::unreadable_projects_list,
             project_commands::project_create,
             project_commands::project_open,
+            project_commands::project_open_backup,
             project_commands::project_rename_file,
             project_commands::project_delete,
             project_commands::archived_projects_list,
@@ -1833,18 +1847,17 @@ mod startup_environment_tests {
     const FEDORA: &str = "ID=fedora\nVARIANT_ID=ubuntu\n";
 
     #[test]
-    fn only_replay_fixes_the_memory_limits_and_a_person_can_turn_it_off() {
-        let names = |replay, set: &str| {
-            webview_memory_settings(replay, |name| name == set)
+    fn webview_fixes_the_memory_limits_and_a_person_can_turn_it_off() {
+        let names = |set: &str| {
+            webview_memory_settings(|name| name == set)
                 .iter()
                 .map(|(name, _)| *name)
                 .collect::<Vec<_>>()
         };
         let both = ["MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_"];
-        assert_eq!(names(true, ""), both);
-        assert!(names(false, "").is_empty());
+        assert_eq!(names(""), both);
         for name in both {
-            assert!(names(true, name).is_empty());
+            assert!(names(name).is_empty());
         }
     }
 

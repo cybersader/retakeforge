@@ -3,6 +3,7 @@
 //! Exports GOPs to a seamless output file through the selected media engine.
 
 use super::clock::OutputClock;
+use super::sound::{Item, SoundTrack};
 use super::work::{self, WorkingFolder};
 pub use crate::media_backend::OutputChapter;
 use crate::media_backend::{self, stop::EXPORTS, MediaBackend};
@@ -100,7 +101,7 @@ impl StitcherError {
                 "The drive is full. Choose another drive."
             }
             Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => {
-                "Can't write here. Choose another name or folder."
+                "Could not write to that folder. Choose another folder or check permissions."
             }
             Some(ErrorKind::NotFound) if matches!(self, Self::Publication(_)) => {
                 "The destination is gone. Choose another location."
@@ -111,6 +112,38 @@ impl StitcherError {
             _ => "Could not save the video. Check the log for details.",
         }
         .to_owned()
+    }
+
+    /// Concise system-level summary for logs without filesystem paths or chapter titles.
+    pub fn log_summary(&self) -> String {
+        match self {
+            Self::NoData => "no_data".to_string(),
+            Self::FfmpegNotFound => "ffmpeg_not_found".to_string(),
+            Self::FfmpegError(stderr) => {
+                crate::log_redact::sanitize_ffmpeg_error(stderr).to_string()
+            }
+            Self::Io(error) | Self::Footage(error) => match error.raw_os_error() {
+                Some(code) => format!("kind={:?} os_error={code}", error.kind()),
+                None => format!("kind={:?}", error.kind()),
+            },
+            Self::InvalidPath => "invalid_path".to_string(),
+            Self::Publication(error) => {
+                if error.is::<media_backend::PlaybackFailure>() {
+                    "playback_check_failed".to_string()
+                } else if error.is::<media_backend::DestinationAppeared>() {
+                    "destination_appeared".to_string()
+                } else if error.is::<media_backend::DestinationExists>() {
+                    "destination_exists".to_string()
+                } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
+                    match io.raw_os_error() {
+                        Some(code) => format!("kind={:?} os_error={code}", io.kind()),
+                        None => format!("kind={:?}", io.kind()),
+                    }
+                } else {
+                    "publication_failed".to_string()
+                }
+            }
+        }
     }
 }
 
@@ -171,10 +204,10 @@ pub fn export_to_file(
     // Count total frames
     let total_frames: usize = gops.iter().map(|g| g.frames.len()).sum();
     tracing::info!(
-        "Exporting {} GOPs ({} frames) to {:?}",
+        "Exporting {} GOPs ({} frames) to {}",
         gops.len(),
         total_frames,
-        output_path
+        crate::log_redact::path_hint(&output_path)
     );
 
     // Write all frames to a single FLV file
@@ -207,7 +240,10 @@ pub fn export_to_file(
         |destination| run_ffmpeg_remux(&flv_path, &metadata_path, destination),
     )?;
 
-    tracing::info!("Export complete: {:?}", output_path);
+    tracing::info!(
+        "Export complete: {}",
+        crate::log_redact::path_hint(&output_path)
+    );
     Ok(ExportedFile {
         path: output_path,
         warning,
@@ -266,10 +302,10 @@ pub fn export_gops_with_chapters_and_overwrite<R: GroupReader + ?Sized>(
     let folder = WorkingFolder::new(work_dir)?;
 
     tracing::info!(
-        "Exporting project cut: {} GOPs, {} chapters → {:?}",
+        "Exporting project cut: {} GOPs, {} chapters -> {}",
         groups.count(),
         chapters.len(),
-        output_path
+        crate::log_redact::path_hint(&output_path)
     );
 
     let flv_path = folder.join(work::FLV);
@@ -293,7 +329,10 @@ pub fn export_gops_with_chapters_and_overwrite<R: GroupReader + ?Sized>(
         allow_overwrite,
         |destination| run_ffmpeg_remux(&flv_path, &metadata_path, destination),
     )?;
-    tracing::info!("Project export complete: {:?}", output_path);
+    tracing::info!(
+        "Project export complete: {}",
+        crate::log_redact::path_hint(&output_path)
+    );
     Ok(ExportedFile {
         path: output_path,
         warning,
@@ -381,7 +420,7 @@ fn write_chapters(
         ));
     }
     std::fs::write(path, &content)?;
-    tracing::info!("Wrote {} chapters to {:?}", chapters.len(), path);
+    tracing::info!("Wrote {} chapters to metadata file", chapters.len());
     Ok(chapters)
 }
 
@@ -450,21 +489,32 @@ pub fn write_combined_flv<R: GroupReader + ?Sized>(
 
     // Close the gaps that rewinds, pauses and cuts leave. Footage that follows on keeps its
     // original packet times.
+    let mut sound = SoundTrack::new(aac_sequence_header.as_deref());
     let mut waiting: Vec<NormalizedFrame> = Vec::new();
     let (mut video_count, mut audio_count, mut final_duration) = (0usize, 0usize, 0u32);
     for (i, until) in complete_until.into_iter().enumerate() {
         EXPORTS.check()?;
         let gop = groups.read(i).map_err(StitcherError::Footage)?;
-        let times: Vec<u32> = clock.packet_times(i, &gop.frames).collect();
-        waiting.extend(gop.into_owned().frames.into_iter().zip(times).map(
-            |(frame, normalized_ts)| NormalizedFrame {
-                data: frame.data,
+        let items = sound.group(clock, i, &gop.frames);
+        let mut frames = gop.into_owned().frames;
+        waiting.extend(items.into_iter().map(|(normalized_ts, item)| {
+            let (data, is_video) = match item {
+                Item::Frame(n) => (std::mem::take(&mut frames[n].data), frames[n].is_video),
+                Item::Silence => (sound.silence().to_vec(), false),
+            };
+            NormalizedFrame {
+                data,
                 normalized_ts,
-                is_video: frame.is_video,
-            },
-        ));
+                is_video,
+            }
+        }));
         // Packets with the same time stay in the order of their groups.
         waiting.sort_by_key(|f| f.normalized_ts);
+        // The sound of a later group can stand a little before its own time.
+        let until = match until {
+            u32::MAX => until,
+            until => until.saturating_sub(sound.margin_ms()),
+        };
         let complete = waiting.partition_point(|f| f.normalized_ts <= until);
         for frame in waiting.drain(..complete) {
             let tag_type = if frame.is_video {
@@ -479,6 +529,11 @@ pub fn write_combined_flv<R: GroupReader + ?Sized>(
         }
     }
     file.flush()?;
+    tracing::info!(
+        left_out = sound.left_out,
+        silent = sound.silent,
+        "Sound packets at the joins"
+    );
 
     tracing::info!(
         "Output: {} video + {} audio = {} frames, continuous timestamps 0ms-{}ms ({:.2}s)",
@@ -538,9 +593,9 @@ pub(crate) fn run_ffmpeg_remux(
     output: &Path,
 ) -> Result<(), StitcherError> {
     tracing::info!(
-        "Running FFmpeg remux: {:?} -> {:?} (with chapters)",
-        input,
-        output
+        "Running FFmpeg remux: {} -> {} (with chapters)",
+        crate::log_redact::path_hint(input),
+        crate::log_redact::path_hint(output)
     );
 
     let result = EXPORTS
@@ -573,7 +628,12 @@ pub(crate) fn run_ffmpeg_remux(
     let stderr = String::from_utf8_lossy(&result.stderr);
     // A stream-copy input diagnostic alone must not bypass the fallback playback check.
     if !result.status.success() || ffmpeg_write_error(&stderr).is_some() {
-        tracing::error!("FFmpeg stderr: {}", stderr);
+        tracing::error!(
+            command = "ffmpeg_remux",
+            exit_code = result.status.code(),
+            error = crate::log_redact::sanitize_ffmpeg_error(&stderr),
+            "Video remux not completed"
+        );
         return Err(StitcherError::FfmpegError(stderr.to_string()));
     }
     if !stderr.is_empty() {
@@ -613,7 +673,7 @@ mod tests {
         );
         assert!(StitcherError::FfmpegError("Permission denied".into())
             .user_message()
-            .contains("another name or folder"));
+            .contains("another folder or check permissions"));
         assert!(!StitcherError::FfmpegError("private file path".into())
             .user_message()
             .contains("private"));
@@ -757,7 +817,13 @@ mod tests {
             };
             gops.push(gop);
         }
-        for joined in [false, true] {
+        let header = Some(vec![0xAF, 0, 0x11, 0x90]);
+        for (joined, header) in [
+            (false, None),
+            (true, None),
+            (false, header.clone()),
+            (true, header),
+        ] {
             let origins: Vec<_> = (0..gops.len())
                 .map(|n| GopOrigin {
                     take: if joined { n } else { 0 },
@@ -766,20 +832,27 @@ mod tests {
                 })
                 .collect();
             let clock = OutputClock::new(&gops, &origins);
-            let mut all: Vec<(u32, &MediaFrame)> = gops
-                .iter()
-                .enumerate()
-                .flat_map(|(i, gop)| clock.packet_times(i, &gop.frames).zip(&gop.frames))
-                .collect();
-            all.sort_by_key(|(at, _)| *at);
+            let mut sound = SoundTrack::new(header.as_deref());
+            let mut all: Vec<(u32, bool, Vec<u8>)> = Vec::new();
+            for (i, gop) in gops.iter().enumerate() {
+                for (at, item) in sound.group(&clock, i, &gop.frames) {
+                    all.push(match item {
+                        Item::Frame(n) => (at, gop.frames[n].is_video, gop.frames[n].data.clone()),
+                        Item::Silence => (at, false, sound.silence().to_vec()),
+                    });
+                }
+            }
+            all.sort_by_key(|(at, ..)| *at);
             let mut expected = b"FLV\x01\x05\0\0\0\x09\0\0\0\0".to_vec();
-            for (at, frame) in all {
-                let kind = if frame.is_video { 9 } else { 8 };
-                write_flv_tag(&mut expected, kind, &frame.data, at).unwrap();
+            if let Some(header) = &header {
+                write_flv_tag(&mut expected, 8, header, 0).unwrap();
+            }
+            for (at, is_video, data) in all {
+                write_flv_tag(&mut expected, if is_video { 9 } else { 8 }, &data, at).unwrap();
             }
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("one.flv");
-            write_combined_flv(&mut gops, &clock, None, None, &path).unwrap();
+            write_combined_flv(&mut gops, &clock, None, header, &path).unwrap();
             assert!(std::fs::read(&path).unwrap() == expected, "joined {joined}");
         }
     }

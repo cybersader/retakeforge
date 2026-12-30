@@ -9,6 +9,7 @@ import { dedupeCommands, resolveCommand } from "./commandList";
 import { globalBindings } from "./globalKeymap";
 import { effectiveKeys } from "./keymap";
 import { PROJECTION_LABEL, TAKE_STATE_DEFS, stateLabel } from "./takeStates";
+import { sanitizeLogError, workspaceActionError } from "./failureMessages";
 import type { TakeState } from "../types/primitives";
 
 export interface HelpKeyChip {
@@ -40,6 +41,7 @@ export function helpShortcutGroups(
   const groups = new Map<string, HelpShortcutEntry[]>();
 
   for (const command of dedupeCommands(registered)) {
+    if (command.planned) continue;
     const chips: HelpKeyChip[] = [];
     const seenLabels = new Set<string>();
     const globalCombo = globals[command.id];
@@ -260,9 +262,9 @@ export async function runCreateProject(deps: {
     deps.onRefresh();
     return true;
   } catch (error) {
-    const reason = formatProjectError(error);
-    deps.onLogWarn?.(`project_create failed: ${reason}`);
-    deps.onError(`Could not create project: ${reason}`);
+    const reason = sanitizeLogError(error);
+    deps.onLogWarn?.(`Project not created | command=project_create error=${reason}`);
+    deps.onError(workspaceActionError("create", error));
     return false;
   }
 }

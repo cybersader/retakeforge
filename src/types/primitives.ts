@@ -160,6 +160,8 @@ export interface Take {
   pressStartedMs?: number;
   /** Stream-clock press that ended this take, when a precise close stamp exists. */
   pressEndedMs?: number;
+  /** It was discarded while it was recorded, so the first group after it is the end of the mistake. */
+  discardedRunning?: boolean;
   /**
    * Persistent media source identity (32 hex digits) every GOP in `bufferRange` was committed
    * under. Absent for takes recorded before source identity existed; those cannot prove their
@@ -185,7 +187,7 @@ export type TakeState =
   | "alternative" // user-set: a viable alternate to keep around
   | "discarded" // user-set: explicitly rejected
   | "superseded" // SYSTEM-set: auto on retry
-  | "abandoned"; // SYSTEM-set: stream stopped mid-take
+  | "abandoned"; // SYSTEM-set: the seconds Rewind left out
 
 export interface BufferRange {
   firstGopIndex: number;

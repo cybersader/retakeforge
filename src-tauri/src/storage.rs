@@ -25,6 +25,70 @@ impl From<serde_json::Error> for StorageError {
     }
 }
 
+impl StorageError {
+    /// Machine-readable reason kind for unreadable project files so the UI never guesses "damaged".
+    pub fn reason_kind(&self) -> &'static str {
+        match self {
+            StorageError::Serde(_) => "damaged",
+            StorageError::Io(error) => match error.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "permission",
+                ErrorKind::NotFound => "notFound",
+                _ => "io",
+            },
+        }
+    }
+
+    /// Short user-facing cause for read/load operations without Rust debug text or paths.
+    pub fn read_user_message(&self) -> String {
+        match self {
+            StorageError::Io(error) => match error.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                    "You do not have permission to read the project file. Check folder permissions and try again."
+                }
+                ErrorKind::NotFound => "The project file is missing.",
+                _ => "Could not read the project file. Try again, or check retakeforge.log.",
+            }
+            .to_string(),
+            StorageError::Serde(_) => "The project file is damaged.".to_string(),
+        }
+    }
+
+    /// Short user-facing cause for write/save operations without Rust debug text or paths.
+    pub fn user_message(&self) -> String {
+        match self {
+            StorageError::Io(error) => match error.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                    "The project folder is not writable. Check folder permissions and try again."
+                }
+                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                    "The drive is full. Free disk space and try again."
+                }
+                ErrorKind::NotFound => "The project file could not be found.",
+                _ => "Could not save the project file. Nothing was changed. Try again, or check retakeforge.log.",
+            }
+            .to_string(),
+            StorageError::Serde(_) => "The project file is damaged.".to_string(),
+        }
+    }
+
+    /// Concise system-level summary for logs (never contains paths or user text).
+    pub fn log_summary(&self) -> String {
+        match self {
+            StorageError::Io(error) => match error.raw_os_error() {
+                Some(code) => format!("kind={:?} os_error={code}", error.kind()),
+                None => format!("kind={:?}", error.kind()),
+            },
+            StorageError::Serde(error) => {
+                format!(
+                    "kind=InvalidJson line={} col={}",
+                    error.line(),
+                    error.column()
+                )
+            }
+        }
+    }
+}
+
 /// `<dir>/.retakeforge/<name>` — the canonical config subdir for a workspace or project.
 fn rf_path(dir: &Path, name: &str) -> PathBuf {
     dir.join(".retakeforge").join(name)
@@ -101,6 +165,120 @@ pub fn has_project(project_dir: &Path) -> bool {
         .any(|name| rf_path(project_dir, name).exists())
 }
 
+/// Inspect `project.json.bak` without changing anything on disk. Returns its timestamp string
+/// only when the backup parses cleanly as a valid `Project`.
+pub fn inspect_readable_backup(project_dir: &Path) -> Option<String> {
+    let bak_path = rf_path(project_dir, "project.json.bak");
+    let project: Project = read_json(&bak_path).ok()?;
+    Some(backup_timestamp(&bak_path, &project))
+}
+
+fn backup_timestamp(bak_path: &Path, project: &Project) -> String {
+    if !project.modified_at.trim().is_empty() {
+        return project.modified_at.clone();
+    }
+    fs::metadata(bak_path)
+        .and_then(|m| m.modified())
+        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
+        .unwrap_or_default()
+}
+
+pub struct BackupOpenResult {
+    pub project: Project,
+    pub backup_modified_at: String,
+    pub damaged_file_name: Option<String>,
+}
+
+fn unique_damaged_path(live_path: &Path) -> (PathBuf, String) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let parent = live_path.parent().unwrap_or_else(|| Path::new("."));
+    let base_name = format!("project.json.damaged-{stamp}");
+    let base_path = parent.join(&base_name);
+    if !base_path.exists() {
+        return (base_path, base_name);
+    }
+    for n in 1u32..1000 {
+        let name = format!("project.json.damaged-{stamp}-{n}");
+        let path = parent.join(&name);
+        if !path.exists() {
+            return (path, name);
+        }
+    }
+    (base_path, base_name)
+}
+
+fn write_raw_copy(bytes: &[u8], dest: &Path) -> Result<(), StorageError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temp = dest.with_extension(format!(
+        "damaged.tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    install(&temp, dest)
+}
+
+/// Explicitly open `project.json.bak` for a damaged project after the user clicks to recover.
+/// Keeps the damaged `project.json` under a separate name beside it (never deletes it). If
+/// saving the damaged copy aside or installing the backup fails (for example on a full disk),
+/// nothing is changed on disk.
+pub fn open_project_backup(project_dir: &Path) -> Result<BackupOpenResult, StorageError> {
+    open_project_backup_with_keep_step(project_dir, write_raw_copy)
+}
+
+fn open_project_backup_with_keep_step(
+    project_dir: &Path,
+    keep_step: impl FnOnce(&[u8], &Path) -> Result<(), StorageError>,
+) -> Result<BackupOpenResult, StorageError> {
+    let _saving = saving();
+    let live_path = rf_path(project_dir, "project.json");
+    let bak_path = rf_path(project_dir, "project.json.bak");
+    let project: Project = read_json(&bak_path)?;
+    let backup_modified_at = backup_timestamp(&bak_path, &project);
+
+    let mut kept_path: Option<PathBuf> = None;
+    let mut damaged_file_name: Option<String> = None;
+    if live_path.exists() {
+        let damaged_bytes = fs::read(&live_path)?;
+        let (dest, name) = unique_damaged_path(&live_path);
+        keep_step(&damaged_bytes, &dest)?;
+        kept_path = Some(dest);
+        damaged_file_name = Some(name);
+    }
+
+    let temp = match write_beside(&live_path, &project) {
+        Ok(temp) => temp,
+        Err(error) => {
+            if let Some(ref kept) = kept_path {
+                let _ = fs::remove_file(kept);
+            }
+            return Err(error);
+        }
+    };
+    if let Err(error) = install(&temp, &live_path) {
+        if let Some(ref kept) = kept_path {
+            let _ = fs::remove_file(kept);
+        }
+        return Err(error);
+    }
+
+    Ok(BackupOpenResult {
+        project,
+        backup_modified_at,
+        damaged_file_name,
+    })
+}
+
 /// Save what `read` returns, and keep the version before as `project.json.bak`. `read` runs when it is
 /// this save's turn, so the newest project is always written last. `report` runs before the next save
 /// may begin, so what the page says about saving always belongs to the newest one.
@@ -168,13 +346,18 @@ fn reference_scan_error(message: impl Into<String>) -> ReferenceScanError {
     }
 }
 
+fn short_label(path: &Path) -> String {
+    crate::local_log::path_hint(path)
+}
+
 fn path_metadata(path: &Path) -> Result<Option<fs::Metadata>, ReferenceScanError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(reference_scan_error(format!(
-            "could not inspect {:?}: {}",
-            path, error
+            "could not inspect {}: {:?}",
+            short_label(path),
+            error.kind()
         ))),
     }
 }
@@ -186,19 +369,18 @@ fn scan_project_slot(
 ) -> Result<(), ReferenceScanError> {
     let live_path = rf_path(project_dir, "project.json");
     let backup_path = rf_path(project_dir, "project.json.bak");
+    let label = short_label(project_dir);
     let live = path_metadata(&live_path)?;
     let backup = path_metadata(&backup_path)?;
     if live.is_none() {
         if backup.is_some() {
             return Err(reference_scan_error(format!(
-                "active project {:?} has only project.json.bak",
-                project_dir
+                "active project {label} has only project.json.bak"
             )));
         }
         if required {
             return Err(reference_scan_error(format!(
-                "active project {:?} has no project.json",
-                project_dir
+                "active project {label} has no project.json"
             )));
         }
         return Ok(());
@@ -206,8 +388,8 @@ fn scan_project_slot(
 
     let project = load_project(project_dir).map_err(|error| {
         reference_scan_error(format!(
-            "could not read active project {:?}: {:?}",
-            project_dir, error
+            "could not read active project {label}: {}",
+            error.log_summary()
         ))
     })?;
     for segment in &project.segments {
@@ -218,11 +400,8 @@ fn scan_project_slot(
             )
             .ok_or_else(|| {
                 reference_scan_error(format!(
-                    "project {:?} take {} has reversed seq range {}..={}",
-                    project_dir,
-                    take.id,
-                    take.buffer_range.first_gop_index,
-                    take.buffer_range.last_gop_index
+                    "project {label} take {} has reversed seq range {}..={}",
+                    take.id, take.buffer_range.first_gop_index, take.buffer_range.last_gop_index
                 ))
             })?;
             ranges.push(range);
@@ -243,38 +422,30 @@ pub fn non_archived_project_seq_ranges(
             for entry in entries {
                 let entry = entry.map_err(|error| {
                     reference_scan_error(format!(
-                        "could not enumerate {:?}: {}",
-                        projects_root, error
+                        "could not enumerate projects: {:?}",
+                        error.kind()
                     ))
                 })?;
                 let name = entry.file_name().into_string().map_err(|_| {
-                    reference_scan_error(format!(
-                        "non-Unicode entry in active projects directory {:?}",
-                        projects_root
-                    ))
+                    reference_scan_error("non-Unicode entry in active projects directory")
                 })?;
                 if !name.starts_with("project-") {
                     continue;
                 }
                 name.strip_prefix("project-")
                     .and_then(|id| id.parse::<u64>().ok())
-                    .ok_or_else(|| {
-                        reference_scan_error(format!(
-                            "unrecognized active project directory {:?}",
-                            entry.path()
-                        ))
-                    })?;
+                    .ok_or_else(|| reference_scan_error("unrecognized active project directory"))?;
                 let file_type = entry.file_type().map_err(|error| {
                     reference_scan_error(format!(
-                        "could not inspect active project {:?}: {}",
-                        entry.path(),
-                        error
+                        "could not inspect active project {}: {:?}",
+                        short_label(&entry.path()),
+                        error.kind()
                     ))
                 })?;
                 if !file_type.is_dir() {
                     return Err(reference_scan_error(format!(
-                        "active project path {:?} is not a directory",
-                        entry.path()
+                        "active project {} is not a directory",
+                        short_label(&entry.path())
                     )));
                 }
                 scan_project_slot(&entry.path(), true, &mut ranges)?;
@@ -283,10 +454,9 @@ pub fn non_archived_project_seq_ranges(
             let legacy_autosave = data_dir.join("autosave");
             if let Some(metadata) = path_metadata(&legacy_autosave)? {
                 if !metadata.is_dir() {
-                    return Err(reference_scan_error(format!(
-                        "legacy autosave path {:?} is not a directory",
-                        legacy_autosave
-                    )));
+                    return Err(reference_scan_error(
+                        "legacy autosave path is not a directory",
+                    ));
                 }
                 scan_project_slot(&legacy_autosave, false, &mut ranges)?;
             }
@@ -297,18 +467,17 @@ pub fn non_archived_project_seq_ranges(
             let legacy_autosave = data_dir.join("autosave");
             if let Some(metadata) = path_metadata(&legacy_autosave)? {
                 if !metadata.is_dir() {
-                    return Err(reference_scan_error(format!(
-                        "legacy autosave path {:?} is not a directory",
-                        legacy_autosave
-                    )));
+                    return Err(reference_scan_error(
+                        "legacy autosave path is not a directory",
+                    ));
                 }
                 scan_project_slot(&legacy_autosave, false, &mut ranges)?;
             }
             Ok(crate::spool::merge_seq_ranges(ranges))
         }
         Err(error) => Err(reference_scan_error(format!(
-            "could not list active projects {:?}: {}",
-            projects_root, error
+            "could not list active projects: {:?}",
+            error.kind()
         ))),
     }
 }
@@ -401,6 +570,7 @@ mod tests {
             modified_at: NOW.into(),
             press_started_ms: Some(1000),
             press_ended_ms: Some(4000),
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: None,
@@ -431,6 +601,8 @@ mod tests {
             recording_take_id: None,
             recording_insert_after: None,
             pending_press_started_ms: None,
+            rewound: None,
+            recording_run: 0,
         }
     }
 
@@ -770,5 +942,119 @@ mod tests {
         let re = serde_json::to_string(&p).unwrap();
         let back: Project = serde_json::from_str(&re).unwrap();
         assert_eq!(back.segments[0].takes[0].duration_ms, 2000);
+    }
+
+    #[test]
+    fn open_project_backup_keeps_damaged_file_aside_and_opens_valid_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project_dir = tmp.path().join("project-2");
+        let rf_dir = project_dir.join(".retakeforge");
+        fs::create_dir_all(&rf_dir).unwrap();
+
+        let mut good = rich_project();
+        good.id = 2;
+        good.name = "Recovered".into();
+        good.modified_at = "2026-12-29T18:30:00Z".into();
+        fs::write(
+            rf_dir.join("project.json.bak"),
+            serde_json::to_string_pretty(&good).unwrap(),
+        )
+        .unwrap();
+        fs::write(rf_dir.join("project.json"), "{ damaged json").unwrap();
+
+        assert_eq!(
+            inspect_readable_backup(&project_dir).as_deref(),
+            Some("2026-12-29T18:30:00Z")
+        );
+
+        let opened = open_project_backup(&project_dir).unwrap();
+        assert_eq!(opened.project.name, "Recovered");
+        assert_eq!(opened.backup_modified_at, "2026-12-29T18:30:00Z");
+        let kept_name = opened.damaged_file_name.expect("damaged file kept aside");
+        assert!(kept_name.starts_with("project.json.damaged-"));
+        assert_eq!(
+            fs::read_to_string(rf_dir.join(&kept_name)).unwrap(),
+            "{ damaged json"
+        );
+        let reloaded = load_project(&project_dir).unwrap();
+        assert_eq!(reloaded.name, "Recovered");
+    }
+
+    #[test]
+    fn open_project_backup_rejects_damaged_or_missing_copy_without_touching_live_file() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Case 1: damaged backup
+        let dir1 = tmp.path().join("project-3");
+        let rf1 = dir1.join(".retakeforge");
+        fs::create_dir_all(&rf1).unwrap();
+        fs::write(rf1.join("project.json"), "{ damaged live").unwrap();
+        fs::write(rf1.join("project.json.bak"), "{ damaged bak").unwrap();
+        assert_eq!(inspect_readable_backup(&dir1), None);
+        assert!(open_project_backup(&dir1).is_err());
+        assert_eq!(
+            fs::read_to_string(rf1.join("project.json")).unwrap(),
+            "{ damaged live"
+        );
+
+        // Case 2: missing backup
+        let dir2 = tmp.path().join("project-4");
+        let rf2 = dir2.join(".retakeforge");
+        fs::create_dir_all(&rf2).unwrap();
+        fs::write(rf2.join("project.json"), "{ damaged live").unwrap();
+        assert_eq!(inspect_readable_backup(&dir2), None);
+        assert!(open_project_backup(&dir2).is_err());
+        assert_eq!(
+            fs::read_to_string(rf2.join("project.json")).unwrap(),
+            "{ damaged live"
+        );
+    }
+
+    #[test]
+    fn open_project_backup_leaves_everything_unchanged_when_disk_is_full_keeping_damaged_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project_dir = tmp.path().join("project-5");
+        let rf_dir = project_dir.join(".retakeforge");
+        fs::create_dir_all(&rf_dir).unwrap();
+
+        let mut good = rich_project();
+        good.id = 5;
+        let bak_json = serde_json::to_string_pretty(&good).unwrap();
+        fs::write(rf_dir.join("project.json.bak"), &bak_json).unwrap();
+        fs::write(rf_dir.join("project.json"), "{ damaged live").unwrap();
+
+        let err = open_project_backup_with_keep_step(&project_dir, |_bytes, _dest| {
+            Err(StorageError::Io(std::io::Error::from(
+                ErrorKind::StorageFull,
+            )))
+        })
+        .err()
+        .expect("must fail on simulated ENOSPC");
+
+        assert!(err.user_message().contains("drive is full"));
+        assert_eq!(
+            fs::read_to_string(rf_dir.join("project.json")).unwrap(),
+            "{ damaged live"
+        );
+        assert_eq!(
+            fs::read_to_string(rf_dir.join("project.json.bak")).unwrap(),
+            bak_json
+        );
+        let extras: Vec<_> = fs::read_dir(&rf_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name != "project.json" && name != "project.json.bak")
+            .collect();
+        assert!(extras.is_empty(), "unexpected leftover files: {extras:?}");
+    }
+
+    #[test]
+    fn permission_denied_read_error_is_never_called_damaged() {
+        let err = StorageError::Io(std::io::Error::from(ErrorKind::PermissionDenied));
+        assert_eq!(err.reason_kind(), "permission");
+        let msg = err.read_user_message();
+        assert!(msg.to_lowercase().contains("permission"));
+        assert!(!msg.to_lowercase().contains("damaged"));
     }
 }
