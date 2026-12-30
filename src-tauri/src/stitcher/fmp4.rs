@@ -542,15 +542,18 @@ pub fn create_media_segment_lasting(
     let mut durations: Vec<u32> = video_frames
         .windows(2)
         .map(|pair| {
-            let dt = pair[1].timestamp_ms.saturating_sub(pair[0].timestamp_ms);
-            (u64::from(dt) * 90).min(u64::from(u32::MAX)) as u32
+            let dt =
+                crate::video::ms_since(pair[0].timestamp_ms, pair[1].timestamp_ms).max(0) as u64;
+            (dt * 90).min(u64::from(u32::MAX)) as u32
         })
         .collect();
     let cadence = durations.iter().copied().find(|&d| d > 0).unwrap_or(3000);
-    let first_to_last = video_frames[video_frames.len() - 1]
-        .timestamp_ms
-        .wrapping_sub(video_frames[0].timestamp_ms);
-    durations.push(match gop_ms.saturating_sub(u64::from(first_to_last)) {
+    let first_to_last = crate::video::ms_since(
+        video_frames[0].timestamp_ms,
+        video_frames[video_frames.len() - 1].timestamp_ms,
+    )
+    .max(0) as u64;
+    durations.push(match gop_ms.saturating_sub(first_to_last) {
         0 => cadence,
         ms => (ms * 90).min(u64::from(u32::MAX)) as u32,
     });
@@ -564,6 +567,41 @@ pub fn create_media_segment_lasting(
                 *duration = (time / count + u32::from((n as u32) < time % count)).max(1);
             }
             first = i + 1;
+        }
+    }
+    // Guard against non-monotonic timestamps overflowing a real caller slot.
+    if gop_ms > first_to_last {
+        let budget = gop_ms.saturating_mul(90);
+        let total: u64 = durations.iter().map(|&d| u64::from(d)).sum();
+        if budget >= durations.len() as u64 && total > budget {
+            let floors: Vec<u64> = durations
+                .iter()
+                .map(|&d| (u64::from(d) * budget / total).max(1))
+                .collect();
+            let sum_floors: u64 = floors.iter().sum();
+            let mut rem = budget.saturating_sub(sum_floors);
+            for (slot, f) in durations.iter_mut().zip(floors) {
+                let extra = if rem > 0 {
+                    rem -= 1;
+                    1
+                } else {
+                    0
+                };
+                *slot = (f + extra).min(u64::from(u32::MAX)) as u32;
+            }
+            let mut excess = durations
+                .iter()
+                .map(|&d| u64::from(d))
+                .sum::<u64>()
+                .saturating_sub(budget);
+            for slot in durations.iter_mut().rev() {
+                if excess == 0 {
+                    break;
+                }
+                let cut = u64::from(slot.saturating_sub(1)).min(excess);
+                *slot -= cut as u32;
+                excess -= cut;
+            }
         }
     }
 
@@ -694,6 +732,19 @@ pub const AAC_SAMPLES_PER_FRAME: u32 = 1024;
 /// 46-47 nominal 1024-tick frames (981-1003 ms) otherwise overflow a ~967 ms GOP
 /// slot and stall WebKitGTK's GStreamer MSE on overlapping decode times. Slight
 /// compression/stretch is valid for AAC: a 1024-sample frame is nominal, not exact.
+/// Audio tick budget inside a GOP slot so the fragment never extends past `base_ms + slot_ms`.
+/// When audio starts after the video keyframe (`first_audio_ms > pts_ms`), subtracting that
+/// positive skew keeps `audio_bdt(base_i) + budget <= audio_bdt(base_{i+1})` across every join.
+pub fn audio_slot_ticks(slot_ms: u64, pts_ms: u64, first_audio_ms: u64, sample_rate: u32) -> u64 {
+    let skew_ms = first_audio_ms.saturating_sub(pts_ms);
+    let span_ms = if skew_ms < slot_ms {
+        slot_ms - skew_ms
+    } else {
+        slot_ms
+    };
+    (span_ms * u64::from(sample_rate) / 1000).max(1)
+}
+
 pub fn create_audio_media_segment(
     frames: &[MediaFrame],
     sequence_number: u32,
@@ -725,7 +776,7 @@ pub fn create_audio_media_segment(
     let rate = u64::from(sample_rate.max(1));
     let mut durations: Vec<u32> = Vec::with_capacity(audio_frames.len());
     for pair in audio_frames.windows(2) {
-        let dt = u64::from(pair[1].timestamp_ms.saturating_sub(pair[0].timestamp_ms));
+        let dt = crate::video::ms_since(pair[0].timestamp_ms, pair[1].timestamp_ms).max(0) as u64;
         durations.push(if dt == 0 {
             durations.last().copied().unwrap_or(AAC_SAMPLES_PER_FRAME)
         } else {

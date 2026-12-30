@@ -73,6 +73,10 @@ pub struct FragMeta {
     /// (`cfg_hash()`); ties the fragment to its init segment across runs. Empty = unknown.
     #[serde(default)]
     pub cfg_hash: String,
+    /// GOP slot length (ms) baked into this fragment's sample durations. 0 = legacy disk entry
+    /// from an older build (misses so the fragment re-muxes at the real slot length).
+    #[serde(default)]
+    pub slot_ms: u64,
 }
 
 /// One line of a project's `index.jsonl` — the disk tier's validate-on-read HINT (never a trust
@@ -733,6 +737,7 @@ mod tests {
             first_audio_ms: 0,
             sample_rate: 0,
             cfg_hash: String::new(),
+            slot_ms: 1000,
         }
     }
 
@@ -764,6 +769,7 @@ mod tests {
             first_audio_ms: 990,
             sample_rate: 48_000,
             cfg_hash: String::new(),
+            slot_ms: 1000,
         };
         let canonical =
             create_audio_media_segment(&frames, 7, audio_bdt(None, &meta), 48_000, None).unwrap();
@@ -784,10 +790,18 @@ mod tests {
             first_audio_ms: 960,
             sample_rate: 44_100,
             cfg_hash: String::new(),
+            slot_ms: 1000,
         };
         assert_eq!(audio_bdt(Some(10), &meta), 0); // 10 + (960-1000) = -30 → clamped to 0
         assert_eq!(audio_bdt(Some(100), &meta), 60 * 44_100 / 1000); // 100 - 40 = 60ms
         assert_eq!(audio_bdt(None, &meta), 960 * 44_100 / 1000); // canonical anchor
+    }
+
+    #[test]
+    fn legacy_cache_meta_without_slot_ms_defaults_to_zero() {
+        let old_json = r#"{"kind":"Audio","pts_ms":1000,"first_audio_ms":1002,"sample_rate":48000,"cfg_hash":"abcd"}"#;
+        let parsed: FragMeta = serde_json::from_str(old_json).unwrap();
+        assert_eq!(parsed.slot_ms, 0);
     }
 
     #[test]
@@ -924,6 +938,7 @@ mod tests {
             first_audio_ms: 0,
             sample_rate: 0,
             cfg_hash: cfg_hash(b"cfgA"),
+            slot_ms: 1000,
         };
         {
             let mut c = Fmp4Cache::open(root.clone(), 1024);

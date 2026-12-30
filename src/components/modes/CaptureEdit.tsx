@@ -38,7 +38,14 @@ import { VirtualCamMonitor } from "../modules/Viewport/VirtualCamMonitor";
 import { Icon } from "../shared/Icon";
 import { TakePlayer, type TakePlayerApi, type PreviewState } from "../modules/Viewport/TakePlayer";
 import { Timeline } from "../shared/Timeline";
-import type { BufferedSnapshot, PlaybackStatus } from "../../lib/playbackBuffer";
+import {
+  itemIndex,
+  playbackToStoredMs,
+  storedToPlaybackMs,
+  type BufferedSnapshot,
+  type PlaybackItem,
+  type PlaybackStatus,
+} from "../../lib/playbackBuffer";
 import {
   TakeTranscriptControls,
   type TranscriptSelection,
@@ -534,6 +541,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const [playbackRetryable, setPlaybackRetryable] = createSignal(true);
   // REAL media duration of the previewing take (metadata is ~1 GOP short — scrubber fix).
   const [previewRealDurMs, setPreviewRealDurMs] = createSignal<number | undefined>();
+  // Resolved per-GOP plan for the previewing take (maps markers and hover thumbnails to the exact picture).
+  const [previewPlan, setPreviewPlan] = createSignal<readonly PlaybackItem[] | undefined>();
   // Audio level of the preview session — drives the "beside" meter placement variant.
   const [previewLevel, setPreviewLevel] = createSignal(0);
   // Stale-state guard: when the preview session changes or ends, the row buttons and the
@@ -543,6 +552,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     setPlaybackStatus(undefined);
     setPlaybackRetryable(true);
     setPreviewRealDurMs(undefined);
+    setPreviewPlan(undefined);
     setPreviewState(undefined);
     setPreviewLevel(0);
     setPlayerApi(undefined);
@@ -642,16 +652,20 @@ export function CaptureEdit(props: { active?: () => boolean }) {
       footage: footageOf(takeOnPageData()),
     };
   };
-  // marker ticks for the previewed take's scrubber (positionMs → % of take length).
+  // marker ticks for the previewed take's scrubber (stored positionMs → real playback picture → % of take length).
   const previewMarks = () => {
     const tk = takeOnPageData();
     const dur = previewRealDurMs() ?? tk?.durationMs ?? 0;
     if (!tk || !dur) return [];
-    return tk.markers.map((m) => ({
-      pct: Math.min(100, Math.max(0, (m.positionMs / dur) * 100)),
-      type: m.type === "star" ? ("star" as const) : ("flag" as const),
-      label: m.label ?? "",
-    }));
+    const plan = previewPlan();
+    return tk.markers.map((m) => {
+      const at = plan ? storedToPlaybackMs(plan, m.positionMs) : m.positionMs;
+      return {
+        pct: Math.min(100, Math.max(0, (at / dur) * 100)),
+        type: m.type === "star" ? ("star" as const) : ("flag" as const),
+        label: m.label ?? "",
+      };
+    });
   };
   // editable marker list for the inspector (id + formatted time + label).
   // Memoized so the SAME array reference is returned when the markers haven't actually changed
@@ -661,14 +675,16 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     () => {
       const tk = takeOnPageData();
       if (!tk) return [];
+      const plan = previewPlan();
       return tk.markers.map((m) => {
         // The marker's TYPE id doubles as the registry key (default registry ids mirror the
         // MarkerType values); a bound behavior other than "none" earns the row a run button.
         const def = markerTypes().find((d) => d.id === m.type);
+        const at = plan ? storedToPlaybackMs(plan, m.positionMs) : m.positionMs;
         return {
           id: m.id,
           type: m.type === "star" ? ("star" as const) : ("flag" as const),
-          time: mmss(m.positionMs),
+          time: mmss(at),
           label: m.label ?? "",
           behavior: def && def.behavior !== "none" ? def.behavior : undefined,
         };
@@ -707,8 +723,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     const d = (previewRealDurMs() ?? range?.dur ?? 0);
     if (!range || !d || !r.width) return;
     const ms = Math.max(0, Math.min(d, ((e.clientX - r.left) / r.width) * d));
+    const plan = previewPlan();
     const span = Math.max(0, range.last - range.first);
-    const seq = range.first + Math.round((ms / d) * span);
+    const seq = plan?.length
+      ? plan[itemIndex(plan as PlaybackItem[], ms, d)].seq
+      : range.first + Math.round((ms / d) * span);
     const cached = thumbCache.get(seq);
     setHoverThumb({ cx: e.clientX, cy: r.top, t: ms, uri: cached ?? undefined });
     if (thumbCache.has(seq) || thumbInflight || !hasTauri()) return;
@@ -877,7 +896,10 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const annotationTarget = () => {
     const on = takeOnPage();
     if (on.kind === "opened") {
-      return playerReady() ? { segmentId: on.segmentId, takeId: on.takeId, positionMs: playheadMs() } : undefined;
+      if (!playerReady()) return undefined;
+      const plan = previewPlan();
+      const positionMs = plan ? Math.round(playbackToStoredMs(plan, playheadMs())) : playheadMs();
+      return { segmentId: on.segmentId, takeId: on.takeId, positionMs };
     }
     return on.kind !== "deleted" && isRecording() ? ("recording" as const) : undefined;
   };
@@ -1333,6 +1355,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                         setPlaybackRetryable(canRetry);
                       }}
                       onDuration={(ms) => { if (session() === r && proj.project.id === r.projectId) setPreviewRealDurMs(ms); }}
+                      onPlan={(items) => { if (session() === r && proj.project.id === r.projectId) setPreviewPlan(items); }}
                       onLevel={(level) => { if (session() === r && proj.project.id === r.projectId) setPreviewLevel(level); }}
                       onCancel={() => { if (session() === r && proj.project.id === r.projectId) setPreviewTakeId(undefined); }}
                       hasWayBack
