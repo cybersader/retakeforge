@@ -23,11 +23,11 @@ You can rename **Segment 1** at any time by clicking its name or focusing the re
 
 ## 4. Retry or Rewind a Bad Take
 
-Press **R** (or global **Ctrl+Shift+T**) to retry the current take, or **Shift+R** (global **Ctrl+Shift+R**) to leave out only the last 10 seconds and go on. You can choose [how many seconds](../guides/segments-and-takes.md#rewind).
+Press **R** (or global **Ctrl+Shift+T**) to retry the current take, or **Shift+R** (global **Ctrl+Shift+R**) to leave out only the last 10 seconds and go on. Rewind moves the skipped seconds into an **OUT** row and shows a brief `Left out:` line beside **Export** for about 5 seconds once the skipped length is settled. You can choose [how many seconds](../guides/segments-and-takes.md#rewind).
 
 On macOS, global shortcuts use **Command** in place of **Ctrl** (for example, **Cmd+Shift+T** for Retry). After pressing **R**, record the replacement for about 10 seconds. The earlier Take stays in the project as an **Alternative** backup while the new Take records in the same Segment.
 
-If you want to drop the running Take completely instead of keeping it as an Alternative, press **X** (or click **Discard**). RetakeForge marks the running Take **Discarded** and keeps recording in a new Take inside the same Segment.
+If you want to drop the running Take completely instead of keeping it as an Alternative, press **X** (or click **Discard**). RetakeForge marks the running Take **Discarded** and keeps recording in a new Take inside the same Segment; because cuts happen at keyframes, up to about one second of the mistake can remain at the start of the next Take.
 
 ## 5. Record Two More Parts
 
@@ -67,6 +67,7 @@ Open the MP4 in a video player to confirm your chosen Takes and chapters play cl
 ## When Something Goes Wrong
 
 - **Disk space running low or full:** RetakeForge warns once per recording when less than about 10 minutes of space remain at the current bitrate. If space drops below 8 MB, recording stops immediately and shows a red banner with the last saved time, such as `Recording stopped because the disk is full. Saved up to 0:09. Make room, then press Start Recording.` Free space on that drive and click **Start Recording** to continue in a new Take without restarting OBS. Footage during the stopped gap is not recorded.
+- **Damaged or unreadable project:** If a project file is damaged or unreadable, it stays in **Choose a project** as a card explaining what is wrong. When a readable backup copy exists beside it, click **Open the copy from \<time\>** to open the backup while keeping the damaged file under another name beside it. If no readable backup exists, the card tells you your footage is still on disk and names the project folder.
 - **Closing the app while recording:** If you close RetakeForge during a Take, it stops recording first and waits up to about 10 seconds for the disk so the Take keeps everything up to closing. When you reopen RetakeForge, open your project from **Choose a project** and click **Start Recording** if you want to record more.
 - **Live preview is stuck or black:** The preview restarts automatically if it stalls. If it still cannot display video while packets are arriving, it shows `Video is arriving. The preview cannot show it.` Your recording continues unaffected.
 - **Export says FFmpeg is missing:** Install FFmpeg and restart RetakeForge. See [Installation](./installation.md#runtime-requirements-required-for-prebuilt-installers-and-source-builds).

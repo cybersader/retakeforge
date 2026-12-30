@@ -1391,5 +1391,43 @@ export async function libraryUnsavedTest(page, base) {
     return { PASS: menus.join() === "false,true,false,false,true", menus };
   });
 
+  await run("brokenClipCardSaysProblemOnce", async () => {
+    await navigate(page, `${base}/?fixture=library`);
+    await waitFor(page, () => Boolean(window.__RF_LIBRARY_FIXTURE__) && document.querySelectorAll("button[data-take-id]").length > 0);
+    await loseTheScreen();
+    await page.evaluate(() => {
+      const fixture = window.__RF_LIBRARY_FIXTURE__;
+      fixture.intercept = async req => {
+        if (req.op === "list") {
+          const reply = await fixture.library.reviewPort.step(req);
+          if (reply.kind === "takes") {
+            return {
+              ...reply,
+              broken: [
+                { take_id: "b".repeat(32), created_at_utc: "2026-12-28T12:00:00.000Z", problem: "missing" },
+              ],
+            };
+          }
+        }
+        return undefined;
+      };
+    });
+    await clickButtonByText(page, "Reopen Library");
+    await page.waitForSelector('[data-broken-clip="missing"]', { timeout: 10_000 });
+    const check = await page.evaluate(() => {
+      const card = document.querySelector('[data-broken-clip="missing"]');
+      const media = card?.querySelector(".rf-media-edge")?.textContent ?? "";
+      const words = card?.querySelector(".rf-clip-words")?.textContent ?? "";
+      const all = card?.textContent ?? "";
+      const matches = all.match(/Video file is missing/g) ?? [];
+      return {
+        count: matches.length,
+        inMedia: media.includes("Video file is missing"),
+        inWords: words.includes("Video file is missing"),
+      };
+    });
+    return { PASS: check.count === 1 && check.inMedia && !check.inWords, ...check };
+  });
+
   return { PASS: Object.values(results).every(r => r.PASS), results };
 }

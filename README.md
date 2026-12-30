@@ -92,13 +92,15 @@ Windows and macOS will show a warning the first time, because the installers are
 
 Known problems and limits:
 
-- On a busy Linux computer, the delayed picture in Replay can still go blank for a moment. In versions before alpha.9 this happened more often, and sometimes the picture did not come back.
-- Live Delay works best with hardware graphics on Linux. In a virtual machine it starts more slowly, and the picture can drop out briefly when the computer is busy.
-- Cuts are made at keyframes, which are about one second apart with the OBS settings below, so you cannot cut on an exact frame. The live preview in Capture runs about one keyframe interval plus a second behind OBS (about 2 to 3 seconds behind with 1-second keyframes).
-- Exported MP4 files and chapters have been verified with FFmpeg and `ffprobe` on Linux, and have not yet been tested in external video editors such as DaVinci Resolve or Premiere, on a physical Windows PC or Mac, or with a real camera on this version.
-- Nobody has tried Replay with a real TV, a real remote, or a real phone yet, and nobody has measured the delay on a TV connected by HDMI.
-- Clip sharing has only been tested on a single computer so far, never between two. It is turned off by default. The installers do not include the option to send a clip directly from one computer to another.
-- Replay can use a camera that is plugged into the computer, without OBS. We have only tried a real USB camera for a few minutes on an earlier version. This installed version has been tried with a virtual camera on Linux only, and has not been tried on a physical Windows PC or Mac.
+- Pressing **Discard** while recording can keep up to one second of the mistake at the beginning of the next Take.
+- Saved clips in the Library cannot be deleted from inside the app yet.
+- The recording app's Library shows only the open project, and trims made there do not count when you export the project.
+- In the recording app, **Undo** and **Redo** work only after streaming in OBS has stopped.
+- Projects recorded in earlier versions still show a slightly short length in the Segment list, though playback and export use the real length.
+- This version has not been tried on a physical Windows PC or Mac, with a real TV, remote, or phone, with a real camera, or in an external video editing program.
+- On a busy Linux computer, the delayed picture in Replay can still go blank for a moment, and Live Delay works best with hardware graphics rather than a virtual machine.
+- Cuts are made at keyframes, which are about one second apart with the OBS settings below, and the live preview in Capture runs about two to three seconds behind OBS with 1-second keyframes.
+- Clip sharing has only been tested on a single computer so far, is turned off by default, and the installers do not include direct computer-to-computer transfer.
 - When Replay uses a camera without OBS, the recording has no sound.
 
 The [alpha status page](docs-site/src/content/docs/early-access.md) has the full list, and the [roadmap](ROADMAP.md) shows what comes next.

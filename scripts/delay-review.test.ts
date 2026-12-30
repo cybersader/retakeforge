@@ -1546,8 +1546,19 @@ describe("broken clips in private review", () => {
     c.setDraftStartMs(1500);
     expect(await c.saveTrim()).toBe(false);
     expect(c.trimError()).toContain("drive is full");
+    expect(c.error()).toContain("drive is full");
+    c.toggleTrim();
+    expect(c.trimError()).toBe("");
+    expect(c.error()).toBe("");
+
+    c.toggleTrim();
+    c.setDraftStartMs(1500);
+    expect(await c.saveTrim()).toBe(false);
+    expect(c.trimError()).toContain("drive is full");
+    expect(c.error()).toContain("drive is full");
     c.discardTrim();
     expect(c.trimError()).toBe("");
+    expect(c.error()).toBe("");
 
     await c.prepareExport();
     c.setConsentChecked(true);
