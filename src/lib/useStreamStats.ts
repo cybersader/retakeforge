@@ -94,10 +94,123 @@ declare global {
   }
 }
 
-export function useStreamStats(intervalMs = 300): () => StreamStats {
-  const [stats, setStats] = createSignal<StreamStats>(SIM ? { ...IDLE, rtmp_port: 1935 } : IDLE);
+export interface SharedPollerHost {
+  fetchStats: () => Promise<StreamStats>;
+  setInterval: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
+  clearInterval: (id: ReturnType<typeof setInterval>) => void;
+  now?: () => number;
+  onTransition?: (next: StreamStats) => void;
+  onFailure?: (reason: string) => void;
+  onRecovered?: (repeats: number) => void;
+}
 
+/** An answer that takes longer than this is given up, because one lost answer must not stop the page for good. */
+export const LOST_ANSWER_MS = 5_000;
+
+export function createSharedStreamStatsPoller(host: SharedPollerHost) {
+  const [stats, setStats] = createSignal<StreamStats>(IDLE);
+  const pollFailures = createPollFailureTracker();
+  const subscribers = new Map<number, number>();
+  let nextId = 1;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let activeIntervalMs: number | undefined;
+  let inflight = 0;
+  let asked = 0;
+  let askedAt = 0;
+  const now = host.now ?? (() => performance.now());
+
+  const poll = async () => {
+    if (subscribers.size === 0 || (inflight && now() - askedAt < LOST_ANSWER_MS)) return;
+    const mine = ++asked;
+    inflight = mine;
+    askedAt = now();
+    try {
+      const next = await host.fetchStats();
+      if (mine !== asked) return; // A newer question has been asked since.
+      pollFailures.recordSuccess((_key, repeats) => {
+        host.onRecovered?.(repeats);
+      });
+      const prev = stats();
+      if (prev.is_streaming !== next.is_streaming || prev.is_paused !== next.is_paused) {
+        host.onTransition?.(next);
+      }
+      setStats(next);
+    } catch (error) {
+      if (mine !== asked) return;
+      const reason = sanitizeLogError(error);
+      pollFailures.recordFailure(reason, () => {
+        host.onFailure?.(reason);
+      });
+    } finally {
+      if (inflight === mine) inflight = 0;
+    }
+  };
+
+  const syncTimer = () => {
+    if (subscribers.size === 0) {
+      if (timer !== undefined) {
+        host.clearInterval(timer);
+        timer = undefined;
+      }
+      activeIntervalMs = undefined;
+      return;
+    }
+    const desired = Math.min(...subscribers.values());
+    if (timer === undefined || activeIntervalMs !== desired) {
+      if (timer !== undefined) host.clearInterval(timer);
+      activeIntervalMs = desired;
+      timer = host.setInterval(() => void poll(), desired);
+    }
+  };
+
+  const subscribe = (intervalMs: number): (() => void) => {
+    const id = nextId++;
+    const wasEmpty = subscribers.size === 0;
+    subscribers.set(id, Math.max(50, intervalMs));
+    syncTimer();
+    if (wasEmpty) void poll();
+    return () => {
+      subscribers.delete(id);
+      syncTimer();
+    };
+  };
+
+  return { stats, subscribe };
+}
+
+let tauriInvokePromise: Promise<(cmd: string) => Promise<StreamStats>> | undefined;
+function loadTauriStatsFetcher(): Promise<StreamStats> {
+  tauriInvokePromise ??= import("@tauri-apps/api/core").then(
+    ({ invoke }) => (cmd: string) => invoke<StreamStats>(cmd),
+  );
+  return tauriInvokePromise.then((invoke) => invoke("get_stream_stats"));
+}
+
+let sharedTauriPoller: ReturnType<typeof createSharedStreamStatsPoller> | undefined;
+function getSharedTauriPoller() {
+  sharedTauriPoller ??= createSharedStreamStatsPoller({
+    fetchStats: loadTauriStatsFetcher,
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (id) => clearInterval(id),
+    onTransition: (next) =>
+      log.info("stream", `streaming=${next.is_streaming} paused=${next.is_paused} gops=${next.gop_count}`),
+    onFailure: (reason) =>
+      log.warn("stream", "Stream status poll failed", {
+        command: "get_stream_stats",
+        error: reason,
+      }),
+    onRecovered: (repeats) =>
+      log.info("stream", "Stream status poll recovered", {
+        command: "get_stream_stats",
+        repeats,
+      }),
+  });
+  return sharedTauriPoller;
+}
+
+export function useStreamStats(intervalMs = 300): () => StreamStats {
   if (SIM) {
+    const [stats, setStats] = createSignal<StreamStats>({ ...IDLE, rtmp_port: 1935 });
     // Synthetic "live" stats that climb every second — mirrors the simSource take growth so the
     // viewport/transport "live" chrome is testable without Tauri (no real GOPs, so the viewport
     // canvas stays black — only the overlay/indicators are exercised).
@@ -131,44 +244,19 @@ export function useStreamStats(intervalMs = 300): () => StreamStats {
     return stats;
   }
 
-  if (!hasTauri()) return stats; // demo: stay idle
+  if (!hasTauri()) {
+    const [stats] = createSignal<StreamStats>(IDLE);
+    return stats;
+  }
 
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const pollFailures = createPollFailureTracker();
-  onMount(async () => {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const poll = async () => {
-      try {
-        const next = await invoke<StreamStats>("get_stream_stats");
-        pollFailures.recordSuccess((_key, repeats) => {
-          log.info("stream", "Stream status poll recovered", {
-            command: "get_stream_stats",
-            repeats,
-          });
-        });
-        const prev = stats();
-        // Log the moment the UI learns of a stream/pause transition, so the lag between
-        // OBS stopping and the UI reflecting it (target `frontend`, category [stream]) is
-        // measurable against the backend RtmpEvent (retakeforge::rtmp).
-        if (prev.is_streaming !== next.is_streaming || prev.is_paused !== next.is_paused) {
-          log.info("stream", `streaming=${next.is_streaming} paused=${next.is_paused} gops=${next.gop_count}`);
-        }
-        setStats(next);
-      } catch (error) {
-        const reason = sanitizeLogError(error);
-        pollFailures.recordFailure(reason, () => {
-          log.warn("stream", "Stream status poll failed", {
-            command: "get_stream_stats",
-            error: reason,
-          });
-        });
-      }
-    };
-    void poll();
-    timer = setInterval(() => void poll(), intervalMs);
+  const poller = getSharedTauriPoller();
+  let unsubscribe: (() => void) | undefined;
+  onMount(() => {
+    unsubscribe = poller.subscribe(intervalMs);
   });
   onCleanup(() => {
-    if (timer) clearInterval(timer);
+    unsubscribe?.();
+    unsubscribe = undefined;
   });
-  return stats;
+  return poller.stats;
 }

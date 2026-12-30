@@ -39,10 +39,36 @@ function revokeIfBlob(v: string | null | undefined): void {
 // the backend (the decode now runs off the async runtime via spawn_blocking, but each is still a
 // real ffmpeg process competing for CPU/IO). 3 keeps the UI filling without starving playback.
 const MAX_CONCURRENT = 3;
+export const MAX_CACHED_THUMBS = 512;
+
+function touchCache(seq: number, value: string | null): void {
+  cache.delete(seq);
+  cache.set(seq, value);
+}
+
+function setCache(seq: number, value: string | null): void {
+  const prev = cache.get(seq);
+  if (prev !== value) revokeIfBlob(prev);
+  cache.delete(seq);
+  cache.set(seq, value);
+  while (cache.size > MAX_CACHED_THUMBS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    revokeIfBlob(cache.get(oldest));
+    cache.delete(oldest);
+  }
+}
+
+export function thumbCacheSize(): number {
+  return cache.size;
+}
 
 /** Synchronously read a cached thumbnail (so a re-render shows it instantly). */
 export function cachedThumb(seq: number): string | null | undefined {
-  return cache.get(seq);
+  if (!cache.has(seq)) return undefined;
+  const value = cache.get(seq) ?? null;
+  touchCache(seq, value);
+  return value;
 }
 
 /**
@@ -51,7 +77,11 @@ export function cachedThumb(seq: number): string | null | undefined {
  * Callers should only request VISIBLE cells (the firehose stays small even before atlases).
  */
 export function requestThumb(seq: number, fetcher: Fetcher, prio = 0): Promise<string | null> {
-  if (cache.has(seq)) return Promise.resolve(cache.get(seq) ?? null);
+  if (cache.has(seq)) {
+    const value = cache.get(seq) ?? null;
+    touchCache(seq, value);
+    return Promise.resolve(value);
+  }
   const existing = inflight.get(seq);
   if (existing) return existing;
   const p = new Promise<string | null>((resolve) => {
@@ -70,13 +100,10 @@ function pump(): void {
     job
       .fetcher(job.seq)
       .then((u) => {
-        // Defensive: `requestThumb` dedupes so a seq is never fetched twice while cached/in-flight,
-        // but if that invariant is ever violated a stale blob URL must not be silently dropped.
-        if (u !== cache.get(job.seq)) revokeIfBlob(cache.get(job.seq));
-        cache.set(job.seq, u);
+        setCache(job.seq, u);
         job.resolve(u);
       })
-      .catch(() => { cache.set(job.seq, null); job.resolve(null); })
+      .catch(() => { setCache(job.seq, null); job.resolve(null); })
       .finally(() => { active--; inflight.delete(job.seq); pump(); });
   }
 }
