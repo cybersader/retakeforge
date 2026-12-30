@@ -18,16 +18,28 @@ export interface ActionDef {
 
 export const ACTION_DEFS: ActionDef[] = [
   { id: "rewind", icon: "⏪", lucide: "replay", label: "Rewind", title: "Scrap this take and start fresh · the take is discarded, not kept. Partial rewind coming.", group: 1 },
-  { id: "segment", icon: "＋", lucide: "plus", label: "Segment", title: "Start a new segment (N)", group: 1 },
-  { id: "take", icon: "＋", lucide: "plus", label: "Take", title: "New part · keep this take as Good and start a fresh take in this segment", group: 1 },
-  { id: "retry", icon: "↺", lucide: "refresh", label: "Retry", title: "Redo · keep this take as an Alternative (backup) and start a fresh take", group: 1 },
+  { id: "segment", icon: "＋", lucide: "plus", label: "Segment", title: "Start a new segment", group: 1 },
+  { id: "take", icon: "＋", lucide: "plus", label: "Take", title: "Keep this take as Good and start a fresh take in this segment", group: 1 },
+  { id: "retry", icon: "↺", lucide: "refresh", label: "Retry", title: "Keep this take as an Alternative backup and start a fresh take", group: 1 },
   { id: "good", icon: "★", lucide: "star", label: "Good", title: "Mark this take as the keeper", group: 2, variant: "good" },
   { id: "discard", icon: "✕", lucide: "x", label: "Discard", title: "Discard this take", group: 2, variant: "danger" },
-  { id: "marker", icon: "⚐", lucide: "flag", label: "Marker", title: "Drop a marker on this take (M)", group: 2 },
-  { id: "chapter", icon: "◆", lucide: "bookmark", label: "Chapter", title: "Drop a chapter marker on this take (C)", group: 2 },
+  { id: "marker", icon: "⚐", lucide: "flag", label: "Marker", title: "Drop a marker on this take", group: 2 },
+  { id: "chapter", icon: "◆", lucide: "bookmark", label: "Chapter", title: "Drop a chapter marker on this take", group: 2 },
   { id: "label", icon: "✎", lucide: "pencil", label: "Label", title: "Label this moment (coming soon)", group: 2 },
-  { id: "pause", icon: "⏸", lucide: "pause", label: "Pause", title: "Pause/resume organizing capture into takes (Space)", group: 3 },
+  { id: "pause", icon: "⏸", lucide: "pause", label: "Pause", title: "Pause or resume organizing capture into takes", group: 3 },
 ];
+
+/** Build the Action Bar hover title with the shortcut shown once and no middle dots. */
+export function actionButtonTitle(item: {
+  title: string;
+  keys?: string;
+  disabled?: boolean;
+  disabledReason?: string;
+}): string {
+  const keyPart = item.keys ? ` (${item.keys})` : "";
+  const disabledPart = item.disabled ? `, ${item.disabledReason ?? "nothing to act on right now"}` : "";
+  return `${item.title}${keyPart}${disabledPart}`;
+}
 const DEFAULT_ORDER = ACTION_DEFS.map((d) => d.id);
 const DEFS: Record<string, ActionDef> = Object.fromEntries(ACTION_DEFS.map((d) => [d.id, d]));
 

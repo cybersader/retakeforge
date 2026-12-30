@@ -48,6 +48,11 @@ import {
   Clock,
   Bookmark,
   HardDrive,
+  Maximize2,
+  Ellipsis,
+  TriangleAlert,
+  ArrowLeftRight,
+  Ban,
 } from "lucide-solid";
 
 const ICONS = {
@@ -91,6 +96,11 @@ const ICONS = {
   clock: Clock,
   bookmark: Bookmark,
   drive: HardDrive,
+  maximize: Maximize2,
+  more: Ellipsis,
+  alert: TriangleAlert,
+  swap: ArrowLeftRight,
+  ban: Ban,
 } as const;
 
 export type IconName = keyof typeof ICONS;

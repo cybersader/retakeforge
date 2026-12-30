@@ -1,7 +1,9 @@
-import { For, Show, createSignal, createEffect, onCleanup } from "solid-js";
+import { For, Show, createComputed, createSignal, createEffect, onCleanup } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import type { TakeState } from "../../types/primitives";
 import { TAKE_STATE, takeRowStatusLayout } from "./takeState";
-import { stateLabel } from "../../lib/takeStates";
+import { fmtClock } from "../../demo/sampleProject";
+import { shipsToOutput, stateLabel } from "../../lib/takeStates";
 import { StateMark } from "./StateMark";
 import { variant } from "../../lib/appearance";
 import { FocusIndicator } from "./FocusIndicator";
@@ -12,6 +14,20 @@ import { EditableName } from "./EditableName";
 import { makeDrag } from "../../lib/useDrag";
 import { isSegCollapsed, toggleSegCollapse, setAllSegsCollapsed, allSegsCollapsed } from "../../lib/segmentCollapse";
 import { Icon } from "./Icon";
+import { countLabel } from "../../lib/countLabel";
+
+/** The question "Delete?" stays for 2.5 seconds. A second click in that time is the answer. */
+const CONFIRM_MS = 2500;
+function createConfirm(): [asked: () => boolean, ask: (asked: boolean) => void] {
+  const [asked, setAsked] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
+  return [asked, (next) => {
+    clearTimeout(timer);
+    setAsked(next);
+    if (next) timer = setTimeout(() => setAsked(false), CONFIRM_MS);
+  }];
+}
 
 /**
  * SegmentBrowser — the segment list. Two fidelities:
@@ -47,11 +63,8 @@ export interface SegmentRowData {
 }
 
 function fmtTotal(takes: TakeTileData[]): string {
-  // segment duration = the active take's duration (the take that ships), else longest.
-  const active = takes.find((t) => t.current) ?? takes.reduce<TakeTileData | undefined>(
-    (a, t) => (!a || (t.durMs ?? 0) > (a.durMs ?? 0) ? t : a), undefined,
-  );
-  return active?.dur ?? "";
+  const total = takes.reduce((ms, take) => ms + (shipsToOutput(take.state) ? take.durMs ?? 0 : 0), 0);
+  return fmtClock(total);
 }
 
 /** Playback-session state mirrored onto a take row's play button. */
@@ -141,7 +154,7 @@ function TakeRow(props: {
   // Delete is destructive + there's no visible undo yet (the backend snapshot is undoable, but
   // the UI doesn't surface it), so require a two-click confirm: first click arms "Delete?", a
   // second within ~2.5s deletes; otherwise it disarms.
-  const [confirmDel, setConfirmDel] = createSignal(false);
+  const [confirmDel, setConfirmDel] = createConfirm();
   return (
     <div
       onClick={props.onSelect}
@@ -254,7 +267,7 @@ function TakeRow(props: {
           onClick={(e) => {
             e.stopPropagation();
             if (confirmDel()) { props.onDelete!(); setConfirmDel(false); }
-            else { setConfirmDel(true); setTimeout(() => setConfirmDel(false), 2500); }
+            else setConfirmDel(true);
           }}
           title={confirmDel() ? "Click again to delete this take" : "Delete take"}
           class={
@@ -359,7 +372,7 @@ function ScrollMinimap(props: {
         {(s) => (
           <div
             onClick={() => jumpTo(s.id)}
-            title={`${s.name} · ${s.takes} takes`}
+            title={`${s.name}, ${countLabel(s.takes, "take")}`}
             class="flex min-h-[6px] cursor-pointer flex-col gap-px overflow-hidden rounded-sm bg-surface p-px hover:bg-surface-raised"
             style={{ "flex-grow": String(Math.max(1, s.takes)) }}
           >
@@ -382,6 +395,8 @@ function ScrollMinimap(props: {
 }
 
 export function SegmentBrowser(props: {
+  /** Numbers of Segments and Takes come back in other projects. Rows never outlive theirs. */
+  projectId?: number;
   segments: SegmentRowData[];
   takesFor?: (segmentId: number) => TakeTileData[];
   selectedId?: number;
@@ -471,6 +486,16 @@ export function SegmentBrowser(props: {
   // using the shared makeDrag pointer primitive (drag threshold preserves clicks; Esc cancels).
   const [dragSegId, setDragSegId] = createSignal<number>();
   const [dropAt, setDropAt] = createSignal<number>(); // boundary index 0..n
+  // The page describes its Segments and Takes anew several times a second. A row is the same row as long
+  // as it is about the same Segment or Take, so its question, the focus and the pointer stay with it.
+  const [rows, setRows] = createStore<SegmentRowData[]>([]);
+  let rowsOf: number | undefined;
+  createComputed(() => {
+    const next = props.segments;
+    if (props.projectId !== rowsOf) setRows(reconcile([]));
+    rowsOf = props.projectId;
+    setRows(reconcile(next, { key: "id" }));
+  });
   const computeDrop = (y: number): number | undefined => {
     const el = listEl();
     if (!el) return undefined;
@@ -623,7 +648,7 @@ export function SegmentBrowser(props: {
         </Show>
         <span class="text-xs font-semibold uppercase tracking-wide text-text-secondary">Segments</span>
         <span class="text-[10px] text-text-secondary">
-          {props.segments.length} · {totalTakes()} takes
+          {countLabel(props.segments.length, "segment")}, {countLabel(totalTakes(), "take")}
         </span>
       </div>
       {/* body row: scrollable cards list + (rich-mode only) scroll-minimap.
@@ -633,13 +658,15 @@ export function SegmentBrowser(props: {
       <div class="flex min-h-0 flex-1">
       <div ref={setListEl} class="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-y-auto p-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {/* Start Recording lives in the Transport alongside recording status. */}
-        <For each={props.segments}>
+        <For each={rows}>
           {(s, segIdx) => {
-            const takes = () => props.takesFor?.(s.id) ?? [];
+            const [takeRows, setTakeRows] = createStore<TakeTileData[]>([]);
+            createComputed(() => setTakeRows(reconcile(props.takesFor?.(s.id) ?? [], { key: "key" })));
+            const takes = () => takeRows;
             const maxMs = () => takes().reduce((m, t) => Math.max(m, t.durMs ?? 0), 0);
             // Per-segment two-click delete confirm (same idiom as the take trash): the signal
             // lives inside the For render so confirm state never bleeds across segments.
-            const [confirmDelSeg, setConfirmDelSeg] = createSignal(false);
+            const [confirmDelSeg, setConfirmDelSeg] = createConfirm();
             return (
               <Show
                 when={props.takesFor}
@@ -704,8 +731,8 @@ export function SegmentBrowser(props: {
                         title="Rename segment"
                       />
                     </Show>
-                    <span class="shrink-0 rounded bg-surface px-1.5 py-px text-[10px] text-text-secondary">{s.takes} takes</span>
-                    <span class="shrink-0 font-mono text-[10px] text-text-secondary">{fmtTotal(takes())}</span>
+                    <span class="shrink-0 rounded bg-surface px-1.5 py-px text-[10px] text-text-secondary">{countLabel(s.takes, "take")}</span>
+                    <span data-rf-name="Segment duration" class="shrink-0 font-mono text-[10px] text-text-secondary">{fmtTotal(takes())}</span>
                     {/* Anchor here: move the recording target to this segment (also starts a fresh
                         take immediately if recording). Visibility follows the `anchor-controls`
                         variant (hover glyph by default, or always-visible button). */}
@@ -759,7 +786,7 @@ export function SegmentBrowser(props: {
                         onClick={(e) => {
                           e.stopPropagation();
                           if (confirmDelSeg()) { props.onDeleteSegment!(s.id); setConfirmDelSeg(false); }
-                          else { setConfirmDelSeg(true); setTimeout(() => setConfirmDelSeg(false), 2500); }
+                          else setConfirmDelSeg(true);
                         }}
                         title={confirmDelSeg() ? "Click again to delete this segment" : "Delete empty segment"}
                         class={
@@ -803,7 +830,7 @@ export function SegmentBrowser(props: {
                         <>
                           <TakeDropLine segId={s.id} at={ti()} />
                           <div
-                            onPointerDown={takeRowDrag(s.id, t.takeId, !!t.recording)}
+                            onPointerDown={(e) => takeRowDrag(s.id, t.takeId, !!t.recording)?.(e)}
                             class={
                               "group/trow relative touch-none transition-[padding] " +
                               // For the after-time anchor variant, reserve a right gutter on hover so

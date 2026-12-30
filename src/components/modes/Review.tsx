@@ -3,11 +3,11 @@ import { createSignal, createMemo, For, Show } from "solid-js";
 import { ViewportControls, type ViewportControlsValue } from "../shared/ViewportControls";
 import { OverflowBar, type OverflowItem } from "../shared/OverflowBar";
 import { TakeTile, type TakeTileData } from "../shared/TakeTile";
+import { Icon } from "../shared/Icon";
 import { Compare } from "./Compare";
 import { useProject } from "../../state/projectStore";
 import { useCommands } from "../../lib/commands";
 
-const SEGMENT_ID = 1; // Review is scoped to one segment (demo: Intro)
 
 /**
  * Review: single-take deep-view mode layout:
@@ -110,20 +110,28 @@ function Transport() {
 
 export function Review() {
   const proj = useProject();
-  const takes = createMemo(() => proj.takeTiles(SEGMENT_ID));
-  // focused take for keyboard nav — defaults to the current (active) take.
+  // Review is scoped to one Segment, the first of the project.
+  const segment = () => proj.project.segments[0];
+  const takes = createMemo(() => { const s = segment(); return s ? proj.takeTiles(s.id) : []; });
+  // Nothing is chosen until the person chooses it: A and D change what is in the video.
   const [focusedId, setFocusedId] = createSignal<number | undefined>();
-  const focused = () => focusedId() ?? takes().find((t) => t.current)?.takeId;
+  const focused = () => takes().find((t) => t.takeId === focusedId())?.takeId;
+  const heading = () => {
+    const take = takes().find((t) => t.takeId === focused());
+    const name = segment()?.label ?? `Segment ${segment()?.id}`;
+    return take ? `${name}, Take ${take.n}` : "Choose a Take";
+  };
   const activeId = () => takes().find((t) => t.current)?.takeId;
   const moveFocus = (d: number) => {
     const list = takes();
-    const i = Math.max(0, list.findIndex((t) => t.takeId === focused()));
-    const next = list[(i + d + list.length) % list.length];
+    const i = list.findIndex((t) => t.takeId === focused());
+    const next = i < 0 ? list.at(d > 0 ? 0 : -1) : list[(i + d + list.length) % list.length];
     if (next?.takeId != null) setFocusedId(next.takeId);
   };
   const onFocused = (state: "active" | "discarded" | "alternative") => {
     const id = focused();
-    if (id != null) proj.actions.setTakeState(SEGMENT_ID, id, state);
+    const on = segment();
+    if (on && id != null) proj.actions.setTakeState(on.id, id, state);
   };
 
   // Compare sub-workflow: B = focused take, A = active take. If focus is already on
@@ -149,12 +157,12 @@ export function Review() {
   ]);
 
   const actions = (): OverflowItem[] => [
-    { id: "active", label: "Set active", icon: "★ ", variant: "primary", title: "Set as active take (A)", onClick: () => onFocused("active") },
-    { id: "compare", label: "Compare", icon: "⇆ ", title: "Compare focused take with active (\\)", onClick: openCompare },
-    { id: "split", label: "Split", icon: "✂ ", title: "Split take (S)" },
-    { id: "tag", label: "Tag", icon: "🏷 ", title: "Add tag (T)" },
-    { id: "note", label: "Note", icon: "✎ ", title: "Add note (N)" },
-    { id: "discard", label: "Discard", icon: "🗑 ", title: "Discard take (D)", onClick: () => onFocused("discarded") },
+    { id: "active", label: "Set active", icon: <Icon name="star" size={13} />, variant: "primary", title: "Set as active take (A)", onClick: () => onFocused("active") },
+    { id: "compare", label: "Compare", icon: <Icon name="swap" size={13} />, title: "Compare focused take with active (\\)", onClick: openCompare },
+    { id: "split", label: "Split", icon: <Icon name="cut" size={13} />, title: "Split take (S)" },
+    { id: "tag", label: "Tag", icon: <Icon name="tag" size={13} />, title: "Add tag (T)" },
+    { id: "note", label: "Note", icon: <Icon name="pencil" size={13} />, title: "Add note (N)" },
+    { id: "discard", label: "Discard", icon: <Icon name="trash" size={13} />, title: "Discard take (D)", onClick: () => onFocused("discarded") },
   ];
 
   const [vp, setVp] = createStore<ViewportControlsValue>({
@@ -166,7 +174,7 @@ export function Review() {
   return (
     <div class="relative flex min-h-0 flex-1 flex-col bg-surface text-text-primary">
       <div class="flex shrink-0 items-center gap-3 border-b border-border px-3 py-1.5">
-        <span class="text-xs text-text-secondary">Seg 2 · Take 2 · <span class="font-mono">J/K</span> across takes · <span class="font-mono">\</span> compare</span>
+        <span class="text-xs text-text-secondary">{heading()} · <span class="font-mono">J/K</span> across takes · <span class="font-mono">\</span> compare</span>
         <div class="flex-1" />
         <OverflowBar items={actions()} class="max-w-[60%] justify-end" />
       </div>
@@ -185,9 +193,9 @@ export function Review() {
           <div class="zone-fill">
             <div class="relative flex flex-1 items-center justify-center bg-black text-5xl text-text-secondary">
               <div class="absolute left-1.5 top-1.5 rounded bg-black/55 px-2 py-0.5 text-xs text-white backdrop-blur-sm">
-                Review · Seg 2 Take 2
+                Review, {heading()}
               </div>
-              ▶
+              <Icon name="play" size={32} />
               <Show when={vp.statsOverlay}>
                 <div class="absolute bottom-1.5 left-1.5 rounded bg-black/50 px-1.5 py-1 font-mono text-[10px] text-gray-200 backdrop-blur-sm">
                   00:15 / 00:47
@@ -211,7 +219,7 @@ export function Review() {
       <Show when={compareB() != null}>
         <div data-overlay="Compare" class="absolute inset-0 z-40 flex flex-col bg-surface/95 backdrop-blur-sm">
           <Compare
-            seg={SEGMENT_ID}
+            seg={segment()?.id}
             takeA={activeId()}
             takeB={compareB()!}
             onClose={() => setCompareB(null)}

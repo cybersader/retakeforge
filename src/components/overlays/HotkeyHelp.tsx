@@ -1,10 +1,13 @@
 import { For, Show, onCleanup, onMount } from "solid-js";
-import { useCommandRegistry, fmtKeys, type Command } from "../../lib/commands";
+import { useCommandRegistry, fmtKeys } from "../../lib/commands";
+import { helpShortcutGroups } from "../../lib/creatorUi";
+import { globalBindings } from "../../lib/globalKeymap";
 import { effectiveKeys } from "../../lib/keymap";
 import { eventComboCandidates, isTypingTarget, normalize } from "../../lib/useHotkey";
 
 export const HELP_COMMAND_ID = "app.help";
 export const HELP_DEFAULT_KEYS = ["?", "f1"];
+export { helpShortcutGroups, type HelpKeyChip, type HelpShortcutEntry } from "../../lib/creatorUi";
 
 /** Match key release against effective help bindings, including numpad and symbol fallbacks. */
 export function isHelpRelease(e: KeyboardEvent, keys: readonly string[]): boolean {
@@ -98,16 +101,7 @@ export function HotkeyHelp(props: {
   });
   onCleanup(() => removeLifecycle?.());
 
-  const grouped = () => {
-    const commands = (registry?.commands() ?? []).filter((command) => effectiveKeys(command.id, command.keys).length);
-    const groups = new Map<string, Command[]>();
-    for (const command of commands) {
-      const group = groups.get(command.group) ?? [];
-      group.push(command);
-      groups.set(command.group, group);
-    }
-    return [...groups.entries()];
-  };
+  const grouped = () => helpShortcutGroups(registry?.commands() ?? [], { globals: globalBindings() });
   const releaseHint = () => {
     const labels = helpKeys().map(fmtKeys);
     if (!labels.length) return "Esc or click outside to close";
@@ -135,7 +129,7 @@ export function HotkeyHelp(props: {
                 <div>
                   <div class="mb-1.5 flex items-center gap-1.5">
                     <span class="text-xs font-semibold uppercase tracking-wide text-accent">{group}</span>
-                    <Show when={commands.some((command) => command.scope)}>
+                    <Show when={commands.some((entry) => entry.command.scope)}>
                       <span
                         title="These keys fire only when this panel has keyboard focus; click the panel to focus it."
                         class="rounded bg-surface-inset px-1 py-px text-[9px] font-medium normal-case tracking-normal text-text-secondary"
@@ -146,14 +140,25 @@ export function HotkeyHelp(props: {
                   </div>
                   <div class="flex flex-col gap-1">
                     <For each={commands}>
-                      {(command) => (
+                      {(entry) => (
                         <div class="flex items-center justify-between gap-3 text-sm">
-                          <span class="text-text-primary">{command.title}</span>
-                          <span class="flex gap-1">
-                            <For each={effectiveKeys(command.id, command.keys)}>
-                              {(key) => (
-                                <kbd class="rounded border border-border bg-surface-inset px-1.5 py-0.5 font-mono text-[11px] text-text-secondary">
-                                  {fmtKeys(key)}
+                          <span class="text-text-primary">{entry.command.title}</span>
+                          <span class="flex flex-wrap justify-end gap-1">
+                            <For each={entry.chips}>
+                              {(chip) => (
+                                <kbd
+                                  title={chip.global ? "Global shortcut (works while another app is focused)" : undefined}
+                                  class={
+                                    "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] " +
+                                    (chip.global
+                                      ? "border-success/40 bg-success/10 text-success"
+                                      : "border-border bg-surface-inset text-text-secondary")
+                                  }
+                                >
+                                  <span>{chip.label}</span>
+                                  <Show when={chip.global}>
+                                    <span class="font-sans text-[9px] font-medium uppercase tracking-wide opacity-80">global</span>
+                                  </Show>
                                 </kbd>
                               )}
                             </For>
@@ -173,13 +178,13 @@ export function HotkeyHelp(props: {
                 onClick={() => jump("hotkeys")}
                 class="rounded border border-border bg-surface px-2 py-0.5 text-text-primary hover:border-accent hover:text-accent"
               >
-                Rebind keys · Settings → Hotkeys
+                Hotkeys settings
               </button>
               <button
                 onClick={() => jump("overview")}
                 class="rounded border border-border bg-surface px-2 py-0.5 text-text-primary hover:border-accent hover:text-accent"
               >
-                Edit your tools · Settings → Actions
+                Action bar settings
               </button>
             </div>
           </Show>

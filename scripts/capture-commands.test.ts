@@ -21,6 +21,7 @@ function harness() {
   let sourceStatus: SourceStatus = "live";
   let streaming = true;
   let paused = false;
+  let armed: boolean | undefined;
   let preview: CapturePreviewContext | undefined;
   let modePlayback: PreviewPlayback | undefined;
   const calls: Array<{ action: string; args: unknown[] }> = [];
@@ -36,15 +37,17 @@ function harness() {
     abandonActive: action("abandonActive"),
     setTakeState: action("setTakeState") as ProjectActions["setTakeState"],
     addMarker: action("addMarker") as ProjectActions["addMarker"],
+    markRecording: action("markRecording") as ProjectActions["markRecording"],
   } satisfies Pick<
     ProjectActions,
-    "newSegment" | "startRecording" | "retry" | "newTake" | "abandonActive" | "setTakeState" | "addMarker"
+    "newSegment" | "startRecording" | "retry" | "newTake" | "abandonActive" | "setTakeState" | "addMarker" | "markRecording"
   >;
   const controller = new CaptureCommandController({
     state: {
       project: () => project,
       sourceStatus: () => sourceStatus,
       streaming: () => streaming,
+      armed: () => armed,
       paused: () => paused,
       preview: () => preview,
       modePlayback: () => modePlayback,
@@ -65,12 +68,26 @@ function harness() {
     setPreview(value: CapturePreviewContext | undefined) { preview = value; },
     setModePlayback(value: PreviewPlayback | undefined) { modePlayback = value; },
     setStreaming(value: boolean) { streaming = value; },
+    setArmed(value: boolean | undefined) { armed = value; },
     setPaused(value: boolean) { paused = value; },
     setSourceStatus(value: SourceStatus) { sourceStatus = value; },
   };
 }
 
 describe("CaptureCommandController", () => {
+  test("the backend decides whether something is recorded, not an old project", async () => {
+    const h = harness();
+    h.setArmed(false);
+    for (const command of ["capture.retry", "capture.take", "capture.rewind", "capture.pause", "capture.pause.on"]) {
+      expect(h.controller.status(command, { source: "global" }).available).toBe(false);
+    }
+    await h.controller.run("capture.start", { source: "ui" });
+    expect(h.calls).toEqual([{ action: "startRecording", args: [] }]);
+    h.setArmed(true);
+    await h.controller.run("capture.start", { source: "ui" });
+    expect(h.calls).toHaveLength(1);
+  });
+
   test("structural Project actions remain available without a mounted preview owner", async () => {
     const h = harness();
     h.setPreview(undefined);
@@ -113,6 +130,46 @@ describe("CaptureCommandController", () => {
     switched.id = h.project.id + 1;
     h.project = switched;
     expect(h.controller.status("capture.chapter", { source: "global" }).available).toBe(false);
+  });
+
+  test("without a Take the page says why, in the same words for a button and a key", () => {
+    const h = harness();
+    h.setPreview({ projectId: h.project.id, noTarget: "Open a Take first." });
+    for (const command of ["capture.good", "capture.discard", "capture.marker", "capture.chapter"]) {
+      for (const source of ["ui", "local", "global"] as const) {
+        expect(h.controller.status(command, { source })).toEqual({ available: false, reason: "Open a Take first." });
+      }
+    }
+  });
+
+  test("on another page the keys of Capture do nothing, and global hotkeys act on the recording", async () => {
+    const h = harness();
+    const running = { segmentId: h.segment.id, takeId: h.take.id };
+    h.setPreview({ projectId: h.project.id, hidden: true, stateTarget: running, annotationTarget: "recording" });
+    const keys = ACTION_CATALOG.map((entry) => entry.commandId).filter((id) => !/start|pause|label/.test(id));
+    expect(keys).toHaveLength(8);
+    for (const command of keys) {
+      expect(h.controller.status(command, { source: "local" }).available).toBe(false);
+      expect(h.controller.status(command, { source: "global" }).available).toBe(true);
+    }
+    await expect(h.controller.run("capture.discard", { source: "local" })).rejects.toThrow();
+    expect(h.calls).toEqual([]);
+    await h.controller.run("capture.discard", { source: "global" });
+    expect(h.calls).toEqual([{ action: "setTakeState", args: [h.segment.id, h.take.id, "discarded"] }]);
+    for (const command of ["capture.start", "capture.pause"]) {
+      expect(h.controller.status(command, { source: "local" }).available).toBe(true);
+    }
+  });
+
+  test("a mark while recording leaves the place to the backend", async () => {
+    const h = harness();
+    h.setPreview({ projectId: h.project.id, annotationTarget: "recording" });
+    await h.controller.run("capture.marker", { source: "ui" });
+    await h.controller.run("capture.chapter", { source: "global" });
+    expect(h.calls).toEqual([
+      { action: "markRecording", args: [undefined] },
+      { action: "markRecording", args: [{ kind: "promote-to-chapter" } satisfies MarkerBehavior] },
+    ]);
   });
 
   test("marker and chapter share the exact annotation target, with atomic chapter behavior", async () => {

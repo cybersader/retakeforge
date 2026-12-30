@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { createLiveVideo, LIVE_ANSWER_MS, LIVE_STALE_MS, type LiveState } from "../src/lib/liveVideo";
 import { screensChanged } from "../src/ipc/screens";
-import { LIVE_PART_MAX_BYTES, stageLive } from "../src/ipc/delayLoop";
+import { LIVE_NEXT_AFTER, LIVE_PART_MAX_BYTES, stageLive } from "../src/ipc/delayLoop";
 import type { StageIO } from "../src/lib/delayStage";
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>(done => setImmediate(done)); };
 
-function bench() {
+function bench(initOpts?: { shared?: boolean }) {
   const states: LiveState[] = [], asked: string[] = [], signals: AbortSignal[] = [], players: { video: FakeVideo; released: boolean }[] = [];
   const timers = new Map<() => void, number>();
-  const opts = { status: 200, run: "1/2/0", pictures: 5, supported: true, silent: false };
+  const opts = { status: 200, run: "1/2/0", pictures: 5, supported: true, silent: false, shared: !!initOpts?.shared, hole: 0 };
   let now = 0, last = 0;
   class FakeVideo extends EventTarget {
     muted = false; currentTime = 0; src = ""; dataset: Record<string, string> = {}; plays = 0; paused = true; emptied = false;
@@ -37,10 +37,15 @@ function bench() {
       if (opts.silent) return new Promise<Response>(() => {});
       const headers: Record<string, string> = { "x-rf-proto": "1", "cache-control": "no-store", "x-rf-run": opts.run };
       if (opts.status !== 200) return new Response(null, { status: opts.status, headers: { "x-rf-proto": "1" } });
-      if (url.endsWith("/init")) return new Response(new Uint8Array([1]), { headers: { ...headers, "content-length": "1", "x-rf-last": "0", "x-rf-codec": "avc1.42C01F" } });
-      if (!opts.pictures) return new Response(null, { status: 204, headers: { ...headers, "x-rf-last": String(last) } });
-      last += opts.pictures;
-      return new Response(new Uint8Array(opts.pictures).fill(7), { headers: { ...headers, "content-length": String(opts.pictures), "x-rf-last": String(last) } });
+      if (url.endsWith("/init")) {
+        last = 0;
+        return new Response(new Uint8Array([1]), { headers: { ...headers, "content-length": "1", "x-rf-after": "0", "x-rf-last": opts.shared ? LIVE_NEXT_AFTER : "0", "x-rf-codec": "avc1.42C01F" } });
+      }
+      const begin = last + opts.hole;
+      opts.hole = 0;
+      if (!opts.pictures) return new Response(null, { status: 204, headers: { ...headers, "x-rf-after": String(begin), "x-rf-last": String(begin) } });
+      last = begin + opts.pictures;
+      return new Response(new Uint8Array(opts.pictures).fill(7), { headers: { ...headers, "content-length": String(opts.pictures), "x-rf-after": String(begin), "x-rf-last": String(last) } });
     },
     create() {
       const player = { video: new FakeVideo(), released: false };
@@ -186,18 +191,50 @@ describe("the live picture of a private screen", () => {
     expect(b.players.length).toBe(1); b.players[0].video.present(); expect(b.states.at(-1)).toBe("showing");
     b.live.stop();
   });
-  test("stops reading where the answer said it ends, or without a length", async () => {
-    const headers = { "x-rf-proto": "1", "cache-control": "no-store", "x-rf-run": "1/2/0", "x-rf-last": "3" };
-    const answer = (length: string | undefined, size: number) => {
+  test("reuses the shared address, restarts on a hole, and stays on the same player without one", async () => {
+    const b = bench({ shared: true }); await settle();
+    b.players[0].video.present();
+    await b.advance(400);
+    expect(b.players.length).toBe(1);
+    const framePolls = b.asked.filter(p => p.startsWith("frames/"));
+    expect(framePolls.length).toBeGreaterThanOrEqual(4);
+    expect(framePolls.every(p => p === `frames/1/2/0/${LIVE_NEXT_AFTER}`)).toBe(true);
+    // A missing answer or another reader advances the server boundary; the page restarts immediately.
+    b.opts.hole = 5;
+    await b.advance(200);
+    expect(b.players.length).toBe(2);
+    gone(b.players[0]);
+    expect(b.states).not.toContain("none");
+    expect(b.states).not.toContain("denied");
+    b.players[1].video.present();
+    await b.advance(300);
+    expect(b.players.length).toBe(2);
+    b.live.stop(); gone(b.players[1]);
+  });
+  test("refuses a body longer or shorter than announced, or without length or boundary header", async () => {
+    const base = { "x-rf-proto": "1", "cache-control": "no-store", "x-rf-run": "1/2/0", "x-rf-after": "0", "x-rf-last": "3" };
+    const answer = (length: string | undefined, size: number, extra: Record<string, string | undefined> = {}) => {
       let sent = 0;
       const body = new ReadableStream({ pull(c) { if (sent >= size) return c.close(); sent += 100; c.enqueue(new Uint8Array(100)); } });
-      const io = { windows: false, fetch: async () => new Response(body, { headers: length ? { ...headers, "content-length": length } : headers }) } as unknown as StageIO;
+      const headers: Record<string, string> = { ...base };
+      if (length !== undefined) headers["content-length"] = length;
+      for (const [k, v] of Object.entries(extra)) {
+        if (v === undefined) delete headers[k];
+        else headers[k] = v;
+      }
+      const io = { windows: false, fetch: async () => new Response(body, { headers }) } as unknown as StageIO;
       return { ask: stageLive(io, new AbortController().signal, { run: "1/2/0", after: "0" }), sent: () => sent };
     };
-    expect((await answer("300", 300).ask).bytes!.length).toBe(300);
-    for (const [length, size] of [["300", 100_000], ["300", 200], [undefined, 300], [String(LIVE_PART_MAX_BYTES + 1), 300]] as const) {
-      const a = answer(length, size);
-      await expect(a.ask).rejects.toThrow(); expect(a.sent()).toBeLessThan(1000);
+    const ok = await answer("300", 300).ask;
+    expect(ok.bytes!.length).toBe(300);
+    expect(ok.after).toBe("0");
+    for (const [length, size] of [["300", 100_000], ["300", 200]] as const) {
+      await expect(answer(length, size).ask).rejects.toThrow();
+    }
+    for (const [length, extra] of [[undefined, {}], [String(LIVE_PART_MAX_BYTES + 1), {}], ["300", { "x-rf-after": undefined }]] as const) {
+      const a = answer(length, 300, extra);
+      await expect(a.ask).rejects.toThrow();
+      expect(a.sent()).toBeLessThanOrEqual(100);
     }
   });
 });

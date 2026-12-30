@@ -13,6 +13,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Configuration for the ring buffer
@@ -222,32 +223,70 @@ impl<'de> Deserialize<'de> for SourceId {
 
 /// Raw first/last frame timestamps (any frame kind) actually present in one GOP payload.
 ///
-/// This is measured frame evidence, not `Gop.duration` arithmetic: `Gop.duration` is
-/// `last_video_pts - first_video_pts` (or a fallback), while these bounds also see audio frames
-/// that trail the last video frame. `None` means the GOP holds no frames at all.
+/// This is measured frame evidence, not `Gop.duration` arithmetic: `Gop.duration` also counts the
+/// length of the last frame, while these bounds are the times at which frames begin, audio
+/// included. `None` means the GOP holds no frames at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameBounds {
     pub first_ms: u32,
     pub last_ms: u32,
+    /// Where the last picture and the last sound end, going by the frames before them. Without a
+    /// frame to compare with, this is where they begin.
+    pub picture_end_ms: u32,
+    pub sound_end_ms: u32,
+}
+
+/// Collects `FrameBounds` frame by frame, so a reader can skip the payloads.
+#[derive(Debug, Default)]
+pub struct FrameBoundsMeter {
+    span: Option<(u32, u32)>,
+    /// First, last, last step and number of steps, for pictures and for sound.
+    tracks: [Option<(u32, u32, u32, u32)>; 2],
+}
+
+impl FrameBoundsMeter {
+    /// `payload` may be cut after two bytes. Only pictures and sound count.
+    pub fn add(&mut self, is_video: bool, at: u32, payload: &[u8]) {
+        if !crate::video::is_media_packet(is_video, payload) {
+            return;
+        }
+        let (first, last) = self.span.unwrap_or((at, at));
+        self.span = Some((first.min(at), last.max(at)));
+        let track = &mut self.tracks[usize::from(!is_video)];
+        *track = Some(match *track {
+            None => (at, at, 0, 0),
+            Some((first, last, _, steps)) => {
+                (first, last.max(at), at.saturating_sub(last), steps + 1)
+            }
+        });
+    }
+
+    pub fn finish(self) -> Option<FrameBounds> {
+        let (first_ms, last_ms) = self.span?;
+        let [picture_end_ms, sound_end_ms] = self.tracks.map(|track| match track {
+            None => first_ms,
+            Some((_, last, _, 0)) => last,
+            Some((first, last, step, steps)) => {
+                let mean = (last.saturating_sub(first) + steps / 2) / steps;
+                last.saturating_add(step.min(mean))
+            }
+        });
+        Some(FrameBounds {
+            first_ms,
+            last_ms,
+            picture_end_ms,
+            sound_end_ms,
+        })
+    }
 }
 
 impl FrameBounds {
     pub fn of(gop: &Gop) -> Option<Self> {
-        let mut bounds: Option<FrameBounds> = None;
+        let mut meter = FrameBoundsMeter::default();
         for frame in &gop.frames {
-            let ts = frame.timestamp_ms;
-            bounds = Some(match bounds {
-                None => FrameBounds {
-                    first_ms: ts,
-                    last_ms: ts,
-                },
-                Some(current) => FrameBounds {
-                    first_ms: current.first_ms.min(ts),
-                    last_ms: current.last_ms.max(ts),
-                },
-            });
+            meter.add(frame.is_video, frame.timestamp_ms, &frame.data);
         }
-        bounds
+        meter.finish()
     }
 }
 
@@ -323,7 +362,12 @@ pub struct RingSnapshotLockPoisoned;
 /// Trait for buffer operations
 pub trait GopBuffer: Send + Sync {
     /// Allocate the next global identity and return publication evidence from the same write lock.
-    fn push_next(&self, gop: Gop) -> PushedGop;
+    fn push_next(&self, gop: Gop) -> PushedGop {
+        self.push_shared(gop).0
+    }
+
+    /// `push_next`, and the stored group itself. It is shared with the buffer, not copied.
+    fn push_shared(&self, gop: Gop) -> (PushedGop, Arc<SequencedGop>);
 
     /// Return the generation and codec epoch stored at the push site.
     fn ingest_evidence(&self, seq: u64) -> Option<GopIngestEvidence>;

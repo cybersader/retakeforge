@@ -113,6 +113,7 @@ pub(super) fn remux(input: &Path, metadata: &Path, output: &Path) -> Result<()> 
     let origin = unsafe { (*source.as_ptr()).start_time };
     let mut audio_rescale_last = ff::ffi::AV_NOPTS_VALUE;
     loop {
+        super::stop::EXPORTS.check()?;
         let mut pkt = ff::Packet::empty();
         match pkt.read(&mut source) {
             Ok(()) => {}

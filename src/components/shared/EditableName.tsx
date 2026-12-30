@@ -48,7 +48,7 @@ export function EditableName(props: {
             type="button"
             title={props.title ?? "Rename"}
             onClick={start}
-            class="flex shrink-0 items-center text-text-secondary opacity-0 transition-opacity hover:text-accent group-hover/edit:opacity-100"
+            class="flex shrink-0 items-center text-text-secondary opacity-0 transition-opacity hover:text-accent group-hover/edit:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             <Icon name="pencil" size={11} />
           </button>

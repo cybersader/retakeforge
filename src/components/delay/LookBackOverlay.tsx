@@ -45,7 +45,7 @@ export function LookBackOverlay(props: {
   startByKeys: boolean;
   onChromeHiddenChange?: (hidden: boolean) => void;
   /** For presses from elsewhere: `wait` runs one in its turn, `rewindNow` is -10s as on this screen. */
-  bindPresses: (presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void } | undefined) => void;
+  bindPresses: (presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void; reveal(keys: boolean): void } | undefined) => void;
   /** Live Delay is on its way back, and its picture is not there yet. */
   starting: () => boolean;
   /** The element showing the video right now. */
@@ -93,7 +93,7 @@ export function LookBackOverlay(props: {
   });
   const range = createSaveChooser(p, quick, () => view().going || room.state().kind === "saving" || room.state().kind === "retry", undefined,
     // Someone who changes the part has read why the last Save failed.
-    () => { room.dragHint.learned(); if (room.state().kind === "failed") room.client.dismiss(); });
+    () => { if (room.state().kind === "failed") room.client.dismiss(); }, room.hints.learned);
   let evidence: ReturnType<typeof room.evidence>;
   const same = (a: Span | undefined, b: Span | undefined) => !!a && a.start_ms === b?.start_ms && a.end_ms === b.end_ms;
   const [sent, setSent] = createSignal<Span>();
@@ -102,6 +102,7 @@ export function LookBackOverlay(props: {
   /** What is marked is what Save keeps, also while the next picture loads or Live comes back. */
   function save() {
     if (!canSave()) return true;
+    if (place() === "save") room.hints.learned("save");
     const marked = quick(), part = range.span();
     setSent(range.shown());
     return room.press(onScreen, { range: !part || same(part, marked?.span) ? marked?.range : undefined, evidence: view().held ? evidence : undefined });
@@ -287,6 +288,7 @@ export function LookBackOverlay(props: {
   function backToLive() { dropPresses(); clearGesture(); p.returnLive(); }
   function back(): boolean {
     if (comingLive()) { dropPresses(); return true; }
+    if (!hidden() && byKeys() && !focus() && strip()) room.hints.learned("picture");
     // The strip needs the filmstrip data all the time. Only the old Frames drawer is something to close.
     if (!live() || range.span() || (!strip() && p.frames())) { show(); backToLive(); return true; }
     // A press that still waits for Look-Back to open is taken back, or it would open after Back.
@@ -298,7 +300,10 @@ export function LookBackOverlay(props: {
   }
   function rewindNow() { range.clear(); p.rewind10s(); }
   const rewind = () => act(rewindNow);
-  props.bindPresses({ wait: act, drop: dropPresses, rewindNow });
+  props.bindPresses({ wait: act, drop: dropPresses, rewindNow, reveal(keys) {
+    if (keys) usedKeys(); else setByKeys(false);
+    show();
+  } });
   const togglePause = () => act(p.togglePause), setSpeed = (rate: ReplayRate) => act(() => p.setSpeed(rate));
   function pointerDown(e: PointerEvent) {
     if (e.button === 3 || e.button === 4) return; // Back and Forward, see `backNav`.
@@ -379,7 +384,9 @@ export function LookBackOverlay(props: {
         const direction = action.deltaMs < 0 ? -1 : 1;
         if (f === "save" || f === "other") {
           const all = buttons();
-          all[all.indexOf(document.activeElement as HTMLButtonElement) + direction]?.focus();
+          const next = all[all.indexOf(document.activeElement as HTMLButtonElement) + direction];
+          if (next && f === "other") room.hints.learned("other");
+          next?.focus();
         } else if (onEdge() || range.span()) range.nudge(direction, Math.abs(action.deltaMs) >= 5000 ? 5 : 1);
         else return false;
         return true;
@@ -400,6 +407,8 @@ export function LookBackOverlay(props: {
   function dispatch(action: DelayRemoteAction, source: RemoteInputSource, repeat: boolean) {
     if (props.menuOpen() && action.kind !== "save") return;
     if (!props.canControl() || (repeat && action.kind !== "scrub") || !accept(action, source)) return;
+    const picture = !hidden() && byKeys() && !focus();
+    if (picture && action.kind === "set_frames") room.hints.learned("picture");
     if (action.kind !== "save") { room.otherInput(); usedKeys(); }
     if (strip()) {
       if (action.kind !== "save") show();
@@ -409,7 +418,7 @@ export function LookBackOverlay(props: {
       }
     }
     const run = () => executeDelayRemoteAction(action, {
-      player: { ...p, rewind10s: rewindNow },
+      player: { ...p, rewind10s: rewindNow, togglePause() { if (picture) room.hints.learned("picture"); p.togglePause(); } },
       move,
       backToLive,
       back: goBack,
@@ -424,7 +433,10 @@ export function LookBackOverlay(props: {
       e.preventDefault(); usedKeys();
       if (e.key === "End") range.toLimit(1);
       // OK on a basic remote: start, then end, then Save. It never saves by itself.
-      else if (!e.repeat) { if (focus() === "start") focusPart("end"); else focusSave(); }
+      else if (!e.repeat) {
+        room.hints.learned(range.part());
+        if (focus() === "start") focusPart("end"); else focusSave();
+      }
       show(); return;
     }
     const action = resolveDelayRemoteKey(e, {
@@ -462,6 +474,7 @@ export function LookBackOverlay(props: {
     }, { capture: true, signal: life.signal });
     panel.addEventListener("click", e => {
       if (performance.now() - wokenAt < 400) { e.preventDefault(); e.stopPropagation(); }
+      else if (!range.saved() && place() === "other" && (e.target as Element).closest("button")) room.hints.learned("other");
     }, { capture: true, signal: life.signal });
     window.addEventListener("keydown", key, { signal: life.signal });
     surface.addEventListener("pointerdown", () => { pressed = performance.now(); }, { capture: true, signal: life.signal });
@@ -584,7 +597,7 @@ export function LookBackOverlay(props: {
         </button></Show>
         <Show when={strip()} fallback={<SaveControl room={room} span={quick()?.span} ready={canSave()} press={save} />}>
           <SaveRangeActions chooser={range} player={p} room={room} byKeys={byKeys()} focus={focus()} live={view().at === "live"}
-            hidden={hidden()} steady={steady()} ready={canSave()} press={save} />
+            hidden={hidden() || props.menuOpen() || !props.canControl()} steady={steady()} ready={canSave()} press={save} />
         </Show>
       </div>
       </div>

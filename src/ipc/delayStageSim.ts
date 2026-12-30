@@ -1525,15 +1525,15 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
           if (kind === "init") {
             log("live.init", run);
             const bytes = encodeInitPayload(0);
-            return new Response(bytes, { headers: { ...headers, "content-length": String(bytes.byteLength), "x-rf-run": run, "x-rf-last": "0", "x-rf-codec": VIDEO_CODEC } });
+            return new Response(bytes, { headers: { ...headers, "content-length": String(bytes.byteLength), "x-rf-run": run, "x-rf-after": "0", "x-rf-last": "0", "x-rf-codec": VIDEO_CODEC } });
           }
           if (rest.slice(0, 3).join("/") !== run) return new Response(null, { status: 409, headers });
           // A clock that stands still in a test still shows the camera, as a person in front of it would see.
           const edge = Math.floor((frozen ? edgePtsMs + nodeNowMs() - ringAnchorNodeMs : edgePtsMs) * 30 / 1000), after = Number(rest[3]);
           const from = after > 0 && edge - after < 60 ? after : Math.floor(edge / 30) * 30;
-          if (edge - from < 1) return new Response(null, { status: 204, headers: { ...headers, "x-rf-run": run, "x-rf-last": String(after) } });
+          if (edge - from < 1) return new Response(null, { status: 204, headers: { ...headers, "x-rf-run": run, "x-rf-after": String(after), "x-rf-last": String(after) } });
           const bytes = encodeFragPayload(from / 30, edge / 30);
-          return new Response(bytes, { headers: { ...headers, "content-length": String(bytes.byteLength), "x-rf-run": run, "x-rf-last": String(edge) } });
+          return new Response(bytes, { headers: { ...headers, "content-length": String(bytes.byteLength), "x-rf-run": run, "x-rf-after": String(after), "x-rf-last": String(edge) } });
         }
         if (url.endsWith("/live/v1/still")) {
           liveStillRequests++;

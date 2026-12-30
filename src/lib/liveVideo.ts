@@ -1,5 +1,5 @@
 import { pageEvent } from "../logger";
-import { StageHttpError, stageLive } from "../ipc/delayLoop";
+import { LIVE_NEXT_AFTER, StageHttpError, stageLive } from "../ipc/delayLoop";
 import { onScreensChanged } from "../ipc/screens";
 import { bounded, boundedRequest, type StageIO } from "./delayStage";
 
@@ -101,13 +101,16 @@ export function createLiveVideo(io: StageIO, report: (state: LiveState) => void)
     const append = (bytes: Uint8Array) => event(buffer, "updateend", () => buffer.appendBuffer(bytes as BufferSource));
     await append(head.bytes!);
     watch(video);
-    let after = "0", playing = false;
+    const sameUrl = head.last === LIVE_NEXT_AFTER;
+    let seen = "0", after = sameUrl ? LIVE_NEXT_AFTER : "0", playing = false;
     while (!round.signal.aborted) {
       const asked = io.now();
       const part = await ask({ run: head.run, after });
+      if (part.after !== seen) throw new StageHttpError(410);
       if (part.bytes) {
         await append(part.bytes);
-        after = part.last;
+        seen = part.last;
+        if (!sameUrl) after = part.last;
         const ranges = buffer.buffered;
         if (ranges.length) {
           const start = ranges.start(ranges.length - 1), end = ranges.end(ranges.length - 1);

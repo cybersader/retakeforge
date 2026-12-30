@@ -12,9 +12,11 @@ export const startSettingValues = {
   delaySeconds: ["none", "12", "45"],
   /** Nobody sets this one. It says whether Live Delay last showed the video from OBS. */
   videoFrom: ["auto", "obs"],
+  /** Thirteen yes/no answers in the order in hint.ts. Resetting all of them takes one write. */
+  learnedHints: ["0000000000000", "1111111111111"],
 } as const;
 export type SettingName = keyof typeof startSettingValues;
-export type SettingValue<N extends SettingName> = N extends "delaySeconds" ? string : typeof startSettingValues[N][number];
+export type SettingValue<N extends SettingName> = N extends "delaySeconds" | "learnedHints" ? string : typeof startSettingValues[N][number];
 /** Milliseconds from a text such as "7" or "7.321". */
 export function delayFrom(value: string): number | undefined {
   if (!/^\d{1,6}(\.\d{1,3})?$/.test(value)) return;
@@ -22,6 +24,7 @@ export function delayFrom(value: string): number | undefined {
   return ms >= MIN_PLAY_MS && ms <= MAX_PLAY_MS ? ms : undefined;
 }
 const allowed = (name: SettingName, value: unknown) => (startSettingValues[name] as readonly unknown[]).includes(value) ||
+  (name === "learnedHints" && typeof value === "string" && /^[01]{13}$/.test(value)) ||
   (name === "delaySeconds" && typeof value === "string" && delayFrom(value) !== undefined);
 
 type Choices = { [N in SettingName]: SettingValue<N> };

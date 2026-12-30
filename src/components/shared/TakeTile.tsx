@@ -3,6 +3,7 @@ import type { TakeState } from "../../types/primitives";
 import { TAKE_STATE } from "./takeState";
 import { stateLabel } from "../../lib/takeStates";
 import { StateMark } from "./StateMark";
+import { Icon } from "./Icon";
 
 /**
  * TakeTile — a single take as a thumbnail tile (number + state badge + duration,
@@ -22,6 +23,8 @@ export interface TakeTileData {
   // stable entity ids so action handlers can target this take
   segmentId?: number;
   takeId?: number;
+  /** The same Take for as long as it exists. Its number can be another one after Undo. */
+  key?: string;
   // GOP seq range of this take (buffer_range) — for the filmstrip's keyframe thumbnails.
   firstSeq?: number;
   lastSeq?: number;
@@ -51,10 +54,12 @@ export function TakeTile(props: {
       onClick={(e) => props.onClick?.(e)}
     >
       <Show when={props.selected}>
-        <span class="absolute -right-1.5 -top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-selection text-[10px] text-white">✓</span>
+        <span class="absolute -right-1.5 -top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-selection text-white">
+          <Icon name="check" size={10} strokeWidth={3} />
+        </span>
       </Show>
       <div class="relative flex aspect-video items-center justify-center rounded bg-black text-sm text-text-secondary">
-        <Show when={props.take.current}>▶</Show>
+        <Show when={props.take.current}><Icon name="play" size={18} /></Show>
         {/* Omit take numbers here; state and duration identify each tile. */}
         <span class={`absolute right-1 top-1 rounded px-1 text-[8px] font-bold ${st().badge}`}>
           {st().label}
@@ -65,8 +70,10 @@ export function TakeTile(props: {
       </div>
       <div class="mt-1 flex items-center gap-1.5 px-0.5">
         <StateMark state={props.take.state} />
-        <span class={"text-[10px] " + (props.take.current ? "font-medium text-accent" : "text-text-secondary")}>
-          {props.take.current ? "▶ viewing" : props.take.lastViewed ? "last \\" : "·"}
+        <span class={"inline-flex items-center gap-1 text-[10px] " + (props.take.current ? "font-medium text-accent" : "text-text-secondary")}>
+          <Show when={props.take.current} fallback={props.take.lastViewed ? "last \\" : ""}>
+            <Icon name="play" size={9} /> viewing
+          </Show>
         </span>
         <Show when={props.take.markers}>
           <span class="ml-auto text-[10px] text-text-secondary">{props.take.markers}</span>

@@ -3,5 +3,6 @@
   "liveCorner": ["hide_10s", "stay_up"],
   "adjustOnTv": ["on", "off"],
   "delaySeconds": ["none", "12", "45"],
-  "videoFrom": ["auto", "obs"]
+  "videoFrom": ["auto", "obs"],
+  "learnedHints": ["0000000000000", "1111111111111"]
 }

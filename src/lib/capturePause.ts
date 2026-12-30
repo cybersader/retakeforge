@@ -88,7 +88,7 @@ async function invokePause(paused: boolean): Promise<void> {
   log.info("action", paused ? "pause" : "resume");
   if (!hasTauri()) return;
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke(paused ? "pause_buffer" : "resume_buffer");
+  await (paused ? invoke("pause_buffer", { recordingOnly: true }) : invoke("resume_buffer"));
 }
 
 const controller = new CapturePauseController({

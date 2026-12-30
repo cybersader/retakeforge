@@ -69,6 +69,196 @@ fn native_panic_runs_logged_fallback() {
 }
 
 #[test]
+fn cli_does_not_publish_a_partial_or_empty_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("video.mp4");
+    let other = dir.path().join(".retakeforge-export-other");
+    std::fs::write(&other, b"unrelated").unwrap();
+    for existing in [false, true] {
+        if existing {
+            std::fs::write(&output, b"previous video").unwrap();
+        }
+        for failure in [
+            None,
+            Some(std::io::ErrorKind::StorageFull),
+            Some(std::io::ErrorKind::Interrupted),
+        ] {
+            let result = export::<anyhow::Error>(
+                MediaBackend::FfmpegCli,
+                &output,
+                &output,
+                &[],
+                &output,
+                |path| {
+                    if let Some(kind) = failure {
+                        std::fs::write(path, b"partial")?;
+                        return Err(std::io::Error::from(kind).into());
+                    }
+                    Ok(())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(&other).unwrap(), b"unrelated");
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                1 + usize::from(existing)
+            );
+            if existing {
+                assert_eq!(std::fs::read(&output).unwrap(), b"previous video");
+            } else {
+                assert!(!output.exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_replaces_writable_or_removed_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("video.mp4");
+    let run = |remove: bool| {
+        export::<anyhow::Error>(
+            MediaBackend::FfmpegCli,
+            &output,
+            &output,
+            &[],
+            &output,
+            |path| {
+                std::fs::write(path, b"new")?;
+                if remove {
+                    std::fs::remove_file(&output)?;
+                }
+                Ok(())
+            },
+        )
+    };
+    std::fs::write(&output, b"old").unwrap();
+    let original = output.metadata().unwrap().permissions();
+    let mut protected = original.clone();
+    protected.set_readonly(true);
+    std::fs::set_permissions(&output, protected).unwrap();
+    assert!(run(false).is_err());
+    assert_eq!(std::fs::read(&output).unwrap(), b"old");
+    std::fs::set_permissions(&output, original).unwrap();
+    run(false).unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), b"new");
+    run(true).unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), b"new");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn cli_does_not_overwrite_a_file_that_appeared_during_export() {
+    for replace in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("video.mp4");
+        if replace {
+            std::fs::write(&output, b"old").unwrap();
+        }
+        let error = export::<anyhow::Error>(
+            MediaBackend::FfmpegCli,
+            &output,
+            &output,
+            &[],
+            &output,
+            |stage| {
+                std::fs::write(stage, b"new")?;
+                if replace {
+                    std::fs::remove_file(&output)?;
+                }
+                std::fs::write(&output, b"other")?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(std::fs::read(&output).unwrap(), b"other");
+        let message = crate::stitcher::remux::StitcherError::Publication(error).user_message();
+        assert!(message.contains("The destination appeared during export"));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn unsupported_exclusive_move_retries_only_for_a_free_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage.mp4");
+    let output = dir.path().join("video.mp4");
+    #[cfg(unix)]
+    let codes = [
+        libc::EINVAL,
+        libc::ENOTSUP,
+        libc::EOPNOTSUPP,
+        libc::EPERM,
+        libc::ENOSYS,
+    ];
+    #[cfg(windows)]
+    let codes = [1, 50, 87, 120];
+    for code in codes {
+        let retry = || retry_new_name(&stage, &output, std::io::Error::from_raw_os_error(code));
+        std::fs::write(&stage, b"finished").unwrap();
+        std::fs::write(&output, b"other").unwrap();
+        assert!(retry().unwrap_err().is::<DestinationAppeared>());
+        assert_eq!(std::fs::read(&output).unwrap(), b"other");
+        std::fs::remove_file(&output).unwrap();
+        retry().unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"finished");
+        assert!(!stage.exists());
+    }
+}
+
+#[test]
+fn exclusive_move_never_retries_a_collision_or_write_failure() {
+    use std::io::ErrorKind;
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage.mp4");
+    let output = dir.path().join("video.mp4");
+    std::fs::write(&stage, b"finished").unwrap();
+    for kind in [
+        ErrorKind::AlreadyExists,
+        ErrorKind::PermissionDenied,
+        ErrorKind::StorageFull,
+    ] {
+        assert!(retry_new_name(&stage, &output, kind.into()).is_err());
+        assert!(!output.exists());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("absent", &output).unwrap();
+        assert!(
+            retry_new_name(&stage, &output, ErrorKind::Unsupported.into())
+                .unwrap_err()
+                .is::<DestinationAppeared>()
+        );
+        assert!(output.is_symlink());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_follows_a_relative_link_and_stages_beside_the_real_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("videos");
+    std::fs::create_dir(&folder).unwrap();
+    let real = folder.join("original");
+    let link = dir.path().join("video.mp4");
+    std::fs::write(&real, b"old").unwrap();
+    std::os::unix::fs::symlink("videos/original", &link).unwrap();
+    export::<anyhow::Error>(MediaBackend::FfmpegCli, &link, &link, &[], &link, |stage| {
+        assert_eq!(
+            stage.parent().unwrap().parent().unwrap(),
+            folder.canonicalize().unwrap()
+        );
+        assert_eq!(stage.extension().unwrap(), "mp4");
+        std::fs::write(stage, b"new")?;
+        assert_eq!(std::fs::read(&real)?, b"old");
+        Ok(())
+    })
+    .unwrap();
+    assert!(link.is_symlink());
+    assert_eq!(std::fs::read(&real).unwrap(), b"new");
+}
+
+#[test]
 fn exports_to_the_same_path_wait_for_the_first_writer() {
     use std::{sync::mpsc, thread, time::Duration};
 
@@ -96,11 +286,12 @@ fn exports_to_the_same_path_wait_for_the_first_writer() {
             EXPORT_LOCK.try_lock().is_err(),
             "first remux must hold the lock"
         );
+        let path = &path;
         let second = scope.spawn(move || {
             second_start.send(()).unwrap();
             write(&mut |destination| {
                 second_entered.send(()).unwrap();
-                assert_eq!(std::fs::read(destination)?, b"first finished");
+                assert_eq!(std::fs::read(path)?, b"first finished");
                 std::fs::write(destination, b"second finished")?;
                 Ok(())
             });
@@ -117,7 +308,7 @@ fn exports_to_the_same_path_wait_for_the_first_writer() {
 }
 
 #[test]
-fn unsupported_native_export_uses_the_same_direct_cli_path() {
+fn unsupported_native_export_uses_the_same_staged_cli_path() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("unused.flv");
     for id in [MediaBackend::Artcraft, MediaBackend::FfmpegBuiltin] {
@@ -127,7 +318,8 @@ fn unsupported_native_export_uses_the_same_direct_cli_path() {
             }
             let output = dir.path().join(format!("export.{ext}"));
             let warning = export::<anyhow::Error>(id, &input, &input, &[], &output, |path| {
-                assert_eq!(path, output);
+                assert_ne!(path, output);
+                assert_eq!(path.extension(), output.extension());
                 std::fs::write(path, b"program output without a playback check")?;
                 Ok(())
             })
@@ -410,7 +602,8 @@ mod fixture {
                 &[],
                 &output,
                 |path| {
-                    assert_eq!(path, output);
+                    assert_ne!(path, output);
+                    assert_eq!(path.extension(), output.extension());
                     std::fs::write(path, b"program output without a playback check")?;
                     Ok(())
                 },
@@ -683,26 +876,20 @@ mod fixture {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("existing.mp4");
         std::fs::write(&dest, b"previous file").unwrap();
-        let corrupt = StagedMp4::new(&dest).unwrap();
+        let corrupt = StagedExport::new(&dest).unwrap();
         std::fs::write(&corrupt.path, b"not an MP4").unwrap();
-        assert!(publish_checked(corrupt, &dest, |path| validate_playback(
-            path,
-            "ffmpeg".as_ref()
-        ))
-        .is_err());
+        assert!(checked(corrupt, |path| validate_playback(path, "ffmpeg".as_ref())).is_err());
         assert_eq!(std::fs::read(&dest).unwrap(), b"previous file");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        let staged = StagedMp4::new(&dest).unwrap();
+        let staged = StagedExport::new(&dest).unwrap();
         std::fs::write(&staged.path, b"native output").unwrap();
         let missing = dir.path().join("absent-ffmpeg");
-        assert_eq!(
-            publish_checked(staged, &dest, |path| validate_playback(
-                path,
-                missing.as_os_str()
-            ))
-            .unwrap(),
-            Some(UNVERIFIED_EXPORT)
-        );
+        let (stage, warning) =
+            checked(staged, |path| validate_playback(path, missing.as_os_str())).unwrap();
+        assert_eq!(warning, Some(UNVERIFIED_EXPORT));
+        stage
+            .publish(&dest, writable_target(&dest).unwrap())
+            .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"native output");
     }
 
@@ -741,6 +928,41 @@ mod fixture {
         assert!(fell_back);
         // The CLI's QuickTime chapter track retains the full title, even when its chpl table cannot.
         assert_eq!(chapters(&output)[0]["tags"]["title"], title);
+    }
+
+    /// ArtCraft refuses footage whose encoder settings change. What FFmpeg makes of it is only saved
+    /// if it plays.
+    #[cfg(feature = "media-craft")]
+    #[test]
+    fn mixed_settings_are_never_saved_unchecked() {
+        if !tools_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (source, metadata, requested) = source_and_chapters(dir.path());
+        // A second, different video header at the end of the file.
+        let mut mixed = FLV.to_vec();
+        let header = [0x17, 0, 0, 0, 0, 1, 2, 3, 4];
+        mixed.extend([9, 0, 0, header.len() as u8, 0x10, 0, 0, 0, 0, 0, 0]);
+        mixed.extend(header);
+        mixed.extend((11 + header.len() as u32).to_be_bytes());
+        std::fs::write(&source, mixed).unwrap();
+        let output = dir.path().join("output.mp4");
+        std::fs::write(&output, b"the older video").unwrap();
+        let mut asked = false;
+        let result = export(
+            MediaBackend::Artcraft,
+            &source,
+            &metadata,
+            &requested,
+            &output,
+            |destination| {
+                asked = true;
+                std::fs::write(destination, b"does not play").map_err(anyhow::Error::from)
+            },
+        );
+        assert!(asked && result.is_err());
+        assert_eq!(std::fs::read(&output).unwrap(), b"the older video");
     }
 
     #[cfg(feature = "media-craft")]
@@ -802,7 +1024,7 @@ mod fixture {
             #[cfg(feature = "media-craft")]
             if id == MediaBackend::Artcraft {
                 // Prove this input reaches the native playback gate, not just a remux error.
-                let stage = StagedMp4::new(&dest).unwrap();
+                let stage = StagedExport::new(&dest).unwrap();
                 craft::remux(&broken, &[], &stage.path).unwrap();
                 assert!(validate_playback(&stage.path, "ffmpeg".as_ref())
                     .unwrap_err()
@@ -840,6 +1062,9 @@ mod fixture {
                     .contains("Switch Media backend to FFmpeg program"),
                 "{id:?}: {err}"
             );
+            let message = err.user_message();
+            assert!(message.contains("Switch Media backend to FFmpeg program"));
+            assert!(!message.contains("Independent MP4 playback check failed"));
             assert_eq!(std::fs::read(&dest).unwrap(), known_good);
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
 
@@ -905,7 +1130,7 @@ mod fixture {
             end_ms,
             title: title.into(),
         }];
-        let stage = StagedMp4::new(&output).unwrap();
+        let stage = StagedExport::new(&output).unwrap();
         let err = craft::remux(&source, &requested, &stage.path).unwrap_err();
         assert!(err.to_string().contains("requested 120000 ms"), "{err}");
         let mut fell_back = false;
@@ -926,7 +1151,7 @@ mod fixture {
     }
 
     #[test]
-    fn native_remux_failure_uses_direct_cli_and_propagates_its_error() {
+    fn native_remux_failure_uses_staged_cli_and_propagates_its_error() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("existing.mp4");
         let missing = dir.path().join("missing.flv");
@@ -934,8 +1159,8 @@ mod fixture {
             std::fs::write(&output, b"previous file").unwrap();
             let result =
                 export::<anyhow::Error>(id, &missing, &missing, &[], &output, |destination| {
-                    assert_eq!(destination, output);
-                    assert_eq!(std::fs::read(destination).unwrap(), b"previous file");
+                    assert_ne!(destination, output);
+                    assert_eq!(std::fs::read(&output).unwrap(), b"previous file");
                     Err(anyhow::anyhow!("CLI error was not swallowed"))
                 });
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -944,5 +1169,55 @@ mod fixture {
                 "CLI error was not swallowed"
             );
         }
+    }
+
+    #[test]
+    fn export_refuses_silent_overwrite_when_disallowed_and_replaces_when_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("walk.mp4");
+        let unused = dir.path().join("unused.flv");
+        std::fs::write(&output, b"original video").unwrap();
+        let mut called = false;
+        let refused = export_with_overwrite::<anyhow::Error>(
+            MediaBackend::FfmpegCli,
+            &unused,
+            &unused,
+            &[],
+            &output,
+            false,
+            |_| {
+                called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            !called,
+            "exporter must not run when overwrite is disallowed"
+        );
+        assert!(
+            refused.is::<DestinationExists>(),
+            "unexpected error: {refused}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "walk.mp4 already exists. Choose another name."
+        );
+        assert_eq!(std::fs::read(&output).unwrap(), b"original video");
+
+        export_with_overwrite::<anyhow::Error>(
+            MediaBackend::FfmpegCli,
+            &unused,
+            &unused,
+            &[],
+            &output,
+            true,
+            |destination| {
+                std::fs::write(destination, b"replaced video")?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"replaced video");
     }
 }

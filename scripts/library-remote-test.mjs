@@ -90,7 +90,7 @@ export async function libraryRemoteGridTest(page, base) {
     await open();
     await focusOn("Clip 4");
     const first = await state();
-    await snap("1-grid");
+    await pause(550); await snap("1-grid");
     await page.setViewport({ width: 1280, height: 720 });
     const path = [];
     for (const key of ["ArrowRight", "ArrowRight", "ArrowRight", "ArrowLeft", "ArrowDown", "ArrowDown", "ArrowUp"]) {
@@ -100,7 +100,8 @@ export async function libraryRemoteGridTest(page, base) {
     }
     // Clips 4, 3 and 2 are from today and clip 1 alone is from yesterday. The third column stays the third column.
     const expected = ["Clip 3", "Clip 2", "Clip 1", "Clip 2", "Clip 1", "Clip 1", "Clip 2"];
-    return { PASS: path.join() === expected.join() && first.ring >= 3, path };
+    return { PASS: path.join() === expected.join() && first.ring >= 3 && first.text.includes("The arrows choose") &&
+      !(await state()).text.includes("The arrows choose"), path };
   });
 
   await run("theTopButtonsAndTheWayBack", async () => {
@@ -188,6 +189,35 @@ export async function libraryRemoteGridTest(page, base) {
     return { PASS: one.on === "Clip 1" && only === "This is the only clip.", one: one.on, only };
   });
 
+  await run("anEmptyListCannotTeachHowToChooseAClip", async () => {
+    const empty = "OK or Back goes to the camera.", choose = "The arrows choose a clip", all = "OK shows all clips.";
+    for (const key of ["Enter", "Escape"]) {
+      await open("&stored=1&clips=0"); await focusOn("Back to camera"); await pause(HOLD);
+      if (!(await state()).text.includes(empty)) throw Error("The empty list lost its way back");
+      await press(key); await returned();
+    }
+    await open("&stored=1"); await focusOn("Clip 4");
+    const first = (await state()).text.includes(choose);
+    async function filterToNothing() {
+      await page.mouse.move(300, 300); await page.mouse.move(320, 320);
+      const search = 'input[type="search"]';
+      await page.type(search, "missing clip");
+      await until("no matches", () => !document.querySelector("button[data-take-id]"));
+      await page.$eval(search, el => el.blur()); await press("ArrowDown");
+      await focusOn("Show all clips"); await pause(HOLD);
+      if (!(await state()).text.includes(all)) throw Error("The filter lost its way back");
+      await press("Enter"); await focusOn("Clip 4");
+    }
+    await filterToNothing();
+    const restored = (await state()).text.includes(choose);
+    await pause(600); await press("ArrowRight"); await focusOn("Clip 3");
+    await open("&stored=1"); await focusOn("Clip 4");
+    const remembered = !(await state()).text.includes(choose);
+    await filterToNothing();
+    await open("&stored=1&clips=0"); await focusOn("Back to camera");
+    return { PASS: first && restored && remembered && (await state()).text.includes(empty), first, restored, remembered };
+  });
+
   await run("theMouseBringsItsPageBack", async () => {
     await open();
     await focusOn("Clip 4");
@@ -263,6 +293,7 @@ export async function libraryRemoteWatchTest(page, base) {
   await run("watchWithOnlyTheRemote", async () => {
     await openClip("&media=real");
     await plays();
+    const picture = await state();
     await snap("6-playing");
     await until("the controls go away", () => document.querySelector("[data-rf-full-screen]").dataset.controls === "hidden", undefined, 7000);
     const clean = await state();
@@ -275,7 +306,8 @@ export async function libraryRemoteWatchTest(page, base) {
     await plays();
     await press("ArrowDown");
     await focusOn("1x");
-    await press("ArrowRight");
+    const buttons = await state();
+    await pause(550); await press("ArrowRight");
     await focusOn("0.5x");
     await press("Enter");
     await until("half speed", () => document.querySelector("video").playbackRate === 0.5);
@@ -298,6 +330,8 @@ export async function libraryRemoteWatchTest(page, base) {
     await press("Escape");
     await returned();
     return { PASS: clean.video.width === 1280 && clean.video.height === 720 && clean.on === "picture" && !clean.video.paused &&
+      picture.words.includes("Down goes to the buttons") && paused.words.includes("Down goes to the buttons") && !next.words.includes("Down goes to the buttons") &&
+      buttons.words.includes("OK chooses") && !slow.words.includes("OK chooses") &&
       paused.message === "Paused" && paused.controls === "shown" && newest === "This is the newest clip." && !slow.video.paused && next.video.rate === 0.25 && grid.ring >= 3,
       clean: clean.video, paused: paused.message, newest, slow: slow.video, next: next.video };
   });

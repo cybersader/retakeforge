@@ -203,6 +203,16 @@ export async function startSettingsTest(page, base) {
       unsure.includes("Save always keeps the last 6 seconds") && silent.took < 4500, said, limited, unsure, silent };
   });
 
+  await run("aFailedHintWriteDoesNotWarnAboutSettings", async () => {
+    reset(stored({ learnedHints: "1111111111111" })); native.full = true;
+    await start();
+    await page.click("[data-rf-more-trigger]"); await page.click("[data-rf-hints-again]");
+    await arrived("learnedHints", "0000000000000");
+    await openSettings();
+    const said = await complaints();
+    return { PASS: !said.length && native.read().stored.learnedHints === "1111111111111", said };
+  });
+
   await run("aChoiceThatCannotBeStoredSaysSoRightThere", async () => {
     reset(); native.full = true;
     await start();

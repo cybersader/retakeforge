@@ -21,6 +21,7 @@
 //!                            disk-persist heuristic keys on base presence — never default to 0)
 //!   GET /frag/a/{seq}?base={ms} → audio fragment
 //!   GET /init/v or /init/a  → init segment bytes; codec string in `x-rf-codec`
+//!   GET /init/v/{seq}       → the same for the header that group {seq} was encoded with
 //!   GET /thumb/{seq}       → JPEG bytes
 //!   GET /mirror/frame      → latest camera-mirror JPEG (`x-rf-frame-seq` = frame counter;
 //!                            404 = mirror not running or no frame yet — keep polling)
@@ -42,11 +43,22 @@ use tauri::{AppHandle, Manager, UriSchemeResponder};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Health,
-    VideoFrag { seq: u64, base_ms: Option<u64> },
-    AudioFrag { seq: u64, base_ms: Option<u64> },
-    InitVideo,
+    VideoFrag {
+        seq: u64,
+        base_ms: Option<u64>,
+    },
+    AudioFrag {
+        seq: u64,
+        base_ms: Option<u64>,
+    },
+    /// Without a number, the header of the first stream.
+    InitVideo {
+        seq: Option<u64>,
+    },
     InitAudio,
-    Thumb { seq: u64 },
+    Thumb {
+        seq: u64,
+    },
     MirrorFrame,
     BadRequest,
     NotFound,
@@ -71,7 +83,11 @@ pub fn route(path: &str, query: Option<&str>) -> Route {
             Ok(seq) => Route::AudioFrag { seq, base_ms },
             Err(_) => Route::BadRequest,
         },
-        ["init", "v"] => Route::InitVideo,
+        ["init", "v"] => Route::InitVideo { seq: None },
+        ["init", "v", seq] => match seq.parse() {
+            Ok(seq) => Route::InitVideo { seq: Some(seq) },
+            Err(_) => Route::BadRequest,
+        },
         ["init", "a"] => Route::InitAudio,
         ["thumb", seq] => match seq.parse() {
             Ok(seq) => Route::Thumb { seq },
@@ -486,7 +502,9 @@ pub(crate) mod pilot {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
         headers.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("content-length, x-rf-proto, x-rf-run, x-rf-last, x-rf-codec"),
+            HeaderValue::from_static(
+                "content-length, x-rf-proto, x-rf-run, x-rf-after, x-rf-last, x-rf-codec",
+            ),
         );
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
         let Run {
@@ -500,6 +518,7 @@ pub(crate) mod pilot {
                 headers.insert(name, value);
             }
         }
+        headers.insert("x-rf-after", HeaderValue::from(part.after));
         headers.insert("x-rf-last", HeaderValue::from(part.last));
         res
     }
@@ -646,13 +665,15 @@ pub fn handle(
                         frag_status(crate::commands::serve_audio_fragment(&state, seq, base_ms));
                     (s, "video/mp4", None, b)
                 }
-                Route::InitVideo => match crate::commands::init_segment_parts(&state) {
-                    Ok((bytes, codec)) => (200, "video/mp4", Some(codec), bytes),
-                    Err(e) => {
-                        let (s, b) = err_status(e);
-                        (s, "text/plain", None, b)
+                Route::InitVideo { seq } => {
+                    match crate::commands::init_segment_parts(&state, seq) {
+                        Ok((bytes, codec)) => (200, "video/mp4", Some(codec), bytes),
+                        Err(e) => {
+                            let (s, b) = err_status(e);
+                            (s, "text/plain", None, b)
+                        }
                     }
-                },
+                }
                 Route::InitAudio => match crate::commands::audio_init_segment_parts(&state) {
                     Ok((bytes, codec)) => (200, "video/mp4", Some(codec), bytes),
                     Err(e) => {
@@ -759,7 +780,9 @@ mod tests {
                 base_ms: Some(0)
             }
         );
-        assert_eq!(route("/init/v", None), Route::InitVideo);
+        assert_eq!(route("/init/v", None), Route::InitVideo { seq: None });
+        assert_eq!(route("/init/v/7", None), Route::InitVideo { seq: Some(7) });
+        assert_eq!(route("/init/v/x", None), Route::BadRequest);
         assert_eq!(route("/init/a", None), Route::InitAudio);
         assert_eq!(route("/thumb/9", None), Route::Thumb { seq: 9 });
         assert_eq!(route("/mirror/frame", None), Route::MirrorFrame);

@@ -231,6 +231,18 @@ export function makeSimSource(tickMs = 1000): SimProjectSource {
       emit();
       return ret();
     },
+    markRecording: (behavior) => {
+      const take = findTake(project.recordingTakeId);
+      if (take) {
+        const ids = project.segments.flatMap((s) => s.takes).flatMap((t) => t.markers).map((m) => m.id);
+        take.markers.push({
+          id: Math.max(100, ...ids) + 1, takeId: take.id, positionMs: take.durationMs, type: "flag", label: "",
+          behavior, createdAt: now(), modifiedAt: now(),
+        });
+      }
+      emit();
+      return ret();
+    },
     setTakeState: (segId, takeId, state: TakeState) => {
       // Corrected model: setting one take's keep-status does NOT demote the others (many Good
       // takes coexist — a segment is a sequence of good parts).
@@ -238,7 +250,10 @@ export function makeSimSource(tickMs = 1000): SimProjectSource {
       if (t) { t.state = state; t.modifiedAt = now(); }
       // Discard (or any non-Good keep-status) on the RECORDING take stops recording into it → the
       // next GOP starts a fresh take. Marking Good keeps recording (good-so-far).
-      if (project.recordingTakeId === takeId && state !== "active") project.recordingTakeId = undefined;
+      if (project.recordingTakeId === takeId && state !== "active") {
+        project.recordingTakeId = undefined;
+        project.recordingSegmentId = segId;
+      }
       emit();
       return ret();
     },
@@ -268,6 +283,14 @@ export function makeSimSource(tickMs = 1000): SimProjectSource {
       editTake(segId, takeId, (t) => {
         const m = t.markers.find((mk) => mk.id === markerId);
         if (m) m.behavior = m.behavior?.kind === "promote-to-chapter" ? undefined : { kind: "promote-to-chapter" };
+      });
+      emit();
+      return ret();
+    },
+    setTakeNote: (segment, take, text) => {
+      editTake(segment, take, (t) => {
+        const target = { kind: "take" as const, ref: { project: project.id, segment, take } };
+        t.notes = text ? [{ id: 1, target, body: text, includeInOutput: false, createdAt: now(), modifiedAt: now() }] : [];
       });
       emit();
       return ret();

@@ -120,6 +120,9 @@ export const segmentRows = (p: Project): SegmentRowData[] =>
       .map((t) => ({ id: t.id, label: t.label, color: t.color })),
   }));
 
+/** Undo and Redo can give a number to another Take. What the project calls its owner stays. */
+export const takeKey = (t: { id: number; takeOwnershipId?: string }): string => t.takeOwnershipId ?? `number ${t.id}`;
+
 export const takeTiles = (p: Project, segmentId: number): TakeTileData[] => {
   const seg = p.segments.find((s) => s.id === segmentId);
   if (!seg) return [];
@@ -139,7 +142,7 @@ export const takeTiles = (p: Project, segmentId: number): TakeTileData[] => {
     current: t.id === currentId,
     recording: recId != null && t.id === recId, // transient REC pointer (not keep-status)
     lastViewed: t.state === "superseded" && i === 0,
-    segmentId: seg.id, takeId: t.id,
+    segmentId: seg.id, takeId: t.id, key: takeKey(t),
     // GOP seq range for the filmstrip's keyframe thumbnails (one keyframe per GOP).
     firstSeq: t.bufferRange?.firstGopIndex,
     lastSeq: t.bufferRange?.lastGopIndex,

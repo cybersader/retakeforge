@@ -58,6 +58,9 @@ pub struct StreamStats {
     pub last_timestamp_ms: AtomicU64,
     pub first_timestamp_ms: AtomicU64,
     pub is_streaming: AtomicBool,
+    /// How often the recording was paused since the app started. The RTMP server compares it, so
+    /// it also notices a pause that began and ended while nothing arrived.
+    pub pauses: AtomicU64,
     /// The RTMP server could not bind ANY port in its fallback range — almost always another
     /// RetakeForge instance (or a kernel-zombie socket) is holding them. Surfaced to the UI so
     /// "no stream" is explained, not silent.
@@ -94,6 +97,7 @@ pub struct StreamStats {
 impl StreamStats {
     pub fn new() -> Self {
         Self {
+            pauses: AtomicU64::new(0),
             bytes_received: AtomicU64::new(0),
             video_frames: AtomicU64::new(0),
             audio_frames: AtomicU64::new(0),
@@ -110,6 +114,16 @@ impl StreamStats {
             gops_completed: AtomicU64::new(0),
             latest_gop_pts_ms: AtomicU64::new(0),
         }
+    }
+
+    /// A new stream counts its bytes and its time from the beginning. With the bytes of an earlier one
+    /// over the first seconds of this one, the bitrate would be many times too high.
+    pub fn begin_stream(&self) {
+        self.bytes_received.store(0, Ordering::SeqCst);
+        self.video_frames.store(0, Ordering::SeqCst);
+        self.audio_frames.store(0, Ordering::SeqCst);
+        self.last_timestamp_ms.store(0, Ordering::SeqCst);
+        self.first_timestamp_ms.store(u64::MAX, Ordering::SeqCst);
     }
 
     pub fn reset(&self) {

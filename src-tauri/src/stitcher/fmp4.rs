@@ -510,6 +510,18 @@ pub fn create_media_segment(
     sequence_number: u32,
     base_decode_time: u64,
 ) -> Result<Vec<u8>, String> {
+    create_media_segment_lasting(frames, sequence_number, base_decode_time, 0)
+}
+
+/// `create_media_segment` for a GOP of known length: the last picture stays until the GOP ends,
+/// so the player finds no hole before the next one. Lengths that do not reach past the last
+/// picture (older recordings, 0) use the frame rate instead.
+pub fn create_media_segment_lasting(
+    frames: &[MediaFrame],
+    sequence_number: u32,
+    base_decode_time: u64,
+    gop_ms: u64,
+) -> Result<Vec<u8>, String> {
     // Collect video-only NALU frames (skip sequence headers — avc_packet_type 0x00)
     let video_frames: Vec<&MediaFrame> = frames
         .iter()
@@ -525,20 +537,35 @@ pub fn create_media_segment(
     let mut samples: Vec<SampleEntry> = Vec::with_capacity(video_frames.len());
     let mut mdat_payload: Vec<u8> = Vec::new();
 
-    // Inter-frame deltas in 90kHz ticks (0 marks a repeated-timestamp hole). The GOP's
-    // cadence — its first nonzero delta — fills the holes instead of a hardcoded 3000.
-    let deltas: Vec<u32> = video_frames
+    // How long every picture stays, in 90 kHz ticks: up to the next one, and the last one up to the
+    // end of the GOP. If that end is not known, the last one gets the frame rate of the GOP.
+    let mut durations: Vec<u32> = video_frames
         .windows(2)
         .map(|pair| {
             let dt = pair[1].timestamp_ms.saturating_sub(pair[0].timestamp_ms);
-            if dt == 0 {
-                0
-            } else {
-                (u64::from(dt) * 90) as u32
-            } // ms -> 90kHz ticks
+            (u64::from(dt) * 90).min(u64::from(u32::MAX)) as u32
         })
         .collect();
-    let cadence = deltas.iter().copied().find(|&d| d > 0).unwrap_or(3000);
+    let cadence = durations.iter().copied().find(|&d| d > 0).unwrap_or(3000);
+    let first_to_last = video_frames[video_frames.len() - 1]
+        .timestamp_ms
+        .wrapping_sub(video_frames[0].timestamp_ms);
+    durations.push(match gop_ms.saturating_sub(u64::from(first_to_last)) {
+        0 => cadence,
+        ms => (ms * 90).min(u64::from(u32::MAX)) as u32,
+    });
+    // Pictures with the same timestamp share the time up to the next one, so the GOP stays as long
+    // as it is.
+    let mut first = 0;
+    for i in 0..durations.len() {
+        if durations[i] > 0 {
+            let (count, time) = ((i - first + 1) as u32, durations[i]);
+            for (n, duration) in durations[first..=i].iter_mut().enumerate() {
+                *duration = (time / count + u32::from((n as u32) < time % count)).max(1);
+            }
+            first = i + 1;
+        }
+    }
 
     for (i, frame) in video_frames.iter().enumerate() {
         let frame_type = (frame.data[0] >> 4) & 0x0F;
@@ -562,20 +589,6 @@ pub fn create_media_segment(
             );
         }
 
-        // Duration: delta to next frame; holes (last frame, repeated timestamps) use the
-        // GOP's own real frame cadence (its first nonzero delta) instead of a hardcoded
-        // guess, falling back to 3000 (1/30s at 90kHz) only for a single-frame GOP.
-        let duration = if i + 1 < video_frames.len() {
-            let d = deltas[i];
-            if d == 0 {
-                cadence
-            } else {
-                d
-            }
-        } else {
-            cadence
-        };
-
         // Composition time offset (bytes 2-4 of the RTMP packet, 24-bit signed BE)
         let cts = if frame.data.len() >= 5 {
             let b = &frame.data[2..5];
@@ -586,7 +599,7 @@ pub fn create_media_segment(
 
         samples.push(SampleEntry {
             size: nalu_data.len() as u32,
-            duration,
+            duration: durations[i],
             is_keyframe,
             composition_time_offset: cts,
         });
@@ -1959,5 +1972,47 @@ mod tests {
             String::from_utf8_lossy(&dec.stderr)
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Pictures with the same timestamp share the time that follows. The segment keeps its length,
+    /// also for older recordings, which do not know how long their last picture stays.
+    #[test]
+    fn repeated_timestamps_do_not_change_the_length_of_a_segment() {
+        let durations = |times: &[u32], gop_ms: u64| {
+            let frames: Vec<MediaFrame> = times
+                .iter()
+                .enumerate()
+                .map(|(n, ms)| MediaFrame {
+                    data: vec![if n == 0 { 0x17 } else { 0x27 }, 1, 0, 0, 0, 1, 2, 3],
+                    timestamp_ms: *ms,
+                    is_video: true,
+                })
+                .collect();
+            video_durations(&create_media_segment_lasting(&frames, 1, 0, gop_ms).unwrap())
+        };
+        for (times, gop_ms, whole_ms) in [
+            (&[0, 40, 40, 80][..], 120, 120),
+            (&[0, 40, 40, 40, 80], 120, 120),
+            (&[0, 40, 80, 80], 120, 120),
+            (&[0, 0, 40, 80], 120, 120),
+            (&[0, 40, 80], 120, 120),
+            // Older recordings stored the time of the last picture as their length.
+            (&[0, 40, 40, 80], 80, 120),
+            (&[0, 40, 80, 80], 80, 120),
+        ] {
+            let found = durations(times, gop_ms);
+            assert_eq!(found.len(), times.len());
+            assert_eq!(found.iter().sum::<u32>(), whole_ms * 90, "{times:?}");
+            assert!(found.iter().all(|d| *d >= 13 * 90), "{times:?}: {found:?}");
+        }
+    }
+
+    /// The durations in the `trun` of a video segment: 16 bytes per picture, the duration first.
+    fn video_durations(segment: &[u8]) -> Vec<u32> {
+        let at = segment.windows(4).position(|w| w == b"trun").unwrap();
+        let word = |at: usize| u32::from_be_bytes(segment[at..at + 4].try_into().unwrap());
+        (0..word(at + 8) as usize)
+            .map(|n| word(at + 16 + n * 16))
+            .collect()
     }
 }

@@ -9,12 +9,12 @@ loader=$(LC_ALL=C readelf -l "$binary" | sed -n 's/.*Requesting program interpre
 clean=(env -u LD_LIBRARY_PATH -u LD_PRELOAD -u LD_AUDIT -u RETAKEFORGE_EXPECT_LIBAV_RUNTIME_REJECTION)
 case_name=media_backend::tests::fixture::linked_runtime_gate_checks_registry_and_thumbnail_dispatch
 approved=$("${clean[@]}" "$loader" --list "$binary")
-unapproved=$("${clean[@]}" "$loader" --inhibit-rpath '' --list "$binary")
+unapproved=$("${clean[@]}" "$loader" --inhibit-rpath '' --list "$binary" 2>&1) || true
 for name in libavcodec.so.62 libavformat.so.62 libavutil.so.60; do
     grep -F "$name => $FFMPEG_DIR/lib/$name" <<< "$approved"
-    line=$(grep -F "$name => " <<< "$unapproved")
-    [[ "$line" != *"$FFMPEG_DIR"* && "$line" != *'not found'* ]] || {
-        echo "The runtime test needs separate system copies of the approved stage's SONAMEs: $line" >&2
+    line=$(grep -F "$name => " <<< "$unapproved" || true)
+    [[ -n "$line" && "$line" != *"$FFMPEG_DIR"* && "$line" != *'not found'* ]] || {
+        echo "The runtime test needs separate system copies of the approved stage's SONAMEs ($name): ${line:-$unapproved}" >&2
         exit 1
     }
     printf '%s\n' "$line"

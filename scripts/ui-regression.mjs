@@ -10,8 +10,10 @@ import { uiChecks } from "./ui-checks.mjs";
 import { unhideFeedback } from "./oneoff-unhide-feedback.mjs";
 import { hotkeyCrosslinks } from "./oneoff-hotkey-crosslinks.mjs";
 import { firstRun } from "./oneoff-first-run.mjs";
+import { commandTargetTest } from "./oneoff-command-target.mjs";
 import { trueTextsTest } from "./oneoff-true-texts.mjs";
 import { projectDelete } from "./oneoff-project-delete.mjs";
+import { livePreviewTest } from "./live-preview-test.mjs";
 import { monitorSceneWizard } from "./monitor-scene-wizard-test.mjs";
 import { libraryShellTest, libraryUnsavedTest } from "./library-shell-test.mjs";
 import { libraryRemoteGridTest, libraryRemoteLayersTest, libraryRemoteSafetyTest, libraryRemoteWatchTest } from "./library-remote-test.mjs";
@@ -20,6 +22,7 @@ import { remoteAroundLiveDelayTest, remoteEdgesTest, remoteOnePressTest, remoteS
 import { saveRangeControlsTest, saveRangeHandoverTest } from "./save-range-test.mjs";
 import { coachKeysTest, coachPanelTest, coachSaveTest, coachTrimTest } from "./coach-habits-test.mjs";
 import { lookBackPressesTest, lookBackScreenTest } from "./look-back-state-test.mjs";
+import { replayHintsTest } from "./replay-hints-test.mjs";
 import { calmLookBackTest } from "./calm-look-back-test.mjs";
 import { remoteControlTest } from "./remote-control-test.mjs";
 import { phoneMomentsTest, phoneStationTest, phoneWalkTest } from "./phone-page-test.mjs";
@@ -39,7 +42,9 @@ const scenarios = [
   { name: "oneoff-hotkey-crosslinks", run: hotkeyCrosslinks, heavy: false },
   { name: "oneoff-first-run", run: firstRun, heavy: false },
   { name: "oneoff-true-texts", run: trueTextsTest, heavy: false },
+  { name: "oneoff-command-target", run: commandTargetTest, heavy: false },
   { name: "oneoff-project-delete", run: projectDelete, heavy: false },
+  { name: "live-preview-test", run: livePreviewTest, heavy: false },
   { name: "monitor-scene-wizard-test", run: monitorSceneWizard, heavy: false },
   { name: "library-shell-test", run: libraryShellTest, heavy: false },
   { name: "library-unsaved", file: "library-shell-test", run: libraryUnsavedTest, heavy: false },
@@ -57,6 +62,7 @@ const scenarios = [
   { name: "capture-coming-back", file: "capture-stage-test", run: captureComingBackTest, heavy: true },
   { name: "save-range-controls", file: "save-range-test", run: saveRangeControlsTest, heavy: true },
   { name: "save-range-handover", file: "save-range-test", run: saveRangeHandoverTest, heavy: true },
+  { name: "replay-hints", file: "replay-hints-test", run: replayHintsTest, heavy: true },
   { name: "calm-look-back", file: "calm-look-back-test", run: calmLookBackTest, heavy: true },
   { name: "look-back-screen", file: "look-back-state-test", run: lookBackScreenTest, heavy: true },
   { name: "look-back-presses", file: "look-back-state-test", run: lookBackPressesTest, heavy: true },

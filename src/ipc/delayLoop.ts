@@ -105,22 +105,23 @@ export async function stageLiveStill(io: StageTransport, signal: AbortSignal): P
   };
 }
 export const LIVE_PART_MAX_BYTES = 8 * 1024 * 1024;
-export interface LivePart { run: string; last: string; codec: string | null; bytes: Uint8Array | null }
-/** The header of the live video, or its pictures after `after`. No bytes means that there is no newer picture yet. */
+export const LIVE_NEXT_AFTER = "18446744073709551615";
+export interface LivePart { run: string; after: string; last: string; codec: string | null; bytes: Uint8Array | null }
+/** The header of the live video, or its pictures after `after`. No bytes means that there is no newer picture yet.
+ * Reads via `arrayBuffer()` rather than `body.getReader()` so WebKitGTK does not retain stream reader state per poll. */
 export async function stageLive(io: StageTransport, signal: AbortSignal, from?: { run: string; after: string }): Promise<LivePart> {
   if (from && (!/^\d+\/\d+\/\d+$/.test(from.run) || !isU64(from.after))) throw new Error("Invalid live route");
   const response = await stageGet(io, from ? `/live/v1/frames/${from.run}/${from.after}` : "/live/v1/init", signal, 204);
-  const h = response.headers, run = h.get("x-rf-run"), last = h.get("x-rf-last"), codec = h.get("x-rf-codec");
-  if (h.get("cache-control") !== "no-store" || !run || !/^\d+\/\d+\/\d+$/.test(run) || !isU64(last) ||
+  const h = response.headers, run = h.get("x-rf-run"), after = h.get("x-rf-after"), last = h.get("x-rf-last"), codec = h.get("x-rf-codec");
+  if (h.get("cache-control") !== "no-store" || !run || !/^\d+\/\d+\/\d+$/.test(run) || !isU64(after) || !isU64(last) ||
     (from ? run !== from.run : !codec || !/^avc1\.[\da-f]{6}$/i.test(codec) || response.status !== 200) ||
     Number(h.get("content-length")) > LIVE_PART_MAX_BYTES) throw new Error("Invalid live response");
-  if (response.status === 204 || !response.body) return { run, last, codec, bytes: null };
-  // Only a few pictures at a time, so nothing is reserved for the largest possible answer.
+  if (response.status === 204) return { run, after, last, codec, bytes: null };
   const length = Number(h.get("content-length"));
   if (!Number.isSafeInteger(length) || length <= 0) throw new Error("Invalid live response");
-  const bytes = await readStageBody(response.body, signal, new Uint8Array(length));
+  const bytes = new Uint8Array(await response.arrayBuffer());
   if (bytes.length !== length || signal.aborted) throw new Error("Invalid live response");
-  return { run, last, codec, bytes };
+  return { run, after, last, codec, bytes };
 }
 async function readStageBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, reservation: Uint8Array) {
   const limit = reservation.byteLength;

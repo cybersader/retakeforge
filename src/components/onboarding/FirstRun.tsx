@@ -1,4 +1,4 @@
-import { createSignal, For, Show, type JSX } from "solid-js";
+import { createSignal, For, onMount, Show, type JSX } from "solid-js";
 import { obsServer, obsWaiting } from "../../lib/obsAddress";
 import { useStreamStats } from "../../lib/useStreamStats";
 import { Icon } from "../shared/Icon";
@@ -65,6 +65,8 @@ export function FirstRun(props: {
   onCreateProject: () => void;
   onDismiss: () => void;
 }) {
+  let createButton!: HTMLButtonElement;
+  onMount(() => createButton.focus({ preventScroll: true }));
   // The port can change while this window is open.
   const stats = useStreamStats(1500);
   const finish = (andCreate: boolean) => {
@@ -145,6 +147,7 @@ export function FirstRun(props: {
             Skip for now
           </button>
           <button
+            ref={createButton}
             onClick={() => finish(true)}
             class="rounded bg-accent px-3 py-1.5 text-xs font-medium text-accent-contrast hover:bg-accent/90"
           >

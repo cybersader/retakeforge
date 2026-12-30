@@ -43,6 +43,21 @@ describe("updater IPC helpers and pubkey parity", () => {
     expect(sheet).not.toMatch(/Practice idle|Minisign|compile-time|channel manifest|Apply verified|Discard staged/i);
   });
 
+  test("disclosure summaries replace the font triangle with an SVG chevron that respects reduced motion", () => {
+    const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
+    for (const file of [
+      "../src/components/settings/UpdateSettings.tsx",
+      "../src/components/shared/IssueCaptureSheet.tsx",
+    ]) {
+      const source = read(file);
+      expect(source).toContain("ChevronRight");
+      expect(source).toContain("list-none");
+      expect(source).toContain("[&::-webkit-details-marker]:hidden");
+      expect(source).toContain("group-open:rotate-90");
+      expect(source).toContain("motion-reduce:transition-none");
+    }
+  });
+
   test("hasTauriUpdaterHost is false in plain test runtime", () => {
     expect(hasTauriUpdaterHost()).toBe(false);
   });
