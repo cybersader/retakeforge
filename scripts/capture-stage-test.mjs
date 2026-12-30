@@ -1346,11 +1346,11 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
   await run("startDelaySettingsIsolation", async () => {
     await setup("preview=off");
     await waitFor(page, () => !!document.querySelector("[data-rf-more-trigger]"));
-    const isolated = await page.evaluate(() => !/Keep the live picture in the corner|Show the camera before the start|Saving a clip on the TV|Show saved clips when/.test(document.body.innerText));
+    const isolated = await page.evaluate(() => !/Keep the live picture in the corner|Show the camera before the start|Saving a clip on the TV|Remote buttons|Show saved clips when/.test(document.body.innerText));
     await page.click("[data-rf-more-trigger]");
     await page.click("[data-rf-start-settings-trigger]");
     const selector = "[data-rf-start-settings]";
-    await waitFor(page, () => document.querySelectorAll("[data-rf-start-settings] [aria-pressed=true]").length === 2 &&
+    await waitFor(page, () => document.querySelectorAll("[data-rf-start-settings] [aria-pressed=true]").length === 3 &&
       document.querySelectorAll("[data-rf-start-settings] [role=switch]").length === 2);
     const borders = await assertZeroNestedBorders(page, { root: selector });
     const theme = await assertThemeMediaInvariance(page, { surfaces: { settings: { selector, property: "backgroundColor" } } });
