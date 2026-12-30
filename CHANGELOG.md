@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- The Replay setup planner now starts with an illustrated equipment check. Teams can identify camera sockets, try a camera on a TV and share a cost estimate that excludes parts they already have.
+
 ## [0.1.0-alpha.19] - 2026-12-30
 
 ### Added

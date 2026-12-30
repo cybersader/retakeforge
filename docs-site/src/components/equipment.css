@@ -1,0 +1,1274 @@
+#reuse {
+  --paper: var(--rf-surface);
+  --surface: var(--rf-surface-raised);
+  --pale: var(--rf-surface);
+  --ink: var(--rf-text-primary);
+  --body: var(--sl-color-text);
+  --sub: var(--rf-text-secondary);
+  --line: var(--rf-border);
+  --warm: var(--sl-color-text-accent);
+  --on: var(--sl-color-black);
+  --wash: color-mix(in srgb, var(--warm) 9%, var(--surface));
+  --ok: #166534;
+  --off: var(--sub);
+  --grid: var(--line);
+  --ring: var(--warm);
+  font-size: 1rem;
+  color: var(--ink);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+[data-theme='dark'] #reuse {
+  --ok: #86efac;
+}
+#equipment-check[data-page] {
+  min-height: calc(100svh - var(--sl-nav-height));
+}
+#reuse :where(*) {
+  margin: 0;
+}
+#reuse * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+#reuse h2,
+#reuse h3,
+#reuse h3,
+#reuse p,
+#reuse figure,
+#reuse ul,
+#reuse ol {
+  margin: 0;
+}
+#reuse svg {
+  display: block;
+  overflow: visible;
+}
+#reuse button,
+#reuse textarea,
+#reuse input {
+  font: inherit;
+  color: inherit;
+}
+#reuse button,
+#reuse summary,
+#reuse label {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+#reuse button {
+  background: transparent;
+  border: 0;
+  padding: 0.35rem 0.6rem;
+  min-height: 46px;
+  border-radius: 0.55rem;
+  font-weight: 600;
+  line-height: 1.28;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+#reuse button:hover,
+#reuse summary:hover {
+  color: var(--warm);
+}
+#reuse button:focus-visible,
+#reuse summary:focus-visible,
+#reuse a:focus-visible,
+#reuse textarea:focus-visible,
+#reuse input:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 3px;
+}
+#reuse h2:focus {
+  outline: 0;
+}
+#reuse h2 {
+  font-size: clamp(1.59rem, 2.65vw, 2.15rem);
+  line-height: 1.14;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+#reuse h3 {
+  font-size: 1.17rem;
+  letter-spacing: -0.015em;
+}
+#reuse p {
+  color: var(--body);
+}
+#reuse .hint {
+  font-size: 1rem;
+  max-width: 50ch;
+  margin-top: 0.55rem;
+  color: var(--sub);
+}
+#reuse .small,
+#reuse small {
+  font-size: 0.89rem;
+  color: var(--sub);
+  font-weight: 400;
+  line-height: 1.4;
+}
+#reuse small {
+  display: block;
+}
+#reuse .ico {
+  height: 21px;
+  width: 21px;
+  flex: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+#reuse .actions,
+#reuse .foot,
+#reuse .headrow,
+#reuse .price,
+#reuse .line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+#reuse .back,
+#reuse .tool {
+  font-size: 0.925rem;
+  color: var(--warm);
+  padding-inline: 6px;
+}
+#reuse .headrow {
+  height: 62px;
+  color: var(--sub);
+  font-size: 0.92rem;
+}
+#reuse .back {
+  margin-left: -6px;
+}
+#reuse .by {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#reuse .headrow .tool {
+  margin-right: -5px;
+}
+#reuse .primary {
+  background: var(--warm);
+  color: var(--on);
+  padding: 0.65rem 1.18rem;
+  min-height: 49px;
+}
+#reuse .primary:hover {
+  color: var(--on);
+  filter: brightness(0.91);
+}
+#reuse .outline {
+  border: 1px solid var(--off);
+  background: var(--surface);
+  padding-inline: 16px;
+}
+#reuse .soft {
+  color: var(--warm);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+#reuse .stage {
+  position: relative;
+  padding: 24px 12px 17px;
+  background: radial-gradient(circle, var(--grid) 0.85px, transparent 1px) center/15px 15px;
+}
+#reuse .wiring {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+#reuse .hw {
+  width: 72px;
+  height: 52px;
+  flex: none;
+}
+#reuse .plug {
+  width: 95px;
+  height: 57px;
+  flex: none;
+}
+#reuse .muted {
+  opacity: 0.27;
+  filter: grayscale(1);
+}
+#reuse .track {
+  display: flex;
+  gap: 5px;
+  margin-bottom: 28px;
+}
+#reuse .track span {
+  flex: 1;
+  height: 3px;
+  background: var(--line);
+}
+#reuse .track .visited {
+  background: var(--warm);
+}
+#reuse .two {
+  display: grid;
+  grid-template-columns: 1fr 1.05fr;
+  align-items: start;
+  gap: 6%;
+}
+#reuse .two > .left {
+  padding-top: 9px;
+}
+#reuse .left h3 {
+  font-size: 1.1rem;
+}
+#reuse .cap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 12px;
+  font-size: 0.9rem;
+  font-weight: 650;
+  color: var(--warm);
+}
+#reuse .left .stage {
+  margin-top: 24px;
+}
+#reuse .under {
+  font-size: 0.94rem;
+  margin-top: 12px;
+  max-width: 48ch;
+}
+#reuse .left .under {
+  color: var(--sub);
+}
+#reuse .answers {
+  margin-top: 22px;
+  border-top: 1px solid var(--line);
+}
+#reuse .choice {
+  width: 100%;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 104px 1fr 23px;
+  gap: 12px;
+  text-align: left;
+  justify-items: start;
+  background: var(--surface);
+  min-height: 86px;
+  padding: 10px 14px;
+}
+#reuse .choice > .pic {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+#reuse .choice .label {
+  line-height: 1.34;
+}
+#reuse .choice small {
+  margin-top: 3px;
+}
+#reuse .choice[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--warm) 8%, var(--surface));
+}
+#reuse .mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1.5px solid var(--off);
+  border-radius: 5px;
+  background: var(--surface);
+  color: transparent;
+}
+#reuse .mark .ico {
+  width: 17px;
+  height: 17px;
+  stroke-width: 2.45;
+}
+#reuse [aria-pressed='true'] .mark {
+  background: var(--warm);
+  border-color: var(--warm);
+  color: var(--on);
+}
+#reuse .choice:hover {
+  box-shadow: inset 0 0 0 1px var(--warm);
+}
+#reuse .joined {
+  width: 100%;
+  aspect-ratio: 288/148;
+  display: block;
+  flex: none;
+}
+#reuse .ledger .joined {
+  width: 59px;
+  height: 45px;
+}
+#reuse .foot {
+  margin-top: 18px;
+  gap: 5px;
+}
+#reuse .unknown {
+  font-weight: 550;
+  color: var(--sub);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  padding-inline: 3px;
+}
+#reuse .foot button {
+  font-size: 0.96rem;
+}
+#reuse .inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+#reuse .atlas {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+}
+#reuse .atlas button {
+  flex-direction: column;
+  align-items: start;
+  text-align: left;
+  padding: 14px;
+  gap: 5px;
+  border-radius: 0;
+  background: var(--surface);
+}
+#reuse .atlas .plug {
+  width: 100%;
+  height: 93px;
+  align-self: center;
+}
+#reuse .atlas small {
+  font-size: 0.86rem;
+}
+#reuse .atlas big {
+  font-size: 1.05rem;
+}
+#reuse .result .stage {
+  padding: 12px 0;
+  margin: 6px 0 16px;
+}
+#reuse .result {
+  display: grid;
+  grid-template-columns: 1fr 1.06fr;
+  gap: 6%;
+  align-items: start;
+}
+#reuse .bill {
+  display: grid;
+  grid-template-columns: 64px 1fr auto;
+  gap: 12px;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  padding: 11px 0;
+}
+#reuse .bill .hw,
+#reuse .bill .plug {
+  width: 64px;
+  height: 40px;
+}
+#reuse .price {
+  padding: 13px 0 2px;
+  align-items: baseline;
+  font-weight: 600;
+}
+#reuse .price strong {
+  font-size: 1.35rem;
+}
+#reuse .buy h3 {
+  margin-top: 20px;
+}
+#reuse .buy .small {
+  margin-top: 8px;
+}
+#reuse .warning {
+  padding: 2px 0 2px 13px;
+  border-left: 3px solid var(--warm);
+  margin: 18px 0;
+}
+#reuse .warning p {
+  margin: 0.27rem 0 0;
+}
+#reuse .warning button {
+  padding: 0;
+  color: var(--warm);
+  font-size: 0.94rem;
+}
+#reuse .result .actions {
+  justify-content: start;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+#reuse .result .actions button {
+  font-size: 0.96rem;
+}
+#reuse .ledger h3 {
+  margin-bottom: 4px;
+}
+#reuse .ledger .line {
+  padding: 12px 0;
+  align-items: start;
+  justify-content: flex-start;
+  border-bottom: 1px solid var(--line);
+  gap: 12px;
+}
+#reuse .ledger .line > div {
+  flex: 1;
+}
+#reuse .ledger .hw,
+#reuse .ledger .plug {
+  width: 59px;
+  height: 45px;
+}
+#reuse .verdict {
+  font-weight: 650;
+  font-size: 0.92rem;
+  color: var(--warm);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+#reuse .verdict .ico {
+  width: 17px;
+  height: 17px;
+}
+#reuse .verdict.good {
+  color: var(--ok);
+}
+#reuse .verdict.neutral {
+  color: var(--sub);
+}
+#reuse .ledger p {
+  margin-top: 3px;
+  font-size: 0.93rem;
+  line-height: 1.37;
+}
+#reuse .subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+#reuse .subhead button {
+  color: var(--warm);
+  padding-inline: 0;
+}
+#reuse .offer {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  gap: 9px;
+  font-size: 0.93rem;
+  line-height: 1.35;
+  color: var(--body);
+}
+#reuse .offer input {
+  width: 21px;
+  height: 21px;
+  accent-color: var(--warm);
+  flex: none;
+}
+#reuse details {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+#reuse summary {
+  line-height: 1.3;
+  min-height: 46px;
+  padding: 13px 0;
+  font-weight: 600;
+  color: var(--warm);
+}
+#reuse ol,
+#reuse ul {
+  padding-left: 22px;
+  color: var(--body);
+}
+#reuse li + li {
+  margin-top: 8px;
+}
+#reuse .notice {
+  font-size: 0.92rem;
+  color: var(--ok);
+  padding-block: 5px;
+}
+#reuse textarea {
+  width: 100%;
+  height: 180px;
+}
+#reuse button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+#reuse .note {
+  margin-top: 15px;
+  line-height: 1.4;
+}
+#reuse .status {
+  color: var(--sub);
+  font-size: 0.87rem;
+}
+#reuse .hidden {
+  display: none !important;
+}
+#reuse .sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+#reuse .onlywide {
+  display: block;
+}
+@media (max-width: 1080px) {
+  #reuse .two,
+  #reuse .result {
+    gap: 4%;
+  }
+}
+@media (max-width: 790px) {
+  #reuse .two,
+  #reuse .result {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+  #reuse .two > *,
+  #reuse .result > * {
+    width: 100%;
+  }
+  #reuse .headrow {
+    height: 52px;
+  }
+  #reuse .headrow .tool,
+  #reuse .back {
+    font-size: 0.9rem;
+  }
+  #reuse .headrow .tool {
+    margin-left: auto;
+  }
+  #reuse .two .left {
+    padding-top: 0;
+  }
+  #reuse .two .stage {
+    margin: 0 0 15px;
+    padding: 5px 0 4px;
+  }
+  #reuse .two .stage svg {
+    max-height: 114px;
+  }
+  #reuse .onlywide {
+    display: none;
+  }
+  #reuse .cap {
+    margin-bottom: 8px;
+  }
+  #reuse .track {
+    margin-bottom: 13px;
+  }
+  #reuse .hint {
+    margin-top: 0.42rem;
+    font-size: 0.967rem;
+  }
+  #reuse .answers {
+    margin-top: 16px;
+  }
+  #reuse .choice {
+    padding: 8px;
+    grid-template-columns: 91px 1fr 22px;
+    gap: 9px;
+    min-height: 75px;
+  }
+  #reuse .choice .hw {
+    height: 46px;
+    width: 69px;
+  }
+  #reuse .choice .plug {
+    max-width: 90px;
+  }
+  #reuse .choice .label {
+    font-size: 0.97rem;
+  }
+  #reuse .choice small {
+    font-size: 0.85rem;
+    line-height: 1.28;
+  }
+  #reuse .foot {
+    margin-top: 12px;
+  }
+  #reuse .atlas {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  #reuse .atlas .plug {
+    height: 78px;
+  }
+  #reuse .atlas button {
+    font-size: 0.94rem;
+    padding: 10px;
+  }
+  #reuse .result .stage {
+    margin: 8px 0 0;
+    padding: 0;
+  }
+  #reuse .result .stage svg {
+    max-height: 134px;
+  }
+  #reuse .warning {
+    margin: 13px 0;
+  }
+  #reuse .bill {
+    gap: 9px;
+    padding: 8px 0;
+    grid-template-columns: 48px 1fr auto;
+    font-size: 0.95rem;
+  }
+  #reuse .bill .hw,
+  #reuse .bill .plug {
+    width: 48px;
+  }
+  #reuse .price strong {
+    font-size: 1.22rem;
+  }
+  #reuse .buy h3 {
+    margin-top: 12px;
+  }
+  #reuse .ledger {
+    margin-top: 14px;
+  }
+  #reuse .ledger .line {
+    padding: 11px 0;
+    gap: 10px;
+  }
+  #reuse .ledger .hw,
+  #reuse .ledger .plug,
+  #reuse .ledger .joined {
+    width: 53px;
+  }
+  #reuse .result .actions button {
+    flex: 1;
+  }
+  #reuse .result .actions {
+    gap: 8px;
+  }
+  #reuse .small,
+  #reuse small {
+    font-size: 0.875rem;
+  }
+  #reuse .result .actions button {
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 360px) {
+  #reuse .choice {
+    grid-template-columns: 75px 1fr 21px;
+  }
+  #reuse .primary {
+    padding-inline: 0.8rem;
+  }
+  #reuse .ledger .hw,
+  #reuse .ledger .plug {
+    width: 42px;
+  }
+  #reuse .result .actions {
+    flex-wrap: wrap;
+  }
+}
+@media print {
+  #reuse .headrow,
+  #reuse .actions,
+  #reuse .notice,
+  #reuse .offer,
+  #reuse textarea,
+  #reuse button,
+  #reuse summary {
+    display: none !important;
+  }
+  #reuse .result {
+    display: grid;
+    grid-template-columns: 1fr 1.08fr;
+    gap: 5%;
+  }
+  #reuse .bill,
+  #reuse .line {
+    break-inside: avoid;
+  }
+  #reuse .result .stage {
+    max-width: 380px;
+  }
+  #reuse .ledger {
+    margin: 0;
+  }
+  #reuse .ledger .line {
+    padding: 7px 0;
+  }
+  #reuse .ledger .hw,
+  #reuse .ledger .plug {
+    width: 43px;
+    height: 32px;
+  }
+  #reuse .warning {
+    margin: 9px 0;
+  }
+  #reuse .result .stage svg {
+    max-height: 130px;
+  }
+  #reuse details > * {
+    display: block !important;
+  }
+  #reuse details > summary {
+    display: none !important;
+  }
+}
+@media (min-width: 791px) {
+  #reuse .result .stage {
+    margin: 0;
+    padding: 4px 0;
+  }
+  #reuse .result .wiring {
+    max-height: 150px;
+  }
+  #reuse .result .warning {
+    margin: 12px 0;
+  }
+  #reuse .result .warning p {
+    max-width: 52ch;
+  }
+  #reuse .buy h3 {
+    margin-top: 14px;
+  }
+  #reuse .result .bill {
+    padding: 7px 0;
+  }
+  #reuse .result .price {
+    padding-top: 5px;
+  }
+  #reuse .result .actions {
+    margin-top: 12px;
+  }
+  #reuse .ledger .line {
+    padding: 10px 0;
+  }
+  #reuse .ledger .line > div > strong {
+    display: inline;
+    margin-right: 10px;
+  }
+  #reuse .ledger .line .verdict {
+    display: inline-flex;
+    vertical-align: baseline;
+  }
+  #reuse .ledger .line p {
+    margin-top: 5px;
+  }
+  #reuse .ledger .line > .hw {
+    margin-top: 2px;
+  }
+  #reuse .ledger .line .verdict .ico {
+    align-self: center;
+  }
+  #reuse .choice .pic .joined {
+    max-height: 58px;
+  }
+}
+
+#reuse .safety {
+  border-left: 3px solid var(--warm);
+  font-size: 0.915rem;
+  line-height: 1.37;
+  padding-left: 11px;
+  margin-top: 12px;
+  max-width: 59ch;
+}
+#reuse .safety[hidden] {
+  display: none;
+}
+@media (max-width: 790px) {
+}
+
+#reuse .answers .choice:not([aria-pressed]) {
+  min-height: 77px;
+}
+#reuse .answers .choice > .ico {
+  width: 18px;
+  color: var(--warm);
+}
+#reuse .answers .choice:has(.socket) {
+  grid-template-columns: 134px 1fr 20px;
+}
+#reuse .socket {
+  width: 100%;
+  height: auto;
+}
+#reuse .flap {
+  width: 100%;
+  height: auto;
+  margin: 15px 0;
+}
+#reuse .closeup .stage {
+  margin-top: 12px;
+}
+#reuse .together {
+  display: flex;
+  width: 100%;
+  gap: 0;
+  align-items: center;
+}
+#reuse .together .hw {
+  width: 50%;
+  height: auto;
+  aspect-ratio: 1.5;
+}
+#reuse .camline {
+  padding: 0.65rem 0;
+  border-bottom: 1px solid var(--line);
+}
+#reuse .camline > div {
+  flex: 1;
+}
+#reuse .camline .hw {
+  width: 68px;
+}
+#reuse .inventory {
+  display: flex;
+  width: 100%;
+  padding: 0.7rem 0;
+  text-align: left;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  line-height: 1.35;
+}
+#reuse .inventory .mark {
+  flex: none;
+}
+#reuse .inventory small {
+  font-weight: 500;
+}
+#reuse .more details {
+  margin-top: 0;
+  padding: 0 4px;
+}
+#reuse .more details summary {
+  color: var(--ink);
+}
+#reuse .more > summary {
+  font-size: 0.99rem;
+}
+#reuse .inventory[aria-pressed='true'] {
+  color: var(--warm);
+}
+#reuse .atlasItem {
+  display: grid;
+  gap: 0.4rem;
+  padding: 14px 12px;
+  background: var(--surface);
+}
+#reuse .atlasItem .plug {
+  height: 94px;
+}
+#reuse .buy ul {
+  margin-top: 0.65rem;
+}
+#reuse .result .ledger .line {
+  line-height: 1.38;
+}
+#reuse .warning p {
+  line-height: 1.38;
+}
+#reuse .result .tool {
+  margin-top: 4px;
+}
+#reuse .headrow {
+  gap: 8px;
+}
+#reuse .answers .choice .joined {
+  max-height: 58px;
+}
+#reuse .try {
+  margin: 0;
+}
+#reuse .under {
+  margin-top: 0.65rem;
+}
+#reuse .result .price {
+  align-items: center;
+}
+#reuse .foot .tool {
+  padding-inline: 5px;
+}
+#reuse .result .actions {
+  margin-top: 12px;
+}
+#reuse .ledger > .line > .hw {
+  flex: none;
+}
+#reuse .result .warning {
+  margin-top: 10px;
+}
+#reuse .answers + .foot {
+  margin-top: 8px;
+}
+#reuse .cap {
+  font-size: 0.9rem;
+}
+#reuse .safety {
+  color: var(--body);
+}
+#reuse button,
+#reuse summary,
+#reuse input,
+#reuse textarea {
+  scroll-margin-block: 12px;
+}
+#reuse header button {
+  white-space: nowrap;
+}
+#reuse #live {
+  max-width: 1px;
+}
+#reuse .stage {
+  padding-top: 12px;
+}
+#reuse .closeup .stage {
+  max-width: 340px;
+}
+@media (max-width: 790px) {
+  #reuse .two .stage {
+    margin: 0 0 9px;
+    padding: 0;
+  }
+  #reuse .two .stage svg {
+    max-height: 92px;
+  }
+  #reuse .answers .choice:not([aria-pressed]) {
+    min-height: 64px;
+    padding: 7px 8px;
+  }
+  #reuse .answers .choice:has(.socket) {
+    grid-template-columns: min(32%, 116px) 1fr 18px;
+  }
+  #reuse .answers .choice:has(.socket) .label {
+    font-size: 0.94rem;
+  }
+  #reuse .answers .choice:has(.socket) small {
+    font-size: 0.84rem;
+  }
+  #reuse .flap {
+    max-height: 94px;
+    margin: 0 0 10px;
+  }
+  #reuse .headrow {
+    height: 50px;
+  }
+  #reuse .track {
+    margin-bottom: 12px;
+  }
+  #reuse .cap {
+    margin-bottom: 5px;
+  }
+  #reuse .answers {
+    margin-top: 12px;
+  }
+  #reuse .hint {
+    font-size: 0.95rem;
+    line-height: 1.35;
+  }
+  #reuse .safety {
+    font-size: 0.875rem;
+  }
+  #reuse .camline .hw {
+    width: 52px;
+  }
+  #reuse .choice > .pic > .hw {
+    height: 44px;
+    width: 67px;
+  }
+  #reuse .choice .together .hw {
+    width: 50%;
+    height: 47px;
+  }
+  #reuse .choice {
+    padding-inline: 7px;
+    grid-template-columns: 84px 1fr 20px;
+  }
+  #reuse .camline .tool {
+    padding-inline: 4px;
+  }
+  #reuse .atlasItem .plug {
+    height: 80px;
+  }
+  #reuse .unknown {
+    min-height: 48px;
+  }
+  #reuse .answers + .foot {
+    margin-top: 6px;
+  }
+  #reuse .result .stage {
+    margin-top: 6px;
+  }
+  #reuse .result .stage svg {
+    max-height: 118px;
+  }
+  #reuse .result .ledger {
+    margin-top: 12px;
+  }
+  #reuse .ledger .line {
+    gap: 8px;
+  }
+  #reuse .result .ledger .line p {
+    font-size: 0.925rem;
+  }
+  #reuse .result h2 {
+    font-size: 1.6rem;
+  }
+  #reuse .ledger .hw {
+    width: 52px;
+  }
+  #reuse .price {
+    flex-wrap: wrap;
+    gap: 4px 15px;
+  }
+  #reuse .result button.primary,
+  #reuse .result button.outline {
+    font-size: 0.92rem;
+  }
+}
+@media (max-width: 360px) {
+  #reuse .answers .choice:not([aria-pressed]) {
+    grid-template-columns: 66px 1fr 16px;
+  }
+  #reuse .answers .choice:has(.socket) {
+    grid-template-columns: 90px 1fr 16px;
+  }
+  #reuse .choice .label {
+    font-size: 0.91rem;
+  }
+  #reuse .choice small {
+    font-size: 0.82rem;
+  }
+  #reuse .result .ledger .line {
+    flex-wrap: wrap;
+  }
+  #reuse .foot {
+    flex-wrap: wrap;
+  }
+  #reuse .cap {
+    font-size: 0.85rem;
+  }
+}
+@media print {
+  #reuse .result .stage {
+    margin: 0;
+  }
+  #reuse .result .ledger .line {
+    padding: 6px 0;
+  }
+  #reuse .result .ledger .line p {
+    font-size: 11px;
+  }
+  #reuse .result .warning button,
+  #reuse .result .actions,
+  #reuse button,
+  #reuse details summary,
+  #reuse .headrow {
+    display: none !important;
+  }
+  #reuse .result h2 {
+    font-size: 18px;
+  }
+  #reuse .result .stage svg {
+    max-height: 115px;
+  }
+  #reuse .result .ledger .line > div > strong {
+    display: inline;
+    margin-right: 8px;
+  }
+  #reuse .result .ledger .line .verdict {
+    display: inline-flex;
+  }
+  #reuse .result .safety {
+    font-size: 11px;
+  }
+  #reuse .result .ledger .line .hw {
+    width: 42px;
+  }
+  #reuse .result .ledger .line {
+    gap: 8px;
+  }
+  #reuse .result .ledger {
+    margin-top: 0;
+  }
+}
+#reuse .chosen {
+  display: block;
+  color: var(--ok);
+  font-size: 0.9rem;
+}
+#reuse .camline .tool {
+  padding-left: 0;
+}
+
+#reuse .go {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  min-height: 46px;
+  font-weight: 650;
+  color: var(--warm);
+  margin-top: 0.75rem;
+}
+#reuse .headrow {
+  height: auto;
+  min-height: 48px;
+  flex-wrap: wrap;
+}
+#reuse .foot,
+#reuse .subhead,
+#reuse .price {
+  flex-wrap: wrap;
+}
+#reuse .price strong,
+#reuse .bill strong {
+  white-space: normal;
+}
+#reuse .bill {
+  grid-template-columns: 3.5rem 1fr minmax(4rem, auto);
+}
+#reuse #equipment-reference {
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--line);
+}
+#equipment-reference dl > div {
+  padding-block: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+#equipment-reference dt {
+  font-weight: 600;
+}
+#equipment-reference a {
+  margin-inline-end: 0.45rem;
+  color: var(--warm);
+}
+#reuse summary {
+  min-height: 44px;
+  padding-block: 0.75rem;
+}
+#reuse button:focus-visible {
+  outline-offset: 2px;
+}
+#reuse .primary {
+  color: var(--on);
+}
+@media (max-width: 48rem) {
+  #reuse .bill {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  #reuse .bill span {
+    flex: 1 1 7rem;
+  }
+  #reuse .bill strong {
+    margin-inline-start: auto;
+  }
+  #reuse .ledger .line {
+    align-items: flex-start;
+  }
+  #reuse .camline {
+    flex-wrap: wrap;
+  }
+  #reuse .camline > div {
+    flex-basis: 40%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html:has(#reuse) {
+    scroll-behavior: auto;
+  }
+  #reuse * {
+    transition: none;
+    animation: none;
+  }
+}
+@media print {
+  html:has(#reuse .result) {
+    font-size: 11px !important;
+    color-scheme: light;
+  }
+  body:has(#reuse .result)
+    :is(
+      header,
+      footer,
+      nav,
+      .sl-link-button,
+      .skip-link,
+      #equipment-reference,
+      .sl-container > h1,
+      .content-panel:has(h1),
+      .sidebar-pane
+    ) {
+    display: none !important;
+  }
+  body:has(#reuse .result) :is(main, .main-frame, .content-panel, .sl-container, .main-pane) {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  #reuse {
+    --surface: white;
+    --ink: #111827;
+    --body: #111827;
+    --sub: #374151;
+    --warm: #9a3412;
+    --ok: #166534;
+    --line: #d1d5db;
+  }
+  #equipment-check[data-page] { min-height: auto; }
+  #reuse .go,
+  #reuse .headrow,
+  #reuse .actions,
+  #reuse .offer,
+  #reuse button,
+  #reuse summary {
+    display: none !important;
+  }
+  #reuse .result {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4%;
+  }
+  #reuse .result > * {
+    width: auto;
+  }
+  #reuse .result .ledger {
+    padding: 0;
+    margin: 0;
+  }
+  #reuse .result .line {
+    padding: 5px 0;
+  }
+  #reuse .result .stage svg {
+    max-height: 90px;
+  }
+  #reuse .result .warning {
+    padding: 0.6rem;
+    margin: 8px 0;
+  }
+  #reuse .result .safety {
+    margin-top: 8px;
+  }
+}

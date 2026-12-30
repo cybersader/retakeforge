@@ -1,5 +1,5 @@
 ---
-import { dollars, steps } from './setupPlan';
+import { dollars, priceDate, steps } from './setupPlan';
 
 const labels = [...steps.map(step => step.title), 'Blueprint'];
 const signal = [
@@ -13,8 +13,14 @@ const earlyAccessHref = `${import.meta.env.BASE_URL}early-access/`;
 ---
 
 <div class="not-content">
+<div class="start" id="start-setup">
+  <a href={`${import.meta.env.BASE_URL}replay/reuse/`}>I have old equipment</a>
+  <a href={`${import.meta.env.BASE_URL}replay/setup/?step=1`}>I start from nothing</a>
+</div>
+<p id="bad-equipment" hidden role="alert">This equipment link is incomplete or invalid. Check your equipment again or start a new plan.</p>
 <noscript>Enable JavaScript to plan your setup. For a first test, use a Linux computer, USB camera and wired display.</noscript>
 <form id="replay-plan" hidden autocomplete="off" aria-label="RetakeForge Replay setup planner">
+  <a hidden data-inventory>Edit the equipment list</a>
   <nav aria-label="Setup steps">
     {labels.map((label, i) => (
       <button type="button" data-step={i} aria-label={`Step ${i + 1}: ${label}`}>
@@ -80,7 +86,7 @@ const earlyAccessHref = `${import.meta.env.BASE_URL}early-access/`;
       <p data-planned><strong>With planned gear</strong><strong data-estimate></strong></p>
       <p><span>Offline Replay license</span><strong>$0/yr</strong></p>
     </div>
-    <p class="terms">Estimated US street prices before tax. Reuse your HDMI camera and any screens, cables or mounts not priced above. Installation and electrical work are extra. Local replay needs no account, internet or subscription.</p>
+    <p class="terms">Estimated US street prices before tax as of {priceDate}. Reuse your HDMI camera and any screens, cables or mounts not priced above. Installation and electrical work are extra. Local replay needs no account, internet or subscription.</p>
     <h3>At your venue</h3>
     <ul class="notes"></ul>
     <p class="privacy">Share equipment choices only. This link grants no access to footage or TV controls. Saving a clip does not release it to anyone.</p>
@@ -119,6 +125,32 @@ const earlyAccessHref = `${import.meta.env.BASE_URL}early-access/`;
   const base = new URL(location.pathname, location.origin);
   let setup = plan(new URLSearchParams(location.search));
   let current = 0;
+
+  // Adapt the existing radio groups to the checked route. No answer from a
+  // link becomes markup. A fresh plan always starts with the original form.
+  function applyInventory() {
+    if (!setup.inventory) return;
+    const edit = form.querySelector<HTMLAnchorElement>('[data-inventory]')!;
+    edit.hidden = false;
+    edit.href = `${import.meta.env.BASE_URL}replay/reuse/?${new URLSearchParams({inventory:setup.query.get('inventory')!})}`;
+    for (const [i, step] of setup.activeSteps.entries()) {
+      const panel = panels[i];
+      panel.querySelector('h2')!.textContent = step.question;
+      panel.querySelector('p')!.textContent = step.hint;
+      panel.querySelectorAll('label').forEach((label,j) => {
+        const option = step.choices[j];
+        const input = label.querySelector('input')!;
+        label.hidden = input.disabled = !option;
+        if (!option) return;
+        input.value = option.id;
+        label.querySelector('strong')!.textContent = option.name;
+        label.querySelector('.detail')!.textContent = option.detail;
+        if (option.id === 'reuse') label.querySelector('.tag')?.remove();
+        const cost = label.querySelector('b');
+        if (cost) cost.textContent = option.price ? dollars(option.price) : '';
+      });
+    }
+  }
 
   function text(selector: string, value: string) {
     form.querySelectorAll(selector).forEach(el => el.textContent = value);
@@ -216,16 +248,15 @@ const earlyAccessHref = `${import.meta.env.BASE_URL}early-access/`;
     const data = new FormData(form);
     const params = new URLSearchParams();
     for (const step of steps) params.set(step.key, data.getAll(step.key).join(','));
-    if (changed.value === 'none' && changed.checked) params.set('remotes', 'none');
+    const remotes=data.getAll('remotes').filter(value=>value!=='none');
+    params.set('remotes',changed.value==='none' && changed.checked ? 'none' : remotes.join(',') || 'none');
+    if(setup.inventory) params.set('inventory', setup.query.get('inventory')!);
     setup = plan(params);
     render();
     syncUrl();
   });
   form.querySelector('[data-reset]')!.addEventListener('click', () => {
-    setup = plan(new URLSearchParams());
-    render();
-    show(0);
-    history.replaceState(history.state, '', base.href);
+    location.assign(base.href);
   });
 
   function checklist() {
@@ -259,21 +290,28 @@ const earlyAccessHref = `${import.meta.env.BASE_URL}early-access/`;
     });
   });
 
-  render();
-  const initialParams = new URLSearchParams(location.search);
-  const requestedStep = Number(initialParams.get('step'));
-  const startIndex = setup.validShared
-    ? steps.length
-    : (Number.isInteger(requestedStep) && requestedStep >= 1 && requestedStep <= steps.length ? requestedStep - 1 : 0);
-  show(startIndex, false);
-  if (location.search) {
-    const canonical = new URL(link(startIndex === steps.length)).search;
-    if (location.search !== canonical) history.replaceState(history.state, '', link(startIndex === steps.length));
+  const start = document.getElementById('start-setup')!;
+  if (setup.invalidInventory) {
+    document.getElementById('bad-equipment')!.hidden = false;
+  } else if (location.search) {
+    start.hidden = true;
+    applyInventory();
+    render();
+    const initialParams = new URLSearchParams(location.search);
+    const requestedStep = Number(initialParams.get('step'));
+    const startIndex = setup.validShared
+      ? steps.length
+      : (Number.isInteger(requestedStep) && requestedStep >= 1 && requestedStep <= steps.length ? requestedStep - 1 : 0);
+    show(startIndex, false);
+    syncUrl();
+    form.hidden = false;
   }
-  form.hidden = false;
 </script>
 
 <style>
+  .start:not([hidden]) {display:flex;flex-wrap:wrap;gap:1rem;margin-block:1.5rem}
+  .start a {display:inline-flex;align-items:center;padding:.85rem 1.2rem;border:1px solid var(--sl-color-text-accent);border-radius:.6rem;color:var(--sl-color-text-accent);font-weight:600}
+  #replay-plan [data-inventory] { display:inline-block; padding-block:.75rem; }
   #replay-plan {
     --accent: var(--sl-color-text-accent);
     --wash: color-mix(in srgb, var(--sl-color-accent) 7%, var(--rf-surface-raised));

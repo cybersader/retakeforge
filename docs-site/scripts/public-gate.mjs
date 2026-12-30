@@ -13,6 +13,7 @@ const requiredRoutes = [
   'index.html',
   'replay/index.html',
   'replay/setup/index.html',
+  'replay/reuse/index.html',
   'replay/hardware/index.html',
   'replay/remotes/index.html',
   'early-access/index.html',
