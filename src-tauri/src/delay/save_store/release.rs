@@ -43,8 +43,157 @@ pub(super) fn stem(created: &str, id: &str) -> io::Result<String> {
     ))
 }
 
+const MAX_TITLE_STEM_SCALARS: usize = 80;
+const MAX_TITLE_STEM_BYTES: usize = 120;
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name);
+    let upper = base.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub(crate) fn sanitize_title_stem(title: &str) -> Option<String> {
+    let mut cleaned = String::new();
+    let mut prev_space = false;
+    let mut prev_dash = false;
+    for ch in title.trim().chars() {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if !cleaned.is_empty() && !prev_dash {
+                while cleaned.ends_with(' ') {
+                    cleaned.pop();
+                }
+                if !cleaned.is_empty() && !cleaned.ends_with('-') {
+                    cleaned.push('-');
+                    prev_dash = true;
+                    prev_space = false;
+                }
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !cleaned.is_empty() && !prev_space && !prev_dash {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch == '-' {
+            if !cleaned.is_empty() && !prev_dash {
+                while cleaned.ends_with(' ') {
+                    cleaned.pop();
+                }
+                if !cleaned.is_empty() && !cleaned.ends_with('-') {
+                    cleaned.push('-');
+                    prev_dash = true;
+                    prev_space = false;
+                }
+            }
+            continue;
+        }
+        cleaned.push(ch);
+        prev_space = false;
+        prev_dash = false;
+    }
+    let trimmed = cleaned.trim_matches(|c: char| c == ' ' || c == '.' || c == '-');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut capped = String::new();
+    let mut scalars = 0usize;
+    for ch in trimmed.chars() {
+        if scalars >= MAX_TITLE_STEM_SCALARS || capped.len() + ch.len_utf8() > MAX_TITLE_STEM_BYTES
+        {
+            break;
+        }
+        capped.push(ch);
+        scalars += 1;
+    }
+    let final_stem = capped
+        .trim_matches(|c: char| c == ' ' || c == '.' || c == '-')
+        .to_owned();
+    if final_stem.is_empty() {
+        return None;
+    }
+    if is_windows_reserved_name(&final_stem) {
+        Some(format!("{final_stem}-clip"))
+    } else {
+        Some(final_stem)
+    }
+}
+
+pub(crate) fn export_stem(title: Option<&str>, created: &str, id: &str) -> io::Result<String> {
+    if let Some(safe) = title.and_then(sanitize_title_stem) {
+        return Ok(safe);
+    }
+    stem(created, id)
+}
+
+pub(crate) fn short_export_folder(path: &Path) -> String {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
+        if let Ok(rel) = path.strip_prefix(&home) {
+            if rel.as_os_str().is_empty() {
+                return "~".to_owned();
+            }
+            return format!("~/{}", rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return "Local exports folder".to_owned();
+    }
+    let keep = parts.len().saturating_sub(2);
+    parts[keep..].join("/")
+}
+
+fn valid_export_filename(name: &str) -> bool {
+    let Some(base) = name.strip_suffix(".mp4") else {
+        return false;
+    };
+    !base.is_empty()
+        && !base.starts_with('.')
+        && name.len() <= 200
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+        && !name.contains("..")
+        && !name.chars().any(|c| c.is_control())
+}
+
 impl Release {
-    fn valid_for(&self, m: &Manifest, stem: &str) -> bool {
+    fn valid_for(&self, m: &Manifest, _stem: &str) -> bool {
         let full = self.trim_start_ms == 0 && self.trim_end_ms == m.duration_ms;
         self.schema_version == SCHEMA
             && self.consent_confirmed
@@ -60,16 +209,7 @@ impl Release {
                 self.trim_revision > 0
                     && valid_trim(self.trim_start_ms, self.trim_end_ms, m.duration_ms)
             }
-            && self
-                .filename
-                .strip_prefix(stem)
-                .and_then(|s| s.strip_suffix(".mp4"))
-                .is_some_and(|s| {
-                    s.is_empty()
-                        || s.strip_prefix('-').is_some_and(|n| {
-                            n.parse::<u32>().is_ok_and(|v| v >= 2 && v.to_string() == n)
-                        })
-                })
+            && valid_export_filename(&self.filename)
     }
 }
 
@@ -317,18 +457,53 @@ impl Store {
         Err(Reject::ExportUnavailable)
     }
 
+    fn export_title(&self, id: &str) -> Option<String> {
+        self.take_meta(id).ok().flatten().map(|m| m.body.title)
+    }
+
     pub(in crate::delay) fn export_details(
         &self,
         id: &str,
         revision: u64,
-    ) -> Result<(ReviewTake, String, String), Reject> {
-        self.destination(true)?;
+    ) -> Result<(ReviewTake, String, String, String), Reject> {
+        let dir = self.destination(true)?;
         let (take, hash) = self.review_take(id).map_err(ReviewStoreError::from)?;
         if take.trim_revision != revision {
             return Err(Reject::StaleRevision);
         }
-        let base = stem(&take.created_at_utc, id).map_err(|_| Reject::StorageError)?;
-        Ok((take, format!("{base}.mp4"), hash))
+        let title = self.export_title(id);
+        let base = export_stem(title.as_deref(), &take.created_at_utc, id)
+            .map_err(|_| Reject::StorageError)?;
+        let journal = self
+            .release_writer
+            .lock()
+            .map_err(|_| Reject::StorageError)?;
+        let mut suffix: u32 = 1;
+        let filename = loop {
+            let candidate = if suffix == 1 {
+                format!("{base}.mp4")
+            } else {
+                format!("{base}-{suffix}.mp4")
+            };
+            let reserved = journal.reserved_filenames.contains(&candidate)
+                || journal
+                    .pending
+                    .iter()
+                    .any(|i| i.receipt.filename == candidate);
+            if reserved {
+                suffix = suffix.checked_add(1).ok_or(Reject::ExportUnavailable)?;
+                continue;
+            }
+            match fs::symlink_metadata(dir.path.join(&candidate)) {
+                Ok(_) => {
+                    suffix = suffix.checked_add(1).ok_or(Reject::ExportUnavailable)?;
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => break candidate,
+                Err(_) => return Err(Reject::ExportUnavailable),
+            }
+        };
+        let location = short_export_folder(&dir.identity.export_dir_path);
+        Ok((take, filename, location, hash))
     }
 
     pub(in crate::delay) fn stage_export(
@@ -386,7 +561,9 @@ impl Store {
                     Reject::ExportUnavailable
                 }
             })?;
-        let base = stem(&take.created_at_utc, &take.take_id).map_err(|_| Reject::StorageError)?;
+        let title = self.export_title(&take.take_id);
+        let base = export_stem(title.as_deref(), &take.created_at_utc, &take.take_id)
+            .map_err(|_| Reject::StorageError)?;
         let receipt = Release {
             schema_version: SCHEMA,
             release_id: SourceId::mint().map_err(|_| Reject::StorageError)?.to_hex(),

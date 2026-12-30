@@ -11,12 +11,15 @@ export function releaseDetails(copy: ExportPrepared) {
       ? `Trimmed copy (${seconds(copy.trim_start_ms)} to ${seconds(copy.trim_end_ms)}, ${length})`
       : `Full clip (${length})`,
     location: copy.export_location,
-    filename: `Suggested filename: ${copy.suggested_filename}`,
+    filename: `File name: ${copy.suggested_filename}`,
   };
 }
 
-export function receiptText(receipt: { filename: string; exportedDurationMs: number }) {
-  return `Exported copy: ${receipt.filename} (${seconds(receipt.exportedDurationMs)})`;
+export function receiptText(receipt: { filename: string; exportedDurationMs: number; exportLocation?: string }) {
+  const folder = receipt.exportLocation?.trim();
+  return folder
+    ? `Exported copy: ${receipt.filename} (${seconds(receipt.exportedDurationMs)}) in ${folder}`
+    : `Exported copy: ${receipt.filename} (${seconds(receipt.exportedDurationMs)})`;
 }
 
 export function cancelRelease(

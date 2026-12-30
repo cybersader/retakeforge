@@ -2626,3 +2626,97 @@ fn export_enospc_before_link_reports_disk_full_without_publishing_a_copy() {
     assert_eq!(fs::read_dir(&exports).unwrap().count(), 0);
     assert_eq!(takes(&r)[0].release_count, 0);
 }
+
+#[test]
+fn export_filename_uses_safe_clip_title_and_never_replaces_existing_files() {
+    use crate::delay::meta_wire::MetaBody;
+    use crate::delay::save_store::{export_stem, sanitize_title_stem, short_export_folder};
+
+    assert_eq!(
+        sanitize_title_stem("Yesterday 103B tuck").as_deref(),
+        Some("Yesterday 103B tuck")
+    );
+    assert_eq!(
+        sanitize_title_stem("2026/12/28 / Dive 103B: Finals?*").as_deref(),
+        Some("2026-12-28-Dive 103B-Finals")
+    );
+    assert_eq!(sanitize_title_stem("CON").as_deref(), Some("CON-clip"));
+    assert_eq!(sanitize_title_stem("nul.txt").as_deref(), Some("nul.txt-clip"));
+    assert_eq!(sanitize_title_stem("com1").as_deref(), Some("com1-clip"));
+    assert_eq!(sanitize_title_stem("LPT9").as_deref(), Some("LPT9-clip"));
+    assert_eq!(sanitize_title_stem("///...---"), None);
+    let long = "A".repeat(150);
+    let capped = sanitize_title_stem(&long).unwrap();
+    assert!(capped.chars().count() <= 80 && capped.len() <= 120);
+
+    let fallback = export_stem(Some("///"), "2026-12-29T02:56:22.000Z", &"a".repeat(32)).unwrap();
+    assert_eq!(fallback, "retakeforge-20261229-025622-aaaaaaaa");
+    assert_eq!(
+        short_export_folder(Path::new("/var/data/retakeforge/exports")),
+        "retakeforge/exports"
+    );
+
+    // End-to-end titled export + collision numbering (-2.mp4) + restart receipt validation.
+    let tmp = TempDir::new().unwrap();
+    let (r, id, _, exports) = export_source(&tmp);
+    let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
+    let meta = store
+        .prepare_meta(
+            &id,
+            0,
+            MetaBody {
+                title: "2026/12/28 / Yesterday 103B".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    meta.publish().unwrap();
+    store.sync_meta().unwrap();
+
+    let Reply::ExportPrepared {
+        release_token,
+        suggested_filename,
+        export_location,
+        ..
+    } = step(&r, prepare(&id, 0))
+    else {
+        panic!("expected ExportPrepared");
+    };
+    assert_eq!(suggested_filename, "2026-12-28-Yesterday 103B.mp4");
+    assert!(!export_location.is_empty());
+    assert_ne!(export_location, "Local exports folder");
+
+    let Reply::Exported { filename: first, .. } = step(&r, confirm(&id, 0, &release_token)) else {
+        panic!("first export failed");
+    };
+    assert_eq!(first, "2026-12-28-Yesterday 103B.mp4");
+    let first_bytes = fs::read(exports.join(&first)).unwrap();
+
+    // Second export must get -2.mp4 and leave the first file untouched.
+    let Reply::ExportPrepared {
+        release_token: tok2,
+        suggested_filename: second_name,
+        ..
+    } = step(&r, prepare(&id, 0))
+    else {
+        panic!("expected second ExportPrepared");
+    };
+    assert_eq!(second_name, "2026-12-28-Yesterday 103B-2.mp4");
+    let Reply::Exported {
+        filename: second,
+        take,
+        ..
+    } = step(&r, confirm(&id, 0, &tok2))
+    else {
+        panic!("second export failed");
+    };
+    assert_eq!(second, "2026-12-28-Yesterday 103B-2.mp4");
+    assert_eq!(take.release_count, 2);
+    assert_eq!(fs::read(exports.join(&first)).unwrap(), first_bytes);
+
+    // Reopening the library preserves both titled release receipts.
+    let root = tmp.path().join("lib");
+    drop(r);
+    let reopened = Store::open_fixture(&root).unwrap();
+    assert_eq!(reopened.list_takes(|| true).unwrap()[0].release_count, 2);
+}

@@ -227,7 +227,7 @@ describe("private export consent", () => {
     expect(c.preparedExport()).toBeUndefined();
     expect(c.consentChecked() || c.exporting()).toBe(false);
     expect(c.exportReceipt()).toEqual({ filename: "copy-1.mp4", exportedDurationMs: 4000, trimmed: true, exportLocation: "Local exports folder" });
-    expect(receiptText(c.exportReceipt()!)).toBe("Exported copy: copy-1.mp4 (4.0 s)");
+    expect(receiptText(c.exportReceipt()!)).toBe("Exported copy: copy-1.mp4 (4.0 s) in Local exports folder");
     await c.prepareExport();
     expect(c.exportReceipt()).toBeUndefined();
     expect(c.consentChecked()).toBe(false);
@@ -241,7 +241,7 @@ describe("private export consent", () => {
   });
   test("confirmation distinguishes the suggested name and destination from the outgoing range", () => {
     expect(releaseDetails(prepared())).toEqual({ range: "Trimmed copy (1.0 s to 5.0 s, 4.0 s)",
-      location: "Local exports folder", filename: "Suggested filename: copy.mp4" });
+      location: "Local exports folder", filename: "File name: copy.mp4" });
     expect(releaseDetails(prepared(older)).range).toBe("Full clip (6.0 s)");
   });
   test("Escape cancels and returns focus only before confirmation starts", async () => {

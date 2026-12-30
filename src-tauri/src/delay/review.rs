@@ -479,7 +479,7 @@ impl Pilot {
                         message,
                     });
                 }
-                let (take, suggested_filename, object_sha256) =
+                let (take, suggested_filename, export_location, object_sha256) =
                     store.export_details(&take_id, expected_revision)?;
                 let token = SourceId::mint().map_err(|_| Code::Denied)?;
                 return self.review_access(caller(), Some(ticket), |access| {
@@ -501,7 +501,7 @@ impl Pilot {
                         trimmed: take.trimmed,
                         audio_origin: take.audio_origin,
                         suggested_filename,
-                        export_location: "Local exports folder".to_owned(),
+                        export_location,
                     };
                     access.release = Some(PendingRelease {
                         token,
