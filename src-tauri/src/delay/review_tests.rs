@@ -2794,6 +2794,15 @@ fn export_never_replaces_case_or_accent_equivalent_files_including_on_publish_ra
     let (r, id, _, _) = export_source(&tmp);
     let exports = tmp.path().join("exports");
     let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
+    // Provision the private exports directory via the store before seeding pre-existing files.
+    assert!(matches!(
+        step(&r, prepare(&id, 0)),
+        Reply::ExportPrepared { .. }
+    ));
+    assert!(matches!(
+        step(&r, Request::CancelExport {}),
+        Reply::ExportCancelled {}
+    ));
 
     // 1. Pre-existing "Dive.mp4" -> clip titled "dive" gets "dive-2.mp4"; "Dive.mp4" untouched.
     let existing_case = b"keep-existing-Dive";
