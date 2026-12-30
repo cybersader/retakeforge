@@ -2809,11 +2809,13 @@ fn install_detached_project(app: &crate::AppState, project: &Project) -> Result<
 }
 
 /// Make `project` the OPEN one: swap the in-memory slot, retarget autosave to its dir,
-/// persist last-opened, clear undo/redo (history is per-project).
+/// persist last-opened, clear undo/redo (history is per-project). Opening an existing project
+/// passes `save = false` so its files on disk stay byte-for-byte unchanged until the user edits it.
 fn install_open_project(
     app: &crate::AppState,
     project: Project,
     dir: PathBuf,
+    save: bool,
 ) -> Result<Project, String> {
     {
         let mut project_slot = app.project.write().map_err(|e| e.to_string())?;
@@ -2830,7 +2832,9 @@ fn install_open_project(
     if let Ok(mut r) = app.redo_stack.lock() {
         r.clear();
     }
-    autosave_project(app);
+    if save {
+        autosave_project(app);
+    }
     Ok(project)
 }
 
@@ -2867,7 +2871,7 @@ pub fn create_project_impl(app: &crate::AppState, name: &str) -> Result<Project,
         project = next_id,
         "Created project-{next_id}"
     );
-    install_open_project(app, fresh, dir)
+    install_open_project(app, fresh, dir, false)
 }
 
 pub fn open_project_impl(app: &crate::AppState, id: u64) -> Result<Project, String> {
@@ -2904,14 +2908,13 @@ pub fn open_project_impl(app: &crate::AppState, id: u64) -> Result<Project, Stri
             "Project opened without complete transcript ownership; affected takes are not transcribable"
         );
     }
-    p.last_opened_at = now();
     tracing::info!(
         target: "retakeforge::project",
         command = "project_open",
         project = id,
         "Opened project-{id}"
     );
-    install_open_project(app, p, dir)
+    install_open_project(app, p, dir, false)
 }
 
 pub fn rename_project_file_impl(app: &crate::AppState, id: u64, name: &str) -> Result<(), String> {
@@ -3242,7 +3245,7 @@ pub fn open_project_backup_impl(app: &crate::AppState, id: u64) -> Result<Opened
         project = id,
         "Opened backup copy for project-{id}"
     );
-    let installed = install_open_project(app, p, dir)?;
+    let installed = install_open_project(app, p, dir, true)?;
     Ok(OpenedBackup {
         project: installed,
         backup_modified_at: opened.backup_modified_at,

@@ -2798,6 +2798,101 @@ pub async fn get_gop_durations(
     Ok(seqs.into_iter().zip(lengths).collect())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTakeDurations {
+    pub project_id: u64,
+    pub durations: HashMap<u64, u64>,
+}
+
+/// Real playback/export length of each finished Take in `project` whose footage is on disk or in
+/// memory, using the same `real_lengths_ms` clock truth as playback and export. Read-only: never
+/// mutates `project` or any file on disk.
+pub fn project_real_take_durations(
+    state: &AppState,
+    project: &crate::types::Project,
+) -> HashMap<u64, u64> {
+    let mut out = HashMap::new();
+    for segment in &project.segments {
+        for take in &segment.takes {
+            if take.duration_ms == 0 || Some(take.id) == project.recording_take_id {
+                continue;
+            }
+            let range = &take.buffer_range;
+            let got = groups_of_take(state, take, range);
+            if !got.contains_key(&range.first_gop_index) || !got.contains_key(&range.last_gop_index)
+            {
+                continue;
+            }
+            let mut readers: HashMap<usize, crate::spool::SpoolReader> = HashMap::new();
+            let mut seqs = Vec::with_capacity(got.len());
+            let mut sources = Vec::with_capacity(got.len());
+            let mut times = Vec::with_capacity(got.len());
+            let mut ok = true;
+            for (&seq, &(source, ref place)) in &got {
+                let gop_times = match place {
+                    Place::Memory(item) => Ok(GopTimes::of(&item.gop)),
+                    Place::File(snapshot) => {
+                        let key = Arc::as_ptr(snapshot) as usize;
+                        crate::take_media::spool_read(|| {
+                            let reader = match readers.entry(key) {
+                                std::collections::hash_map::Entry::Occupied(entry) => {
+                                    entry.into_mut()
+                                }
+                                std::collections::hash_map::Entry::Vacant(entry) => {
+                                    entry.insert(snapshot.open_reader()?)
+                                }
+                            };
+                            reader
+                                .read_heads(seq)?
+                                .as_ref()
+                                .map(GopTimes::of)
+                                .ok_or_else(Place::missing)
+                        })
+                    }
+                };
+                let gop_times = match gop_times {
+                    Ok(t) => Some(t),
+                    Err(_) => group_in_memory(&state.buffer, seq, source)
+                        .map(|item| GopTimes::of(&item.gop)),
+                };
+                let Some(gop_times) = gop_times else {
+                    ok = false;
+                    break;
+                };
+                seqs.push(seq);
+                sources.push(source);
+                times.push(gop_times);
+            }
+            if !ok || times.is_empty() {
+                continue;
+            }
+            let lengths = crate::stitcher::clock::real_lengths_ms(&times, |a, b| {
+                sources[a] == sources[b] && seqs[a].checked_add(1) == Some(seqs[b])
+            });
+            let total: u64 = lengths.into_iter().sum();
+            if total > 0 {
+                out.insert(take.id, total);
+            }
+        }
+    }
+    out
+}
+
+/// Read-only real Take lengths for the currently open project so the Segment list matches playback
+/// and export on older recordings without rewriting `project.json`.
+#[tauri::command]
+pub async fn project_take_durations(
+    state: State<'_, AppState>,
+) -> Result<ProjectTakeDurations, String> {
+    let project = state.project.read().map_err(|e| e.to_string())?.clone();
+    let durations = project_real_take_durations(&state, &project);
+    Ok(ProjectTakeDurations {
+        project_id: project.id,
+        durations,
+    })
+}
+
 /// Per-track header evidence for the SELECTED records of one source, plus the bounded, non-secret
 /// facts the diagnostic warning reports.
 struct SourceSelectionEvidence {
@@ -5277,5 +5372,203 @@ mod tests {
         })
         .unwrap();
         assert!(result.success, "{:?}", result.error);
+    }
+
+    #[test]
+    fn old_project_real_take_durations_match_playback_and_export_without_rewriting_files() {
+        fn old_gop(start_ms: u64, frame_count: u64, fps: u64) -> Gop {
+            let pic_ms = |n: u64| start_ms + (n * 1000 + fps / 2) / fps;
+            let end_ms = pic_ms(frame_count);
+            let mut frames: Vec<MediaFrame> = (0..frame_count)
+                .map(|n| MediaFrame {
+                    data: vec![
+                        if n == 0 { 0x17 } else { 0x27 },
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        2,
+                        0x65,
+                        n as u8,
+                    ],
+                    timestamp_ms: pic_ms(n) as u32,
+                    is_video: true,
+                })
+                .collect();
+            let first_a = (start_ms * 48_000).div_ceil(1_024_000);
+            for k in first_a.. {
+                let ms = k * 1_024_000 / 48_000;
+                if ms >= end_ms {
+                    break;
+                }
+                frames.push(MediaFrame {
+                    data: vec![0xAF, 1, 0x21, 0x00, 0x49],
+                    timestamp_ms: ms as u32,
+                    is_video: false,
+                });
+            }
+            frames.sort_by_key(|f| f.timestamp_ms);
+            let mut gop = Gop::new(
+                Duration::from_millis(start_ms),
+                Duration::from_millis(start_ms),
+                Duration::from_millis(end_ms - start_ms),
+            );
+            gop.frames = frames;
+            // Old alpha.18 format: stored duration left out the last picture (and stored 2000 ms for a lone picture).
+            gop.duration = gop.first_to_last_picture();
+            gop
+        }
+
+        fn dir_snapshot(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+            let mut out = std::collections::BTreeMap::new();
+            let Ok(rd) = std::fs::read_dir(root) else {
+                return out;
+            };
+            for entry in rd.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if path.is_file() {
+                    out.insert(name, std::fs::read(&path).unwrap());
+                }
+            }
+            out
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = crate::buffer::SourceId::from_u128(0x01d_018).unwrap();
+        let headers = [vec![0x17, 0, 0, 0, 0, 1, 2], vec![0xAF, 0, 0x11, 0x90]];
+        let epoch =
+            crate::buffer::CodecEpoch::from_headers(0, Some(&headers[0]), Some(&headers[1]));
+        let mut spool = crate::spool::GopSpool::create_session(dir.path(), source).unwrap();
+
+        // Take 1: 60s at 30fps (stored 58,020 ms -> "0:58" in old Segment list, real 60,000 ms -> "1:00").
+        let mut seq = 0u64;
+        let mut t1_gops = Vec::new();
+        let mut t1_stored = 0u64;
+        for g in 0..60u64 {
+            let gop = old_gop(g * 1000, 30, 30);
+            t1_stored += gop.duration.as_millis() as u64;
+            spool.append_evidenced(seq, 0, &gop, &epoch).unwrap();
+            t1_gops.push(gop);
+            seq += 1;
+        }
+        assert!(
+            t1_stored < 59_000,
+            "old stored duration should be short: {t1_stored}"
+        );
+
+        // Take 2: 25fps with 12 full groups + partial 12-frame group + 1-picture final group (stored as 2000ms).
+        let t2_first = seq;
+        let mut t2_gops = Vec::new();
+        let mut t2_stored = 0u64;
+        for g in 0..12u64 {
+            let gop = old_gop(100_000 + g * 1000, 25, 25);
+            t2_stored += gop.duration.as_millis() as u64;
+            spool.append_evidenced(seq, 0, &gop, &epoch).unwrap();
+            t2_gops.push(gop);
+            seq += 1;
+        }
+        let partial = old_gop(112_000, 12, 25);
+        t2_stored += partial.duration.as_millis() as u64;
+        spool.append_evidenced(seq, 0, &partial, &epoch).unwrap();
+        t2_gops.push(partial);
+        seq += 1;
+        let lone = old_gop(112_480, 1, 25);
+        assert_eq!(lone.duration, Duration::from_millis(2000));
+        t2_stored += lone.duration.as_millis() as u64;
+        spool.append_evidenced(seq, 0, &lone, &epoch).unwrap();
+        t2_gops.push(lone);
+        let t2_last = seq;
+        seq += 1;
+
+        // Take 3 (Segment 2): 12s at 30fps (stored 11,604 ms, real 12,000 ms).
+        let t3_first = seq;
+        let mut t3_gops = Vec::new();
+        let mut t3_stored = 0u64;
+        for g in 0..12u64 {
+            let gop = old_gop(200_000 + g * 1000, 30, 30);
+            t3_stored += gop.duration.as_millis() as u64;
+            spool.append_evidenced(seq, 0, &gop, &epoch).unwrap();
+            t3_gops.push(gop);
+            seq += 1;
+        }
+        let t3_last = seq - 1;
+        spool.flush_codec_sidecar().unwrap();
+        drop(spool);
+
+        let mut take1 = take_with_press(1, t1_stored, 0, 59, None, None);
+        take1.media_source_id = Some(source.to_hex());
+        take1.take_ownership_id = Some(crate::types::TakeOwnershipId::fixture(1));
+
+        let mut take2 = take_with_press(2, t2_stored, t2_first, t2_last, None, None);
+        take2.media_source_id = Some(source.to_hex());
+        take2.take_ownership_id = Some(crate::types::TakeOwnershipId::fixture(2));
+
+        let mut take3 = take_with_press(3, t3_stored, t3_first, t3_last, None, None);
+        take3.segment_id = 2;
+        take3.media_source_id = Some(source.to_hex());
+        take3.take_ownership_id = Some(crate::types::TakeOwnershipId::fixture(3));
+
+        // Take 4: footage missing on disk -> omitted so UI keeps stored duration_ms.
+        let mut take4 = take_with_press(4, 5_000, 900, 904, None, None);
+        take4.segment_id = 2;
+        take4.media_source_id = Some(source.to_hex());
+        take4.take_ownership_id = Some(crate::types::TakeOwnershipId::fixture(4));
+
+        let mut project = one_take_project(take1);
+        project.id = 7;
+        project.status = crate::types::ProjectStatus::Draft;
+        project.segments[0].takes.push(take2);
+        project.segments.push(crate::types::Segment {
+            id: 2,
+            label: Some("Part 2".into()),
+            takes: vec![take3, take4],
+            notes: vec![],
+            tags: vec![],
+            order: 2,
+            created_at: "2026-05-26T00:00:00.000Z".into(),
+            modified_at: "2026-05-26T00:00:00.000Z".into(),
+        });
+
+        let project_dir = crate::project_commands::project_dir_for(dir.path(), 7);
+        crate::storage::save_project(&project_dir, &project).unwrap();
+        let meta_dir = project_dir.join(".retakeforge");
+        let spool_dir = dir.path().join("spool");
+        let before_meta = dir_snapshot(&meta_dir);
+        let before_spools = dir_snapshot(&spool_dir);
+
+        // Fresh launch + open old project + query read-only real take durations.
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let opened = crate::project_commands::open_project_impl(&app, 7).unwrap();
+        let durations = project_real_take_durations(&app, &opened);
+
+        // Match OutputClock (export) and real_lengths_ms (playback) for every old Take.
+        let clock_of = |gops: &[Gop], first: u64| {
+            let origins: Vec<GopOrigin> = (0..gops.len() as u64)
+                .map(|i| GopOrigin {
+                    take: 0,
+                    source: RecordedIn::Session(source),
+                    seq: first + i,
+                })
+                .collect();
+            crate::stitcher::OutputClock::new(gops, &origins).end_ms()
+        };
+        assert_eq!(durations.get(&1), Some(&60_000));
+        assert!((60_000..=60_025).contains(&clock_of(&t1_gops, 0)));
+        assert_eq!(durations.get(&2), Some(&12_520));
+        assert!((12_520..=12_545).contains(&clock_of(&t2_gops, t2_first)));
+        assert_eq!(durations.get(&3), Some(&12_000));
+        assert!((12_000..=12_025).contains(&clock_of(&t3_gops, t3_first)));
+        assert_eq!(durations.get(&4), None);
+
+        // Stored duration_ms in memory stays untouched (marker axis preserved).
+        assert_eq!(opened.segments[0].takes[0].duration_ms, t1_stored);
+
+        // Opening and displaying the old project leaves its files byte-for-byte identical (no rewrite, no .bak).
+        assert_eq!(dir_snapshot(&meta_dir), before_meta);
+        assert_eq!(dir_snapshot(&spool_dir), before_spools);
     }
 }

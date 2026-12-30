@@ -8,6 +8,7 @@ import {
   type AppendBuffer, type BufferedSnapshot, type HeaderState, type InitEvidence,
   type PlanEvidence, type PlanEvidenceOptions, type PlaybackIO, type PlaybackItem, type PlaybackPlan,
 } from "../src/lib/playbackBuffer";
+import { demoProject, exportLanes, fmtClock, fmtChapter, takeTiles, totalOutputMs } from "../src/demo/sampleProject";
 
 /** A plan's initialization is evidence the backend built from the SELECTED media; the lifecycle
  *  harness injects its own IO, so these bytes only have to satisfy the contract. */
@@ -1116,5 +1117,52 @@ describe("old recording real durations, fragment slots, and mark alignment", () 
     const libPlayer = readFileSync(new URL("../src/components/library/LibraryPlayer.tsx", import.meta.url), "utf8");
     expect(libPlayer).toContain("storedToPlaybackMs(planItems, clamped)");
     expect(libPlayer).toContain("playbackToStoredMs(planItems, ms)");
+  });
+
+  test("Segment list and Export-Prep view models use real Take durations without mutating stored project data", () => {
+    const project = structuredClone(demoProject);
+    project.segments = [
+      {
+        ...project.segments[0],
+        id: 1,
+        label: "Intro",
+        takes: [
+          {
+            ...project.segments[0].takes[0],
+            id: 1,
+            segmentId: 1,
+            state: "active",
+            durationMs: 58_020,
+          },
+          {
+            ...project.segments[0].takes[0],
+            id: 2,
+            segmentId: 1,
+            state: "active",
+            durationMs: 11_604,
+          },
+          {
+            ...project.segments[0].takes[0],
+            id: 3,
+            segmentId: 1,
+            state: "alternative",
+            durationMs: 5_000,
+          },
+        ],
+      },
+    ];
+    const realDurations = { 1: 60_000, 2: 12_000 };
+
+    const tiles = takeTiles(project, 1, realDurations);
+    expect(tiles.map((t) => [t.takeId, t.dur, t.durMs])).toEqual([
+      [1, fmtClock(60_000), 60_000],
+      [2, fmtClock(12_000), 12_000],
+      [3, fmtClock(5_000), 5_000],
+    ]);
+    const lanes = exportLanes(project, realDurations);
+    expect(lanes[0].dur).toBe(fmtChapter(72_000));
+    expect(totalOutputMs(project, realDurations)).toBe(72_000);
+    expect(project.segments[0].takes[0].durationMs).toBe(58_020);
+    expect(project.segments[0].takes[1].durationMs).toBe(11_604);
   });
 });

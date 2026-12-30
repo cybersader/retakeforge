@@ -5,7 +5,8 @@ import { projectSyncError, sanitizeLogError } from "../lib/failureMessages";
 import type { MarkerBehavior, Project, TakeState } from "../types/primitives";
 import {
   demoProject, segmentRows, takeTiles, cullGroups, exportLanes,
-  chapterCount, totalOutputMs, type CullGroupView, type LaneView,
+  chapterCount, totalOutputMs, takeDisplayDurationMs,
+  type CullGroupView, type LaneView, type TakeDurations,
 } from "../demo/sampleProject";
 import { rewindTake } from "../lib/rewindTake";
 import { rewindSeconds } from "../lib/rewindSeconds";
@@ -83,6 +84,8 @@ export interface ProjectActions {
  */
 export interface ProjectSource {
   load: () => Promise<Project>;
+  /** Read-only real Take lengths from recorded GOP headers (matches playback and export). */
+  takeDurations?: () => Promise<{ projectId: number; durations: Record<string, number> }>;
   setTakeState: (segmentId: number, takeId: number, state: TakeState) => Promise<Project>;
   rewind: (ageMs?: number) => Promise<Project>;
   togglePromote: (segmentId: number, takeId: number, markerId: number) => Promise<Project>;
@@ -142,6 +145,7 @@ export interface ProjectApi {
   // reactive view-model accessors (read `project` → recompute on change)
   segmentRows: () => SegmentRowData[];
   takeTiles: (segmentId: number) => TakeTileData[];
+  takeDurationMs: (take: { id: number; durationMs: number }) => number;
   cullGroups: () => CullGroupView[];
   exportLanes: () => LaneView[];
   chapterCount: () => number;
@@ -152,6 +156,53 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
   const [project, setProject] = createStore<Project>(structuredClone(seed));
   const [sourceStatus, setSourceStatus] = createSignal<SourceStatus>(source ? "loading" : "demo");
   const [sourceError, setSourceError] = createSignal<string>();
+  const [realDurations, setRealDurations] = createSignal<{ projectId: number; map: Record<number, number> }>({
+    projectId: -1,
+    map: {},
+  });
+  let durReq = 0;
+  let lastDurSig = "";
+
+  const refreshDurations = (p: Project) => {
+    if (!source?.takeDurations) return;
+    if (realDurations().projectId !== p.id) {
+      setRealDurations({ projectId: p.id, map: {} });
+    }
+    const sig = [
+      p.id,
+      ...p.segments.flatMap((s) =>
+        s.takes
+          .filter((t) => t.durationMs > 0 && t.id !== p.recordingTakeId)
+          .map(
+            (t) =>
+              `${t.id}:${t.bufferRange.firstGopIndex}:${t.bufferRange.lastGopIndex}:${t.durationMs}:${t.mediaGeneration ?? 0}`,
+          ),
+      ),
+    ].join("|");
+    if (sig === lastDurSig) return;
+    lastDurSig = sig;
+    const mine = ++durReq;
+    const targetId = p.id;
+    void source
+      .takeDurations()
+      .then((res) => {
+        if (mine !== durReq || project.id !== targetId || res.projectId !== targetId) return;
+        const map: Record<number, number> = {};
+        for (const [k, v] of Object.entries(res.durations)) {
+          const id = Number(k);
+          if (Number.isFinite(id) && typeof v === "number" && v > 0) map[id] = v;
+        }
+        setRealDurations({ projectId: targetId, map });
+      })
+      .catch(() => {
+        // Keep stored durations if the read fails.
+      });
+  };
+
+  const currentDurations = (): TakeDurations | undefined => {
+    const cur = realDurations();
+    return cur.projectId === project.id ? cur.map : undefined;
+  };
 
   // Reconcile the store to the backend's authoritative Project (keyed by id, so
   // it surgically patches rather than replacing — preserves fine-grained reactivity).
@@ -162,6 +213,7 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
         setProject(reconcile(auth));
         setSourceError(undefined);
         setSourceStatus("live");
+        refreshDurations(auth);
       })
       .catch((e) => {
         log.warn("project", "Project change not synced", {
@@ -182,6 +234,7 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     const unsub = source.subscribe((p) => {
       setProject(reconcile(p));
       setSourceStatus("live");
+      refreshDurations(p);
     });
     onCleanup(unsub);
   }
@@ -519,11 +572,12 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     sourceError,
     actions: { setTakeState, rewind, togglePromote, moveSegment, setMarkerLabel, setTakeNote, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, markRecording, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
     segmentRows: () => segmentRows(project),
-    takeTiles: (segmentId) => takeTiles(project, segmentId),
-    cullGroups: () => cullGroups(project),
-    exportLanes: () => exportLanes(project),
+    takeTiles: (segmentId) => takeTiles(project, segmentId, currentDurations()),
+    takeDurationMs: (take) => takeDisplayDurationMs(take, currentDurations()),
+    cullGroups: () => cullGroups(project, currentDurations()),
+    exportLanes: () => exportLanes(project, currentDurations()),
     chapterCount: () => chapterCount(project),
-    totalOutputMs: () => totalOutputMs(project),
+    totalOutputMs: () => totalOutputMs(project, currentDurations()),
   };
 }
 

@@ -1631,6 +1631,7 @@ fn main() {
             commands::get_fmp4_media_segment,
             commands::get_fmp4_audio_init_segment,
             commands::get_gop_durations,
+            commands::project_take_durations,
             commands::get_playback_plan_evidence,
             commands::get_fmp4_audio_segment,
             #[cfg(debug_assertions)]
