@@ -62,16 +62,27 @@ struct Placed {
     shown: i64,
     last_picture: i64,
     stamp: u32,
+    /// It does not follow on from the group before it.
+    begins_part: bool,
+    /// Time of its first sound packet.
+    sound: Option<i64>,
+    next_sound: Option<(i64, bool)>,
+    part_end: i64,
 }
+
+/// Sound that begins this much before its first picture is kept, and the picture before it stands so
+/// long. Less than this is the usual lead of a sender.
+const SOUND_ALONE_MS: i64 = 250;
 
 /// Places every group of an export.
 ///
 /// Groups that follow on keep the distance they were recorded with. At a join the next group
-/// starts where the last picture ends, or up to one sound packet later if the sound before the
-/// join would otherwise overlap the sound after it. Picture and sound of a group always move by
-/// the same amount, so their offset cannot change over a long file.
+/// starts where the last picture ends, so the pictures follow each other without a hole. Where the
+/// sound packets go, [`SoundTrack`](super::sound::SoundTrack) decides. Here each has the time that
+/// belongs to its picture.
 pub struct OutputClock {
     gops: Vec<Placed>,
+    first_picture: i64,
     end: i64,
 }
 
@@ -91,6 +102,7 @@ impl OutputClock {
         let mut sound_end = FIRST_PACKET_MS;
         let mut lone_picture = None;
         let mut origin = i64::MAX;
+        let mut first_picture = None;
         let mut file_end = 0;
         for (i, gop) in gops.iter().enumerate() {
             let Some(shape) = gop.shape else {
@@ -101,9 +113,14 @@ impl OutputClock {
                     shown: end,
                     last_picture: 0,
                     stamp: 0,
+                    begins_part: false,
+                    sound: None,
+                    next_sound: None,
+                    part_end: i64::MAX,
                 });
                 continue;
             };
+            let mut begins_part = true;
             let start = match previous {
                 None => FIRST_PACKET_MS - shape.first_packet,
                 Some((before, earlier)) => {
@@ -113,6 +130,7 @@ impl OutputClock {
                         .flatten();
                     match distance {
                         Some(distance) => {
+                            begins_part = false;
                             lone_picture = earlier.picture_hint(distance).or(lone_picture);
                             placed[before].start + distance
                         }
@@ -120,11 +138,13 @@ impl OutputClock {
                             // After the last shown picture, which B-frames show later than its
                             // packet, and never before the packets of the group in front.
                             let pictures = end.max(shown_end - shape.first_shown);
-                            match shape.audio.map(|(first, ..)| sound_end - first) {
-                                // One millisecond is the rounding of RTMP timestamps.
-                                Some(sound) if sound > pictures + 1 => sound,
+                            let start = match shape.audio.map(|(first, ..)| sound_end - first) {
+                                Some(sound) if sound > pictures + SOUND_ALONE_MS => sound,
                                 _ => pictures,
-                            }
+                            };
+                            // What reaches beyond the join is left out.
+                            sound_end = sound_end.min(start);
+                            start
                         }
                     }
                 }
@@ -143,22 +163,38 @@ impl OutputClock {
             // Nothing holds the last picture of a file longer than usual, except its sound.
             file_end = (start + shape.last_shown + last_length).max(sound_end);
             origin = origin.min(start + shape.first_presented);
+            first_picture.get_or_insert(start + shape.first_shown);
             placed.push(Placed {
                 earliest: start + shape.first_packet,
                 start,
                 shown: start + shape.first_shown,
                 last_picture: shape.last_picture,
                 stamp: shape.start,
+                begins_part,
+                sound: shape.audio.map(|(first, ..)| start + first),
+                next_sound: None,
+                part_end: i64::MAX,
             });
             previous = Some((i, shape));
         }
         // FFmpeg and both built-in exporters move the earliest packet of the file to 0.
         let origin = if origin == i64::MAX { 0 } else { origin };
-        for gop in &mut placed {
+        let (mut next_sound, mut part_end) = (None, i64::MAX);
+        for gop in placed.iter_mut().rev() {
             gop.shown -= origin;
+            gop.next_sound = next_sound;
+            gop.part_end = part_end;
+            if let Some(sound) = gop.sound {
+                next_sound = Some((sound, false));
+            }
+            if gop.begins_part {
+                next_sound = next_sound.map(|(sound, _)| (sound, true));
+                part_end = gop.start;
+            }
         }
         Self {
             gops: placed,
+            first_picture: first_picture.unwrap_or(FIRST_PACKET_MS),
             end: file_end - origin,
         }
     }
@@ -178,6 +214,28 @@ impl OutputClock {
             }
             last.max(0) as u32
         })
+    }
+
+    /// Whether a join lies before this group.
+    pub fn begins_part(&self, gop: usize) -> bool {
+        self.gops[gop].begins_part
+    }
+
+    /// Where the pictures of the part with this group end in the FLV.
+    pub fn part_end(&self, gop: usize) -> i64 {
+        self.gops[gop].part_end
+    }
+
+    /// The first sound of the file and the moment at which its first picture is shown, both in the
+    /// FLV. B-frames are shown later than their packet.
+    pub fn first_sound(&self) -> Option<(i64, i64)> {
+        let sound = self.gops.iter().find_map(|gop| gop.sound)?;
+        Some((sound, self.first_picture))
+    }
+
+    /// The first sound after this group, and whether a join lies before it.
+    pub fn next_sound(&self, gop: usize) -> Option<(i64, bool)> {
+        self.gops[gop].next_sound
     }
 
     pub fn len(&self) -> usize {
@@ -243,6 +301,7 @@ fn length_of(gop: &GopTimes, shape: &GopShape, lone_picture: Option<i64>) -> i64
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stitcher::sound::{Item, SoundTrack};
     use crate::video::MediaFrame;
     use std::time::Duration;
 
@@ -353,16 +412,27 @@ mod tests {
     }
 
     fn times_on(clock: &OutputClock, gops: &[Gop], video: bool) -> Vec<i64> {
-        gops.iter()
-            .enumerate()
-            .flat_map(|(i, g)| {
-                clock
-                    .packet_times(i, &g.frames)
-                    .zip(&g.frames)
-                    .filter(move |(_, f)| f.is_video == video)
-                    .map(|(ms, _)| i64::from(ms))
-            })
-            .collect()
+        times_at(clock, gops, video, 48_000)
+    }
+
+    /// As they are in the file.
+    fn times_at(clock: &OutputClock, gops: &[Gop], video: bool, sample_rate: u64) -> Vec<i64> {
+        let config = if sample_rate == 48_000 {
+            [0x11, 0x90]
+        } else {
+            [0x12, 0x10]
+        };
+        let mut sound = SoundTrack::new(Some(&[0xAF, 0, config[0], config[1]]));
+        let mut times = Vec::new();
+        for (i, gop) in gops.iter().enumerate() {
+            for (at, item) in sound.group(clock, i, &gop.frames) {
+                let is_video = matches!(item, Item::Frame(n) if gop.frames[n].is_video);
+                if is_video == video {
+                    times.push(i64::from(at));
+                }
+            }
+        }
+        times
     }
 
     #[test]
@@ -396,32 +466,32 @@ mod tests {
                 }
                 let clock = one_take(&gops);
                 let video = times(&gops, true);
-                let sound = times(&gops, false);
+                let sound = times_at(&clock, &gops, false, source.sample_rate);
                 let packets: usize = gops.iter().map(|g| g.frames.len()).sum();
-                assert_eq!(video.len() + sound.len(), packets);
+                assert!((video.len() + sound.len()).abs_diff(packets) <= 24);
 
-                // Nothing overlaps or runs backward, at joins and between them.
+                // No hole and no overlap, at joins and between them.
                 let picture = 1000 * source.rate.1 / source.rate.0;
                 for pair in video.windows(2) {
                     let step = pair[1] - pair[0];
                     assert!(
-                        step >= picture as i64 && step <= picture as i64 + 26,
+                        step >= picture as i64 && step <= picture as i64 + 2,
                         "{step}"
                     );
                 }
                 let packet = 1_024_000 / source.sample_rate;
                 for pair in sound.windows(2) {
                     let step = pair[1] - pair[0];
-                    assert!(
-                        step >= packet as i64 - 1 && step <= 2 * packet as i64 + 4,
-                        "{step}"
-                    );
+                    assert!(step >= packet as i64 && step <= packet as i64 + 1, "{step}");
                 }
 
-                // The file is as long as its pictures, plus less than one sound packet per join.
+                // The file is as long as its pictures. Every length is rounded to a millisecond, and
+                // the last sound can go on a little.
                 let pictures = video.len() as u64 * 1000 * source.rate.1 / source.rate.0;
                 let extra = clock.end_ms() as i64 - pictures as i64;
-                assert!((-25..=25 * 24).contains(&extra), "{extra}");
+                // B-frames are shown later than they are sent, and the sound in front of them counts.
+                let late = if source.b_frames { 67 } else { 0 };
+                assert!((-25..=48 + late).contains(&extra), "{extra}");
 
                 // Each part begins at its first picture.
                 let late = if source.b_frames { 67 } else { 0 };
@@ -513,7 +583,7 @@ mod tests {
                 from.extend(origins(take, source, seq, 3));
                 let clock = OutputClock::new(&gops, &from);
                 assert_in_order(&clock, &gops);
-                assert!((11_000..=11_024).contains(&clock.file_ms(11, 0)));
+                assert_eq!(clock.file_ms(11, 0), 11_000);
             }
         }
     }
@@ -534,7 +604,7 @@ mod tests {
             let clock = OutputClock::new(&gops, &from);
             assert_in_order(&clock, &gops);
             assert!(
-                (40_000..=40_100).contains(&clock.end_ms()),
+                (40_000..=40_024).contains(&clock.end_ms()),
                 "{}",
                 clock.end_ms()
             );
@@ -637,6 +707,120 @@ mod tests {
                 "{}",
                 clock.file_ms(3, 0)
             );
+        }
+    }
+
+    /// The file begins with whatever comes first, a picture or a sound, and the chapters count from there.
+    #[test]
+    fn sound_that_begins_late_does_not_move_the_chapters() {
+        for b_frames in [false, true] {
+            let late = if b_frames { 67 } else { 0 };
+            for begins in [0, 10, 60, 67, 90, 400, 5_000] {
+                let source = Source { b_frames, ..STEADY };
+                let mut gops = source.gops(3, 12);
+                for gop in &mut gops {
+                    gop.frames
+                        .retain(|f| f.is_video || f.timestamp_ms >= 3_000 + begins);
+                }
+                let clock = one_take(&gops);
+                let pictures = times(&gops, true);
+                let sounds = times(&gops, false);
+                let begin = sounds[0].min(pictures[0] + late);
+                for n in 1..10 {
+                    let shown = pictures[n * 30] + late - begin;
+                    assert_eq!(clock.file_ms(n, 0) as i64, shown, "{b_frames} {begins}");
+                }
+                // The sound begins with the pictures too, less than one packet later.
+                assert!(sounds[0] < pictures[0] + late + 22, "{b_frames} {begins}");
+            }
+        }
+    }
+
+    /// A thousand cuts of footage of every kind, and parts without sound or with sound that begins later.
+    #[test]
+    fn a_thousand_cuts_leave_no_hole_and_move_nothing() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut dice = |sides: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % sides
+        };
+        for rate in [(30, 1), (30_000, 1001), (60, 1), (25, 1), (60_000, 1001)] {
+            for (sample_rate, b_frames) in [(48_000, false), (44_100, true), (44_100, false)] {
+                let source = Source {
+                    rate,
+                    sample_rate,
+                    group: [15, 30, 60, 250][dice(4) as usize],
+                    b_frames,
+                };
+                let (mut gops, mut from) = (Vec::new(), Vec::new());
+                for take in 0..1_001 {
+                    let first = 1 + dice(60);
+                    let count = 1 + dice(4);
+                    let mut part = source.gops(first, first + count - 1);
+                    match dice(20) {
+                        0 => part
+                            .iter_mut()
+                            .for_each(|g| g.frames.retain(|f| f.is_video)),
+                        1 => {
+                            let from = part[0].frames[0].timestamp_ms + 40 + dice(700) as u32;
+                            let late = |f: &MediaFrame| f.is_video || f.timestamp_ms > from;
+                            part[0].frames.retain(late);
+                        }
+                        _ => {}
+                    }
+                    from.extend(origins(take, 1, first, part.len()));
+                    gops.extend(part);
+                }
+                let clock = OutputClock::new(&gops, &from);
+                let what = format!("{rate:?} {sample_rate} {b_frames} {}", source.group);
+
+                let pictures = times_at(&clock, &gops, true, sample_rate);
+                let length = 1000 * source.rate.1 as i64 / source.rate.0 as i64;
+                for pair in pictures.windows(2) {
+                    assert!(
+                        (length..=length + 1).contains(&(pair[1] - pair[0])),
+                        "{what}"
+                    );
+                }
+                let shown: i64 = gops.iter().map(|g| g.duration.as_millis() as i64).sum();
+                let off = clock.end_ms() as i64 - shown;
+                let late = if b_frames { 67 } else { 0 };
+                assert!((-40..=40 + late).contains(&off), "{what}: {off}");
+
+                let sounds = times_at(&clock, &gops, false, sample_rate);
+                let packet = 1_024_000.0 / sample_rate as f64;
+                for (n, at) in sounds.iter().enumerate() {
+                    let exact = sounds[0] as f64 + n as f64 * packet;
+                    assert!((*at as f64 - exact).abs() <= 1.0, "{what}: {n}");
+                }
+
+                let config = if sample_rate == 48_000 {
+                    0x1190_u16
+                } else {
+                    0x1210
+                };
+                let [a, b] = config.to_be_bytes();
+                let mut sound = SoundTrack::new(Some(&[0xAF, 0, a, b]));
+                for (i, gop) in gops.iter().enumerate() {
+                    let own: Vec<u32> = clock.packet_times(i, &gop.frames).collect();
+                    let mut last = None;
+                    for (at, item) in sound.group(&clock, i, &gop.frames) {
+                        let Item::Frame(n) = item else { continue };
+                        assert!(last < Some(n), "{what}: packet {n} twice");
+                        last = Some(n);
+                        let off = f64::from(at) - f64::from(own[n]);
+                        let most = if gop.frames[n].is_video {
+                            0.0
+                        } else {
+                            packet / 2.0 + 1.5
+                        };
+                        assert!(off.abs() <= most, "{what}: group {i} is off by {off} ms");
+                    }
+                }
+                assert!(sound.left_out <= 1_000, "{what}: {}", sound.left_out);
+            }
         }
     }
 }

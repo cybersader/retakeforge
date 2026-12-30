@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Takes that Rewind left out are called "Left out" instead of "Abandoned".
 
 ### Fixed
+- **Sound stays with the picture after many cuts:** At every cut, an exported video had a tiny gap in its sound or held a picture a little longer. Programs that play the sound without looking at such gaps drifted apart from the picture, by up to about 0.2 seconds after 100 cuts. Now pictures and sound both run through without a gap, and sound is never more than about a hundredth of a second away from its picture, however many cuts there are. This works for older recordings too: export the project again. The video and the recorded sound are still copied as they are.
 - **A Take that has played to its end stays there:** On Linux, the picture sometimes jumped from the end back to about one second, and a marker went there too. Now the last picture stays, and a marker belongs to the end. Play begins from the start again.
 - **No extra Take at the end of a recording:** With keyframes several seconds apart, a short last part became a Take of its own when you stopped the stream. It now belongs to the Take that you were recording. If nothing arrives for more than about three seconds, a new Take still begins.
 - **Help offers only keys that work:** The key L for labels is no longer in the list, because labels are not available yet. If you open Help from the menu, it says that Esc or a click closes it. The message for Undo and Redo during a recording now names both.
