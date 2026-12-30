@@ -294,7 +294,7 @@ jobs:
                   any_bad = True
                   continue
               txt = open(rf, errors="replace").read()
-              wrongs = [l.strip() for l in txt.splitlines() if re.match(r"^WRONG\b", l) or "THE APP IS GONE" in l]
+              wrongs = [l.strip() for l in txt.splitlines() if re.match(r"^WRONG\b", l) or "THE APP IS GONE" in l or "::error::" in l]
               # Parse script-specific summary counters
               m_menu = re.search(r"RESULT menu: closed by itself (\d+) of (\d+)", txt)
               if m_menu and int(m_menu.group(1)) > 0:
