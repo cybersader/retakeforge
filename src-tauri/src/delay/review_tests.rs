@@ -2650,7 +2650,7 @@ fn export_filename_uses_safe_clip_title_and_never_replaces_existing_files() {
         Some("2026-12-28-Dive 103B-Finals")
     );
     assert_eq!(sanitize_title_stem("CON").as_deref(), Some("CON-clip"));
-    assert_eq!(sanitize_title_stem("nul.txt").as_deref(), Some("nul.txt-clip"));
+    assert_eq!(sanitize_title_stem("nul.txt").as_deref(), Some("nul-clip.txt"));
     assert_eq!(sanitize_title_stem("com1").as_deref(), Some("com1-clip"));
     assert_eq!(sanitize_title_stem("LPT9").as_deref(), Some("LPT9-clip"));
     assert_eq!(sanitize_title_stem("///...---"), None);

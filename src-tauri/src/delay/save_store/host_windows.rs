@@ -28,10 +28,10 @@ use windows_sys::Win32::Security::{
     EqualSid, GetAce, GetSecurityDescriptorDacl, GetTokenInformation, IsWellKnownSid, TokenUser,
     WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinCreatorOwnerSid, WinLocalSystemSid,
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileBasicInfo, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+    CreateDirectoryW, FileBasicInfo, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
     FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -160,9 +160,14 @@ impl Backing {
         Ok(())
     }
 
-    fn create(self, parent: &File, path: &Path) -> io::Result<()> {
+    fn create(self, parent: &File, path: &Path, private: bool) -> io::Result<()> {
         self.check(parent)?;
-        match fs::create_dir(path) {
+        let made = if private {
+            create_private_dir(path)
+        } else {
+            fs::create_dir(path)
+        };
+        match made {
             Ok(()) => {
                 sync_folder(path)?;
                 // An ordinary account may add a folder to C:\ but not open C:\ for a flush. The
@@ -187,23 +192,23 @@ impl Backing {
             Err(e) if create && e.kind() == ErrorKind::NotFound => (),
             result => return result,
         }
-        self.create(parent, &path)?;
+        self.create(parent, &path, false)?;
         open_folder(&path)
     }
 
-    fn walk(self, path: &Path, create: bool) -> io::Result<File> {
+    fn walk(self, path: &Path, create: bool, private_leaf: bool) -> io::Result<File> {
         match open_folder(path) {
             Err(e) if create && e.kind() == ErrorKind::NotFound => (),
             result => return result,
         }
-        let parent = self.walk(path.parent().ok_or_else(invalid)?, create)?;
-        self.create(&parent, path)?;
+        let parent = self.walk(path.parent().ok_or_else(invalid)?, create, false)?;
+        self.create(&parent, path, private_leaf)?;
         open_folder(path)
     }
 
-    pub(super) fn open_dir(self, root: &Path, _export: bool, create: bool) -> io::Result<File> {
+    pub(super) fn open_dir(self, root: &Path, export: bool, create: bool) -> io::Result<File> {
         let path = exact(root)?;
-        let dir = self.walk(&path, create)?;
+        let dir = self.walk(&path, create, export)?;
         // The held folder freezes its real parents, so a link found now was there all along, and
         // a path that leads back to the same folder cannot be redirected later.
         for part in path.ancestors() {
@@ -215,6 +220,9 @@ impl Backing {
             return Err(invalid());
         }
         self.check(&dir)?;
+        if export && !is_private(&dir)? {
+            return Err(invalid());
+        }
         Ok(dir)
     }
 }
@@ -257,7 +265,7 @@ fn info<T: Default>(file: &File, class: i32) -> io::Result<T> {
     Ok(value)
 }
 
-fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+pub(super) fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
     let id: FILE_ID_INFO = info(file, FileIdInfo)?;
     Ok((id.VolumeSerialNumber, id.FileId.Identifier))
 }
@@ -376,11 +384,8 @@ pub(super) fn is_private(dir: &File) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Lets in only this account and Windows itself, now and for everything created inside. It also
-/// stops the folder from inheriting a wider list from its parent.
-pub(super) fn make_private(dir: &File) -> io::Result<()> {
+fn with_private_descriptor<T>(use_sd: impl FnOnce(*mut c_void) -> io::Result<T>) -> io::Result<T> {
     let account = Account::current()?;
-    let path = wide(dir_path(dir)?.as_os_str());
     // SAFETY: every pointer comes from the call before it and is released by Local afterwards.
     unsafe {
         let mut text = null_mut();
@@ -403,26 +408,56 @@ pub(super) fn make_private(dir: &File) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         let _free = Local(descriptor);
-        let (mut present, mut dacl, mut defaulted) = (0, null_mut(), 0);
-        if GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) == 0 {
+        use_sd(descriptor)
+    }
+}
+
+/// Creates a new folder that starts out private to this account and Windows itself.
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let wide_path = wide(path.as_os_str());
+    with_private_descriptor(|descriptor| {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        // SAFETY: wide_path is NUL-terminated and sa points to a valid descriptor for this call.
+        if unsafe { CreateDirectoryW(wide_path.as_ptr(), &sa) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        if present == 0 || dacl.is_null() {
-            return Err(invalid());
+        Ok(())
+    })
+}
+
+/// Lets in only this account and Windows itself, now and for everything created inside. It also
+/// stops the folder from inheriting a wider list from its parent.
+pub(super) fn make_private(dir: &File) -> io::Result<()> {
+    let path = wide(dir_path(dir)?.as_os_str());
+    with_private_descriptor(|descriptor| {
+        // SAFETY: descriptor is valid for this closure and path is NUL-terminated.
+        unsafe {
+            let (mut present, mut dacl, mut defaulted) = (0, null_mut(), 0);
+            if GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if present == 0 || dacl.is_null() {
+                return Err(invalid());
+            }
+            let status = SetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                dacl,
+                null(),
+            );
+            if status != 0 {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            Ok(())
         }
-        let status = SetNamedSecurityInfoW(
-            path.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            dacl,
-            null(),
-        );
-        if status != 0 {
-            return Err(io::Error::from_raw_os_error(status as i32));
-        }
-    }
+    })?;
     if !is_private(dir)? {
         return Err(invalid());
     }
@@ -498,6 +533,12 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
         return Err(invalid());
     }
     Ok(file)
+}
+
+/// Publishes a staged file into the export folder without replacing an existing file.
+/// Gives up quickly on sharing conflicts because this runs inside the review access lock.
+pub(super) fn link_export(from: &Path, to: &Path) -> io::Result<()> {
+    retry(&[5, 10, 20], || fs::hard_link(from, to))
 }
 
 /// Swaps in a new version of an edit. This runs while playback waits, so it gives up quickly.

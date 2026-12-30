@@ -131,6 +131,16 @@ impl Places {
         };
         #[cfg(not(target_os = "linux"))]
         let inside = |p: &PathBuf| !p.as_os_str().is_empty() && within(folder, p);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let lex = |p: &PathBuf| !p.as_os_str().is_empty() && within_written(folder, p);
+            if self.disposable.iter().any(lex) {
+                return Err(Disabled::LibraryTemporary);
+            }
+            if self.synced.iter().any(lex) {
+                return Err(Disabled::LibrarySynced);
+            }
+        }
         if self.disposable.iter().any(inside) {
             return Err(Disabled::LibraryTemporary);
         }
@@ -146,10 +156,20 @@ impl Places {
     }
 }
 
+/// Lexical case-insensitive containment check that performs no filesystem calls.
+#[cfg(not(target_os = "linux"))]
+fn within_written(folder: &Path, place: &Path) -> bool {
+    let norm = |p: &Path| PathBuf::from(plain(p.to_owned()).to_string_lossy().to_lowercase());
+    norm(folder).starts_with(norm(place))
+}
+
 /// These systems usually ignore upper and lower case, and Windows also has short names such as
 /// `RUNNER~1`, so compare the real paths as well as the written ones.
 #[cfg(not(target_os = "linux"))]
 fn within(folder: &Path, place: &Path) -> bool {
+    if within_written(folder, place) {
+        return true;
+    }
     let forms = |p: &Path| {
         [p.to_owned(), real_path(p.to_owned())]
             .map(|p| PathBuf::from(plain(p).to_string_lossy().to_lowercase()))
@@ -158,6 +178,18 @@ fn within(folder: &Path, place: &Path) -> bool {
     forms(folder)
         .iter()
         .any(|f| places.iter().any(|p| f.starts_with(p)))
+}
+
+/// True when either folder contains the other (or both name the same folder).
+pub(crate) fn paths_overlap(a: &Path, b: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        a.starts_with(b) || b.starts_with(a)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        within(a, b) || within(b, a)
+    }
 }
 
 /// Windows answers with `\\?\C:\...`. Give people and comparisons the ordinary form.
@@ -223,6 +255,16 @@ impl ClipFolders {
         Self::resolve(&places)
     }
 
+    /// What a normal start would choose when `RETAKEFORGE_DVR_EXPORT_DIR` points to `export`.
+    #[cfg(test)]
+    pub fn with_export_override(data: &Path, export: &Path) -> Self {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let mut places = Places::read(Some(data.to_owned()), home.map(PathBuf::from));
+        places.library = None;
+        places.exports = Some(export.as_os_str().to_owned());
+        Self::resolve(&places)
+    }
+
     /// Sharing can reach the folder before the first Save does, so it must be just as private.
     pub fn shared_library(&self) -> Result<PathBuf, String> {
         self.shared_library_with(crate::delay::prepare_library)
@@ -271,7 +313,7 @@ pub(crate) fn explain(reason: Disabled, name: &str) -> String {
             format!("Another copy of RetakeForge Replay is using the {name} folder.")
         }
         Disabled::PlatformUnsupported if name == "export" => {
-            "Exporting a copy works only on Linux for now. The clip stays saved in Replay.".into()
+            "Exporting a copy does not work on this system. The clip stays saved in Replay.".into()
         }
         Disabled::PlatformUnsupported => "Saving clips does not work on this system.".into(),
         Disabled::LibraryInvalid | Disabled::NotPilot => format!(
@@ -532,5 +574,18 @@ mod tests {
             .shared_library_with(|_| panic!("must not create a refused folder"))
             .unwrap_err();
         assert!(message.contains("temporary folder"), "{message}");
+        assert!(!explain(Disabled::PlatformUnsupported, "export").contains("only on Linux"));
+    }
+
+    #[test]
+    fn overlapping_clip_and_export_folders_are_detected() {
+        let (_dir, home) = tmp();
+        let lib = home.join("dvr-library");
+        assert!(paths_overlap(&lib, &lib));
+        assert!(paths_overlap(&lib.join("exports"), &lib));
+        assert!(paths_overlap(&lib, &lib.join("exports")));
+        assert!(!paths_overlap(&home.join("exports"), &lib));
+        #[cfg(not(target_os = "linux"))]
+        assert!(paths_overlap(&home.join("DVR-LIBRARY/exports"), &lib));
     }
 }
