@@ -40,6 +40,7 @@ export function helpShortcutGroups(
   const groups = new Map<string, HelpShortcutEntry[]>();
 
   for (const command of dedupeCommands(registered)) {
+    if (command.planned) continue;
     const chips: HelpKeyChip[] = [];
     const seenLabels = new Set<string>();
     const globalCombo = globals[command.id];

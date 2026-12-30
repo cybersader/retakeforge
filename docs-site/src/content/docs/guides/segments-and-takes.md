@@ -54,6 +54,8 @@ You stumbled in the last sentence, and everything before it was good. Press **Re
 - If the Take is shorter than that, it begins again. The same goes for the part after an earlier Rewind, so a second stumble does not cost the good part before it.
 - To go further back, press again within 2 seconds. Each press adds the same number of seconds.
 - Rewind never goes past a pause or into another Take. While paused, it leaves out the last seconds before the pause.
+- As soon as the length is known, a line beside **Export** says how much was left out, for example `Left out: 11 seconds`. It stays for about 5 seconds. In a small window with no room for it, look at the **OUT** row.
+- You can press Rewind as soon as **REC** shows, also before the first Take is in the list. The seconds since Start are then left out.
 - Markers in the seconds that are left out do not go into the video.
 - Nothing is deleted. After you stop the stream, **Undo** puts the seconds back.
 
@@ -69,7 +71,7 @@ Clicking a Segment header selects that Segment in the list for navigation, and n
 
 ### Discard While Recording
 
-Pressing **X** (or clicking **Discard**) while a Take is recording marks the running Take **Discarded** and immediately continues recording in a new Take inside the same Segment (even if you moved that Segment earlier). Because OBS finishes writing up to the next keyframe, stopping the stream right after **Discard** also discards that short remainder so the end of a mistake does not become a **Good** Take.
+Pressing **X** (or clicking **Discard**) while a Take is recording marks the running Take **Discarded** and immediately continues recording in a new Take inside the same Segment (even if you moved that Segment earlier). Because OBS finishes writing up to the next keyframe, stopping the stream right after **Discard** also discards that short remainder so the end of a mistake does not become a **Good** Take. If you discard a Take that had already ended, no other Take changes.
 
 ![Segment 1 showing an Alternative backup and a Good Take, and Segment 2 showing a Discarded Take followed by a live Take with a chapter marker in the Take Inspector.](../../../assets/recording/takes-retry-discard-marker.png)
 
@@ -80,7 +82,7 @@ Pressing **X** (or clicking **Discard**) while a Take is recording marks the run
 
 ### Undo, Redo, and Deleting Takes
 
-- **Undo (Ctrl+Z / Cmd+Z) and Redo (Ctrl+Shift+Z / Cmd+Shift+Z):** Available only after streaming in OBS has stopped. Trying to undo or redo while recording or paused displays `Stop streaming in OBS before undoing edits.` Undoing an edit preserves footage recorded after the undone step, and an opened Take stays selected across Undo.
+- **Undo (Ctrl+Z / Cmd+Z) and Redo (Ctrl+Shift+Z / Cmd+Shift+Z):** Available only after streaming in OBS has stopped. Trying to undo or redo while recording or paused displays `Undo and Redo work after you stop streaming in OBS.` Undoing an edit preserves footage recorded after the undone step, and an opened Take stays selected across Undo.
 - **Deleting a Take:** Hover over a non-recording Take row, click the trash icon, and click **Delete?** within 2.5 seconds to confirm. Deleting removes the Take from the project and can be undone after stopping the stream.
 
 ## Recording Safety

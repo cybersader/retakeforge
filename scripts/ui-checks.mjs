@@ -136,7 +136,7 @@ export async function uiChecks(p, base) {
 
   await section("pausedUndo", async () => {
     const region = await p.$('[role="status"][data-rf-name="Undo status"]');
-    const reason = el => el.isConnected && el.textContent.includes("Stop streaming in OBS before undoing edits");
+    const reason = el => el.isConnected && el.textContent.includes("Undo and Redo work after you stop streaming in OBS");
     const empty = el => el.isConnected && !el.textContent.trim();
     const mounted = region && await region.evaluate(empty);
     await p.keyboard.press("Space");
@@ -145,7 +145,7 @@ export async function uiChecks(p, base) {
     await p.keyboard.press("z");
     await p.keyboard.up("Control");
     const keys = mounted && await waitFor(p, reason, 1500, region);
-    await waitFor(p, () => !document.body.textContent.includes("Stop streaming in OBS before undoing edits"));
+    await waitFor(p, () => !document.body.textContent.includes("Undo and Redo work after you stop streaming in OBS"));
     const cleared = mounted && await region.evaluate(empty);
     // The simulated pause expires after three seconds. Pause again for the button.
     await p.keyboard.press("Space");

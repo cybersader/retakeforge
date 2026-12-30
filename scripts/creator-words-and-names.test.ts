@@ -69,6 +69,17 @@ describe("help overlay shortcut grouping", () => {
     expect(groups.Global[0].chips.map((chip) => chip.label)).toEqual(["?", "F1"]);
   });
 
+  test("does not offer a key that cannot do anything yet", () => {
+    const label = ACTION_CATALOG.find((entry) => entry.commandId === "capture.label")!;
+    const commands: Command[] = [
+      { ...cmd("capture.label", label.label, "Capture", label.defaultKeys), planned: label.planned },
+      cmd("capture.marker", "Drop marker", "Capture", ["m"]),
+    ];
+    const titles = helpShortcutGroups(commands, { localKeysFor: (c) => c.keys ?? [], globals: {} })
+      .flatMap(([, entries]) => entries.map((entry) => entry.command.title));
+    expect(titles).toEqual(["Drop marker"]);
+  });
+
   test("reflects updated global shortcuts and avoids duplicate chips when local equals global", () => {
     const commands = [
       cmd("automation.monitor-follow.toggle", "Toggle monitor following", "Automation"),
@@ -162,7 +173,7 @@ describe("ForgeMenuBar dispatches through the command registry with matching con
       commands,
       dispatch: (id) => dispatched.push(id),
       undoBlocked: false,
-      undoReason: "Stop streaming in OBS before undoing edits.",
+      undoReason: "Undo and Redo work after you stop streaming in OBS.",
       inExportPrep: false,
       moduleLabelsOn: false,
       toggleModuleLabels: () => undefined,
@@ -188,7 +199,7 @@ describe("ForgeMenuBar dispatches through the command registry with matching con
       commands,
       dispatch: (id) => dispatched.push(id),
       undoBlocked: true,
-      undoReason: "Stop streaming in OBS before undoing edits.",
+      undoReason: "Undo and Redo work after you stop streaming in OBS.",
       inExportPrep: true,
       moduleLabelsOn: false,
       toggleModuleLabels: () => undefined,
@@ -206,7 +217,7 @@ describe("ForgeMenuBar dispatches through the command registry with matching con
     const recUndo = recEdit.items.find((i) => i.kind === "item" && i.label === "Undo");
     const recRedo = recEdit.items.find((i) => i.kind === "item" && i.label === "Redo");
     expect(recUndo && recUndo.kind === "item" && recUndo.softDisabled && !recUndo.disabled).toBe(true);
-    expect(recUndo && recUndo.kind === "item" && recUndo.title).toBe("Stop streaming in OBS before undoing edits.");
+    expect(recUndo && recUndo.kind === "item" && recUndo.title).toBe("Undo and Redo work after you stop streaming in OBS.");
     if (recUndo?.kind === "item") recUndo.run?.();
     if (recRedo?.kind === "item") recRedo.run?.();
     expect(dispatched).toEqual(["export.run", "app.undo", "app.redo"]);

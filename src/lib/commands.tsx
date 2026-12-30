@@ -38,6 +38,8 @@ export interface Command {
   // focused). Settings → Hotkeys shows a "global" toggle on these. The actual global
   // bind lives in lib/globalKeymap; Rust registers it via set_global_shortcuts.
   globalEligible?: boolean;
+  /** It cannot do anything yet, in no state. Help does not offer its key. */
+  planned?: boolean;
   /** One press runs it once. A held key does not press it again. */
   oncePerPress?: boolean;
   /** Current state gate, evaluated at invocation time rather than only when UI renders. */

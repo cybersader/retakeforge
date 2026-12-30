@@ -179,6 +179,99 @@ export async function trueTextsTest(page, base) {
       button, port: port.slice(0, 600), busy: busy.slice(0, 600) };
   });
 
+  const line = '[data-rf-name="Left out"]', spoken = '[data-rf-name="Left out status"]';
+  await run("theLeftOutLineMovesNothing", async () => {
+    const seen = [];
+    for (const [width, height, room] of [[1440, 900, true], [800, 500, false]]) {
+      await page.setViewport({ width, height });
+      await again();
+      const quiet = { is_streaming: true, recording_armed: true, left_out: null };
+      await stats(quiet);
+      await page.click('[data-rf-name="Start recording"]');
+      await until(transport, "REC");
+      // Every picture of the page is looked at: where the buttons are, and what stands there.
+      await page.evaluate((lineAt, spokenAt) => {
+        const log = window.__leftOut = { places: new Set(), texts: [], spoken: [], over: 0, on: true };
+        const add = (list, text) => { if (list.at(-1) !== text) list.push(text); };
+        const look = () => {
+          if (!log.on) return;
+          const bar = document.querySelector('[data-module="action-bar"]');
+          const buttons = [...bar.querySelectorAll("button")].map(b => b.getBoundingClientRect());
+          log.places.add(buttons.map(r => [r.left, r.top, r.width].map(Math.round).join()).join(" "));
+          const el = document.querySelector(lineAt);
+          const visible = el && getComputedStyle(el).visibility === "visible";
+          add(log.texts, visible ? el.textContent : "");
+          add(log.spoken, document.querySelector(spokenAt).textContent);
+          const at = visible && el.getBoundingClientRect();
+          if (at && buttons.some(r => r.left < at.right && r.right > at.left && r.top < at.bottom && r.bottom > at.top)) log.over++;
+          requestAnimationFrame(look);
+        };
+        look();
+      }, line, spoken);
+      const press = (press, ms, settled) => stats({ ...quiet, left_out: { press, ms, settled } });
+      await press(1, 10_000, false);
+      await new Promise(done => setTimeout(done, 1_200));
+      await press(1, 11_000, true);
+      await until(spoken, "Left out: 11 seconds");
+      if (room) await page.waitForFunction(s => getComputedStyle(document.querySelector(s)).visibility === "visible", {}, line);
+      await press(2, 21_000, false);
+      await new Promise(done => setTimeout(done, 1_200));
+      await press(2, 22_000, true);
+      await until(spoken, "Left out: 22 seconds");
+      await waitFor(page, s => !document.querySelector(s).textContent, 8_000, spoken);
+      const log = await page.evaluate(() => { const l = window.__leftOut; l.on = false; return { ...l, places: l.places.size }; });
+      seen.push({ width, room, ...log });
+    }
+    const said = ["", "Left out: 11 seconds", "Left out: 22 seconds", ""].join("|");
+    return { PASS: seen.every(s => s.places === 1 && s.over === 0 && s.spoken.join("|") === said && s.texts.join("|") === (s.room ? said : "")), seen };
+  });
+
+  await run("theReasonForARefusedKeyComesFirst", async () => {
+    await page.setViewport({ width: 1440, height: 900 });
+    await again();
+    await stats({ recording_armed: false, left_out: null });
+    await new Promise(done => setTimeout(done, 1_200));
+    await stats({ recording_armed: false, left_out: { press: 1, ms: 11_000, settled: true } });
+    await page.waitForFunction(s => { const el = document.querySelector(s); return el && getComputedStyle(el).visibility === "visible"; }, {}, line);
+    await page.keyboard.press("t");
+    await until('[data-module="action-bar"]', "Start capture before using this action");
+    const hidden = await page.evaluate(s => { const el = document.querySelector(s); return !el || getComputedStyle(el).visibility === "hidden"; }, line);
+    return { PASS: hidden };
+  });
+
+  await run("rewindWorksAsSoonAsRecordingBegins", async () => {
+    await again();
+    const rewind = () => page.evaluate(() => {
+      const button = [...document.querySelectorAll('[data-module="action-bar"] button')].find(b => b.textContent.includes("Rewind"));
+      return !button.disabled;
+    });
+    // The backend reports once a second. This report is from before the press.
+    await stats({ recording_armed: false });
+    await new Promise(done => setTimeout(done, 1_200));
+    const before = await rewind();
+    await page.click('[data-rf-name="Start recording"]');
+    const after = await rewind();
+    // Later reports count more than the project.
+    await new Promise(done => setTimeout(done, 2_600));
+    return { PASS: !before && after && !(await rewind()), before, after };
+  });
+
+  await run("helpSaysHowItCloses", async () => {
+    await again();
+    const help = '[data-overlay]';
+    await clickText(page, /^Help$/);
+    await clickText(page, /Keyboard shortcuts/);
+    await until(help, "Esc or click outside to close");
+    const menu = await read(help);
+    await page.keyboard.press("Escape");
+    await waitFor(page, s => !document.querySelector(s), 5_000, help);
+    await page.keyboard.down("F1");
+    await until(help, "Release ? or F1 to close");
+    await page.keyboard.up("F1");
+    await waitFor(page, s => !document.querySelector(s), 5_000, help);
+    return { PASS: !menu.text.includes("Release") && !menu.text.includes("Label moment") && menu.text.includes("Drop marker") };
+  });
+
   await run("theExportPageInventsNoFigures", async () => {
     await stats({});
     await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Export").click());
