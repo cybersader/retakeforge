@@ -27,6 +27,7 @@ import { LibraryInspector, type InspectorTab } from "./LibraryInspector";
 import { KeepStatusPill, type DetailsEditor } from "./LibraryMetaEditor";
 import { LibraryPlayer, type PlayerHandle, type SeekTarget } from "./LibraryPlayer";
 import { closesContextMenu, isTextField, keepsItsKeys, remoteInUse, remoteKey, SCREEN_CHANGE_HOLD_MS, windowOnTop } from "./libraryRemote";
+import type { RemoteWay } from "../../lib/remoteWays";
 import { UnsavedDialog } from "./UnsavedDialog";
 
 export type LibraryViewMode = "library" | "watch" | "forge";
@@ -47,6 +48,7 @@ export interface LibraryShellProps {
   source?: LibrarySource;
   initialMode?: LibraryViewMode;
   remoteSharePort?: RemoteSharePort;
+  remoteWay?: () => RemoteWay;
   onBack: () => void;
 }
 
@@ -81,6 +83,7 @@ export function LibraryShell(props: LibraryShellProps) {
     trimRevision: number | null;
   } | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = createSignal(false);
+  const [clipMenuOpen, setClipMenuOpen] = createSignal(false);
   const canRemoteShare = () =>
     source.capabilities?.exportRelease !== false &&
     (Boolean(props.remoteSharePort) || hasTauriRemoteShareHost());
@@ -459,6 +462,7 @@ export function LibraryShell(props: LibraryShellProps) {
       return true;
     }
     if (full()) {
+      if (fullKeys?.back()) return true;
       if (full() === "page") showPage();
       else returnToLibrary();
       return true;
@@ -483,7 +487,7 @@ export function LibraryShell(props: LibraryShellProps) {
   const covered = () => question() || issueSheetOpen() || !!remoteShareTarget() || panelOpen();
   let holdOkUntil = 0;
   /** Whatever lies in front of the person now. */
-  const place: (() => unknown)[] = [mode, full, question, c.availability, createMemo(panelOpen), issueSheetOpen, () => !!remoteShareTarget()];
+  const place: (() => unknown)[] = [mode, full, clipMenuOpen, question, c.availability, createMemo(panelOpen), issueSheetOpen, () => !!remoteShareTarget()];
   createEffect(on(place, () => {
     if (remoteInUse() || goingBack) holdOkUntil = performance.now() + SCREEN_CHANGE_HOLD_MS;
   }));
@@ -1013,6 +1017,7 @@ export function LibraryShell(props: LibraryShellProps) {
               <LibraryFullScreen
                 hints={hints} covered={covered()}
                 controller={queueController}
+                remoteWay={forTv ? props.remoteWay : undefined}
                 title={shownTitle()}
                 position={selectedIndexInQueue() + 1}
                 count={queueClips().length}
@@ -1022,6 +1027,9 @@ export function LibraryShell(props: LibraryShellProps) {
                 fromPage={full() === "page"}
                 byAge={!activeQueueIds() && !packs.groups()}
                 onToggle={() => player?.toggle()}
+                onRewind10s={() => player?.rewind10s()}
+                onExitFullScreen={() => { if (full() === "page") showPage(); else returnToLibrary(); }}
+                onClipMenuChange={setClipMenuOpen}
                 onRetry={() => { const id = c.selectedId(); if (id) void c.selectTake(id); }}
                 onShowPage={showPage}
                 bind={keys => { fullKeys = keys; }}

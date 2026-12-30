@@ -1,5 +1,6 @@
-import { createEffect, createMemo, For, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createMemo, For, onCleanup, Show, untrack, type JSX } from "solid-js";
 import type { PublicPlayback } from "../../lib/publicPlayback";
+import { justSavedHint, stageDockHint, type RemoteWay } from "../../lib/remoteWays";
 import type { SaveChooser } from "../../lib/saveChooser";
 import { seconds, selectableFrom, spanMs, type Span, type SpanPart } from "../../lib/saveSpan";
 import { saveText } from "../../lib/delaySave";
@@ -198,20 +199,13 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
 export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave;
   /** The last input was a key or a remote, so hints name keys. */
   byKeys: boolean; focus: SpanPart | "save" | "other" | undefined; live: boolean;
-  hidden: boolean; steady: boolean; ready: boolean; press: () => void }) {
+  hidden: boolean; steady: boolean; ready: boolean; press: () => void;
+  remoteWay?: RemoteWay; afterSave?: JSX.Element }) {
   const { chooser: c, player: p, room } = props;
+  const way = () => props.remoteWay ?? "as_now";
   const saving = () => room.state().kind === "saving" || room.state().kind === "retry";
   const length = () => c.shown() ? ` ${seconds(spanMs(c.shown()!))}s` : "";
-  const keys = () => {
-    switch (props.focus) {
-      case "start": return "Left or right moves the start, OK goes to the end, down goes to Save.";
-      case "end": return "Left or right moves the end, OK goes to Save.";
-      case "whole": return "Left or right moves the whole clip, OK goes to Save.";
-      case "save": return `OK saves this${length()}. Up changes it.`;
-      case "other": return "OK presses the outlined button. Left or right picks another.";
-      default: return `OK ${p.paused() ? "plays" : "pauses"}. Up changes the clip, down goes to Save. ${props.live ? "Back twice opens the menu." : "Back returns to Live."}`;
-    }
-  };
+  const keys = () => stageDockHint(way(), props.focus, { paused: p.paused(), live: props.live, length: length(), canAdjust: true });
   const message = () => {
     const state = room.state(), missed = saveNews(room)?.hint;
     if (missed) return missed;
@@ -219,7 +213,7 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     // Old news once another stream plays, unless that is the very thing it is about.
     if (state.kind === "failed" && (state.continuity === room.continuity() || state.hint === saveText.otherCamera.hint)) return state.hint;
     if (state.kind === "saving") return "";
-    if (c.saved()) return props.byKeys ? "OK goes back to Live. Up changes the clip." : "";
+    if (c.saved()) return props.byKeys ? justSavedHint(way(), true) : "";
     if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";
     if (c.shortened()) return "The oldest video has rolled off, so this clip now starts later.";
     if (c.span() && c.longest() && props.focus !== "save") return "12 seconds is the longest clip you can save.";
@@ -230,15 +224,25 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     if (props.steady && !c.span()) return "drag";
   });
   const tip = () => message() ?? (hint() === "drag" ? "Drag an edge to change the clip." : hint() ? keys() : "");
-  // While a Save runs, the button only looks disabled. A disabled button would drop the outline of a
-  // remote, and then the arrows and OK reach nothing.
-  return <>
-    <p class="lb-range-tip" role="status">{tip()}</p>
+  const saveSlot = (
     <div class="lb-save-slot" data-fr="lb-save">
       <button class="lb-save rf-num" data-range-save="" disabled={c.saved()}
         aria-disabled={saving() || !props.ready} onClick={() => props.press()}>
         {saving() ? "Saving..." : c.saved() ? "Saved" : `Save${length()}`}
       </button>
     </div>
+  );
+  // While a Save runs, the button only looks disabled. A disabled button would drop the outline of a
+  // remote, and then the arrows and OK reach nothing.
+  if (props.afterSave !== undefined) {
+    return <>
+      {saveSlot}
+      {props.afterSave}
+      <p class="lb-range-tip" role="status">{tip()}</p>
+    </>;
+  }
+  return <>
+    <p class="lb-range-tip" role="status">{tip()}</p>
+    {saveSlot}
   </>;
 }

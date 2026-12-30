@@ -2,6 +2,7 @@ import { browserStartSettings } from "../ipc/startSettings";
 import { createHints } from "../lib/hint";
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { LibraryShell, type LibraryViewMode } from "../components/library/LibraryShell";
+import type { RemoteWay } from "../lib/remoteWays";
 import type { RemoteShareTransportMode } from "../ipc/remoteShare";
 import { createReviewSim, type ReviewSim } from "../ipc/reviewSim";
 import { createFixtureRemoteShare, type FixtureRemoteShareHandle } from "../lib/fixtureRemoteShare";
@@ -83,6 +84,8 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
   });
   const controller = createPrivateReview(source.reviewPort);
   const hints = props.params.get("stored") === "1" ? createHints(browserStartSettings()) : undefined;
+  const rawWay = props.params.get("remoteButtons");
+  const remoteWay: RemoteWay = rawWay === "back_replays" || rawWay === "left_replays" ? rawWay : "as_now";
   const [ready, setReady] = createSignal(false);
   const [exited, setExited] = createSignal(false);
 
@@ -137,6 +140,7 @@ export function LibraryFixture(props: { params: URLSearchParams }) {
         source={source}
         initialMode={initialMode}
         remoteSharePort={remoteShare?.port}
+        remoteWay={() => remoteWay}
         onBack={() => {
           void controller.close();
           setReady(false);

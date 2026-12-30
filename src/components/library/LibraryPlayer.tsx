@@ -36,6 +36,7 @@ export interface SeekTarget {
 /** What the full screen needs from the player. */
 export interface PlayerHandle {
   toggle: () => void;
+  rewind10s: () => void;
 }
 
 export interface LibraryPlayerProps {
@@ -209,7 +210,15 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
     else void playMedia();
   }
 
-  const handle: PlayerHandle = { toggle: togglePlay };
+  function rewind10s() {
+    if (!current()) return;
+    const start = c.activeStartMs();
+    const target = Math.max(start, c.currentTimeMs() - 10_000);
+    seek(target);
+    if (!c.playing()) void playMedia();
+  }
+
+  const handle: PlayerHandle = { toggle: togglePlay, rewind10s };
   onMount(() => {
     props.bindPlayer(handle);
     onCleanup(() => props.bindPlayer(undefined));

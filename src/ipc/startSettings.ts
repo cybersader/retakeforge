@@ -8,6 +8,7 @@ export const startSettingValues = {
   liveBeforeStart: ["on", "off"],
   liveCorner: ["hide_10s", "stay_up"],
   adjustOnTv: ["on", "off"],
+  remoteButtons: ["as_now", "back_replays", "left_replays"],
   /** How late Live Delay was last, for "Same as before". Any other length that is possible fits too, in seconds. */
   delaySeconds: ["none", "12", "45"],
   /** Nobody sets this one. It says whether Live Delay last showed the video from OBS. */

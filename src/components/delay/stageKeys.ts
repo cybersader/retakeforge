@@ -1,5 +1,6 @@
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { goBack, watchBackKeys } from "../../lib/backNav";
+import { resolveMenuButton, type SixButton } from "../../lib/remoteWays";
 
 /** An OK this soon after the screen changed was meant for the screen before. */
 export const OK_GUARD_MS = 1000;
@@ -167,22 +168,39 @@ export function createStageKeys(options: {
     if (screen() === "empty") { e.preventDefault(); e.stopImmediatePropagation(); return; }
     // A window belongs to the stage even when a click left the selection nowhere.
     const area = topWindow();
-    const arrow = arrows[e.key], ok = e.key === "Enter" || e.key === " ", text = !!target.closest(TEXT);
+    const arrow = arrows[e.key], ok = e.key === "Enter" || e.key === " " || e.key === "Select", text = !!target.closest(TEXT);
     const back = e.key === "Escape" || e.key === "Backspace";
     if (arrow || ok || e.key === "Tab") used();
     const take = () => { e.preventDefault(); e.stopImmediatePropagation(); };
-    if (ok && !text && (e.repeat || !(seen || settled()))) return take();
+    // Stop confirmation requires the full 1 s guard even after moving with an arrow, so a rapid R+O cannot confirm by accident.
+    const okAllowed = screen() === "confirm" ? settled() : (seen || settled());
+    if (ok && !text && (e.repeat || !okAllowed)) return take();
     if (!ok && !back && !e.repeat) seen = true;
     if (area) return onWindowKey(e, area, take, { arrow, ok, text });
     if (!ours() || text) return;
     if (back) { take(); if (!e.repeat) goBack(e.key); return; }
-    const menu = root.querySelector<HTMLElement>(screen() === "menu" ? "[data-rf-live-menu]" : ".rf-cap-more-popover");
+    const inLiveMenu = screen() === "menu" || screen() === "confirm";
+    const menu = root.querySelector<HTMLElement>(inLiveMenu ? "[data-rf-live-menu]" : ".rf-cap-more-popover");
     if (menu) {
-      const forward = arrow === "down" || arrow === "right" || (e.key === "Tab" && !e.shiftKey);
-      if (!forward && !arrow && e.key !== "Tab") return;
+      let step: -1 | 1 | 0 = 0;
+      if (inLiveMenu && arrow) {
+        const action = resolveMenuButton("as_now", screen() === "confirm" ? "confirm" : "menu", arrow as SixButton);
+        step = action.kind === "prev" ? -1 : action.kind === "next" ? 1 : 0;
+      } else if (arrow) {
+        step = arrow === "down" || arrow === "right" ? 1 : -1;
+      } else if (e.key === "Tab") {
+        step = e.shiftKey ? -1 : 1;
+      }
+      if (!step) {
+        if (ok && e.key === "Select" && document.activeElement instanceof HTMLElement) {
+          take();
+          document.activeElement.click();
+        }
+        return;
+      }
       take();
       const items = [...menu.querySelectorAll<HTMLElement>(TARGETS)], at = items.indexOf(document.activeElement as HTMLElement);
-      items[Math.max(0, Math.min(items.length - 1, at + (forward ? 1 : -1)))]?.focus();
+      items[Math.max(0, Math.min(items.length - 1, at + step))]?.focus();
       return;
     }
     const active = document.activeElement;

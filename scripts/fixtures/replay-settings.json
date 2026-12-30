@@ -2,6 +2,7 @@
   "liveBeforeStart": ["on", "off"],
   "liveCorner": ["hide_10s", "stay_up"],
   "adjustOnTv": ["on", "off"],
+  "remoteButtons": ["as_now", "back_replays", "left_replays"],
   "delaySeconds": ["none", "12", "45"],
   "videoFrom": ["auto", "obs"],
   "learnedHints": ["0000000000000", "1111111111111"]
