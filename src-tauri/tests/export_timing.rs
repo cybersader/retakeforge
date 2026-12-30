@@ -76,6 +76,15 @@ fn flv_tags(path: &Path) -> Vec<Tag> {
     tags
 }
 
+/// The sound packet between two parts.
+const SILENT_STEREO: [u8; 6] = [0x21, 0, 0, 0, 0, 0x1C];
+
+fn hash(data: &[u8]) -> String {
+    use sha2::Digest;
+    let sum = sha2::Sha256::digest(data);
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 struct Recording {
     gops: Vec<Gop>,
     origins: Vec<GopOrigin>,
@@ -239,7 +248,7 @@ fn generate(case: &Case) -> Vec<Tag> {
         case.rate
     );
     let sound = format!(
-        "aevalsrc=0.35*sin(2*PI*880*t)*lt(mod(t\\,1)\\,0.1):s={}",
+        "aevalsrc=0.35*sin(2*PI*880*t)*lt(mod(t\\,1)\\,0.1)+0.004*(random(0)-0.5):s={}",
         case.sample_rate
     );
     run(
@@ -358,8 +367,8 @@ fn measure(
     let signed = info["format"]["tags"]["encoder"].is_string();
     assert_eq!(signed, backend != MediaBackend::Artcraft, "{}", case.name);
     let length_ms = number(&info["format"]["duration"]) * 1000.0;
-    // What the exporter got, in order: part of the export, time in the source, size.
-    let sent = |video: bool| -> Vec<(usize, f64, usize)> {
+    // What the exporter got, in order: part of the export, time in the source, what is in it.
+    let sent = |video: bool| -> Vec<(usize, f64, String)> {
         gops.iter()
             .enumerate()
             .flat_map(|(i, g)| g.frames.iter().map(move |f| (i, f)))
@@ -373,7 +382,7 @@ fn measure(
                     (2, 0)
                 };
                 let at = f64::from(f.timestamp_ms) + f64::from(shown_later);
-                (i, at, f.data.len() - wrapper)
+                (i, at, hash(&f.data[wrapper..]))
             })
             .collect()
     };
@@ -384,14 +393,63 @@ fn measure(
             "-select_streams",
             kind,
             "-show_entries",
-            "packet=pts_time,size",
+            "packet=pts_time,data_hash",
+            "-show_data_hash",
+            "sha256",
         ]);
         let packets = packets["packets"].as_array().unwrap().clone();
         let sent = sent(video);
-        assert_eq!(packets.len(), sent.len(), "{}: {kind} packets", case.name);
+        let joins = recording.part_starts.len() - 1;
+        if video {
+            assert_eq!(packets.len(), sent.len(), "{}: pictures", case.name);
+        }
+        let mut shown: Vec<f64> = packets
+            .iter()
+            .map(|p| number(&p["pts_time"]) * 1000.0)
+            .collect();
+        shown.sort_by(f64::total_cmp);
+        let step = if video {
+            1000.0 / case.fps
+        } else {
+            1_024_000.0 / f64::from(case.sample_rate)
+        };
+        // Pause cuts a recording in the order of its packets. With B-frames, the picture before the last
+        // one can be missing then, and nothing follows it at the end of the file.
+        let whole = shown.len() - usize::from(video && case.b_frames > 0);
+        for pair in shown[..whole].windows(2) {
+            let off = (pair[1] - pair[0] - step).abs();
+            assert!(off <= 2.1, "{}: {kind} {pair:?}", case.name);
+        }
+        if !video {
+            // Every sound packet right behind the other from the first to the last. The times that the
+            // exporters get are whole milliseconds.
+            let grid = shown.iter().zip(0u32..);
+            let off = grid.map(|(at, n)| (at - shown[0] - f64::from(n) * step).abs());
+            let off = off.fold(0.0, f64::max);
+            println!("{}: {kind} off the grid by {off:.2} ms", case.name);
+            assert!(off <= 1.0, "{}: {off} ms", case.name);
+        }
         let mut shift = vec![(0.0, 0.0); gops.len()];
-        for (packet, (gop, at, size)) in packets.iter().zip(sent) {
-            assert_eq!(number(&packet["size"]) as usize, size, "{}", case.name);
+        let (mut silent, mut left_out) = (0, 0);
+        let mut sent = sent.into_iter().peekable();
+        for packet in &packets {
+            let found = packet["data_hash"].as_str().unwrap();
+            let found = found.rsplit(':').next().unwrap();
+            if !video && found == hash(&SILENT_STEREO) {
+                silent += 1;
+                continue;
+            }
+            // Packets are left out only at joins, one or two of them.
+            let mut skipped = 0;
+            let (gop, at) = loop {
+                let (gop, at, own) = sent.next().expect("a packet that was recorded");
+                if own == found {
+                    break (gop, at);
+                }
+                skipped += 1;
+                assert!(!video && skipped <= 2, "{}: {kind} packet", case.name);
+            };
+            left_out += skipped;
             let pts = number(&packet["pts_time"]) * 1000.0;
             shift[gop].0 += pts - at;
             shift[gop].1 += 1.0;
@@ -399,6 +457,11 @@ fn measure(
                 first_shown[gop] = first_shown[gop].min(pts);
             }
         }
+        assert!(sent.count() <= 1);
+        assert!(
+            silent <= joins && left_out <= 2 * joins,
+            "{silent} {left_out}"
+        );
         moved.push(shift.iter().map(|(sum, n)| sum / n).collect::<Vec<_>>());
     }
     // Sound minus picture for every group, against the source.
@@ -444,10 +507,13 @@ fn measure(
     assert!(worst(&chapter_error[1..]) <= 1.0, "{chapter_error:?}");
     assert!(old_project || (shown_ms as f64 - expected_ms).abs() <= frame_ms + joins);
     assert!(
-        (-frame_ms..=frame_ms + 24.0 * joins).contains(&(length_ms - expected_ms)),
+        (-frame_ms - 24.0..=frame_ms + joins + 24.0).contains(&(length_ms - expected_ms)),
         "{length_ms} for {expected_ms}"
     );
-    assert!(worst(&offset) <= 3.0, "{offset:?}");
+    // Half a sound packet, and the rounding to milliseconds. FFmpeg sends its sound a little early, and
+    // the first group shows by how much.
+    let packet_ms = 1_024_000.0 / f64::from(case.sample_rate);
+    assert!(worst(&offset) <= packet_ms / 2.0 + 3.0, "{offset:?}");
 }
 
 #[test]

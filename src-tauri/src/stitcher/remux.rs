@@ -3,6 +3,7 @@
 //! Exports GOPs to a seamless output file through the selected media engine.
 
 use super::clock::OutputClock;
+use super::sound::{Item, SoundTrack};
 use super::work::{self, WorkingFolder};
 pub use crate::media_backend::OutputChapter;
 use crate::media_backend::{self, stop::EXPORTS, MediaBackend};
@@ -488,21 +489,32 @@ pub fn write_combined_flv<R: GroupReader + ?Sized>(
 
     // Close the gaps that rewinds, pauses and cuts leave. Footage that follows on keeps its
     // original packet times.
+    let mut sound = SoundTrack::new(aac_sequence_header.as_deref());
     let mut waiting: Vec<NormalizedFrame> = Vec::new();
     let (mut video_count, mut audio_count, mut final_duration) = (0usize, 0usize, 0u32);
     for (i, until) in complete_until.into_iter().enumerate() {
         EXPORTS.check()?;
         let gop = groups.read(i).map_err(StitcherError::Footage)?;
-        let times: Vec<u32> = clock.packet_times(i, &gop.frames).collect();
-        waiting.extend(gop.into_owned().frames.into_iter().zip(times).map(
-            |(frame, normalized_ts)| NormalizedFrame {
-                data: frame.data,
+        let items = sound.group(clock, i, &gop.frames);
+        let mut frames = gop.into_owned().frames;
+        waiting.extend(items.into_iter().map(|(normalized_ts, item)| {
+            let (data, is_video) = match item {
+                Item::Frame(n) => (std::mem::take(&mut frames[n].data), frames[n].is_video),
+                Item::Silence => (sound.silence().to_vec(), false),
+            };
+            NormalizedFrame {
+                data,
                 normalized_ts,
-                is_video: frame.is_video,
-            },
-        ));
+                is_video,
+            }
+        }));
         // Packets with the same time stay in the order of their groups.
         waiting.sort_by_key(|f| f.normalized_ts);
+        // The sound of a later group can stand a little before its own time.
+        let until = match until {
+            u32::MAX => until,
+            until => until.saturating_sub(sound.margin_ms()),
+        };
         let complete = waiting.partition_point(|f| f.normalized_ts <= until);
         for frame in waiting.drain(..complete) {
             let tag_type = if frame.is_video {
@@ -517,6 +529,11 @@ pub fn write_combined_flv<R: GroupReader + ?Sized>(
         }
     }
     file.flush()?;
+    tracing::info!(
+        left_out = sound.left_out,
+        silent = sound.silent,
+        "Sound packets at the joins"
+    );
 
     tracing::info!(
         "Output: {} video + {} audio = {} frames, continuous timestamps 0ms-{}ms ({:.2}s)",
@@ -800,7 +817,13 @@ mod tests {
             };
             gops.push(gop);
         }
-        for joined in [false, true] {
+        let header = Some(vec![0xAF, 0, 0x11, 0x90]);
+        for (joined, header) in [
+            (false, None),
+            (true, None),
+            (false, header.clone()),
+            (true, header),
+        ] {
             let origins: Vec<_> = (0..gops.len())
                 .map(|n| GopOrigin {
                     take: if joined { n } else { 0 },
@@ -809,20 +832,27 @@ mod tests {
                 })
                 .collect();
             let clock = OutputClock::new(&gops, &origins);
-            let mut all: Vec<(u32, &MediaFrame)> = gops
-                .iter()
-                .enumerate()
-                .flat_map(|(i, gop)| clock.packet_times(i, &gop.frames).zip(&gop.frames))
-                .collect();
-            all.sort_by_key(|(at, _)| *at);
+            let mut sound = SoundTrack::new(header.as_deref());
+            let mut all: Vec<(u32, bool, Vec<u8>)> = Vec::new();
+            for (i, gop) in gops.iter().enumerate() {
+                for (at, item) in sound.group(&clock, i, &gop.frames) {
+                    all.push(match item {
+                        Item::Frame(n) => (at, gop.frames[n].is_video, gop.frames[n].data.clone()),
+                        Item::Silence => (at, false, sound.silence().to_vec()),
+                    });
+                }
+            }
+            all.sort_by_key(|(at, ..)| *at);
             let mut expected = b"FLV\x01\x05\0\0\0\x09\0\0\0\0".to_vec();
-            for (at, frame) in all {
-                let kind = if frame.is_video { 9 } else { 8 };
-                write_flv_tag(&mut expected, kind, &frame.data, at).unwrap();
+            if let Some(header) = &header {
+                write_flv_tag(&mut expected, 8, header, 0).unwrap();
+            }
+            for (at, is_video, data) in all {
+                write_flv_tag(&mut expected, if is_video { 9 } else { 8 }, &data, at).unwrap();
             }
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("one.flv");
-            write_combined_flv(&mut gops, &clock, None, None, &path).unwrap();
+            write_combined_flv(&mut gops, &clock, None, header, &path).unwrap();
             assert!(std::fs::read(&path).unwrap() == expected, "joined {joined}");
         }
     }
