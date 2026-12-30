@@ -660,7 +660,7 @@ def read_screen_timer():
         "nice", "-n", "19", "tesseract", "-", "-", "--psm", "7",
         capture=True, input_bytes=big, env={"OMP_THREAD_LIMIT": "1"},
     ).stdout.decode("utf8", "replace")
-    m = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", txt)
+    m = re.search(r"(\d+):(\d{2})(?::(\d{2}))?", txt)
     if not m:
         return None
     if m.group(3) is not None:

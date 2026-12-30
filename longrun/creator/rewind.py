@@ -4,6 +4,7 @@ while an older Take is open, right before OBS stops, and close/reopen/export).
 Skips cleanly with a clear line if the Rewind button has no seconds (for example on v0.1.0-alpha.18).
 """
 import json
+import os
 import re
 import sys
 import time

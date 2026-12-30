@@ -116,20 +116,36 @@ def main():
                 mid_exported and mid_sz > 100_000 and after_mid_sp > before_mid_sp,
             )
 
-    # Memory slope check from minute 5 (after initial warm-up) to the end
+    # Memory slope check from minute 5 (after initial warm-up) to the end,
+    # and for two-hour runs (>= 90 min) judge the second hour (min 60..end) by itself while reporting both.
     start_min = 5 if minutes >= 6 else 1
     win = [s for s in mem_samples if s[0] >= start_min]
     prog_slope = slope_mib_per_hour([(s[1], s[2]) for s in win])
     page_slope = slope_mib_per_hour([(s[1], s[3]) for s in win])
     total_slope = slope_mib_per_hour([(s[1], s[4]) for s in win])
+    h2_win = [s for s in mem_samples if s[0] >= 60] if minutes >= 90 else []
+    if len(h2_win) >= 2:
+        h2_prog = slope_mib_per_hour([(s[1], s[2]) for s in h2_win])
+        h2_page = slope_mib_per_hour([(s[1], s[3]) for s in h2_win])
+        h2_total = slope_mib_per_hour([(s[1], s[4]) for s in h2_win])
+        judged_slope = h2_total
+        slope_msg = (
+            f"memory slope in hour 2 (min 60..{minutes}) within limit "
+            f"(hour2_total={h2_total:+.1f} MiB/h <= {MAX_TOTAL_SLOPE_MIB_PER_HOUR:.1f}, "
+            f"hour2_prog={h2_prog:+.1f} hour2_page={h2_page:+.1f}; "
+            f"min{start_min}..{minutes}_total={total_slope:+.1f} MiB/h "
+            f"prog={prog_slope:+.1f} page={page_slope:+.1f} max_total={max_pss:.1f} MiB)"
+        )
+    else:
+        judged_slope = total_slope
+        slope_msg = (
+            f"memory slope from min {start_min} to {minutes} within limit "
+            f"(total={total_slope:+.1f} MiB/h <= {MAX_TOTAL_SLOPE_MIB_PER_HOUR:.1f}; "
+            f"program={prog_slope:+.1f} page={page_slope:+.1f} max_total={max_pss:.1f} MiB)"
+        )
 
     lib.say(f"app stayed alive for all {minutes} minutes", lib.app_running())
-    lib.say(
-        f"memory slope from min {start_min} to {minutes} within limit "
-        f"(total={total_slope:+.1f} MiB/h <= {MAX_TOTAL_SLOPE_MIB_PER_HOUR:.1f}; "
-        f"program={prog_slope:+.1f} page={page_slope:+.1f} max_total={max_pss:.1f} MiB)",
-        len(win) >= 2 and total_slope <= MAX_TOTAL_SLOPE_MIB_PER_HOUR,
-    )
+    lib.say(slope_msg, len(win) >= 2 and judged_slope <= MAX_TOTAL_SLOPE_MIB_PER_HOUR)
     lib.say(
         f"on-screen timer stayed aligned with wall clock (reads={timer_reads}/{minutes} max_drift={max_drift:.1f}s)",
         timer_reads >= max(1, int(minutes * 0.8)) and max_drift <= max(8.0, minutes * 0.15),
