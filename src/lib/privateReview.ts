@@ -531,6 +531,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       resetDraft(selectedTake());
       setTrimNotice("");
       setTrimError("");
+      setError("");
       setTrimOpen(false);
     });
   }

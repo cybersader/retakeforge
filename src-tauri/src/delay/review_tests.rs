@@ -2730,3 +2730,341 @@ fn export_filename_uses_safe_clip_title_and_never_replaces_existing_files() {
     let reopened = Store::open_fixture(&root).unwrap();
     assert_eq!(reopened.list_takes(|| true).unwrap()[0].release_count, 2);
 }
+
+#[test]
+fn export_handles_double_dots_and_strips_bidi_only_from_filename() {
+    use crate::delay::meta_wire::MetaBody;
+    use crate::delay::save_store::valid_export_filename;
+
+    let tmp = TempDir::new().unwrap();
+    let (r, id, _, _) = export_source(&tmp);
+    let exports = tmp.path().join("exports");
+    let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
+
+    let cases = [
+        ("Series 2..3", "Series 2.3.mp4"),
+        ("wait...x", "wait.x.mp4"),
+        ("dive\u{202E}4pm.exe", "dive4pm.exe.mp4"),
+        ("غوص\u{200E} 103B", "غوص 103B.mp4"),
+        ("שלום\u{200F} עולם", "שלום עולם.mp4"),
+    ];
+
+    for (rev, (raw_title, expected_file)) in cases.iter().enumerate() {
+        let meta = store
+            .prepare_meta(
+                &id,
+                rev as u64,
+                MetaBody {
+                    title: (*raw_title).into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        meta.publish().unwrap();
+        store.sync_meta().unwrap();
+
+        // Stored clip title stays intact (including bidi/dots as typed by user).
+        assert_eq!(store.take_meta(&id).unwrap().unwrap().body.title, *raw_title);
+
+        let Reply::ExportPrepared {
+            release_token,
+            suggested_filename,
+            ..
+        } = step(&r, prepare(&id, 0))
+        else {
+            panic!("expected ExportPrepared for {raw_title:?}");
+        };
+        assert_eq!(suggested_filename, *expected_file);
+        assert!(valid_export_filename(&suggested_filename));
+
+        let Reply::Exported { filename, .. } = step(&r, confirm(&id, 0, &release_token)) else {
+            panic!("expected Exported for {raw_title:?}");
+        };
+        assert_eq!(filename, *expected_file);
+        assert!(exports.join(&filename).is_file());
+    }
+}
+
+#[test]
+fn export_never_replaces_case_or_accent_equivalent_files_including_on_publish_race() {
+    use crate::delay::meta_wire::MetaBody;
+
+    let tmp = TempDir::new().unwrap();
+    let (r, id, _, _) = export_source(&tmp);
+    let exports = tmp.path().join("exports");
+    let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
+
+    // 1. Pre-existing "Dive.mp4" -> clip titled "dive" gets "dive-2.mp4"; "Dive.mp4" untouched.
+    let existing_case = b"keep-existing-Dive";
+    fs::write(exports.join("Dive.mp4"), existing_case).unwrap();
+    let meta = store
+        .prepare_meta(
+            &id,
+            0,
+            MetaBody {
+                title: "dive".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    meta.publish().unwrap();
+    store.sync_meta().unwrap();
+
+    let Reply::ExportPrepared {
+        release_token,
+        suggested_filename,
+        ..
+    } = step(&r, prepare(&id, 0))
+    else {
+        panic!("expected ExportPrepared");
+    };
+    assert_eq!(suggested_filename, "dive-2.mp4");
+    let Reply::Exported { filename, .. } = step(&r, confirm(&id, 0, &release_token)) else {
+        panic!("expected Exported");
+    };
+    assert_eq!(filename, "dive-2.mp4");
+    assert_eq!(fs::read(exports.join("Dive.mp4")).unwrap(), existing_case);
+
+    // 2. Pre-existing NFC "Café.mp4" -> clip titled NFD "Cafe\u{0301}" gets "Cafe\u{0301}-2.mp4".
+    let existing_nfc = b"keep-existing-nfc";
+    fs::write(exports.join("Caf\u{00E9}.mp4"), existing_nfc).unwrap();
+    let meta = store
+        .prepare_meta(
+            &id,
+            1,
+            MetaBody {
+                title: "Cafe\u{0301}".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    meta.publish().unwrap();
+    store.sync_meta().unwrap();
+
+    let Reply::ExportPrepared {
+        release_token,
+        suggested_filename,
+        ..
+    } = step(&r, prepare(&id, 0))
+    else {
+        panic!("expected ExportPrepared");
+    };
+    assert_eq!(suggested_filename, "Cafe\u{0301}-2.mp4");
+    let Reply::Exported { filename, .. } = step(&r, confirm(&id, 0, &release_token)) else {
+        panic!("expected Exported");
+    };
+    assert_eq!(filename, "Cafe\u{0301}-2.mp4");
+    assert_eq!(fs::read(exports.join("Caf\u{00E9}.mp4")).unwrap(), existing_nfc);
+
+    // 3. Pre-existing NFD "R\u{0065}\u{0301}sume.mp4" -> clip titled NFC "R\u{00E9}sume" gets "-2.mp4".
+    let existing_nfd = b"keep-existing-nfd";
+    fs::write(exports.join("Re\u{0301}sume.mp4"), existing_nfd).unwrap();
+    let meta = store
+        .prepare_meta(
+            &id,
+            2,
+            MetaBody {
+                title: "R\u{00E9}sume".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    meta.publish().unwrap();
+    store.sync_meta().unwrap();
+
+    let Reply::ExportPrepared {
+        release_token,
+        suggested_filename,
+        ..
+    } = step(&r, prepare(&id, 0))
+    else {
+        panic!("expected ExportPrepared");
+    };
+    assert_eq!(suggested_filename, "R\u{00E9}sume-2.mp4");
+    let Reply::Exported { filename, .. } = step(&r, confirm(&id, 0, &release_token)) else {
+        panic!("expected Exported");
+    };
+    assert_eq!(filename, "R\u{00E9}sume-2.mp4");
+    assert_eq!(
+        fs::read(exports.join("Re\u{0301}sume.mp4")).unwrap(),
+        existing_nfd
+    );
+
+    // 4. Publish-time race (simulating concurrent case/normalization collision on Windows/macOS):
+    // link() returns AlreadyExists -> export never overwrites, aborts intent, advances to -2.mp4.
+    let meta = store
+        .prepare_meta(
+            &id,
+            3,
+            MetaBody {
+                title: "RaceDive".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    meta.publish().unwrap();
+    store.sync_meta().unwrap();
+
+    let Reply::ExportPrepared { release_token, .. } = step(&r, prepare(&id, 0)) else {
+        panic!("expected ExportPrepared");
+    };
+    *store.fail_next_link.lock().unwrap() = Some(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "simulated case-insensitive collision at link",
+    ));
+    let Reply::Exported { filename, .. } = step(&r, confirm(&id, 0, &release_token)) else {
+        panic!("expected Exported after race advance");
+    };
+    assert_eq!(filename, "RaceDive-2.mp4");
+    assert!(!exports.join("RaceDive.mp4").exists());
+    assert!(exports.join("RaceDive-2.mp4").is_file());
+}
+
+#[test]
+fn clip_title_never_reaches_logs_or_issue_report_through_export_filename() {
+    use crate::delay::meta_wire::MetaBody;
+    use crate::diag::schema::{
+        ClockSyncMode, DomSkeletonPayload, FeBundleInput, FeClockSyncSummary, FeDroppedCounts,
+        LauncherKind, SymptomTag,
+    };
+    use crate::diag::DiagRecorder;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone, Default)]
+    struct LogBuf(Arc<Mutex<Vec<u8>>>);
+    impl io::Write for LogBuf {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> MakeWriter<'a> for LogBuf {
+        type Writer = LogBuf;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let marker = "SECRET_MARKER_ZEBRA_9182";
+    let tmp = TempDir::new().unwrap();
+    let (r, id, _, _) = export_source(&tmp);
+    let exports = tmp.path().join("exports");
+    let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
+    let diag = DiagRecorder::start(LauncherKind::Replay);
+
+    let log_buf = LogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(log_buf.clone())
+        .finish();
+
+    tracing::subscriber::with_default(subscriber, || {
+        let meta = store
+            .prepare_meta(
+                &id,
+                0,
+                MetaBody {
+                    title: format!("{marker} / 103B"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        meta.publish().unwrap();
+        store.sync_meta().unwrap();
+
+        // Successful export writes the titled filename to disk.
+        let Reply::ExportPrepared {
+            release_token,
+            suggested_filename,
+            ..
+        } = step(&r, prepare(&id, 0))
+        else {
+            panic!("expected ExportPrepared");
+        };
+        assert!(suggested_filename.contains(marker));
+        let Reply::Exported { filename, .. } = step(&r, confirm(&id, 0, &release_token)) else {
+            panic!("expected Exported");
+        };
+        assert!(filename.contains(marker));
+        assert!(exports.join(&filename).is_file());
+
+        // Failing export (DiskFull) emits rf.review_refused without any filename or title.
+        let Reply::ExportPrepared { release_token, .. } = step(&r, prepare(&id, 0)) else {
+            panic!("expected ExportPrepared");
+        };
+        *store.fail_next_link.lock().unwrap() = Some(io::Error::from_raw_os_error(libc::ENOSPC));
+        assert!(matches!(
+            step(&r, confirm(&id, 0, &release_token)),
+            Reply::Rejected {
+                code: Code::DiskFull,
+                ..
+            }
+        ));
+
+        // Failing export (ExportUnavailable) emits rf.review_refused without any filename or title.
+        let Reply::ExportPrepared { release_token, .. } = step(&r, prepare(&id, 0)) else {
+            panic!("expected ExportPrepared");
+        };
+        *store.fail_next_link.lock().unwrap() = Some(io::Error::from_raw_os_error(libc::EACCES));
+        assert!(matches!(
+            step(&r, confirm(&id, 0, &release_token)),
+            Reply::Rejected {
+                code: Code::ExportUnavailable,
+                ..
+            }
+        ));
+    });
+
+    // 1. Check all captured tracing logs at TRACE level.
+    let log_text = String::from_utf8_lossy(&log_buf.0.lock().unwrap()).into_owned();
+    assert!(
+        !log_text.contains(marker) && !log_text.to_lowercase().contains("zebra_9182"),
+        "clip title leaked into tracing logs: {log_text}"
+    );
+
+    // 2. Check all files of a frozen and exported "Report a problem" (.rfbug) bundle.
+    let report_root = TempDir::new().unwrap();
+    let snap = diag.freeze().unwrap();
+    let fe = FeBundleInput {
+        clock_sync: FeClockSyncSummary {
+            mode: ClockSyncMode::TauriMinRtt,
+            offset_us: 0,
+            min_rtt_us: 100,
+            sample_count: 1,
+        },
+        events: vec![],
+        rects: vec![],
+        skeleton: DomSkeletonPayload {
+            viewport_w: 1440,
+            viewport_h: 900,
+            dpr_x100: 100,
+            captured_node_us: 1000,
+            nodes: vec![],
+        },
+        symptoms: vec![SymptomTag::Other],
+        dropped: FeDroppedCounts::default(),
+    };
+    let written = diag
+        .export_frozen(report_root.path(), snap.freeze_id, &fe)
+        .unwrap();
+    for rel in [
+        "manifest.json",
+        "consent.json",
+        "timeline/rust.ndjson",
+        "timeline/fe.ndjson",
+        "timeline/fe_rects.ndjson",
+        "dom/skeleton.json",
+    ] {
+        let body = fs::read_to_string(written.bundle_dir.join(rel)).unwrap();
+        assert!(
+            !body.contains(marker) && !body.to_lowercase().contains("zebra_9182"),
+            "clip title leaked into issue report file {rel}: {body}"
+        );
+    }
+    diag.shutdown();
+}

@@ -16,6 +16,7 @@ use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
+mod filename_key;
 mod gops;
 /// What the library needs from the operating system. Linux keeps its own code in this file and
 /// only gives it the names that the other systems share.
@@ -28,8 +29,10 @@ mod release;
 mod slice;
 pub(super) use meta::MetaStoreError;
 use release::Releases;
-#[cfg(test)]
-pub(in crate::delay) use release::{export_stem, sanitize_title_stem, short_export_folder};
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::delay) use release::{
+    export_stem, sanitize_title_stem, short_export_folder, valid_export_filename,
+};
 #[cfg(target_os = "linux")]
 pub(super) use release::{Destination, DestinationIdentity};
 #[allow(unused_imports)]
