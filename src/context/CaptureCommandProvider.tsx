@@ -95,6 +95,7 @@ export function CaptureCommandProvider(props: ParentProps) {
       group: "Capture",
       keys: entry.defaultKeys,
       globalEligible: true,
+      oncePerPress: true,
       availability: (invocation: CommandInvocation) => api.status(entry.commandId, invocation).available,
       disabledReason: (invocation: CommandInvocation) => api.status(entry.commandId, invocation).reason,
       run: (invocation: CommandInvocation) => api.run(entry.commandId, invocation),

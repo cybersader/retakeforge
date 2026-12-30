@@ -52,7 +52,7 @@ export interface CaptureCommandDependencies {
   state: CaptureCommandState;
   actions: Pick<
     ProjectActions,
-    "newSegment" | "startRecording" | "retry" | "newTake" | "abandonActive" | "setTakeState" | "addMarker" | "markRecording"
+    "newSegment" | "startRecording" | "retry" | "newTake" | "rewind" | "setTakeState" | "addMarker" | "markRecording"
   >;
   pause: CapturePauseOperations;
 }
@@ -207,7 +207,7 @@ export class CaptureCommandController {
         actions.newTake(segmentId!);
         return;
       case "capture.rewind":
-        actions.abandonActive(segmentId!);
+        actions.rewind(invocation.ageMs);
         return;
       case "capture.good": {
         const target = preview!.stateTarget!;

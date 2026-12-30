@@ -90,7 +90,7 @@ describe("autosave, notes, capture, settings, and Report issue failure messages"
         if (shouldFail) throw new Error("Permission denied on /home/alice/project-1/project.json");
         return seed;
       },
-      abandonActive: async () => seed,
+      rewind: async () => seed,
       togglePromote: async () => seed,
       moveSegment: async () => seed,
       createSegment: async () => seed,

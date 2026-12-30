@@ -16,7 +16,7 @@ pub fn active_take(seg: &Segment) -> Option<&Take> {
 /// Append a freshly recorded take without superseding prior takes: a segment is a sequence
 /// of kept parts, so multiple `Active` takes coexist while `Project.recording_take_id` tracks
 /// which take is currently growing. Callers in `project_commands` apply verb-specific state
-/// transitions (+Take keeps prior, Retry demotes to Alternative, Rewind marks Discarded).
+/// transitions (+Take keeps prior, Retry demotes to Alternative).
 pub fn add_take(seg: &mut Segment, take: Take, now: &str) {
     seg.takes.push(take);
     seg.modified_at = now.to_string();

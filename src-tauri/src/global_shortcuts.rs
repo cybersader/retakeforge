@@ -145,7 +145,10 @@ impl ShortcutDispatch {
         match self {
             Self::Studio => {
                 tracing::info!(target: "retakeforge::commands", "Global shortcut fired -> {id}");
-                if let Err(e) = app.emit("forge-command", id) {
+                // A busy page hears of it late, so the press carries its time.
+                let at_ms = chrono::Utc::now().timestamp_millis();
+                let press = serde_json::json!({ "id": id, "atMs": at_ms });
+                if let Err(e) = app.emit("forge-command", press) {
                     tracing::error!("Failed to emit forge-command: {e}");
                 }
             }

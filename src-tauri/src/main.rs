@@ -26,6 +26,7 @@ mod project_ops;
 mod protocol;
 mod recording;
 mod remote_share_ipc;
+mod rewind;
 mod saver;
 mod settings_scope;
 mod spool;
@@ -136,6 +137,9 @@ pub struct AppState {
     /// growth) and bounded in size.
     pub undo_stack: std::sync::Mutex<Vec<history::Step>>,
     pub redo_stack: std::sync::Mutex<Vec<history::Step>>,
+    /// Times of the groups saved since launch, for Rewind and for undoing it. Pause, Resume, clearing
+    /// the buffer and a new recording leave it alone: the steps above can still name these groups.
+    pub saved_groups: std::sync::Mutex<rewind::SavedGroups>,
     /// Active project's directory where autosave writes; `None` until opened/created (falls back
     /// to the legacy single autosave slot).
     pub current_project_dir: std::sync::Mutex<Option<PathBuf>>,
@@ -487,6 +491,7 @@ impl AppState {
             saves: AtomicU64::new(0),
             undo_stack: std::sync::Mutex::new(Vec::new()),
             redo_stack: std::sync::Mutex::new(Vec::new()),
+            saved_groups: Default::default(),
             current_project_dir: std::sync::Mutex::new(current_dir),
             project_lifecycle: project_commands::ProjectLifecycle::new(),
             obs_integration_report: obs_session::integration_report::IntegrationReportService::new(
@@ -1641,7 +1646,7 @@ fn main() {
             project_commands::project_set_take_state,
             project_commands::project_move_segment,
             project_commands::project_rename_segment,
-            project_commands::project_abandon_active,
+            rewind::project_rewind,
             project_commands::project_toggle_promote,
             project_commands::project_set_marker_label,
             project_commands::project_set_take_note,

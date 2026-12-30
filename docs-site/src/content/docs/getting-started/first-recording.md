@@ -23,7 +23,7 @@ You can rename **Segment 1** at any time by clicking its name or focusing the re
 
 ## 4. Retry or Rewind a Bad Take
 
-Press **R** (or global **Ctrl+Shift+T**) to retry the current take, or **Shift+R** (global **Ctrl+Shift+R**) to scrap the active recording take at the nearest keyframe boundary without overwriting earlier takes.
+Press **R** (or global **Ctrl+Shift+T**) to retry the current take, or **Shift+R** (global **Ctrl+Shift+R**) to leave out only the last 10 seconds and go on. You can choose [how many seconds](../guides/segments-and-takes.md#rewind).
 
 On macOS, global shortcuts use **Command** in place of **Ctrl** (for example, **Cmd+Shift+T** for Retry). After pressing **R**, record the replacement for about 10 seconds. The earlier Take stays in the project as an **Alternative** backup while the new Take records in the same Segment.
 
@@ -76,7 +76,7 @@ Open the MP4 in a video player to confirm your chosen Takes and chapters play cl
 
 1. OBS streamed H.264 and AAC over local RTMP to `127.0.0.1:1935`.
 2. RetakeForge kept recent encoded GOPs in memory for fast preview and wrote every recorded Take to disk so long recordings are not limited by memory.
-3. Retry or Rewind started a clean take at the nearest keyframe boundary without deleting earlier attempts.
+3. Retry started a clean Take at a keyframe without deleting the earlier attempt.
 4. Export checked available disk space, read one group of pictures at a time to keep memory usage low, and remuxed every Good Take into one MP4 with chapter metadata.
 
 :::note

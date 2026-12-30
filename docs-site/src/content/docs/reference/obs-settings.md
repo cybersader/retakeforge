@@ -45,7 +45,7 @@ Alternatively, set **Tune** to `zerolatency`, which disables B-frames and enable
 
 ### Longer keyframe interval (for example, 2 seconds or Auto)
 
-Cuts, retries, and pauses wait for the next keyframe. A 2-second interval means up to 2 seconds between cut points. OBS's default "Auto" setting (0) often produces keyframes about every 8.3 seconds at 30 fps, which delays every retry or new Take by several seconds.
+Cuts, retries, and pauses wait for the next keyframe. A 2-second interval means up to 2 seconds between cut points. OBS's default "Auto" setting (0) often produces keyframes about every 8.3 seconds at 30 fps, which delays every retry or new Take by several seconds. After Rewind, the new part begins with the next keyframe too.
 
 The live preview in **Capture** also plays completed groups of pictures and runs about one keyframe interval plus a second behind OBS. Increasing the keyframe interval adds that extra time directly to the preview delay.
 

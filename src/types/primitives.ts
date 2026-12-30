@@ -185,7 +185,7 @@ export type TakeState =
   | "alternative" // user-set: a viable alternate to keep around
   | "discarded" // user-set: explicitly rejected
   | "superseded" // SYSTEM-set: auto on retry
-  | "abandoned"; // SYSTEM-set: stream stopped mid-take
+  | "abandoned"; // SYSTEM-set: the seconds Rewind left out
 
 export interface BufferRange {
   firstGopIndex: number;
