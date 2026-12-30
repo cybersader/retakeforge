@@ -118,12 +118,17 @@ def main():
     time.sleep(3.5)
 
     paused = False
-    segments = [[{"start": 0.0, "end": None, "state": "active", "press_idx": 0}]]
+    # Each take holds one or more spans (pause+resume continues the same Take when pause_creates_segment=false).
+    segments = [[{"spans": [[0.0, None]], "state": "active", "press_idx": 0}]]
     presses = []
     rewind_s = 5.0
 
     def cur_take():
         return segments[-1][-1]
+
+    def close_cur_span(t_now):
+        if cur_take()["spans"] and cur_take()["spans"][-1][1] is None:
+            cur_take()["spans"][-1][1] = t_now
 
     end_t = t0 + minutes * 60.0
     idx = 0
@@ -172,49 +177,44 @@ def main():
 
         # Update independent ground-truth book
         if act == "new_take":
-            cur_take()["end"] = rel_t
-            segments[-1].append({"start": rel_t, "end": None, "state": "active", "press_idx": idx})
+            close_cur_span(rel_t)
+            segments[-1].append({"spans": [[rel_t, None]], "state": "active", "press_idx": idx})
         elif act == "retry":
-            cur_take()["end"] = rel_t
+            close_cur_span(rel_t)
             cur_take()["state"] = "alternative"
-            segments[-1].append({"start": rel_t, "end": None, "state": "active", "press_idx": idx})
+            segments[-1].append({"spans": [[rel_t, None]], "state": "active", "press_idx": idx})
         elif act == "new_seg":
-            cur_take()["end"] = rel_t
-            segments.append([{"start": rel_t, "end": None, "state": "active", "press_idx": idx}])
+            close_cur_span(rel_t)
+            segments.append([{"spans": [[rel_t, None]], "state": "active", "press_idx": idx}])
         elif act == "discard":
-            cur_take()["end"] = rel_t
+            close_cur_span(rel_t)
             cur_take()["state"] = "discarded"
-            segments[-1].append({"start": rel_t, "end": None, "state": "active", "press_idx": idx})
+            segments[-1].append({"spans": [[rel_t, None]], "state": "active", "press_idx": idx})
         elif act == "pause":
-            cur_take()["end"] = rel_t
+            close_cur_span(rel_t)
             paused = True
         elif act == "resume":
-            segments[-1].append({"start": rel_t, "end": None, "state": "active", "press_idx": idx})
+            cur_take()["spans"].append([rel_t, None])
             paused = False
         elif act == "rewind":
+            ct = cur_take()
             if not paused:
-                ct = cur_take()
-                ct["end"] = rel_t
-                dur = rel_t - ct["start"]
-                if dur > rewind_s + 0.5:
-                    cut_t = rel_t - rewind_s
-                    ct["end"] = cut_t
-                    segments[-1].append({"start": cut_t, "end": rel_t, "state": "abandoned", "press_idx": idx})
-                else:
-                    ct["state"] = "abandoned"
-                segments[-1].append({"start": rel_t, "end": None, "state": "active", "press_idx": idx})
-            else:
-                # Rewind while paused trims the last active Take
-                ct = cur_take()
-                if ct["state"] == "active" and ct["end"] is not None:
-                    dur = ct["end"] - ct["start"]
+                close_cur_span(rel_t)
+            if ct["state"] == "active" and ct["spans"]:
+                last_s, last_e = ct["spans"][-1]
+                if last_e is not None:
+                    dur = last_e - last_s
                     if dur > rewind_s + 0.5:
-                        old_end = ct["end"]
-                        cut_t = old_end - rewind_s
-                        ct["end"] = cut_t
-                        segments[-1].append({"start": cut_t, "end": old_end, "state": "abandoned", "press_idx": idx})
-                    else:
+                        cut_t = last_e - rewind_s
+                        ct["spans"][-1][1] = cut_t
+                        segments[-1].append({"spans": [[cut_t, last_e]], "state": "abandoned", "press_idx": idx})
+                    elif len(ct["spans"]) == 1:
                         ct["state"] = "abandoned"
+                    else:
+                        ct["spans"].pop()
+                        segments[-1].append({"spans": [[last_s, last_e]], "state": "abandoned", "press_idx": idx})
+            if not paused:
+                segments[-1].append({"spans": [[rel_t, None]], "state": "active", "press_idx": idx})
 
         if idx % 40 == 0:
             print(f"random progress: t={rel_t:.0f}s/{minutes*60}s presses={idx} segs={len(segments)} paused={paused}", flush=True)
@@ -225,12 +225,11 @@ def main():
         lib.key("space", wait=0.2)
         idx += 1
         presses.append({"idx": idx, "t": round(rel_t, 2), "action": "resume", "key": "space"})
-        segments[-1].append({"start": rel_t, "end": None, "state": "active", "press_idx": idx})
+        cur_take()["spans"].append([rel_t, None])
         paused = False
     time.sleep(4.0)
     t_end = time.monotonic() - t0
-    if cur_take()["end"] is None:
-        cur_take()["end"] = t_end
+    close_cur_span(t_end)
 
     alive = lib.app_running()
     lib.picture("random-before-stop")
@@ -269,9 +268,15 @@ def main():
                 proj_active_takes += 1
     proj_active_s = proj_active_ms / 1000.0
 
-    all_takes = [t for seg in segments for t in seg if t["end"] is not None and t["end"] > t["start"]]
-    kept_takes = [t for t in all_takes if t["state"] == "active"]
-    dropped_takes = [t for t in all_takes if t["state"] != "active"]
+    all_spans = [
+        {"start": sp[0], "end": sp[1], "state": t["state"], "press_idx": t["press_idx"]}
+        for seg in segments
+        for t in seg
+        for sp in t["spans"]
+        if sp[1] is not None and sp[1] > sp[0]
+    ]
+    kept_takes = [t for t in all_spans if t["state"] == "active"]
+    dropped_takes = [t for t in all_spans if t["state"] != "active"]
     book_kept_s = sum(t["end"] - t["start"] for t in kept_takes)
     cut_boundaries = len(dropped_takes) + sum(1 for p in presses if p["action"] == "pause")
 

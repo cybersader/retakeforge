@@ -770,18 +770,23 @@ def play_take(row=0, label="play"):
     else:
         seg_y = pos[1] if pos else 138
         tx, ty = 77, seg_y + 36 + row * 34
-    click_xy(tx, ty, wait=1.5)
+    click_xy(tx, ty, wait=1.0)
     # Sample motion right away while the Take is still playing (before OCR runs).
     bright, moving, luma, diff = False, False, 0.0, 0.0
+    reached_end = False
     for _ in range(3):
-        bright, moving, luma, diff = preview_check(gap=2.2)
+        bright, moving, luma, diff = preview_check(gap=1.6)
         if bright and moving:
             break
-        time.sleep(0.8)
+        clk = read_player_clock()
+        if bright and clk is not None and clk[1] >= 3 and clk[0] >= clk[1] - 1:
+            reached_end = True
+            break
+        time.sleep(0.5)
     raw = picture(f"{label}-playing")
     txt = ocr_text(words(raw, fast=True)).lower()
     refused = ("does not say which video" in txt) or ("preview unavailable" in txt) or ("could not play" in txt)
-    return (not refused) and bright and moving, luma, diff, refused
+    return (not refused) and bright and (moving or reached_end), luma, diff, refused
 
 
 def export_mp4(dest_path, name="export", timeout_s=120, close_during=False):
@@ -1129,9 +1134,9 @@ def ocr_crop(x, y, w, h, blue=False, psm=6):
     if not raw:
         return ""
     flags = (
-        ["-channel", "B", "-separate", "+channel", "-resize", "300%", "-normalize", "-negate"]
+        ["-channel", "B", "-separate", "+channel", "-resize", "300%", "-normalize", "-negate", "-bordercolor", "white", "-border", "16"]
         if blue
-        else ["-colorspace", "Gray", "-resize", "300%", "-normalize", "-negate"]
+        else ["-colorspace", "Gray", "-resize", "300%", "-normalize", "-negate", "-bordercolor", "white", "-border", "16"]
     )
     big = tools("nice", "-n", "19", "convert", "-", *flags, "png:-", capture=True, input_bytes=raw).stdout
     if not big:

@@ -163,7 +163,7 @@ def main():
     txt5b = (
         lib.ocr_text(lib.words(raw5b))
         + " "
-        + lib.ocr_crop(1062, 174, 62, 20, psm=7)
+        + lib.ocr_crop(1062, 174, 68, 20, psm=7)
         + " "
         + lib.ocr_crop(1126, 176, 30, 16, psm=7)
     )

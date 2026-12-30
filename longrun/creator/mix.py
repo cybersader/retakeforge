@@ -222,16 +222,16 @@ def test_c_5s_short_last_group_and_true_gap():
     lib.start_app()
     lib.create_project("mix-c-gap")
     lib.ensure_source_mkv()
-    # Stream 24 s where PTS jumps forward by +6.5 s at T=14 s (real discontinuity > 4 s threshold, passthrough so no fill frames)
+    # Stream 40 s where PTS jumps forward by +6.5 s at T=26 s (past start_recording setup, passthrough so no fill frames)
     lib.tools_sh(
-        "nohup ffmpeg -nostdin -v error -re -i /rf/source.mkv -t 24 "
-        "-vf \"setpts='if(gte(T,14),PTS+6.5/TB,PTS)'\" -af \"asetpts='if(gte(T,14),PTS+6.5/TB,PTS)'\" "
+        "nohup ffmpeg -nostdin -v error -re -i /rf/source.mkv -t 40 "
+        "-vf \"setpts='if(gte(T,26),PTS+6.5/TB,PTS)'\" -af \"asetpts='if(gte(T,26),PTS+6.5/TB,PTS)'\" "
         "-fps_mode passthrough -c:v libx264 -preset ultrafast -tune zerolatency -g 30 -keyint_min 30 -bf 0 -b:v 1800k "
         "-c:a aac -b:a 128k -f flv rtmp://127.0.0.1:1935/live/retake >/rf/gap-ff.log 2>&1 &"
     )
     lib.start_recording("mix-c-gap", limit=20)
-    # Wait for the 24 s ffmpeg stream to finish naturally
-    for _ in range(70):
+    # Wait for the 40 s ffmpeg stream to finish naturally
+    for _ in range(110):
         if "yes" not in lib.tools_sh("pgrep -f 'gap-ff.log|setpts' >/dev/null && echo yes || true"):
             break
         time.sleep(0.5)
@@ -279,8 +279,14 @@ def test_d_early_rewind_first_second():
 def test_e_discard_and_immediate_stop():
     """2e & 2f: Discard while recording and immediately Stop keeps the end of the mistake out; Undo/Redo matches."""
     fresh_session("mix-e", keyint=1)
-    time.sleep(8)
-    lib.key("x", wait=0.45)
+    time.sleep(7)
+    # Sync to a fresh GOP boundary so Discard + immediate Stop lands inside the single open GOP
+    base_sp = lib.total_spool_bytes()
+    deadline = time.time() + 3.0
+    while time.time() < deadline and lib.total_spool_bytes() <= base_sp:
+        time.sleep(0.08)
+    time.sleep(0.15)
+    lib.key("x", wait=0.15)
     lib.stop_obs()
     time.sleep(3.0)
     lib.picture("mix-e-stopped")
