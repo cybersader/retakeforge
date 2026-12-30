@@ -656,7 +656,7 @@ mod tests {
         );
         assert!(StitcherError::FfmpegError("Permission denied".into())
             .user_message()
-            .contains("another name or folder"));
+            .contains("another folder or check permissions"));
         assert!(!StitcherError::FfmpegError("private file path".into())
             .user_message()
             .contains("private"));
