@@ -2618,10 +2618,12 @@ fn broken_clips_stay_listed_without_hiding_healthy_clips_or_changing_disk() {
 #[test]
 fn export_enospc_before_link_reports_disk_full_without_publishing_a_copy() {
     let tmp = TempDir::new().unwrap();
-    let (r, id, _, exports) = export_source(&tmp);
+    let (r, id, _, _) = export_source(&tmp);
+    let exports = tmp.path().join("exports");
     let tok = token(&r, &id, 0);
     let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
-    *store.fail_next_link.lock().unwrap() = Some(std::io::Error::from_raw_os_error(libc::ENOSPC));
+    *store.fail_next_link.lock().unwrap() =
+        Some(std::io::Error::from(std::io::ErrorKind::StorageFull));
     assert_eq!(step(&r, confirm(&id, 0, &tok)), Code::DiskFull.reject());
     assert_eq!(fs::read_dir(&exports).unwrap().count(), 0);
     assert_eq!(takes(&r)[0].release_count, 0);
@@ -2658,7 +2660,8 @@ fn export_filename_uses_safe_clip_title_and_never_replaces_existing_files() {
 
     // End-to-end titled export + collision numbering (-2.mp4) + restart receipt validation.
     let tmp = TempDir::new().unwrap();
-    let (r, id, _, exports) = export_source(&tmp);
+    let (r, id, _, _) = export_source(&tmp);
+    let exports = tmp.path().join("exports");
     let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
     let meta = store
         .prepare_meta(
@@ -2715,7 +2718,7 @@ fn export_filename_uses_safe_clip_title_and_never_replaces_existing_files() {
     assert_eq!(fs::read(exports.join(&first)).unwrap(), first_bytes);
 
     // Reopening the library preserves both titled release receipts.
-    let root = tmp.path().join("lib");
+    let root = tmp.path().join("library");
     drop(r);
     let reopened = Store::open_fixture(&root).unwrap();
     assert_eq!(reopened.list_takes(|| true).unwrap()[0].release_count, 2);
