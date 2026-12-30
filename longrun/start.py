@@ -93,7 +93,7 @@ key(*["Right"] * (2 if same else 1)); key("Return", wait=1.5); sees("OK on the n
 for i in range(6): key("Down", wait=.4)
 sees("the camera window stays open with the arrows", "camera-down", "Where the picture comes from")
 key("Escape", wait=1.2); sees("Back closes it", "camera-closed", "Start the delay"); key("Left", "Left", wait=1.2)
-shot("before-start"); key("Return", wait=3); sees("OK holds this moment", "held", "Press when you are ready"); say("the button is Play now", held())
+shot("before-start"); key("Return", wait=3); sees("OK holds this moment", "held", "Stop"); say("the button is Play now", held())
 say("the held picture stands still", not moving()); time.sleep(6); key("Return", wait=3); say("OK plays from it", steady()); shot("live")
 say("Stop leads to the start screen", to_start()); shot("stopped")
 tools("xdotool", "mousemove", 1394, 46, "click", 1); time.sleep(1); sees("the menu has its names", "dots", "Settings", "phone as the remote", "Share clips", "Report a problem")
