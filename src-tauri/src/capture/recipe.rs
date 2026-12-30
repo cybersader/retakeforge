@@ -172,7 +172,7 @@ mod tests {
                 .map(|a| a.to_str().unwrap().to_owned())
                 .collect()
         };
-        let expected_tail = |encoder: &str, rate: &str, probe: bool| -> Vec<&str> {
+        fn expected_tail<'a>(encoder: &'a str, rate: &'a str, probe: bool) -> Vec<&'a str> {
             let mut v = vec!["-map", "0:v:0", "-an", "-c:v", encoder];
             if encoder != "copy" {
                 if encoder == "libx264" {
@@ -230,7 +230,7 @@ mod tests {
                 "pipe:1",
             ]);
             v
-        };
+        }
 
         #[cfg(target_os = "linux")]
         {

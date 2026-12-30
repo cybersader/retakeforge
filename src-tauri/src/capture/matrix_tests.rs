@@ -253,7 +253,7 @@ fn exposure_drop_mid_window_is_not_masked_by_an_encoder_retry() {
     assert_eq!(status.dropped_or_gap_events, 30);
     assert!(status.measured_fps_x100.unwrap() < 2900);
     failed(status, FrameRateDrop);
-    let cmd = recipe::probe_command(&mode(), 9, "libopenh264");
+    let cmd = recipe::probe_command(&mode(), 9, "libopenh264", false);
     assert!(cmd.get_args().any(|a| a == "passthrough"));
     assert!(!cmd.get_args().any(|a| a == "cfr"));
 }
@@ -422,7 +422,7 @@ fn copy_first_gop_rejected_by_stage_can_try_the_next_candidate() {
     assert_eq!(status.attempts[0].outcome, AttemptOutcome::Failed);
     assert_eq!(
         status.selected_encoder.as_deref(),
-        recipe::candidates(&mode()).nth(1)
+        recipe::candidates(&mode(), false).nth(1)
     );
     assert_eq!(status.sealed_gops, 5);
     assert_eq!(status.verdict, Some(ProbeVerdict::Pass));
@@ -506,7 +506,7 @@ fn partial_hardware_output_falls_back_but_running_software_faults_are_terminal()
 fn portable_hardware_startup_failures_require_measured_x264_fallback() {
     let mode = recipe::mode("mjpeg", 160, 96, 30000, 1001);
     for candidates in [
-        recipe::windows_candidates(&mode).collect::<Vec<_>>(),
+        recipe::windows_candidates(&mode, false).collect::<Vec<_>>(),
         recipe::macos_candidates(&mode).collect(),
     ] {
         let mut status = ProbeStatusDto {
@@ -548,7 +548,7 @@ fn software_fallback_and_exhaustion_keep_actual_candidate_order() {
     assert!(status.fallback_used && status.issues.is_empty());
     assert_eq!(status.selected_encoder.as_deref(), Some("libopenh264"));
     assert_eq!(status.attempts.len(), 4);
-    for (attempt, expected) in status.attempts.iter().zip(recipe::candidates(&mode)) {
+    for (attempt, expected) in status.attempts.iter().zip(recipe::candidates(&mode, false)) {
         assert_eq!(attempt.encoder, expected);
         if expected == "libopenh264" {
             assert_eq!(attempt.outcome, AttemptOutcome::Passed);
