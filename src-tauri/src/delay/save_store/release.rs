@@ -465,7 +465,7 @@ impl Store {
         &self,
         id: &str,
         revision: u64,
-    ) -> Result<(ReviewTake, String, String, String), Reject> {
+    ) -> Result<(ReviewTake, String, String, String, String), Reject> {
         let dir = self.destination(true)?;
         let (take, hash) = self.review_take(id).map_err(ReviewStoreError::from)?;
         if take.trim_revision != revision {
@@ -503,13 +503,14 @@ impl Store {
             }
         };
         let location = short_export_folder(&dir.identity.export_dir_path);
-        Ok((take, filename, location, hash))
+        Ok((take, filename, base, location, hash))
     }
 
     pub(in crate::delay) fn stage_export(
         &self,
         approved: &ReviewTake,
         approved_hash: &str,
+        approved_stem: &str,
     ) -> Result<PendingExport<'_>, Reject> {
         let dir = self.destination(true)?;
         // Serialize against edits, not capture or Stage. Read and hash the exact
@@ -561,9 +562,10 @@ impl Store {
                     Reject::ExportUnavailable
                 }
             })?;
-        let title = self.export_title(&take.take_id);
-        let base = export_stem(title.as_deref(), &take.created_at_utc, &take.take_id)
-            .map_err(|_| Reject::StorageError)?;
+        let base = approved_stem.to_owned();
+        if base.is_empty() || !valid_export_filename(&format!("{base}.mp4")) {
+            return Err(Reject::StorageError);
+        }
         let receipt = Release {
             schema_version: SCHEMA,
             release_id: SourceId::mint().map_err(|_| Reject::StorageError)?.to_hex(),

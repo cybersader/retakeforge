@@ -307,7 +307,14 @@ fn invalid_receipts_objects_and_sidecars_are_never_trusted() {
     fs::write(&receipt, saved_receipt).unwrap();
     let sidecar = root.join(format!("trims/{take}.json"));
     fs::write(&sidecar, b"bad").unwrap();
-    assert_eq!(step(&r, Request::List {}), Code::StorageError.reject());
+    assert!(matches!(
+        step(&r, Request::List {}),
+        Reply::Takes { takes, broken }
+            if takes.is_empty()
+                && broken.len() == 1
+                && broken[0].take_id == take
+                && broken[0].problem == ClipProblem::Damaged
+    ));
     assert_eq!(step(&r, reset(&take, 0)), Code::StorageError.reject());
     assert_eq!(fs::read(&sidecar).unwrap(), b"bad");
     fs::remove_file(&sidecar).unwrap();

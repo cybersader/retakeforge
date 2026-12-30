@@ -1171,6 +1171,9 @@ impl Store {
         current: impl Fn() -> bool,
     ) -> Result<(Vec<ReviewTake>, Vec<BrokenTakeDto>), ReviewStoreError> {
         self.still_in_place()?;
+        if self.saved_count.load(Relaxed) != self.published_count.load(Relaxed) {
+            self.sync_receipts()?;
+        }
         let releases = self.release_index()?;
         let mut takes = Vec::new();
         let mut broken = Vec::new();

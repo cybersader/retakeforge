@@ -50,6 +50,7 @@ struct PendingRelease {
     generation: u64,
     take: ReviewTakeDto,
     object_sha256: String,
+    export_stem: String,
 }
 
 #[derive(Default)]
@@ -479,7 +480,7 @@ impl Pilot {
                         message,
                     });
                 }
-                let (take, suggested_filename, export_location, object_sha256) =
+                let (take, suggested_filename, export_stem, export_location, object_sha256) =
                     store.export_details(&take_id, expected_revision)?;
                 let token = SourceId::mint().map_err(|_| Code::Denied)?;
                 return self.review_access(caller(), Some(ticket), |access| {
@@ -507,6 +508,7 @@ impl Pilot {
                         token,
                         take,
                         object_sha256,
+                        export_stem,
                         generation: access.revocation_generation,
                         expires_at: Instant::now() + Duration::from_secs(60),
                     });
@@ -540,7 +542,11 @@ impl Pilot {
                     }
                     Ok(pending)
                 })?;
-                let mut export = ready()?.stage_export(&approved.take, &approved.object_sha256)?;
+                let mut export = ready()?.stage_export(
+                    &approved.take,
+                    &approved.object_sha256,
+                    &approved.export_stem,
+                )?;
                 loop {
                     export.prepare_link()?;
                     let linked = self.review_access(caller(), Some(ticket), |access| {
