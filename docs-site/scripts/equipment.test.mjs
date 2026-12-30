@@ -9,7 +9,7 @@ const school = 'v1~g17~laptop~hdmi~c0:mini:unknown:0,c9:yellow:unknown:0~g27~sma
 const cases = [
   ['empty cupboard', 'v1~none~laptop~~none~none~none~none', [440, 890]],
   ['phone and TV', 'v1~none~laptop~~c5::unknown:0~g27~none~none', [150, 360]],
-  ['Intel Mac and MiniDV', 'v1~g20~laptop~~c9:yellow:unknown:0~none~none~none', [440, 890]],
+  ['Intel Mac and MiniDV', 'v1~g20~laptop~~c9:yellow:unknown:0~none~none~none', null],
   ['Chromebook and camcorder', 'v1~g21~laptop~~c0:mini:unknown:0~g27~small,g34~none', [100, 290]],
   ['gym projector', 'v1~linux~desktop~hdmi~c1:usb:unknown:0~g29~g34~none', [0, 0]],
   ['unknown answers', 'v1~unknown~laptop~~unknown~unknown~unknown~unknown', null],
@@ -149,6 +149,15 @@ test('All guide choices resolve to local drawings, records and planner parts', (
       if (drawing.startsWith('wire:')) expect(plugs[drawing.slice(5)]).toBeDefined();
     for (const part of assess(state).missing) expect(parts[part]).toBeDefined();
   }
+});
+
+test('A tape camera never comes before another working camera', () => {
+  const tapeFirst = school.replace(/(c0:[^,]+),(c9:[^~]+)/, '$2,$1');
+  expect(tapeFirst).not.toBe(school);
+  const result = assess(decode(tapeFirst));
+  expect(result.c.k).toBe('c0');
+  expect(result.ready).toBe(true);
+  expect(quote(decode(tapeFirst)).total).toEqual([20, 130]);
 });
 
 test('Tape advice is conditional and always calls for a trial when enabled', () => {

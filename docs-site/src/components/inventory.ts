@@ -35,8 +35,11 @@ export const hasIR = (s: Inventory) => ['g43', 'g44', 'g45'].some((key) => s.ext
 export const smallCable = (c?: Camera) =>
   (({ mini: 'small', micro: 'tiny', hdmi: 'fullcam' }) as const)[c?.port as 'mini' | 'micro' | 'hdmi'];
 export const working = (c?: Camera) => !!c && good(c.k) && c.port !== 'net' && c.test !== 'fail';
+const tape = (c?: Camera) => ['c8', 'c9'].includes(c?.k ?? '');
 export const best = (s: Inventory) =>
   s.cams.find((c) => c.preferred && working(c)) ||
+  // A tape camera still needs a trial, so any other working camera comes first.
+  s.cams.find((c) => working(c) && !tape(c)) ||
   s.cams.find(working) ||
   s.cams.find((c) => c.test === 'fail') ||
   s.cams[0];
@@ -220,7 +223,7 @@ export function assess(s: Inventory) {
     }
     if (c.k === 'c4' && !own('power')) missing.push('power');
   } else if (c.port === 'bnc' && !own('converter')) missing.push('converter');
-  else if (['c8', 'c9'].includes(c.k)) hold.push(cameraRule(c).note);
+  else if (tape(c)) hold.push(cameraRule(c).note);
   if (kinds[s.screen]) add(s.screen);
   if (s.screen === 'unknown') hold.push(checks.screen);
   else if (s.screen === 'g33') hold.push('Ask staff to enable the locked input before ordering a screen.');

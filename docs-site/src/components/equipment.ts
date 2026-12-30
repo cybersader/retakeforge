@@ -1,5 +1,5 @@
 // Equipment keys are permanent share-link IDs. Do not renumber them.
-export const olderCameraTrial = false;
+export const olderCameraTrial = true;
 export const sources = {
   'src-camlink-specs': 'https://www.elgato.com/us/en/p/cam-link-4k',
   'src-avermedia-bu113': 'https://www.avermedia.com/product-detail/BU113',
