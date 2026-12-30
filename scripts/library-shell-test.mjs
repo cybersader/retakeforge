@@ -338,6 +338,12 @@ export async function libraryShellTest(page, base) {
       },
     );
 
+    // Single clear icon: search box must not use native type="search" (WebKitGTK renders a second clear glyph)
+    const searchSingleClear = await page.evaluate(() => {
+      const input = document.querySelector('input[aria-label="Search clips"]');
+      return Boolean(input && input.getAttribute("type") === "text" && input.getAttribute("role") === "searchbox");
+    });
+
     // Multi-viewport matrix across 1440 / 728 / 390 / 360 on Library gallery
     const galleryMatrix = await assertViewportMatrix(page, {
       contain: ["button[data-take-id]"],
@@ -345,6 +351,7 @@ export async function libraryShellTest(page, base) {
 
     return {
       PASS:
+        searchSingleClear &&
         initial.cards === 4 &&
         coldPosters.count === 4 &&
         coldPosters.distinct === 4 &&

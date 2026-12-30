@@ -616,7 +616,9 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         <label class="relative flex min-w-40 flex-1 items-center sm:max-w-72">
           <Search class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-text-tertiary" aria-hidden="true" />
           <input
-            type="search"
+            type="text"
+            role="searchbox"
+            inputMode="search"
             value={props.query}
             onInput={e => props.onQueryChange(e.currentTarget.value)}
             placeholder="Search clips"

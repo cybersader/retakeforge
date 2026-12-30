@@ -147,7 +147,7 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
         disabled={props.disabled || !byMs()}
         aria-label={`Move ${step.edge === "in" ? "In" : "Out"} ${step.deltaMs < 0 ? "earlier" : "later"} by ${text()} ${text() === "1" ? "second" : "seconds"}`}
         onClick={() => adjustEdge(step.edge, step.deltaMs)}
-        class="rf-num h-7 rounded-md border border-hairline bg-surface-subtle px-2 text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
+        class="rf-num inline-flex h-7 w-[3.25rem] items-center justify-center rounded-md border border-hairline bg-surface-subtle text-[11px] text-text-secondary hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
       >
         {step.deltaMs < 0 ? "-" : "+"}{text()}s
       </button>

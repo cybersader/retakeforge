@@ -613,41 +613,45 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
           </div>
         </div>
 
-        <Show when={localError() || draftValidationError() || takeError()}>
-          <p
-            ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))}
-            role="alert"
-            data-rf-meta-error="true"
-            class="rounded-lg border border-danger/40 bg-surface-subtle p-2 text-danger"
-          >
-            {localError() || draftValidationError() || takeError()}
-          </p>
-        </Show>
+        <Show when={localError() || draftValidationError() || takeError() || unsaved()}>
+          <div class="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-hairline bg-surface-raised/95 px-4 py-2.5 backdrop-blur-sm">
+            <Show when={localError() || draftValidationError() || takeError()}>
+              <p
+                ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))}
+                role="alert"
+                data-rf-meta-error="true"
+                class="rounded-lg border border-danger/40 bg-surface-subtle p-2 text-danger"
+              >
+                {localError() || draftValidationError() || takeError()}
+              </p>
+            </Show>
 
-        <Show when={unsaved()}>
-          <p class="border-t border-hairline pt-3 text-[11px] text-text-secondary">
-            Mark and Auto-next wait until you save or discard these changes.
-          </p>
-          <div class="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={props.disabled || props.meta.saving() || !normalizedDraft() || staleConflict()}
-              title={staleConflict() ? "Reload the latest details first." : undefined}
-              onClick={() => void (dirty() || tagDraft().trim() ? saveDraft() : saveBeforeLeaving())}
-              class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-contrast hover:bg-accent-hover disabled:opacity-40"
-            >
-              <Check class="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{props.meta.saving() ? "Saving…" : "Save details"}</span>
-            </button>
-            <button
-              type="button"
-              disabled={props.meta.saving()}
-              onClick={() => loadFromConfirmed(true)}
-              class="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline-strong bg-surface-subtle px-2.5 text-xs font-medium text-text-primary hover:bg-surface-hover disabled:opacity-40"
-            >
-              <X class="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Discard</span>
-            </button>
+            <Show when={unsaved()}>
+              <p class="text-[11px] text-text-secondary">
+                Mark and Auto-next wait until you save or discard these changes.
+              </p>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={props.disabled || props.meta.saving() || !normalizedDraft() || staleConflict()}
+                  title={staleConflict() ? "Reload the latest details first." : undefined}
+                  onClick={() => void (dirty() || tagDraft().trim() ? saveDraft() : saveBeforeLeaving())}
+                  class="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-contrast hover:bg-accent-hover disabled:opacity-40"
+                >
+                  <Check class="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{props.meta.saving() ? "Saving…" : "Save details"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={props.meta.saving()}
+                  onClick={() => loadFromConfirmed(true)}
+                  class="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline-strong bg-surface-subtle px-2.5 text-xs font-medium text-text-primary hover:bg-surface-hover disabled:opacity-40"
+                >
+                  <X class="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Discard</span>
+                </button>
+              </div>
+            </Show>
           </div>
         </Show>
 
