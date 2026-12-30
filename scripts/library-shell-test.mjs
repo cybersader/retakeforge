@@ -1392,17 +1392,9 @@ export async function libraryUnsavedTest(page, base) {
   });
 
   await run("brokenClipCardSaysProblemOnce", async () => {
-    await navigate(page, `${base}/?ui=library&source=dvr`);
+    await navigate(page, `${base}/?fixture=library`);
     await waitFor(page, () => Boolean(window.__RF_LIBRARY_FIXTURE__) && document.querySelectorAll("button[data-take-id]").length > 0);
-    await page.evaluate(() => {
-      const fixture = window.__RF_LIBRARY_FIXTURE__;
-      fixture.intercept = req =>
-        req.op === "describe"
-          ? { kind: "blocked", code: "mirrored_display", message: "Shared screen.", only_tv: false }
-          : undefined;
-      fixture.recheck();
-    });
-    await waitFor(page, () => document.body.innerText.includes("Shared screen."));
+    await loseTheScreen();
     await page.evaluate(() => {
       const fixture = window.__RF_LIBRARY_FIXTURE__;
       fixture.intercept = async req => {
@@ -1419,8 +1411,8 @@ export async function libraryUnsavedTest(page, base) {
         }
         return undefined;
       };
-      fixture.recheck();
     });
+    await clickButtonByText(page, "Reopen Library");
     await page.waitForSelector('[data-broken-clip="missing"]', { timeout: 10_000 });
     const check = await page.evaluate(() => {
       const card = document.querySelector('[data-broken-clip="missing"]');
