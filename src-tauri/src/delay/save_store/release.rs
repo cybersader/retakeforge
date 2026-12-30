@@ -368,14 +368,24 @@ impl Store {
             take.duration_ms,
         )
         .map_err(|_| Reject::StorageError)?;
-        let mut tmp = self
-            .stage_file(&dir)
-            .map_err(|_| Reject::ExportUnavailable)?;
+        let mut tmp = self.stage_file(&dir).map_err(|e| {
+            if is_disk_full(&e) {
+                Reject::DiskFull
+            } else {
+                Reject::ExportUnavailable
+            }
+        })?;
         let staged = tmp.file();
         staged
             .write_all(&sliced.bytes)
             .and_then(|_| staged.sync_all())
-            .map_err(|_| Reject::ExportUnavailable)?;
+            .map_err(|e| {
+                if is_disk_full(&e) {
+                    Reject::DiskFull
+                } else {
+                    Reject::ExportUnavailable
+                }
+            })?;
         let base = stem(&take.created_at_utc, &take.take_id).map_err(|_| Reject::StorageError)?;
         let receipt = Release {
             schema_version: SCHEMA,
@@ -563,15 +573,21 @@ impl PendingExport<'_> {
             &format!("{}.pending.json", self.receipt.release_id),
             &intent,
         )
-        .map_err(|_| Reject::StorageError)?;
-        if self
-            .store
-            .sync_phase(&self.store.releases, "intent")
-            .is_err()
-        {
+        .map_err(|e| {
+            if is_disk_full(&e) {
+                Reject::DiskFull
+            } else {
+                Reject::StorageError
+            }
+        })?;
+        if let Err(e) = self.store.sync_phase(&self.store.releases, "intent") {
             // Never let an aborted attempt match a later copy with the same name.
-            self.abort_link()?;
-            return Err(Reject::StorageError);
+            let _ = self.abort_link();
+            return Err(if is_disk_full(&e) {
+                Reject::DiskFull
+            } else {
+                Reject::StorageError
+            });
         }
         Ok(())
     }
@@ -605,6 +621,7 @@ impl PendingExport<'_> {
         match link() {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+            Err(e) if is_disk_full(&e) => Err(Reject::DiskFull),
             // EXDEV is not recoverable: copying after the fence would expose
             // media without a single authorized, atomic publication point.
             Err(_) => Err(Reject::ExportUnavailable),

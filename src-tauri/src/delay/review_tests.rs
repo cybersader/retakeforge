@@ -2614,3 +2614,15 @@ fn broken_clips_stay_listed_without_hiding_healthy_clips_or_changing_disk() {
         }
     }
 }
+
+#[test]
+fn export_enospc_before_link_reports_disk_full_without_publishing_a_copy() {
+    let tmp = TempDir::new().unwrap();
+    let (r, id, _, exports) = export_source(&tmp);
+    let tok = token(&r, &id, 0);
+    let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
+    *store.fail_next_link.lock().unwrap() = Some(std::io::Error::from_raw_os_error(libc::ENOSPC));
+    assert_eq!(step(&r, confirm(&id, 0, &tok)), Code::DiskFull.reject());
+    assert_eq!(fs::read_dir(&exports).unwrap().count(), 0);
+    assert_eq!(takes(&r)[0].release_count, 0);
+}

@@ -623,4 +623,12 @@ describe("a Save from a phone is followed to its end by the station", () => {
     expect(await room.saveFrozenIntent(action)).toMatchObject({ kind: "rejected", reason: "stale_session" });
     expect(calls).toHaveLength(1); dispose();
   });
+  test("disk_full on live Save stops immediately and tells the user the drive is full", async () => {
+    const diskFull = { ...busy, code: "disk_full", message: "Nothing was saved because the drive is full. Free up space and try again." };
+    const { client, calls, last } = harness([ready, diskFull]);
+    await client.describe();
+    await client.save(range);
+    expect(last()).toEqual(failed(saveText.diskFull));
+    expect(calls).toEqual([describeRequest, intent]);
+  });
 });

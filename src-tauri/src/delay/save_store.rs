@@ -146,6 +146,21 @@ fn invalid() -> io::Error {
     ErrorKind::InvalidData.into()
 }
 
+pub(in crate::delay) fn is_disk_full(err: &io::Error) -> bool {
+    if err.kind() == ErrorKind::StorageFull {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(libc::ENOSPC) {
+        return true;
+    }
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(39 | 112)) {
+        return true;
+    }
+    false
+}
+
 fn valid_name(name: &str, suffix: &str) -> bool {
     name.strip_suffix(suffix).is_some_and(|s| {
         s.len() == 64
@@ -206,7 +221,8 @@ fn publish_json(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<Fi
         .prefix(SAVE_TEMP_PREFIX)
         .rand_bytes(SAVE_TEMP_RAND_LEN)
         .tempfile_in(dir)?;
-    serde_json::to_writer(&mut tmp, value)?;
+    let bytes = serde_json::to_vec(value).map_err(|_| invalid())?;
+    io::Write::write_all(&mut tmp, &bytes)?;
     tmp.as_file().sync_all()?;
     crash_point();
     let path = dir.join(name);
@@ -413,6 +429,7 @@ pub(crate) enum ReviewStoreError {
     InvalidRange,
     StaleRevision,
     Revoked,
+    DiskFull,
     StorageError,
 }
 
@@ -423,6 +440,7 @@ impl std::fmt::Display for ReviewStoreError {
             Self::InvalidRange => f.write_str("invalid trim range or clip exceeds size limit"),
             Self::StaleRevision => f.write_str("stale trim revision"),
             Self::Revoked => f.write_str("access revoked"),
+            Self::DiskFull => f.write_str("drive is full"),
             Self::StorageError => f.write_str("storage verification failed"),
         }
     }
@@ -432,6 +450,9 @@ impl std::error::Error for ReviewStoreError {}
 
 impl From<io::Error> for ReviewStoreError {
     fn from(error: io::Error) -> Self {
+        if is_disk_full(&error) {
+            return Self::DiskFull;
+        }
         match error.kind() {
             ErrorKind::NotFound => Self::NotFound,
             _ => Self::StorageError,
@@ -1272,7 +1293,8 @@ impl Store {
         let mut tmp = tempfile::Builder::new()
             .prefix(".trim-")
             .tempfile_in(&self.trims)?;
-        serde_json::to_writer(&mut tmp, &trim).map_err(|_| StorageError)?;
+        let bytes = serde_json::to_vec(&trim).map_err(|_| StorageError)?;
+        io::Write::write_all(&mut tmp, &bytes)?;
         tmp.as_file().sync_all()?;
         Ok(PendingTrim {
             _writer,
@@ -1413,6 +1435,10 @@ pub(super) fn with_operation<T>(save: Option<u64>, work: impl FnOnce() -> T) -> 
 impl From<io::Error> for Code {
     fn from(error: io::Error) -> Self {
         tracing::error!(name: "rf.save_io", save=OPERATION.get(), code=?error.kind(), os=?error.raw_os_error());
-        Self::StorageError
+        if is_disk_full(&error) {
+            Self::DiskFull
+        } else {
+            Self::StorageError
+        }
     }
 }

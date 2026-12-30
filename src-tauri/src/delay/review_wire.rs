@@ -74,6 +74,7 @@ pub enum Code {
     InvalidRange,
     StaleRevision,
     Busy,
+    DiskFull,
     StorageError,
     Denied,
     ConsentRequired,
@@ -94,6 +95,7 @@ impl Code {
             Self::InvalidRange => "Keep at least 500 ms within the original Take.",
             Self::StaleRevision => "This trim has changed. Reload the Take and try again.",
             Self::Busy => "Review is busy. Try again shortly.",
+            Self::DiskFull => "The drive is full. Free up space and try again.",
             Self::StorageError => "The local library could not verify or save this Take.",
             Self::ConsentRequired => {
                 "Confirm that you want to export a copy before releasing this Take."

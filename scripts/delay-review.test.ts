@@ -1536,4 +1536,24 @@ describe("broken clips in private review", () => {
     expect(c.selectedTake()).toEqual(newer);
     expect(c.error()).toBe("");
   });
+
+  test("disk_full on trim and export reports drive full without claiming a copy may exist", async () => {
+    const { c, open, overrides } = fixture();
+    await open();
+
+    overrides.set_trim = { kind: "rejected", code: "disk_full", message: "The drive is full. Free up space and try again." };
+    c.toggleTrim();
+    c.setDraftStartMs(1500);
+    expect(await c.saveTrim()).toBe(false);
+    expect(c.trimError()).toContain("drive is full");
+    c.discardTrim();
+    expect(c.trimError()).toBe("");
+
+    await c.prepareExport();
+    c.setConsentChecked(true);
+    overrides.confirm_export = { kind: "rejected", code: "disk_full", message: "The drive is full. Free up space and try again." };
+    await c.confirmExport();
+    expect(c.exportError()).toContain("drive is full");
+    expect(c.exportError()).not.toContain("already exist");
+  });
 });

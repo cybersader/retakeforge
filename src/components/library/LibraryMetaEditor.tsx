@@ -613,6 +613,17 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
           </div>
         </div>
 
+        <Show when={localError() || draftValidationError() || takeError()}>
+          <p
+            ref={el => queueMicrotask(() => el.scrollIntoView?.({ block: "nearest" }))}
+            role="alert"
+            data-rf-meta-error="true"
+            class="rounded-lg border border-danger/40 bg-surface-subtle p-2 text-danger"
+          >
+            {localError() || draftValidationError() || takeError()}
+          </p>
+        </Show>
+
         <Show when={unsaved()}>
           <p class="border-t border-hairline pt-3 text-[11px] text-text-secondary">
             Mark and Auto-next wait until you save or discard these changes.
@@ -663,12 +674,6 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
               Reload latest
             </button>
           </div>
-        </Show>
-
-        <Show when={localError() || draftValidationError() || takeError()}>
-          <p role="alert" class="rounded-lg border border-danger/40 bg-surface-subtle p-2 text-danger">
-            {localError() || draftValidationError() || takeError()}
-          </p>
         </Show>
 
         <Show when={!dirty() && takeOutcome() === "saved" && !localError() && !takeError()}>

@@ -14,7 +14,7 @@ export const libraryReasons = ["not_pilot", "library_unconfigured", "library_inv
   "library_linked", "library_synced", "library_in_use", "platform_unsupported"] as const;
 export type LibraryReason = typeof libraryReasons[number];
 export type LibraryProblem = Exclude<LibraryReason, "not_pilot">;
-const codes = ["expired", "not_ready", "busy", "invalid_range", "stale_session", "storage_error",
+const codes = ["expired", "not_ready", "busy", "invalid_range", "stale_session", "disk_full", "storage_error",
   "audio_unsupported", "timing_unsupported"] as const;
 export type SaveReply =
   | { kind: "disabled"; reason: LibraryReason }

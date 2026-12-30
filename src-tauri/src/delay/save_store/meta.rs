@@ -1,4 +1,4 @@
-use super::{json_capped, Store, SCHEMA};
+use super::{is_disk_full, json_capped, Store, SCHEMA};
 use crate::delay::meta_wire::{MetaBody, TakeMetaDto, MAX_META_BYTES};
 use crate::delay::wire;
 use serde::{Deserialize, Serialize};
@@ -13,12 +13,17 @@ pub(in crate::delay) enum MetaStoreError {
     InvalidMeta,
     StaleRevision,
     Revoked,
+    DiskFull,
     StorageError,
 }
 
 impl From<io::Error> for MetaStoreError {
-    fn from(_error: io::Error) -> Self {
-        Self::StorageError
+    fn from(error: io::Error) -> Self {
+        if is_disk_full(&error) {
+            Self::DiskFull
+        } else {
+            Self::StorageError
+        }
     }
 }
 
@@ -176,7 +181,8 @@ impl Store {
         let mut tmp = tempfile::Builder::new()
             .prefix(".meta-")
             .tempfile_in(&self.meta)?;
-        serde_json::to_writer(&mut tmp, &sidecar).map_err(|_| MetaStoreError::StorageError)?;
+        let bytes = serde_json::to_vec(&sidecar).map_err(|_| MetaStoreError::StorageError)?;
+        io::Write::write_all(&mut tmp, &bytes)?;
         tmp.as_file().sync_all()?;
         let meta = TakeMetaDto {
             take_id: take_id.to_owned(),

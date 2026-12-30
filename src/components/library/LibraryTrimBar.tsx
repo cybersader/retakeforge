@@ -476,6 +476,12 @@ export function LibraryTrimBar(props: LibraryTrimBarProps) {
           The original clip stays private and unchanged.
         </p>
       </Show>
+
+      <Show when={c.trimError()}>
+        <p role="alert" data-rf-trim-error="true" class="rounded-lg border border-danger/40 bg-surface-subtle px-2.5 py-1.5 text-xs text-danger">
+          {c.trimError()}
+        </p>
+      </Show>
     </div>
   );
 }

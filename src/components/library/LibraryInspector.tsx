@@ -570,7 +570,7 @@ export function LibraryInspector(props: LibraryInspectorProps) {
               </Show>
             )}
           </For>
-          <Show when={c.error()}>
+          <Show when={c.error() && !c.trimError()}>
             <p role="alert" class="rounded-lg border border-danger/40 bg-surface-subtle p-2 text-danger">
               {c.error()}
             </p>

@@ -51,7 +51,7 @@ export type ReviewRequest =
   | { op: "cancel_export" };
 
 const blocks = ["mirrored_display", "tv_only_screen", "playback_active"] as const;
-const codes = [...blocks, "not_ready", "not_found", "invalid_range", "stale_revision", "busy", "storage_error", "denied",
+const codes = [...blocks, "not_ready", "not_found", "invalid_range", "stale_revision", "busy", "disk_full", "storage_error", "denied",
   "consent_required", "stale_release", "export_unavailable"] as const;
 export type ReviewCode = typeof codes[number];
 /** Rust checks the display before it looks at the clip library. A library problem therefore still

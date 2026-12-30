@@ -276,6 +276,7 @@ impl From<ReviewStoreError> for Code {
             ReviewStoreError::NotFound => Self::NotFound,
             ReviewStoreError::InvalidRange => Self::InvalidRange,
             ReviewStoreError::StaleRevision => Self::StaleRevision,
+            ReviewStoreError::DiskFull => Self::DiskFull,
             ReviewStoreError::StorageError => Self::StorageError,
         }
     }
@@ -444,9 +445,21 @@ impl Pilot {
             let pending = store.prepare_trim(id, revision, range)?;
             let take = self.review_access(caller(), Some(ticket), |access| {
                 access.cancel_export();
-                pending.publish().map_err(|_| Code::StorageError)
+                pending.publish().map_err(|e| {
+                    if super::save_store::is_disk_full(&e) {
+                        Code::DiskFull
+                    } else {
+                        Code::StorageError
+                    }
+                })
             })?;
-            store.sync_trims().map_err(|_| Code::StorageError)?;
+            store.sync_trims().map_err(|e| {
+                if super::save_store::is_disk_full(&e) {
+                    Code::DiskFull
+                } else {
+                    Code::StorageError
+                }
+            })?;
             Ok::<_, Code>(Reply::Trimmed { take })
         };
         let mut grant = None;
