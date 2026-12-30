@@ -502,7 +502,9 @@ pub(crate) mod pilot {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
         headers.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("content-length, x-rf-proto, x-rf-run, x-rf-last, x-rf-codec"),
+            HeaderValue::from_static(
+                "content-length, x-rf-proto, x-rf-run, x-rf-after, x-rf-last, x-rf-codec",
+            ),
         );
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
         let Run {
@@ -516,6 +518,7 @@ pub(crate) mod pilot {
                 headers.insert(name, value);
             }
         }
+        headers.insert("x-rf-after", HeaderValue::from(part.after));
         headers.insert("x-rf-last", HeaderValue::from(part.last));
         res
     }
