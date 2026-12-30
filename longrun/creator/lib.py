@@ -272,14 +272,14 @@ def close_window():
     return True
 
 
-def preview_check(small=False):
+def preview_check(small=False, gap=0.8):
     """Measure brightness and motion in the live/take preview viewport.
     Returns (bright, moving, max_luma, mean_diff).
     """
     # Coordinates match Capture-Edit viewport on 1440x900 and 800x500 with openbox title bar.
     x, y, w, h = (455, 110, 290, 115) if small else (1090, 190, 310, 120)
     a = grab_rgb(w, h, x, y, "64:32")
-    time.sleep(0.8)
+    time.sleep(gap)
     b = grab_rgb(w, h, x, y, "64:32")
     if not a or not b or len(a) != len(b):
         return False, False, 0.0, 0.0

@@ -15,9 +15,21 @@ def set_rewind_5s():
     lib.app_sh(f"mkdir -p {root}")
     cur = lib.app_sh(f"cat {root}/settings.json 2>/dev/null || echo '{{}}'").strip()
     try:
-        data = json.loads(cur) if cur else {}
+        loaded = json.loads(cur) if cur else {}
     except Exception:
-        data = {}
+        loaded = {}
+    data = {
+        "default_rewind_seconds": 5.0,
+        "max_buffer_seconds": 30,
+        "show_thumbnails": True,
+        "hotkey_rewind": "Ctrl+Shift+R",
+        "hotkey_marker": "Ctrl+Shift+M",
+        "auto_save_interval_seconds": 60,
+        "onboarding_complete": True,
+        "layout_orientation": "HV",
+        "dismissed_tips": [],
+    }
+    data.update(loaded)
     data["default_rewind_seconds"] = 5.0
     lib.app_sh(f"cat > {root}/settings.json <<'EOF'\n{json.dumps(data, indent=2)}\nEOF")
 
