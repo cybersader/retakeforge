@@ -344,6 +344,10 @@ pub struct Take {
     /// system-detected discontinuity rather than a press).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub press_ended_ms: Option<u64>,
+    /// This Take was discarded while it was recorded. The group that was open then went into the next
+    /// Take, but it is the end of this one. A Take that had already ended leaves nothing behind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub discarded_running: bool,
     /// Persistent media source identity: the `SourceId` (32 hex digits) that every GOP in
     /// `buffer_range` was committed under, bound at the take's first assigned GOP and verified on
     /// every later extension. `None` for takes recorded before this field existed; such takes

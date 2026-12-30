@@ -4429,6 +4429,7 @@ mod tests {
             modified_at: "2026-05-26T00:00:00.000Z".into(),
             press_started_ms,
             press_ended_ms,
+            discarded_running: false,
             media_source_id: None,
             media_generation: None,
             take_ownership_id: None,

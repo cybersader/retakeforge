@@ -165,6 +165,14 @@ fn rows(project: &Project) -> Vec<Row> {
         .collect()
 }
 
+/// The project after it was closed, or the app was gone, and opened again.
+fn opened_again(project: &Project) -> Project {
+    let saved = serde_json::to_string(project).unwrap();
+    let mut project = serde_json::from_str(&saved).unwrap();
+    normalize_restored_project(&mut project);
+    project
+}
+
 /// The groups in the video, in order.
 fn video(project: &Project) -> Vec<u64> {
     rows(project)
@@ -868,4 +876,129 @@ fn a_new_segment_right_after_rewind_leaves_no_empty_take() {
         [(Active, 0, 13), (Abandoned, 14, 19), (Active, 20, 21)]
     );
     assert_eq!(project.segments[1].takes.len(), 1);
+}
+
+fn next(d: &Desk) {
+    let before = d.project();
+    let done = new_take_impl(&d.app.project, 1);
+    mutated_stamped(&d.app, before, done).unwrap();
+}
+
+fn discard(d: &Desk, take: u64) {
+    set_take_state(&d.app, 1, take, Discarded).unwrap();
+}
+
+/// New Take, one short line, and then a Discard of the Take before it.
+#[test]
+fn a_discard_of_an_older_take_leaves_a_short_take_alone() {
+    let begin = || {
+        let mut d = Desk::new(5.0, 1000);
+        d.say(3_400);
+        next(&d);
+        d.say(1_200);
+        discard(&d, 1);
+        d
+    };
+    let short_line = [(Discarded, 0, 2), (Active, 3, 3)];
+    // It is over with New Take, with Stop, or because the app is gone.
+    let mut d = begin();
+    assert_eq!(rows(&d.project()), short_line);
+    assert_eq!(rows(&opened_again(&d.project())), short_line);
+    next(&d);
+    d.say(3_000);
+    let parts = [(Discarded, 0, 2), (Active, 3, 3), (Active, 4, 6)];
+    assert_eq!(rows(&d.project()), parts);
+    assert_eq!(video(&d.project()), span(&[3..=6]));
+    // Undo takes New Take back, then the Discard, and Redo repeats them.
+    d.undo();
+    d.undo();
+    assert_eq!(rows(&d.project())[0], (Active, 0, 2));
+    assert_eq!(video(&d.project()), span(&[0..=6]));
+    d.redo();
+    let redone = d.redo();
+    assert_eq!(video(&redone), span(&[3..=6]));
+    let stopped = d.stop();
+    assert!(video(&stopped).starts_with(&[3, 4, 5, 6]));
+    assert_eq!(video(&opened_again(&stopped)), video(&stopped));
+
+    let mut d = begin();
+    d.now_ms = d.open_ms;
+    assert_eq!(rows(&d.stop()), short_line);
+}
+
+/// Discard while the Take is recorded, and then New Take, Stop or the end of the app at once.
+#[test]
+fn the_end_of_a_discarded_take_stays_out() {
+    let begin = || {
+        let mut d = Desk::new(5.0, 1000);
+        d.say(3_400);
+        discard(&d, 1);
+        d.say(1_200);
+        d
+    };
+    let out = [(Discarded, 0, 2), (Discarded, 3, 3)];
+    let mut d = begin();
+    assert_eq!(rows(&opened_again(&d.project())), out);
+    next(&d);
+    d.say(3_000);
+    assert_eq!(video(&d.project()), span(&[4..=6]));
+    d.undo();
+    d.redo();
+    assert_eq!(video(&opened_again(&d.project())), span(&[4..=6]));
+
+    let mut d = begin();
+    d.now_ms = d.open_ms;
+    assert_eq!(rows(&d.stop()), out);
+    assert_eq!(video(&d.undo()), span(&[0..=3]));
+    assert_eq!(rows(&d.redo()), out);
+
+    // A project from before this was written down opens as it was.
+    let mut old = begin().project();
+    old.segments[0].takes[0].discarded_running = false;
+    assert_eq!(
+        rows(&opened_again(&old)),
+        [(Discarded, 0, 2), (Active, 3, 3)]
+    );
+}
+
+/// The Take is good again, and is discarded once more when it had long ended.
+#[test]
+fn only_the_last_discard_counts() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(3_400);
+    discard(&d, 1);
+    d.say(1_200);
+    set_take_state(&d.app, 1, 1, Active).unwrap();
+    discard(&d, 1);
+    next(&d);
+    d.say(2_000);
+    assert_eq!(video(&d.project()), span(&[3..=5]));
+}
+
+/// Discard, New Take before the next keyframe, and Undo of that New Take when the group has arrived.
+#[test]
+fn undo_of_new_take_leaves_the_end_of_a_discard_out() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(3_400);
+    discard(&d, 1);
+    d.say(100);
+    next(&d);
+    d.say(700);
+    d.undo();
+    let out = [(Discarded, 0, 2), (Discarded, 3, 3)];
+    assert_eq!(rows(&opened_again(&d.project())), out);
+    d.now_ms = d.open_ms;
+    assert_eq!(rows(&d.stop()), out);
+
+    // The same when Undo comes after Stop.
+    let mut d = Desk::new(5.0, 1000);
+    d.say(3_400);
+    discard(&d, 1);
+    d.say(100);
+    next(&d);
+    d.say(700);
+    d.now_ms = d.open_ms;
+    assert_eq!(rows(&d.stop()), [(Discarded, 0, 2), (Active, 3, 3)]);
+    assert_eq!(rows(&d.undo()), out);
+    assert_eq!(rows(&d.redo()), [(Discarded, 0, 2), (Active, 3, 3)]);
 }

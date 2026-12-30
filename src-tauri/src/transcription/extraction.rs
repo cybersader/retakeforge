@@ -1676,6 +1676,7 @@ mod tests {
                     modified_at: "2026-09-05T00:00:00Z".into(),
                     press_started_ms: None,
                     press_ended_ms: None,
+                    discarded_running: false,
                     media_source_id: Some(SOURCE.to_hex()),
                     media_generation: Some(GEN),
                     take_ownership_id: None,

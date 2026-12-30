@@ -73,6 +73,8 @@ struct Part {
     deleted: bool,
     began: Option<u64>,
     ended: Option<u64>,
+    /// It was still recorded when it was discarded.
+    cut_short: bool,
 }
 
 #[derive(Clone)]
@@ -90,8 +92,6 @@ struct Story {
     running: Option<usize>,
     waiting: Option<u64>,
     last: Option<Last>,
-    /// Groups that count as the end of a mistake.
-    ends: Vec<u64>,
 }
 
 impl Story {
@@ -102,6 +102,7 @@ impl Story {
             deleted: false,
             began,
             ended: None,
+            cut_short: false,
         });
         self.parts.len() - 1
     }
@@ -122,18 +123,22 @@ impl Story {
                 deleted: part.deleted,
                 began: std::mem::replace(&mut part.began, *began),
                 ended: None,
+                cut_short: false,
             };
             self.parts.push(piece);
         }
         for (first, _, ended) in begins {
             let of = |p: &&mut Part| p.groups.first().is_some_and(|g| g.seq == *first);
             if let Some(part) = self.parts.iter_mut().find(of) {
-                part.ended = *ended;
+                // A Discard that Redo repeats ended this part, whatever the Take said in between.
+                if !part.cut_short {
+                    part.ended = *ended;
+                }
             }
         }
     }
 
-    /// Only the group in which a Discard was pressed is no Take.
+    /// Only the group in which the running part was discarded is no Take.
     fn leave(&mut self, part: usize) {
         let this = &self.parts[part];
         let began = this.began;
@@ -143,9 +148,8 @@ impl Story {
             && self
                 .parts
                 .iter()
-                .any(|p| p.fate == Fate::Discarded && !p.deleted && p.ended == began)
+                .any(|p| p.fate == Fate::Discarded && p.cut_short && !p.deleted && p.ended == began)
         {
-            self.ends.push(self.parts[part].groups[0].seq);
             self.parts[part].fate = Fate::Discarded;
         }
     }
@@ -320,12 +324,14 @@ impl Story {
             Press::Discard { at, groups } => {
                 for part in &mut self.parts {
                     if part.groups.iter().any(|g| groups.contains(&g.seq)) {
+                        part.cut_short &= part.fate == Fate::Discarded;
                         part.fate = Fate::Discarded;
                     }
                 }
                 if let Some(running) = self.running {
                     let of_it = &self.parts[running].groups;
                     if of_it.iter().any(|g| groups.contains(&g.seq)) {
+                        self.parts[running].cut_short = true;
                         self.parts[running].ended.get_or_insert(*at);
                         self.running = None;
                         self.waiting = Some(*at);
@@ -356,9 +362,6 @@ struct Record {
     done: Vec<usize>,
     undone: Vec<usize>,
     groups: usize,
-    /// The groups in which a Discard was pressed. If nothing else comes, such a group is only the end
-    /// of the mistake. That rule has tests of its own, and after more steps of Undo both can be right.
-    open_at_discard: Vec<u64>,
 }
 
 impl Record {
@@ -443,9 +446,22 @@ impl Record {
 /// How many steps it took to a difference, and what it is.
 type Difference = (usize, String);
 
+/// Is every group where it should be, now and after the app is gone and opens the project again?
 fn check(d: &Desk, record: &Record, what: &[String]) -> Result<(), Difference> {
     let project = d.project();
-    rows(&project);
+    let mut story = record.tell();
+    compare(d, &project, &story, what)?;
+    let mut opened = serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+    normalize_restored_project(&mut opened);
+    if let Some(running) = story.running {
+        story.leave(running);
+    }
+    let what = [what, &["opened again".to_string()]].concat();
+    compare(d, &opened, &story, &what)
+}
+
+fn compare(d: &Desk, project: &Project, story: &Story, what: &[String]) -> Result<(), Difference> {
+    rows(project);
     let mut found: std::collections::BTreeMap<u64, Option<bool>> = Default::default();
     let saved = d.app.saved_groups.lock().unwrap();
     for group in &saved.0 {
@@ -471,23 +487,15 @@ fn check(d: &Desk, record: &Record, what: &[String]) -> Result<(), Difference> {
             }
         }
     }
-    let story = record.tell();
     let expected = story.answer();
-    let either = |seq: &u64| {
-        let touched = record.open_at_discard.contains(seq) || story.ends.contains(seq);
-        touched && found.get(seq) != Some(&None)
-    };
-    if found
-        .iter()
-        .all(|(seq, fate)| expected.get(seq) == Some(fate) || either(seq))
-    {
-        return Ok(());
-    }
     let wrong: Vec<_> = found
         .iter()
         .filter(|(seq, fate)| expected.get(seq) != Some(fate))
         .collect();
-    let rows = rows(&project);
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let rows = rows(project);
     let text = format!("{what:#?}\nthe app has {rows:?}\nwrong are {wrong:?}");
     Err((what.len(), text))
 }
@@ -511,14 +519,13 @@ fn play(seed: u64) -> Result<(), Difference> {
             state % sides
         };
         let mut d = Desk::new([3.0, 5.0][dice(2) as usize], 1000);
-        // Another length for every group. After four seconds, a short one would begin a new Take.
-        d.lengths = (0..7).map(|_| 300 + dice(7) * 530).collect();
+        // Another length for every group, also a short one after a long one.
+        d.lengths = (0..7).map(|_| 300 + dice(9) * 800).collect();
         let mut record = Record {
             events: Vec::new(),
             done: Vec::new(),
             undone: Vec::new(),
             groups: 0,
-            open_at_discard: Vec::new(),
         };
         let mut log = vec![format!("seed {seed}")];
         let mut stopped = false;
@@ -609,7 +616,6 @@ fn play(seed: u64) -> Result<(), Difference> {
                 17 if !full.is_empty() => {
                     let take = full[dice(full.len() as u64) as usize];
                     set_take_state(&d.app, take.segment_id, take.id, Discarded).unwrap();
-                    record.open_at_discard.push(d.app.buffer.next_seq());
                     let groups = groups(take);
                     Some(Press::Discard { at, groups })
                 }

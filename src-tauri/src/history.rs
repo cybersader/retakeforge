@@ -186,8 +186,22 @@ impl Step {
                 tracing::error!(target: "retakeforge::project", seq, "A saved group found no Take");
             }
         }
-        for (place, row) in newer {
-            carry_over(&mut target, live, place, row);
+        // The step waits for the first group after a press. If a Take that was begun later got that group,
+        // the press of that Take is undone, and the one of the step counts for it.
+        let first_group = |at: &(usize, usize)| {
+            let take = &live.segments[at.0].takes[at.1];
+            take.buffer_range.first_gop_index
+        };
+        let began_first = newer.iter().map(first_group).min();
+        let waiting_press = match began_first {
+            Some(_) if live.recording_run == self.project.recording_run => {
+                target.pending_press_started_ms.take()
+            }
+            _ => None,
+        };
+        for at in newer {
+            let begins = waiting_press.filter(|_| Some(first_group(&at)) == began_first);
+            carry_over(&mut target, live, at.0, at.1, begins);
         }
         // Where recording goes is a fact of now, never of the step. A Take that was carried over can
         // have a new number.
@@ -238,7 +252,8 @@ impl Step {
         }
         // The press that the next Take begins with. If an undone press had used it up, it waits again.
         let waits = target.recording_take_id.is_none() && same_run;
-        let pending = self.project.pending_press_started_ms.filter(|_| waits);
+        let unused = waits && waiting_press.is_none();
+        let pending = self.project.pending_press_started_ms.filter(|_| unused);
         let pending = live.pending_press_started_ms.or(pending);
         target.pending_press_started_ms = pending.filter(|_| recording);
         // The place for the next Take belonged to a recording that is over. Without one since, it is a
@@ -329,27 +344,23 @@ fn let_rest_wait(project: &Project, recording: bool) -> Option<u64> {
 /// The end of a mistake follows its Discard: it is out as long as the Discard is.
 fn end_of_discards(target: &mut Project, live: &Project, step: &Project, ended_with: Option<u64>) {
     let mut changes = Vec::new();
-    let is_last = |take: &Take| Some(take.buffer_range.last_gop_index) == ended_with;
     for take in takes(target).filter(|t| Some(t.id) != target.recording_take_id) {
-        let Some(now) = takes(live).find(|t| key(t) == key(take)) else {
-            continue;
-        };
-        // The end of the recording left it out, or would have done so without a Rewind.
-        let was_out = match now.state {
-            TakeState::Abandoned => is_last(now),
-            TakeState::Discarded => is_end_of_a_discard(live, now),
-            _ => false,
-        };
-        if !was_out {
+        // The step knows the state of its own Takes. Only the one that was recorded then has ended since.
+        let known = number_of(step, take);
+        let ran = known.is_some() && known == step.recording_take_id;
+        if known.is_some() && !ran {
             continue;
         }
+        let ends_recording = Some(take.buffer_range.last_gop_index) == ended_with;
         match (take.state, is_end_of_a_discard(target, take)) {
-            (TakeState::Active, true) if is_last(take) => {
+            (TakeState::Active, true) if ends_recording => {
                 changes.push((take.id, TakeState::Discarded));
             }
-            // The step knows the state of its own Takes.
-            (TakeState::Discarded, false) if number_of(step, take).is_none() => {
-                changes.push((take.id, TakeState::Active));
+            (TakeState::Discarded, false) if !ran => {
+                let now = takes(live).find(|t| key(t) == key(take));
+                if now.is_some_and(|now| is_end_of_a_discard(live, now)) {
+                    changes.push((take.id, TakeState::Active));
+                }
             }
             _ => {}
         }
@@ -398,9 +409,11 @@ fn keep_longer(old: &mut Take, live: &Take) -> bool {
     true
 }
 
-fn carry_over(target: &mut Project, live: &Project, place: usize, row: usize) {
+/// `begins` is the press that this Take began with, if it is another one than in `live`.
+fn carry_over(target: &mut Project, live: &Project, place: usize, row: usize, begins: Option<u64>) {
     let from = &live.segments[place];
     let mut take = from.takes[row].clone();
+    take.press_started_ms = begins.or(take.press_started_ms);
     if take.state == TakeState::Abandoned {
         take.state = TakeState::Active;
     }
