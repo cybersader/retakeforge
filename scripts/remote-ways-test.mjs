@@ -271,13 +271,67 @@ export async function remoteWaysBrowserTest(page, base) {
     await waitFor(page, () => !document.querySelector("[data-rf-clip-menu]"), 4000);
     assert.ok(await page.$("[data-rf-full-screen]"));
 
-    // Up -> clip finishes while Clip menu is open -> Clip menu stays open -> wait 1 s OK guard -> OK returns to All clips!
+    // Up -> clip finishes while Clip menu is open -> Clip menu stays open -> Back closes Clip menu -> ended screen with working play-again (OK) and next-clip (Right)!
+    await press("ArrowUp");
+    await waitFor(page, () => !!document.querySelector("[data-rf-clip-menu]"), 4000);
+    await page.evaluate(() => { const v = document.querySelector("video"); if (v) v.currentTime = Math.max(0, v.duration - 0.15); });
+    await sleep(600);
+    assert.ok(await page.$("[data-rf-clip-menu]"), "Clip menu must stay open when the clip ends behind it");
+    await press("Escape");
+    await waitFor(page, () => !document.querySelector("[data-rf-clip-menu]"), 4000);
+    await waitFor(page, () => {
+      const msg = document.querySelector(".rf-full-message")?.textContent ?? "";
+      return document.querySelector("[data-rf-full-screen]")?.getAttribute("data-controls") === "shown" && /ended|clip/i.test(msg);
+    }, 4000);
+    // OK immediately plays the ended clip again from the start.
+    await press("Enter");
+    await waitFor(page, () => { const v = document.querySelector("video"); return v && !v.paused && v.currentTime < 2; }, 5000);
+
+    // Repeat with clip ending behind Clip menu -> Back closes Clip menu -> Right moves to the next clip!
+    const titleBeforeNext = await page.evaluate(() => document.querySelector(".rf-full-words strong")?.textContent ?? "");
+    await press("ArrowUp");
+    await waitFor(page, () => !!document.querySelector("[data-rf-clip-menu]"), 4000);
+    await page.evaluate(() => { const v = document.querySelector("video"); if (v) v.currentTime = Math.max(0, v.duration - 0.15); });
+    await sleep(600);
+    assert.ok(await page.$("[data-rf-clip-menu]"), "Clip menu must stay open on second end-of-clip check");
+    await press("Escape");
+    await waitFor(page, () => !document.querySelector("[data-rf-clip-menu]"), 4000);
+    await press("ArrowRight");
+    await waitFor(page, prev => (document.querySelector(".rf-full-words strong")?.textContent ?? "") !== prev, 5000, titleBeforeNext);
+    await waitFor(page, () => { const v = document.querySelector("video"); return v && !v.paused && v.currentTime > 0.1; }, 8000);
+
+    // Repeat with clip ending behind Clip menu -> Keep watching (Down + guard + OK) closes Clip menu -> ended screen with OK playing again!
     await press("ArrowUp");
     await waitFor(page, () => !!document.querySelector("[data-rf-clip-menu]"), 4000);
     await page.evaluate(() => { const v = document.querySelector("video"); if (v) v.currentTime = Math.max(0, v.duration - 0.15); });
     await sleep(1100);
-    assert.ok(await page.$("[data-rf-clip-menu]"), "Clip menu must stay open when the clip ends behind it");
+    assert.ok(await page.$("[data-rf-clip-menu]"), "Clip menu must stay open through the 1 s OK guard when clip ends");
+    await press("ArrowDown");
+    await focusMatches("[data-rf-clip-menu-keep]");
     await press("Enter");
+    await waitFor(page, () => !document.querySelector("[data-rf-clip-menu]"), 4000);
+    await waitFor(page, () => {
+      const msg = document.querySelector(".rf-full-message")?.textContent ?? "";
+      return document.querySelector("[data-rf-full-screen]")?.getAttribute("data-controls") === "shown" && /ended|clip/i.test(msg);
+    }, 4000);
+    await press("Enter");
+    await waitFor(page, () => { const v = document.querySelector("video"); return v && !v.paused && v.currentTime < 2; }, 5000);
+
+    // Up -> clip finishes while Clip menu is open -> wait 1 s OK guard -> OK on All clips returns to All clips!
+    await press("ArrowUp");
+    await waitFor(page, () => !!document.querySelector("[data-rf-clip-menu]"), 4000);
+    await page.evaluate(() => { const v = document.querySelector("video"); if (v) v.currentTime = Math.max(0, v.duration - 0.15); });
+    await sleep(1100);
+    assert.ok(await page.$("[data-rf-clip-menu]"), "Clip menu must stay open through the 1 s OK guard before choosing All clips");
+    await press("Enter");
+    await waitFor(page, () => !document.querySelector("[data-rf-full-screen]"), 5000);
+
+    // As now: clip ending naturally auto-advances to the next clip and Back exits straight to All clips (exact same behavior as before).
+    await openFullScreenClip("as_now");
+    const asNowTitle = await page.evaluate(() => document.querySelector(".rf-full-words strong")?.textContent ?? "");
+    await page.evaluate(() => { const v = document.querySelector("video"); if (v) v.currentTime = Math.max(0, v.duration - 0.15); });
+    await waitFor(page, prev => (document.querySelector(".rf-full-words strong")?.textContent ?? "") !== prev, 5000, asNowTitle);
+    await press("Escape");
     await waitFor(page, () => !document.querySelector("[data-rf-full-screen]"), 5000);
 
     // Left replays: Back exits straight to All clips (unchanged from Today).
