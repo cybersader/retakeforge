@@ -577,6 +577,24 @@ fn validate_playback(path: &Path, program: &std::ffi::OsStr) -> anyhow::Result<b
     Ok(true)
 }
 
+#[cfg(any(feature = "media-craft", feature = "media-libav"))]
+fn decode_native_thumbnail(
+    backend: MediaBackend,
+    avc_header: &[u8],
+    keyframe: &[u8],
+) -> anyhow::Result<Vec<u8>> {
+    let avcc = thumbnail::avc_payload(avc_header, 0)?;
+    let sample = thumbnail::avc_payload(keyframe, 1)?;
+    let picture = match backend {
+        #[cfg(feature = "media-libav")]
+        MediaBackend::FfmpegBuiltin => libav::thumbnail(avcc, sample)?,
+        #[cfg(feature = "media-craft")]
+        MediaBackend::Artcraft => craft::thumbnail(avcc, sample)?,
+        _ => anyhow::bail!(NOT_BUILT),
+    };
+    picture.jpeg()
+}
+
 pub fn keyframe_thumbnail<E>(
     selected: MediaBackend,
     avc_header: &[u8],
@@ -585,22 +603,13 @@ pub fn keyframe_thumbnail<E>(
 ) -> Result<Vec<u8>, E> {
     #[cfg(not(any(feature = "media-craft", feature = "media-libav")))]
     let _ = (avc_header, keyframe);
-    dispatch(
+    let result = dispatch(
         selected,
         MediaJob::Thumbnail,
         |backend| {
             #[cfg(any(feature = "media-craft", feature = "media-libav"))]
             {
-                let avcc = thumbnail::avc_payload(avc_header, 0)?;
-                let sample = thumbnail::avc_payload(keyframe, 1)?;
-                let picture = match backend {
-                    #[cfg(feature = "media-libav")]
-                    MediaBackend::FfmpegBuiltin => libav::thumbnail(avcc, sample)?,
-                    #[cfg(feature = "media-craft")]
-                    MediaBackend::Artcraft => craft::thumbnail(avcc, sample)?,
-                    _ => anyhow::bail!(NOT_BUILT),
-                };
-                picture.jpeg()
+                decode_native_thumbnail(backend, avc_header, keyframe)
             }
             #[cfg(not(any(feature = "media-craft", feature = "media-libav")))]
             {
@@ -609,7 +618,18 @@ pub fn keyframe_thumbnail<E>(
             }
         },
         cli,
-    )
+    );
+    #[cfg(feature = "media-craft")]
+    if result.is_err() && selected == MediaBackend::FfmpegCli {
+        if let Ok(Ok(jpeg)) = run(MediaBackend::Artcraft, MediaJob::Thumbnail, || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                decode_native_thumbnail(MediaBackend::Artcraft, avc_header, keyframe)
+            }))
+        }) {
+            return Ok(jpeg);
+        }
+    }
+    result
 }
 
 #[cfg(test)]
