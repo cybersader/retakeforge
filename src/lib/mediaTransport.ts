@@ -83,16 +83,22 @@ export async function fetchFragment(
   kind: "v" | "a",
   seq: number,
   baseMs?: number,
+  slotMs?: number,
 ): Promise<ArrayBuffer | null> {
   if (t.mode === "protocol") {
-    const q = baseMs != null ? `?base=${baseMs}` : "";
+    const params: string[] = [];
+    if (baseMs != null) params.push(`base=${baseMs}`);
+    if (slotMs != null && slotMs > 0) params.push(`slot=${Math.round(slotMs)}`);
+    const q = params.length ? `?${params.join("&")}` : "";
     const r = await fetch(`${t.base}/frag/${kind}/${seq}${q}`);
     if (r.status === 404 || r.status === 204) return null; // skip, like today's ""
     if (!r.ok) throw new Error(await r.text().catch(() => `HTTP ${r.status}`));
     return r.arrayBuffer();
   }
   const cmd = kind === "v" ? "get_fmp4_media_segment" : "get_fmp4_audio_segment";
-  const b64 = await invoke<string>(cmd, { gopIndex: seq, baseMs });
+  const args: Record<string, unknown> = { gopIndex: seq, baseMs };
+  if (slotMs != null && slotMs > 0) args.slotMs = Math.round(slotMs);
+  const b64 = await invoke<string>(cmd, args);
   return b64 ? b64ToBuf(b64) : null;
 }
 

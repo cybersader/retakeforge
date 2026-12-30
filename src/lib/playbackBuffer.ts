@@ -21,7 +21,12 @@ export interface TimeRangesLike {
   start(index: number): number;
   end(index: number): number;
 }
-export interface PlaybackItem { seq: number; baseMs?: number }
+export interface PlaybackItem {
+  seq: number;
+  baseMs?: number;
+  durationMs?: number;
+  storedDurationMs?: number;
+}
 /** Whether the SELECTED media carries audio, decided by backend packet evidence for every
  * selected GOP. There is no third "unknown" state: evidence that cannot be read is an error,
  * never a guess, and never an optional-audio fallback to a global init. */
@@ -91,6 +96,56 @@ export function itemBaseMs(items: PlaybackItem[], index: number, durationMs: num
   if (base != null) return base;
   return items.length ? Math.max(0, durationMs) * index / items.length : 0;
 }
+/** Map a position on a Take's stored GOP-duration axis (as saved in `project.json` markers,
+ *  which is shorter in older recordings) to the same picture on the real playback axis,
+ *  matching export's `TakeFootage::locate` + `OutputClock::file_ms`. */
+export function storedToPlaybackMs(items: readonly PlaybackItem[], storedMs: number): number {
+  if (!items.length) return Math.max(0, storedMs);
+  const clamped = Math.max(0, storedMs);
+  let storedCursor = 0;
+  let lastBase = 0;
+  let lastDur = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const realDur = item.durationMs ?? 0;
+    const storedDur = item.storedDurationMs ?? realDur;
+    const base = item.baseMs ?? 0;
+    lastBase = base;
+    lastDur = realDur;
+    if (storedDur <= 0) continue;
+    if (clamped < storedCursor + storedDur || i === items.length - 1) {
+      const offset = clamped - storedCursor;
+      const limit = realDur > 0 ? Math.max(0, realDur - 1) : offset;
+      return base + Math.min(offset, limit);
+    }
+    storedCursor += storedDur;
+  }
+  return lastBase + Math.max(0, lastDur - 1);
+}
+/** Inverse of `storedToPlaybackMs`: map a position on the real playback axis back onto the
+ *  Take's stored GOP-duration axis so newly added markers export at the same picture. */
+export function playbackToStoredMs(items: readonly PlaybackItem[], playbackMs: number): number {
+  if (!items.length) return Math.max(0, playbackMs);
+  const clamped = Math.max(0, playbackMs);
+  let storedCursor = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const realDur = item.durationMs ?? 0;
+    const storedDur = item.storedDurationMs ?? realDur;
+    const base = item.baseMs ?? 0;
+    if (realDur <= 0) {
+      storedCursor += storedDur;
+      continue;
+    }
+    if (clamped < base + realDur || i === items.length - 1) {
+      const offset = Math.max(0, clamped - base);
+      const limit = i === items.length - 1 ? storedDur : Math.max(0, storedDur - 1);
+      return storedCursor + Math.min(offset, limit);
+    }
+    storedCursor += storedDur;
+  }
+  return storedCursor;
+}
 /**
  * Resolve a requested position that is NOT inside any resident interval, once the media that
  * can cover it has been appended. Returns the last resident position when the request lies past
@@ -144,6 +199,7 @@ interface BufferOptions {
   open: (plan: PlaybackPlan) => Promise<PlaybackIO>;
   positionMs: () => number;
   onSnapshot: (snapshot: BufferedSnapshot) => void;
+  onPlan?: (items: readonly PlaybackItem[]) => void;
   onChange: () => void;
   /** `retryable` is false for media the preview cannot play as recorded: offer Back to live
    *  only, never a Retry that cannot change the outcome. */
@@ -172,7 +228,7 @@ export type HeaderState = "usable" | "missing" | "unreadable" | "divergent" | "u
 export interface InitEvidence { data: string; codec: string }
 /** `get_playback_plan_evidence` for one page of the selection. */
 export interface PlanEvidence {
-  items: Array<{ seq: number; durationMs: number; hasAudio: boolean }>;
+  items: Array<{ seq: number; durationMs: number; storedDurationMs?: number; hasAudio: boolean }>;
   missing: number[];
   audio: "required" | "absent" | "mixed" | null;
   audioHeader: HeaderState;
@@ -317,7 +373,12 @@ export async function loadPlanEvidence(options: PlanEvidenceOptions): Promise<Pl
   if (options.keep) return { ...options.keep, audio, init };
   let base = 0;
   const items = rows.map(row => {
-    const item = { seq: row.seq, baseMs: base };
+    const item: PlaybackItem = {
+      seq: row.seq,
+      baseMs: base,
+      durationMs: row.durationMs,
+      storedDurationMs: row.storedDurationMs ?? row.durationMs,
+    };
     base += row.durationMs;
     return item;
   });
@@ -496,6 +557,7 @@ export class PlaybackBuffer {
       if (!this.live) return;
       if (!plan.items.length || !(plan.durationMs > 0)) throw new Error("This preview has no playable media plan.");
       this.plan = plan;
+      this.options.onPlan?.(plan.items);
       if (this.target != null) this.target = Math.min(this.target, Math.max(0, this.durationMs - 1));
       this.publish();
       // open may outlive disposal; close its result even if the bounded wait lost authority.
