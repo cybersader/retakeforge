@@ -167,11 +167,7 @@ def main():
         f"no dropped GOPs or backward jumps (gop_drops={len(gop_drops)} max_delta={max_delta} obs_dups={a['duplicates']})",
         len(gop_drops) == 0,
     )
-    drift_ok = a["offset_drift_ms"] is not None and abs(a["offset_drift_ms"]) <= 60.0
-    lib.say(
-        f"flash-vs-beep sync held over full run (start={a['offset_start_ms']}ms mid={a['offset_mid_ms']}ms end={a['offset_end_ms']}ms drift={a['offset_drift_ms']}ms)",
-        drift_ok,
-    )
+    lib.check_av_and_held(a)
     lib.say(f"all seeks decoded ({a['seeks_ok']}/{a['seeks_total']})", a["seeks_ok"] == a["seeks_total"])
     lib.finish(
         "long",

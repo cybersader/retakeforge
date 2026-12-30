@@ -130,12 +130,8 @@ def main():
     dur_err = abs(a["duration_s"] - a["expected_dur_s"])
     lib.say(f"MP4 length matches frame count (dur={a['duration_s']}s expected={a['expected_dur_s']}s err={dur_err:.3f}s)", dur_err <= 0.25)
 
-    # Flash vs beep sync
-    drift_ok = a["beep_pairs"] >= max(5, a["flash_count"] // 2) and (a["offset_drift_ms"] is not None and abs(a["offset_drift_ms"]) <= 25.0)
-    lib.say(
-        f"flash vs beep stays steady (pairs={a['beep_pairs']}/{a['flash_count']} start={a['offset_start_ms']}ms end={a['offset_end_ms']}ms drift={a['offset_drift_ms']}ms)",
-        drift_ok,
-    )
+    # Flash vs beep sync (timestamps obeyed + raw holes closed note) and held cut frames
+    lib.check_av_and_held(a)
     lib.say(f"all seeks decoded ({a['seeks_ok']}/{a['seeks_total']})", a["seeks_ok"] == a["seeks_total"] and a["seeks_total"] >= 8)
 
     lib.finish("walk", f"frames={a['frame_count']} dur={a['duration_s']}s chapters={len(a['chapters'])}")

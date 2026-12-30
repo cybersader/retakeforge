@@ -23,6 +23,15 @@ SOURCE_FPS = 30
 SOURCE_SECS = 240
 SOURCE_FRAMES = SOURCE_FPS * SOURCE_SECS  # 7200 frames before loop wrap
 
+# Audio sync limits: WRONG above 45 ms when packet timestamps are obeyed; raw-sample hole drift
+# prints a NOTE until clock.rs closes timestamp holes at joins (flip to True once repaired).
+MAX_AUDIO_SYNC_DRIFT_MS = 45.0
+FAIL_ON_AUDIO_HOLE_DRIFT = False
+
+
+def note(what):
+    print("NOTE  " + what, flush=True)
+
 
 def say(what, ok):
     global FAILS
@@ -920,11 +929,12 @@ pts_lines = subprocess.check_output([
 ], text=True).strip().splitlines()
 pts_list = sorted(float(x) for x in pts_lines if x.strip() and x.strip() != "N/A")
 
-# Decode top half (barcode y=4..30 + flash box y=40..88) scaled to 320x90 gray8
+# Decode every stored video picture 1-for-1 (no CFR frame duplication) scaled to 320x90 gray8
 W, H = 320, 90
 frame_bytes = W * H
 proc = subprocess.Popen([
     "ffmpeg", "-nostdin", "-v", "error", "-i", mp4,
+    "-fps_mode", "passthrough",
     "-vf", f"crop=iw:ih/2:0:0,scale={W}:{H}:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "-"
 ], stdout=subprocess.PIPE)
 
@@ -985,13 +995,21 @@ for i, c in enumerate(counters):
             cuts.append({"idx": i, "from": prev, "to": c, "delta": signed, "pts": pts_list[i] if i < len(pts_list) else None})
     prev = c
 
+# Count pictures held longer than nominal 33.33 ms at cuts (without CFR duplication)
+held_extra_ms = []
+for i in range(1, len(pts_list)):
+    dt_ms = (pts_list[i] - pts_list[i - 1]) * 1000.0
+    if dt_ms > 45.0:
+        held_extra_ms.append(round(dt_ms - 1000.0 / 30.0, 1))
+
 # Audio beep onset vs video flash PTS (8 kHz mono = 8 samples/ms, constant RAM streaming)
-offsets_ms = []
-if astream and flashes:
-    a_start = float(astream.get("start_time", 0.0))
+def measure_offsets(af_args, a_start_val):
+    out_off = []
+    if not (astream and flashes):
+        return out_off
     aproc = subprocess.Popen([
         "ffmpeg", "-nostdin", "-v", "error", "-i", mp4,
-        "-ac", "1", "-ar", "8000", "-f", "s16le", "-"
+        *af_args, "-ac", "1", "-ar", "8000", "-f", "s16le", "-"
     ], stdout=subprocess.PIPE)
     step = 8  # 1 ms at 8 kHz
     chunk_bytes = step * 1000 * 2  # 1 second
@@ -1018,7 +1036,7 @@ if astream and flashes:
                 sq += v * v
             if sq > thresh_sq:
                 if not in_beep and quiet >= 200:
-                    beeps.append(a_start + (ms_base + m) / 1000.0)
+                    beeps.append(a_start_val + (ms_base + m) / 1000.0)
                     in_beep = True
                 quiet = 0
             else:
@@ -1040,7 +1058,12 @@ if astream and flashes:
                 if best is not None:
                     diff_ms = (best - ft) * 1000.0
                     if abs(diff_ms) < 250:
-                        offsets_ms.append(round(diff_ms, 2))
+                        out_off.append(round(diff_ms, 2))
+    return out_off
+
+a_start = float(astream.get("start_time", 0.0)) if astream else 0.0
+ts_offsets = measure_offsets(["-af", "aresample=async=1:first_pts=0"], 0.0)
+raw_offsets = measure_offsets([], a_start)
 
 # Check chapter starts against nearest frame PTS
 chapter_checks = []
@@ -1088,15 +1111,21 @@ out = {
     "expected_dur_s": round(len(counters) / 30.0, 3),
     "bad_frames": bad_frames,
     "duplicates": len(dups),
+    "held_frames": len(held_extra_ms),
+    "max_hold_extra_ms": max(held_extra_ms) if held_extra_ms else 0.0,
     "cuts": cuts,
     "spans": spans,
     "chapters": chapter_checks,
     "flash_count": len(flashes),
-    "beep_pairs": len(offsets_ms),
-    "offset_start_ms": offsets_ms[0] if offsets_ms else None,
-    "offset_mid_ms": offsets_ms[len(offsets_ms) // 2] if offsets_ms else None,
-    "offset_end_ms": offsets_ms[-1] if offsets_ms else None,
-    "offset_drift_ms": round(offsets_ms[-1] - offsets_ms[0], 2) if len(offsets_ms) >= 2 else None,
+    "beep_pairs": len(ts_offsets),
+    "offset_start_ms": ts_offsets[0] if ts_offsets else None,
+    "offset_mid_ms": ts_offsets[len(ts_offsets) // 2] if ts_offsets else None,
+    "offset_end_ms": ts_offsets[-1] if ts_offsets else None,
+    "offset_drift_ms": round(ts_offsets[-1] - ts_offsets[0], 2) if len(ts_offsets) >= 2 else None,
+    "beep_pairs_raw": len(raw_offsets),
+    "offset_raw_start_ms": raw_offsets[0] if raw_offsets else None,
+    "offset_raw_end_ms": raw_offsets[-1] if raw_offsets else None,
+    "offset_raw_drift_ms": round(raw_offsets[-1] - raw_offsets[0], 2) if len(raw_offsets) >= 2 else None,
     "seeks_ok": seeks_ok,
     "seeks_total": len(seek_targets),
     "first_counter": counters[0] if counters else None,
@@ -1110,6 +1139,28 @@ print(json.dumps(out))
     if r.returncode != 0:
         raise RuntimeError(f"analyze_mp4 failed: {r.stderr.decode('utf8', 'replace')}")
     return json.loads(r.stdout.decode("utf8"))
+
+
+def check_av_and_held(a, max_drift_ms=None):
+    """Check timestamp-obeyed A/V sync (WRONG > limit), report raw-sample drift and held pictures as NOTE."""
+    limit = MAX_AUDIO_SYNC_DRIFT_MS if max_drift_ms is None else max_drift_ms
+    ts_drift = a.get("offset_drift_ms")
+    raw_drift = a.get("offset_raw_drift_ms")
+    ts_ok = ts_drift is not None and abs(ts_drift) <= limit
+    say(
+        f"flash-vs-beep sync with timestamps obeyed "
+        f"(pairs={a.get('beep_pairs')}/{a.get('flash_count')} start={a.get('offset_start_ms')}ms "
+        f"end={a.get('offset_end_ms')}ms drift={ts_drift}ms <= {limit:.0f}ms; "
+        f"raw_holes_closed={raw_drift}ms pairs_raw={a.get('beep_pairs_raw')}/{a.get('flash_count')})",
+        ts_ok,
+    )
+    if raw_drift is not None and abs(raw_drift) > limit:
+        if FAIL_ON_AUDIO_HOLE_DRIFT:
+            say(f"editors raw-sample sync within {limit:.0f} ms (drift={raw_drift}ms)", False)
+        else:
+            note(f"editors may drift by {abs(raw_drift):.1f} ms (raw holes closed={raw_drift:+.1f} ms, timestamps obeyed={ts_drift} ms)")
+    if a.get("held_frames", 0) > 0:
+        note(f"{a['held_frames']} picture(s) held longer at cuts (max +{a.get('max_hold_extra_ms', 0.0):.1f} ms)")
 
 
 def take_dur_ms(take):

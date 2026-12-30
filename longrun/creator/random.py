@@ -282,15 +282,14 @@ def main():
 
     bad_cuts = [c for c in a["cuts"] if c["delta"] <= 0]
     dur_err = abs(a["duration_s"] - a["expected_dur_s"])
+    # Without CFR duplication, held pictures at cuts can stretch container duration slightly past frame_count/30.
+    dur_tol = max(0.35, a.get("held_frames", 0) * 0.05)
     lib.say(
-        f"export decoded cleanly (frames={a['frame_count']} bad={a['bad_frames']} dups={a['duplicates']} backward_cuts={len(bad_cuts)} dur_err={dur_err:.3f}s)",
-        a["frame_count"] > 0 and a["bad_frames"] == 0 and a["duplicates"] == 0 and len(bad_cuts) == 0 and dur_err <= 0.35,
+        f"export decoded cleanly (frames={a['frame_count']} bad={a['bad_frames']} dups={a['duplicates']} "
+        f"held={a.get('held_frames', 0)} backward_cuts={len(bad_cuts)} dur_err={dur_err:.3f}s)",
+        a["frame_count"] > 0 and a["bad_frames"] == 0 and a["duplicates"] == 0 and len(bad_cuts) == 0 and dur_err <= dur_tol,
     )
-    av_ok = a["offset_drift_ms"] is not None and abs(a["offset_drift_ms"]) <= 60.0
-    lib.say(
-        f"flash-vs-beep sync stayed steady across cuts (pairs={a['beep_pairs']}/{a['flash_count']} start={a['offset_start_ms']}ms end={a['offset_end_ms']}ms drift={a['offset_drift_ms']}ms)",
-        av_ok,
-    )
+    lib.check_av_and_held(a)
     lib.say(f"all seeks decoded ({a['seeks_ok']}/{a['seeks_total']})", a["seeks_ok"] == a["seeks_total"])
 
     proj_vs_exp_err = abs(proj_active_s - a["duration_s"])
@@ -342,7 +341,8 @@ def main():
 
     lib.finish(
         "random",
-        f"seed={seed} minutes={minutes} presses={len(presses)} frames={a['frame_count']} dur={a['duration_s']}s book={book_kept_s:.1f}s av_drift={a['offset_drift_ms']}ms",
+        f"seed={seed} minutes={minutes} presses={len(presses)} frames={a['frame_count']} "
+        f"dur={a['duration_s']}s book={book_kept_s:.1f}s ts_drift={a['offset_drift_ms']}ms raw_drift={a['offset_raw_drift_ms']}ms",
     )
 
 

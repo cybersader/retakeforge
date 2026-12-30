@@ -1,35 +1,34 @@
-# Creator Mode release rehearsal matrix (temporary workflow template).
-# Builds the Linux .deb and .rpm packages once, then runs all 7 Creator cases in parallel with real OBS.
-# Lessons preserved from earlier rehearsals:
-# - Files ending in .mjs start with node also when they carry arguments (check the first token).
-# - Replay menu checks look at both menu heights (y = 252, 302, 367, 410, 490, 520).
-# - Multi-hour runs (2-hour Creator long run or 5-hour Replay run) set their own per-row timeout.
-# - Every script verifies on-screen state (screenshots, OCR, preview brightness/motion) before trusting results.
+# HOW TO START: copy this file to .github/workflows/temp-creator-matrix.yml on a temporary branch
+# (branch test/rehearsal holds the scripts), push, and run workflow_dispatch with:
+#   branch: branch or commit to test (default next/alpha.19)
+#   size: "short" (~25 min total, for each recording-app change) or "release" (all OSes, 2h long, 5 random seeds)
+#   repeats: 1 to 5 (default 1); delete the temporary branch when done.
+# HOW TO READ THE RESULT: each job prints "ok" / "NOTE" / "WRONG" lines and one "RESULT <case>: PASS|FAIL|SKIP" line.
+#   "WRONG" fails the job; "NOTE" marks known advisories (such as raw-sample editor drift or held cut frames).
+#   Download the job artifact for numbered PNG screenshots, result.txt, app.log, obs.log, and long-samples.tsv.
+#   For long, check total_slope (MiB/h from min 5); for random, replay any failure with the seed in RESULT.
+#   Lessons kept: .mjs runs with node even with args; Replay menu checks both heights; multi-hour jobs set own timeout; scripts verify on-screen state.
 name: Creator rehearsal matrix (temporary)
 
 on:
   workflow_dispatch:
     inputs:
       branch:
-        description: "Branch to build and rehearse (for example next/alpha.19)"
+        description: "Branch or commit to build and rehearse (for example next/alpha.19)"
         required: false
         default: "next/alpha.19"
+      size:
+        description: "Matrix size: short (~25 min for recording changes) or release (everything, 2h long, 5 random seeds)"
+        required: false
+        default: "short"
+        type: choice
+        options:
+          - short
+          - release
       repeats:
         description: "How often to run each case (1 to 5)"
         required: false
         default: "1"
-      long_minutes:
-        description: "Minutes for the 1080p30 long recording case (default 120 for 2 hours)"
-        required: false
-        default: "120"
-      random_minutes:
-        description: "Minutes for the seeded random recording case (default 20)"
-        required: false
-        default: "20"
-      random_seed:
-        description: "Optional integer seed for the random case (same seed, same presses)"
-        required: false
-        default: "20261229"
 
 permissions:
   contents: read
@@ -39,8 +38,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: Plan matrix (${{ inputs.size || 'short' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      bundles: ${{ steps.pick.outputs.bundles }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          SIZE: ${{ inputs.size || 'short' }}
+        run: |
+          if [[ "${SIZE}" == "release" ]]; then
+            echo "bundles=deb,rpm" >> "$GITHUB_OUTPUT"
+            cat <<'JSON' | tr -d '\n' | sed 's/^/matrix=/' >> "$GITHUB_OUTPUT"
+          {"include":[
+            {"name":"long-ubuntu","run":"long.py 120","package":"deb","system":"ubuntu","timeout":240},
+            {"name":"random-s1","run":"random.py 20 20261229","package":"deb","system":"ubuntu","timeout":60},
+            {"name":"random-s2","run":"random.py 20 20261230","package":"deb","system":"ubuntu","timeout":60},
+            {"name":"random-s3","run":"random.py 20 100001","package":"deb","system":"ubuntu","timeout":60},
+            {"name":"random-s4","run":"random.py 20 200002","package":"deb","system":"ubuntu","timeout":60},
+            {"name":"random-s5","run":"random.py 20 300003","package":"deb","system":"ubuntu","timeout":60},
+            {"name":"mix-ubuntu","run":"mix.py","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"rewind-ubuntu","run":"rewind.py","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"guide-ubuntu","run":"guide.py","package":"deb","system":"ubuntu","is_guide":true,"timeout":45},
+            {"name":"walk-ubuntu","run":"walk.py","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"walk-fedora","run":"walk.py","package":"rpm","system":"fedora","timeout":45},
+            {"name":"diskfull-ubuntu","run":"diskfull.py","package":"deb","system":"ubuntu","small_mb":"85","timeout":45},
+            {"name":"close-ubuntu","run":"close.py","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"close-fedora","run":"close.py","package":"rpm","system":"fedora","timeout":45},
+            {"name":"preview-ubuntu","run":"preview.py 6","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"old-ubuntu","run":"old.py","package":"deb","system":"ubuntu","old_tag":"v0.1.0-alpha.18","timeout":45},
+            {"name":"old-fedora","run":"old.py","package":"rpm","system":"fedora","old_tag":"v0.1.0-alpha.18","timeout":45}
+          ]}
+          JSON
+            echo "" >> "$GITHUB_OUTPUT"
+          else
+            echo "bundles=deb" >> "$GITHUB_OUTPUT"
+            cat <<'JSON' | tr -d '\n' | sed 's/^/matrix=/' >> "$GITHUB_OUTPUT"
+          {"include":[
+            {"name":"mix-ubuntu","run":"mix.py","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"rewind-ubuntu","run":"rewind.py","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"guide-ubuntu","run":"guide.py","package":"deb","system":"ubuntu","is_guide":true,"timeout":45},
+            {"name":"walk-ubuntu","run":"walk.py","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"diskfull-ubuntu","run":"diskfull.py","package":"deb","system":"ubuntu","small_mb":"85","timeout":45},
+            {"name":"close-ubuntu","run":"close.py","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"preview-ubuntu","run":"preview.py 6","package":"deb","system":"ubuntu","timeout":55}
+          ]}
+          JSON
+            echo "" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: Build Linux packages (${{ inputs.branch || 'next/alpha.19' }})
+    needs: plan
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -51,31 +104,17 @@ jobs:
       - uses: ./.github/actions/build-release-target
         with:
           target: linux-x86_64
-          bundles: "deb,rpm"
+          bundles: ${{ needs.plan.outputs.bundles }}
           release-build: "false"
           bun-version: "1.3.14"
 
   creator:
     name: Creator ${{ matrix.name }} (${{ matrix.system }})
-    needs: build
+    needs: [plan, build]
     strategy:
-      max-parallel: 4
+      max-parallel: 3
       fail-fast: false
-      matrix:
-        include:
-          - { name: walk-ubuntu, run: "walk.py", package: deb, system: ubuntu, timeout: 45 }
-          - { name: walk-fedora, run: "walk.py", package: rpm, system: fedora, timeout: 45 }
-          - { name: diskfull-ubuntu, run: "diskfull.py", package: deb, system: ubuntu, small_mb: "85", timeout: 45 }
-          - { name: close-ubuntu, run: "close.py", package: deb, system: ubuntu, timeout: 45 }
-          - { name: close-fedora, run: "close.py", package: rpm, system: fedora, timeout: 45 }
-          - { name: preview-ubuntu, run: "preview.py 6", package: deb, system: ubuntu, timeout: 55 }
-          - { name: rewind-ubuntu, run: "rewind.py", package: deb, system: ubuntu, timeout: 45 }
-          - { name: mix-ubuntu, run: "mix.py", package: deb, system: ubuntu, timeout: 45 }
-          - { name: guide-ubuntu, run: "guide.py", package: deb, system: ubuntu, is_guide: true, timeout: 45 }
-          - { name: random-ubuntu, run: "random.py", package: deb, system: ubuntu, is_random: true, timeout: 60 }
-          - { name: long-ubuntu, run: "long.py", package: deb, system: ubuntu, is_long: true, timeout: 240 }
-          - { name: old-ubuntu, run: "old.py", package: deb, system: ubuntu, old_tag: "v0.1.0-alpha.18", timeout: 45 }
-          - { name: old-fedora, run: "old.py", package: rpm, system: fedora, old_tag: "v0.1.0-alpha.18", timeout: 45 }
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout || 60 }}
     env:
@@ -92,16 +131,11 @@ jobs:
         shell: bash
         env:
           REPEATS: ${{ inputs.repeats || '1' }}
-          LONG_MINUTES: ${{ inputs.long_minutes || '120' }}
-          RANDOM_MINUTES: ${{ inputs.random_minutes || '20' }}
-          RANDOM_SEED: ${{ inputs.random_seed || '20261229' }}
           TARGET_BRANCH: ${{ inputs.branch || 'next/alpha.19' }}
           JOB_TIMEOUT_MIN: ${{ matrix.timeout || 60 }}
           SMALL_MB: ${{ matrix.small_mb || '' }}
           OLD_TAG: ${{ matrix.old_tag || '' }}
-          IS_LONG: ${{ matrix.is_long && '1' || '' }}
           IS_GUIDE: ${{ matrix.is_guide && '1' || '' }}
-          IS_RANDOM: ${{ matrix.is_random && '1' || '' }}
         run: |
           set -euo pipefail
           chmod 755 longrun/creator/setup.sh longrun/creator/*.py
@@ -118,11 +152,7 @@ jobs:
           cmd_timeout=$(( (JOB_TIMEOUT_MIN - 15) * 60 ))
           if (( cmd_timeout < 600 )); then cmd_timeout=600; fi
           read -ra cmd <<< "${{ matrix.run }}"
-          if [[ -n "${IS_LONG}" ]]; then
-            cmd+=("${LONG_MINUTES}")
-          elif [[ -n "${IS_RANDOM}" ]]; then
-            cmd+=("${RANDOM_MINUTES}" "${RANDOM_SEED}")
-          elif [[ -n "${IS_GUIDE}" ]]; then
+          if [[ -n "${IS_GUIDE}" ]]; then
             git fetch origin "${TARGET_BRANCH}" --depth=1
             git show "FETCH_HEAD:docs-site/src/content/docs/getting-started/first-recording.md" > out/first-recording.md
             cmd+=("out/first-recording.md")
