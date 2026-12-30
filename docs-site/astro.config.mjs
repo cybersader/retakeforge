@@ -28,6 +28,7 @@ const sidebar = [
     items: [
       { label: 'Overview', slug: 'replay' },
       { label: 'Setup Planner', slug: 'replay/setup' },
+      { label: 'What can I reuse?', slug: 'replay/reuse' },
       { label: 'Hardware Routes', slug: 'replay/hardware' },
       { label: 'Physical Remotes', slug: 'replay/remotes' },
     ],

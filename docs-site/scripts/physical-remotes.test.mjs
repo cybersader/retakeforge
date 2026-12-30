@@ -71,7 +71,7 @@ test('old and new blueprint IDs round-trip with the expected Day 1 prices', () =
   const prices = {
     venue: { pool: '$0', outdoor: '$0', gym: '$0', desk: '$0' },
     node: { laptop: '$0', mini: '$140 to $250', micro: '$80 to $160', mac: '$350 to $599', unsure: '$140 to $250' },
-    camera: { hdmi: '$20 to $130', hdmi_sdi: '$220 to $375', usb: '$70 to $200', obs: '$0' },
+    camera: { hdmi: '$20 to $130', hdmi_sdi: '$240 to $400', usb: '$70 to $200', obs: '$0' },
     display: { tv: '$0', tv_cart: '$290 to $530', tv_bright: '$900 to $2,000', mirrored: '$40 to $210', satellite: '$0', desk: '$0' },
     remotes: { none: '$0', media: '$12 to $30', clicker: '$15 to $45', ir: '$33', wired_button: '$25 to $55', pedal: '$20 to $60', cec: '$0', phone: '$0' },
   };
@@ -112,7 +112,7 @@ test('Day 1 counts each receiver once, separates CEC and excludes unpriced Satel
 
 test('a shared HDMI splitter is Day 1, not desktop mirroring or a network player', () => {
   const result = setup({ node: 'micro', camera: 'hdmi_sdi', display: 'mirrored', remotes: 'wired_button,ir' });
-  expect(result.dayOne).toBe('$398 to $833');
+  expect(result.dayOne).toBe('$418 to $858');
   expect(result.estimate).toBe(result.dayOne);
   expect(result.satellite).toBe(false);
   const text = result.notes.join(' ');

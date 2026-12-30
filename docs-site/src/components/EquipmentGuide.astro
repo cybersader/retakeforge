@@ -1,0 +1,32 @@
+---
+import drawings from './equipment.svg?raw';
+import { kinds, pool, sources, plugs } from './equipment';
+import { priceDate } from './setupPlan';
+import './equipment.css';
+const setup = `${import.meta.env.BASE_URL}replay/setup/`;
+---
+<div id="reuse" class="not-content">
+  <Fragment set:html={drawings} />
+  <div id="equipment-check" data-setup={setup}></div>
+  <div class="sr" id="equipment-live" role="status"></div>
+  <details id="equipment-reference" open>
+    <summary>Equipment list and sources</summary>
+    <p>Start with the computer you have. Try a borrowed camera and a wired screen before paying for parts. These are checks to try, not a guarantee that a particular model works.</p>
+    <p>{pool}</p>
+    <p>US estimates were checked on {priceDate}. See the <a href={`${import.meta.env.BASE_URL}replay/hardware/`}>hardware guide</a> for the capture limits and <a href={setup}>plan your setup</a> with the equipment you have.</p>
+    <dl>
+      {Object.entries(kinds).map(([key,item]) => <div id={`equipment-${key}`}>
+        <dt>{item.name}: <strong>{item.verdict}</strong></dt>
+        <dd>{item.note}<br/><small>Evidence: {item.confidence}. {!item.sources.length && <a href={`${import.meta.env.BASE_URL}replay/hardware/`}>Hardware requirements</a>}{item.sources.map(id => <a href={sources[id]} rel="noreferrer">{new URL(sources[id]).hostname.replace(/^www\./,'')}</a>)}</small></dd>
+      </div>)}
+    </dl>
+    <h2>Cable ends</h2>
+    {Object.entries(plugs).map(([key,[name,detail]])=><div class="atlasItem">
+      <svg class="plug" aria-hidden="true"><use href={`#p-${key}`} width="100%" height="100%" /></svg><b>{name}</b><small>{detail}</small>
+    </div>)}
+  </details>
+</div>
+<script>
+  import { startGuide } from './equipmentGuide';
+  startGuide();
+</script>
