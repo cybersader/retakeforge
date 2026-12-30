@@ -172,7 +172,16 @@ jobs:
       # folder, a second process, and a crash at every step of a Save.
       - name: cargo test (saved clips)
         working-directory: src-tauri
+        env:
+          RETAKEFORGE_TEST_EXPORT_ARTIFACT_DIR: ${{ runner.temp }}\exported-clips
         run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake start_settings
+
+      - name: Upload Windows exported clips (temporary)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-exported-clips
+          path: ${{ runner.temp }}\exported-clips
+          if-no-files-found: error
 
       # Reads and writes at an offset work differently on Windows, and so does replacing a file.
       - name: cargo test (recorded footage and project files)
@@ -222,7 +231,16 @@ jobs:
       # folder, a second process, and a crash at every step of a Save.
       - name: cargo test (saved clips)
         working-directory: src-tauri
+        env:
+          RETAKEFORGE_TEST_EXPORT_ARTIFACT_DIR: ${{ runner.temp }}/exported-clips
         run: cargo test --locked --bin retakeforge -- --test-threads=1 --nocapture save_ clip_library take_thumb mirror_ wake start_settings
+
+      - name: Upload macOS exported clips (temporary)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-exported-clips
+          path: ${{ runner.temp }}/exported-clips
+          if-no-files-found: error
 
       # Downloads the newest published alpha from GitHub and checks its signature, as the app does.
       - name: cargo test (real update channel)
