@@ -33,7 +33,6 @@ export const sources = {
   'kinovea-docs': 'https://www.kinovea.org/',
   'dartfish-plans': 'https://www.dartfish.com/plans/',
   'hudl-replay': 'https://www.hudl.com/products/replay',
-  'sidelinescout-2026': 'https://sidelinescout.com/product/starter-kit-for-diving/',
   'vizrt-3play-eol': 'https://www.vizrt.com/',
   'evs-xt-series': 'https://evs.com/',
   'dahuawiki-playback': 'https://dahuawiki.com/',
@@ -294,12 +293,12 @@ const records = {
     sources: ['hudl-replay'],
   },
   g10: {
-    name: 'Sideline Scout kit',
+    name: 'Delay kit with a streaming box',
     art: 'box',
     verdict: 'Use it with an adapter',
     note: 'Keep the TV and cart. Use a computer in place of its streaming box.',
-    confidence: 'manufacturer',
-    sources: ['sidelinescout-2026'],
+    confidence: 'conditional',
+    sources: [],
   },
   g11: {
     name: 'Broadcast replay server',
