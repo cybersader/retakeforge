@@ -420,8 +420,8 @@ export function LibraryShell(props: LibraryShellProps) {
   });
   function back(): boolean {
     if (c.availability() !== "ready") {
-      if (forTv) leaveLibrary();
-      return forTv;
+      leaveLibrary();
+      return true;
     }
     if (leaving()) {
       stay();
@@ -472,11 +472,11 @@ export function LibraryShell(props: LibraryShellProps) {
       returnToLibrary();
       return true;
     }
-    if (forTv && !backToCameraDisabled(packs)) {
+    if (!backToCameraDisabled(packs)) {
       if (couch()) hints.learned("gallery");
       leaveLibrary();
     }
-    return forTv;
+    return true;
   }
 
   const question = createMemo(() => !!leaving() || !!keptWork());
@@ -497,7 +497,7 @@ export function LibraryShell(props: LibraryShellProps) {
       return;
     }
     queueMicrotask(() => {
-      if (!screen.isConnected || !couch() || windowOnTop()) return;
+      if (!screen.isConnected || !couch() || windowOnTop(screen)) return;
       if (c.availability() !== "ready") closedBack?.focus();
       else if (full()) fullKeys?.focus();
       else if (mode() === "library") galleryKeys?.focus();
@@ -505,7 +505,6 @@ export function LibraryShell(props: LibraryShellProps) {
     });
   }));
   onMount(() => {
-    if (!forTv) return;
     const life = new AbortController();
     // Before anything on the page, so that a second OK can be held back.
     window.addEventListener("keydown", event => {
@@ -515,18 +514,18 @@ export function LibraryShell(props: LibraryShellProps) {
         event.preventDefault();
         event.stopImmediatePropagation();
       };
-      if (key === "ok" && (event.repeat || performance.now() < holdOkUntil)) return used();
-      const free = !windowOnTop() && !panelOpen() && c.availability() === "ready";
+      if (forTv && key === "ok" && (event.repeat || performance.now() < holdOkUntil)) return used();
+      const free = !windowOnTop(screen) && !panelOpen() && c.availability() === "ready";
       if (free && full()) {
         if (fullKeys?.key(key, event.repeat)) used();
       } else if (free && mode() === "library") {
         if (galleryKeys?.key(key, event.repeat)) used();
-      } else if (free && key !== "ok" && !screen.contains(document.activeElement)) {
+      } else if (forTv && free && key !== "ok" && !screen.contains(document.activeElement)) {
         fullButton?.focus();
         used();
       }
       // The browser presses a button only with Enter. Some remotes send another key for OK.
-      if (key === "ok" && event.key !== "Enter" && !event.defaultPrevented && document.activeElement instanceof HTMLButtonElement) {
+      if (forTv && key === "ok" && event.key !== "Enter" && !event.defaultPrevented && document.activeElement instanceof HTMLButtonElement) {
         used();
         document.activeElement.click();
       }
@@ -534,7 +533,7 @@ export function LibraryShell(props: LibraryShellProps) {
     // After everything on the page, because an open menu or note closes first.
     window.addEventListener("keydown", event => {
       if (remoteKey(event) !== "back" || closesContextMenu(event)) return;
-      if (event.defaultPrevented || isTextField(event.target) || windowOnTop()) return;
+      if (event.defaultPrevented || isTextField(event.target) || windowOnTop(screen)) return;
       // An open note has its own Escape.
       if (event.key === "Escape" && packs.editorOpen()) return;
       event.preventDefault();
@@ -833,7 +832,7 @@ export function LibraryShell(props: LibraryShellProps) {
           }
         >
           <div class="flex h-full min-h-0 flex-col">
-            <header data-fr="library-header" inert={!!full()} class="relative z-30 flex flex-wrap items-center gap-2 border-b border-hairline bg-surface-raised/90 px-4 py-2 backdrop-blur-md">
+            <header data-fr="library-header" inert={!!full()} class="relative z-30 flex flex-wrap items-center gap-1.5 border-b border-hairline bg-surface-raised/90 px-3 py-1.5 backdrop-blur-md lg:gap-2 lg:px-4 lg:py-2">
               <button
                 type="button"
                 disabled={surfaceLocked()}
@@ -925,8 +924,8 @@ export function LibraryShell(props: LibraryShellProps) {
               </button>
             </header>
 
-            <div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-16 lg:flex-row lg:overflow-hidden lg:pb-0">
-              <section class="flex shrink-0 flex-col p-4 lg:min-h-0 lg:min-w-0 lg:flex-1" aria-label="Watch saved clips">
+            <div class="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+              <section class="flex min-h-0 min-w-0 flex-1 flex-col p-2.5 md:p-3 lg:p-4" aria-label="Watch saved clips">
                 <Show
                   when={!packs.noMatches() && c.mediaGrant()}
                   keyed
@@ -1079,7 +1078,7 @@ export function LibraryShell(props: LibraryShellProps) {
       <Show when={c.availability() === "ready" && issueSheetOpen()}>
         <IssueCaptureSheet
           open={true}
-          launcher={hasTauriDiagHost() ? "replay" : "browser_sandbox"}
+          launcher={hasTauriDiagHost() ? (source.kind === "creator" ? "studio" : "replay") : "browser_sandbox"}
           onClose={() => setIssueSheetOpen(false)}
         />
       </Show>

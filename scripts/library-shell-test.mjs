@@ -218,11 +218,38 @@ export async function libraryShellTest(page, base) {
       return !btn && document.body.innerText.includes("Opening clean run");
     });
 
-    // Trim -> Server-snapped save
+    // Trim -> +1s stays under the pointer when Save trim / Discard mount, then server-snapped save
+    const plusInXBefore = await page.evaluate(
+      () => document.querySelector('button[aria-label^="Move In later by"]')?.getBoundingClientRect().left ?? -1,
+    );
     await page.click('button[aria-label^="Move In later by"]');
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Save trim"));
+    const plusInXAfter = await page.evaluate(
+      () => document.querySelector('button[aria-label^="Move In later by"]')?.getBoundingClientRect().left ?? -999,
+    );
+    const plusInStayedPut = plusInXBefore >= 0 && Math.abs(plusInXAfter - plusInXBefore) <= 1;
     await page.click('button[aria-label^="Move In later by"]');
     await clickButtonByText(page, "Save trim");
     await waitFor(page, () => document.body.innerText.includes("Trim saved."));
+
+    // 800x500 in Replay Forge: picture and playback/trim/inspector controls stay on screen together
+    await page.setViewport({ width: 800, height: 500 });
+    await waitForSettledLayout(page);
+    const dvrForge800x500 = await page.evaluate(() => {
+      const play = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Play" || b.textContent?.trim() === "Pause");
+      const setIn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Set In");
+      const inspector = document.querySelector('aside[aria-label="Forge inspector"]');
+      const pb = play?.getBoundingClientRect();
+      const sb = setIn?.getBoundingClientRect();
+      const ib = inspector?.getBoundingClientRect();
+      return Boolean(
+        pb && pb.bottom <= 500 && pb.top >= 0 &&
+        sb && sb.bottom <= 500 && sb.top >= 0 &&
+        ib && ib.right <= 801 && ib.top < 500,
+      );
+    });
+    await page.setViewport({ width: 1440, height: 900 });
+    await waitForSettledLayout(page);
 
     // Export two-step confirmation + Escape cancel focus survival + confirm receipt (P09)
     await clickButtonByText(page, "Export");
@@ -346,6 +373,8 @@ export async function libraryShellTest(page, base) {
         noFrameStep &&
         markerPinVisible &&
         unsavedKeepsButtonsOn &&
+        plusInStayedPut &&
+        dvrForge800x500 &&
         exportFilenamePrivate &&
         hasMomentsStripAndMeta &&
         exportTabSelected &&
@@ -513,8 +542,19 @@ export async function libraryShellTest(page, base) {
       () => document.querySelector('[data-rf-name="Take row"]')?.getAttribute("title") ?? "",
     );
 
+    const openLibNoTitle = await page.evaluate(
+      () => !document.querySelector('[data-rf-name="Open library"]')?.hasAttribute("title"),
+    );
+
     await page.click('[data-rf-name="Open library"]');
     await waitFor(page, () => document.querySelectorAll("button[data-take-id]").length === 18);
+
+    // Arrow keys move focus across cards inside Creator Library's [data-overlay]
+    await page.keyboard.press("ArrowRight");
+    const firstFocusedId = await page.evaluate(() => (document.activeElement)?.getAttribute?.("data-take-id") ?? "");
+    await page.keyboard.press("ArrowRight");
+    const secondFocusedId = await page.evaluate(() => (document.activeElement)?.getAttribute?.("data-take-id") ?? "");
+    const creatorArrowsWork = Boolean(firstFocusedId && secondFocusedId && firstFocusedId !== secondFocusedId);
 
     await waitFor(
       page,
@@ -601,7 +641,30 @@ export async function libraryShellTest(page, base) {
       return btn?.getAttribute("aria-pressed") === "true" && !btn.disabled;
     });
 
-    await clickButtonByText(page, "Back to Forge");
+    // 800x500 in Creator Forge: picture, playback, trim, and inspector stay on screen together
+    await page.setViewport({ width: 800, height: 500 });
+    await waitForSettledLayout(page);
+    const creatorForge800x500 = await page.evaluate(() => {
+      const play = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Play" || b.textContent?.trim() === "Pause");
+      const setIn = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Set In");
+      const inspector = document.querySelector('aside[aria-label="Forge inspector"]');
+      const pb = play?.getBoundingClientRect();
+      const sb = setIn?.getBoundingClientRect();
+      const ib = inspector?.getBoundingClientRect();
+      return Boolean(
+        pb && pb.bottom <= 500 && pb.top >= 0 &&
+        sb && sb.bottom <= 500 && sb.top >= 0 &&
+        ib && ib.right <= 801 && ib.top < 500,
+      );
+    });
+    await page.setViewport({ width: 1440, height: 900 });
+    await waitForSettledLayout(page);
+
+    // Escape returns from clip -> gallery -> Forge in Creator Library
+    await page.evaluate(() => (document.activeElement)?.blur?.());
+    await page.keyboard.press("Escape");
+    await waitFor(page, () => document.querySelectorAll("button[data-take-id]").length === 18);
+    await page.keyboard.press("Escape");
     await waitFor(page, () => !document.querySelector("[data-overlay]"));
     const afterFirstTakeTitle = await page.evaluate(
       () => document.querySelector('[data-rf-name="Take row"]')?.getAttribute("title") ?? "",
@@ -611,6 +674,9 @@ export async function libraryShellTest(page, base) {
 
     return {
       PASS:
+        openLibNoTitle &&
+        creatorArrowsWork &&
+        creatorForge800x500 &&
         galleryCheck.cardCount === 18 &&
         galleryCheck.posterCount >= 4 &&
         galleryCheck.distinctPosters === galleryCheck.posterCount &&

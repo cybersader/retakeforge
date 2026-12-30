@@ -531,7 +531,7 @@ export function LibraryGallery(props: LibraryGalleryProps) {
   }
   function focus() {
     const now = document.activeElement;
-    if (windowOnTop() || (now && (scroller.contains(now) || couchTop?.contains(now)) && now !== scroller)) return;
+    if (windowOnTop(scroller) || (now && (scroller.contains(now) || couchTop?.contains(now)) && now !== scroller)) return;
     if (!c.loading()) focusChosen();
   }
   const hasClips = () => totalVisibleCards() > 0 && !c.loading() && !c.error();
@@ -621,7 +621,7 @@ export function LibraryGallery(props: LibraryGalleryProps) {
             onInput={e => props.onQueryChange(e.currentTarget.value)}
             placeholder="Search clips"
             aria-label="Search clips"
-            class="h-8 w-full rounded-lg border border-hairline bg-surface-subtle pl-8 pr-7 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent-border"
+            class="rf-search-input h-8 w-full rounded-lg border border-hairline bg-surface-subtle pl-8 pr-7 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent-border"
           />
           <Show when={props.query}>
             <button

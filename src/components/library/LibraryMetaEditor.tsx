@@ -1,5 +1,5 @@
 import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
-import { AlertTriangle, Check, Plus, RotateCcw, Star, Tag, Trash2, X } from "./LibraryIcons";
+import { AlertTriangle, Check, Plus, RotateCcw, Star, Tag, X } from "./LibraryIcons";
 import { formatTimecode, keepStatusLabel, markerKindLabel } from "../../lib/librarySource";
 import type { DetailsDraft } from "../../lib/privateReview";
 import type { TakeMetaController } from "../../lib/takeMeta";
@@ -658,7 +658,7 @@ export function LibraryMetaEditor(props: LibraryMetaEditorProps) {
             onClick={() => void clearDetails()}
             class="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-surface-subtle px-2.5 text-[11px] font-medium text-text-secondary hover:border-hairline-strong hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
           >
-            <Trash2 class="h-3 w-3" aria-hidden="true" />
+            <RotateCcw class="h-3 w-3" aria-hidden="true" />
             <span>Clear details</span>
           </button>
         </Show>

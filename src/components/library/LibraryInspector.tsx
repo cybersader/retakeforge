@@ -85,7 +85,7 @@ export function LibraryInspector(props: LibraryInspectorProps) {
   return (
     <aside
       aria-label={props.mode === "forge" ? "Forge inspector" : "Clip info"}
-      class="flex shrink-0 flex-col border-t border-hairline bg-surface-raised lg:min-h-0 lg:w-80 lg:border-l lg:border-t-0 lg:bg-surface-raised/60"
+      class="flex max-h-[42vh] shrink-0 flex-col border-t border-hairline bg-surface-raised md:max-h-none md:min-h-0 md:w-64 md:border-l md:border-t-0 md:bg-surface-raised/60 lg:w-80"
     >
       <Show when={props.mode === "forge"}>
         <div class="flex items-center gap-1 border-b border-hairline px-3 py-2" role="tablist" aria-label="Inspector sections">
@@ -119,7 +119,7 @@ export function LibraryInspector(props: LibraryInspectorProps) {
         </div>
       </Show>
 
-      <div class="p-3.5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+      <div class="min-h-0 flex-1 overflow-y-auto p-3 lg:p-3.5">
         <Show when={props.mode === "watch" || props.tab === "details"}>
           <div class="space-y-4">
             <Show when={c.selectedTake()}>

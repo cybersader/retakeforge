@@ -406,11 +406,11 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
   });
 
   return (
-    <div class="flex flex-col gap-3 lg:min-h-0 lg:flex-1">
+    <div class="flex min-h-0 flex-1 flex-col gap-2 lg:gap-3">
       <div
         class={props.full
           ? "rf-full-picture"
-          : "relative flex aspect-video min-h-48 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-surface-raised lg:aspect-auto lg:min-h-52 lg:flex-1"}
+          : "relative flex min-h-24 flex-1 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-surface-raised"}
       >
         <Show
           when={!isSynthetic()}
@@ -547,8 +547,8 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
         )}
       </Show>
 
-      <div inert={props.full} class="divide-y divide-hairline rounded-xl border border-hairline bg-surface-raised">
-        <div class="px-3.5 py-3">
+      <div inert={props.full} class="shrink-0 divide-y divide-hairline rounded-xl border border-hairline bg-surface-raised">
+        <div class="px-3 py-2 lg:px-3.5 lg:py-3">
           <LibraryTrimBar
             controller={c}
             durationMs={grant.duration_ms}
