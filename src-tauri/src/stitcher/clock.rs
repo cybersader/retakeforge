@@ -484,7 +484,9 @@ mod tests {
                 // the last sound can go on a little.
                 let pictures = video.len() as u64 * 1000 * source.rate.1 / source.rate.0;
                 let extra = clock.end_ms() as i64 - pictures as i64;
-                assert!((-25..=48).contains(&extra), "{extra}");
+                // B-frames are shown later than they are sent, and the sound in front of them counts.
+                let late = if source.b_frames { 67 } else { 0 };
+                assert!((-25..=48 + late).contains(&extra), "{extra}");
 
                 // Each part begins at its first picture.
                 let late = if source.b_frames { 67 } else { 0 };
@@ -753,7 +755,8 @@ mod tests {
                 }
                 let shown: i64 = gops.iter().map(|g| g.duration.as_millis() as i64).sum();
                 let off = clock.end_ms() as i64 - shown;
-                assert!((-40..=40).contains(&off), "{what}: {off}");
+                let late = if b_frames { 67 } else { 0 };
+                assert!((-40..=40 + late).contains(&off), "{what}: {off}");
 
                 let sounds = times_at(&clock, &gops, false, sample_rate);
                 let packet = 1_024_000.0 / sample_rate as f64;
