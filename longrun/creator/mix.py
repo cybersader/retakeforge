@@ -250,7 +250,7 @@ def test_d_early_rewind_first_second():
     _, pos, _ = lib.wait_text(["Start Recording", "Recording"], limit=20, name="mix-d-ready", region=(1030, 420, 1440, 620))
     if not pos:
         pos = (1135, 512)
-    lib.click_xy(pos[0], pos[1], wait=0.40)
+    lib.click_xy(pos[0], pos[1], wait=0.20)
     lib.key("shift+r", wait=0.55)
     raw = lib.picture("mix-d-after-early-rewind")
     txt = lib.ocr_text(lib.words(raw)).lower()
@@ -327,13 +327,13 @@ def test_g_left_out_notice():
     time.sleep(14)
     lib.key("shift+r", wait=1.8)
     lib.picture("mix-g-rewind-18s")
-    txt1 = lib.ocr_crop(920, 842, 395, 52)
+    txt1 = lib.ocr_crop(1085, 848, 230, 38, psm=7)
     time.sleep(1.4)
     lib.picture("mix-g-rewind-32s")
-    txt2 = lib.ocr_crop(920, 842, 395, 52)
+    txt2 = lib.ocr_crop(1085, 848, 230, 38, psm=7)
     time.sleep(7.5)
     lib.picture("mix-g-rewind-107s")
-    txt3 = lib.ocr_crop(920, 842, 395, 52)
+    txt3 = lib.ocr_crop(1085, 848, 230, 38, psm=7)
 
     def parse_left_out(s):
         m = re.search(r"left\s+out\s*[:;]?\s*(\d+)\s*second", s, re.IGNORECASE)

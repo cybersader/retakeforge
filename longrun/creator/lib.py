@@ -1119,7 +1119,7 @@ def mark_pos_ms(mark):
     return int(mark.get("positionMs") if mark.get("positionMs") is not None else mark.get("position_ms", -1))
 
 
-def ocr_crop(x, y, w, h, blue=False):
+def ocr_crop(x, y, w, h, blue=False, psm=6):
     """Grab a small screen crop and run 300% upscaled single-line/sparse OCR."""
     raw = tools(
         "ffmpeg", "-nostdin", "-v", "error", "-f", "x11grab", "-draw_mouse", "0",
@@ -1137,7 +1137,7 @@ def ocr_crop(x, y, w, h, blue=False):
     if not big:
         return ""
     return tools(
-        "nice", "-n", "19", "tesseract", "-", "-", "--psm", "6",
+        "nice", "-n", "19", "tesseract", "-", "-", "--psm", str(psm),
         capture=True, input_bytes=big, env={"OMP_THREAD_LIMIT": "1"},
     ).stdout.decode("utf8", "replace").strip()
 

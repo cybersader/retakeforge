@@ -36,7 +36,7 @@ def main():
     time.sleep(10)
     lib.picture("diskfull-while-full")
     txt = lib.ocr_text().lower()
-    saw_stop = ("disk is full" in txt) or ("recording stopped" in txt) or ("no space" in txt)
+    saw_stop = any(k in txt for k in ("disk is full", "drive is full", "recordings is full", "recording stopped", "no space"))
     lib.say(f"screen reported recording stopped on full disk", saw_stop)
 
     # Confirm footage stopped growing while disk is full
