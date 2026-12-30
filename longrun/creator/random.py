@@ -194,7 +194,10 @@ def main():
             close_cur_span(rel_t)
             paused = True
         elif act == "resume":
-            cur_take()["spans"].append([rel_t, None])
+            if cur_take()["state"] != "active":
+                segments[-1].append({"spans": [[rel_t, None]], "state": "active", "press_idx": idx})
+            else:
+                cur_take()["spans"].append([rel_t, None])
             paused = False
         elif act == "rewind":
             ct = cur_take()
@@ -225,7 +228,10 @@ def main():
         lib.key("space", wait=0.2)
         idx += 1
         presses.append({"idx": idx, "t": round(rel_t, 2), "action": "resume", "key": "space"})
-        cur_take()["spans"].append([rel_t, None])
+        if cur_take()["state"] != "active":
+            segments[-1].append({"spans": [[rel_t, None]], "state": "active", "press_idx": idx})
+        else:
+            cur_take()["spans"].append([rel_t, None])
         paused = False
     time.sleep(4.0)
     t_end = time.monotonic() - t0
