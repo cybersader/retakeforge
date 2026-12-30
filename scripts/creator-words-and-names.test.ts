@@ -91,7 +91,6 @@ describe("help overlay shortcut grouping", () => {
 describe("Action Bar button titles", () => {
   test("each Action Bar hover title includes the shortcut once and no middle dots", () => {
     for (const def of ACTION_DEFS) {
-      if (def.id === "rewind") continue;
       const entry = ACTION_CATALOG.find((e) => e.actionBarId === def.id);
       const keys = entry ? keysForEntry(entry).map((k) => fmtKeysFor(k, false)).join("/") : undefined;
       const title = actionButtonTitle({ title: def.title, keys });

@@ -55,12 +55,14 @@ export function useGlobalShortcuts() {
   // Rust → resolve and run the canonical command.
   onMount(async () => {
     const { listen } = await import("@tauri-apps/api/event");
-    const un = await listen<string>("forge-command", (event) => {
-      const id = event.payload;
+    const un = await listen<{ id: string; atMs: number }>("forge-command", (event) => {
+      const { id, atMs } = event.payload;
+      // Both sides read the clock of this computer.
+      const invocation = { source: "global" as const, ageMs: Math.max(0, Date.now() - atMs) };
       const commands = reg?.commands() ?? [];
       const command = resolveCommand(commands, id);
       if (!command) {
-        void dispatchCommandById(commands, id, { source: "global" });
+        void dispatchCommandById(commands, id, invocation);
         return;
       }
       const blocked = focusedGlobalGuardReason(command);
@@ -71,7 +73,7 @@ export function useGlobalShortcuts() {
         });
         return;
       }
-      void dispatchCommand(command, { source: "global" });
+      void dispatchCommand(command, invocation);
     });
     // The desktop (not us) changed a portal-owned key: adopt the re-derived set.
     const unChanged = await listen<GlobalBindResult[]>("forge-global-shortcuts-changed", (event) => {

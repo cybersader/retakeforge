@@ -3,6 +3,7 @@ import { theme, setTheme, type Theme } from "../lib/theme";
 import { VARIANT_AXES, variant, setVariant, CUSTOM_TOKENS, customToken, setCustomToken, resetCustomTokens } from "../lib/appearance";
 import { TAKE_STATE_DEFS, stateLabel, setStateLabel, resetStateLabels, PROJECTION_LABEL } from "../lib/takeStates";
 import { actionDefsOrdered, isActionVisible, setActionVisible, moveAction, moveActionTo, resetActions } from "../lib/actions";
+import { noteRewindSeconds, rewindChoices, secondsOf } from "../lib/rewindSeconds";
 import { makeDrag } from "../lib/useDrag";
 import { Icon } from "./shared/Icon";
 import { markerTypes, updateMarkerType, addMarkerType, removeMarkerType, resetMarkerTypes, feedsFor, MARKER_BEHAVIOR_LABEL, STAGE_SHORT, STAGE_LABEL, WORKFLOW_STAGES, type MarkerBehaviorKind } from "../lib/markerTypes";
@@ -188,6 +189,7 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
     void import("@tauri-apps/api/core").then(async ({ invoke }) => {
       try {
         setAppSettings(await invoke("get_settings"));
+        noteRewindSeconds(appSettings());
         setDataDir(await invoke<string>("get_data_dir"));
       } catch (e) {
         console.warn("get_settings failed:", e);
@@ -203,6 +205,7 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("update_settings", { settings: next });
+        noteRewindSeconds(next);
         setSettingsNote(note);
       } catch (e) {
         setSettingsNote(`Save failed: ${e}`);
@@ -311,7 +314,8 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
     { name: "Markers", hint: "Marker types, behaviors, and which stages they feed", tab: "markers", keys: "marker flag chapter note highlight cut behavior taxonomy feeds" },
     { name: "Keyboard shortcuts", hint: "View and rebind hotkeys, including global ones", tab: "hotkeys", keys: "hotkey shortcut keyboard keybinding rebind global keys" },
     { name: "Automation", hint: "OBS check and monitor follow scene switching", tab: "automation", keys: "automation obs scene switcher monitor follow advanced diagnostic probe websocket version scenes" },
-    { name: "Buffer length", hint: "How much recent video is kept in memory", tab: "buffer", keys: "buffer length memory seconds rewind ring rolling" },
+    { name: "Buffer length", hint: "How much recent video is kept in memory", tab: "buffer", keys: "buffer length memory seconds ring rolling" },
+    { name: "Default rewind jump", hint: "How many seconds Rewind leaves out", tab: "buffer", keys: "rewind seconds back stumble leave out" },
     { name: "Media backend", hint: "Choose FFmpeg or ArtCraft", tab: "media", keys: "advanced ffmpeg artcraft codec export thumbnails" },
     { name: "General", hint: "App-wide preferences", tab: "general", keys: "general preferences app misc" },
     { name: "Updates", hint: "See if there is a newer version, and choose Stable, Beta or Alpha", tab: "updates", keys: "updates update channel stable beta alpha version" },
@@ -1047,7 +1051,7 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                     <div class="min-w-0">
                       <div class="text-sm text-text-primary">Rolling window</div>
                       <div class="text-xs text-text-secondary">
-                        How much recent footage stays in memory for instant rewind/preview (about 30 MB per
+                        How much recent footage stays in memory for the preview (about 30 MB per
                         30 s at 8 Mbit/s). Recordings are NOT limited by this: every recorded take is
                         kept on disk. Applies on the next launch.
                       </div>
@@ -1072,43 +1076,20 @@ export function ForgeSettings(props: { open: boolean; onClose: () => void; initi
                   </div>
                   <div class="flex items-center justify-between gap-3">
                     <div class="min-w-0">
-                      <div class="text-sm text-text-primary">Rewind keeps footage</div>
+                      <div class="text-sm text-text-primary">Default rewind jump</div>
                       <div class="text-xs text-text-secondary">
-                        Non-destructive (default): rewinding keeps everything. The old take stays as a
-                        kept part. Destructive: rewound footage is dropped from the buffer.
+                        Rewind leaves out this much of the end of the running Take and goes on recording. The
+                        cut is at a keyframe, so it can be a little more. A shorter Take begins again.
                       </div>
                     </div>
                     <div class="inline-flex shrink-0 gap-px rounded bg-surface-inset p-0.5">
-                      <For each={[{ v: "non-destructive", l: "Keep (recommended)" }, { v: "destructive", l: "Drop" }]}>
-                        {(o) => (
-                          <button
-                            onClick={() => void saveAppSetting({ rewind_mode: o.v })}
-                            class={
-                              "rounded-[3px] px-3 py-1 text-xs font-medium " +
-                              (appSettings()?.rewind_mode === o.v
-                                ? "bg-accent text-accent-contrast"
-                                : "text-text-secondary hover:text-text-primary")
-                            }
-                          >
-                            {o.l}
-                          </button>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                  <div class="flex items-center justify-between gap-3">
-                    <div class="min-w-0">
-                      <div class="text-sm text-text-primary">Default rewind jump</div>
-                      <div class="text-xs text-text-secondary">How far the Rewind verb jumps back.</div>
-                    </div>
-                    <div class="inline-flex shrink-0 gap-px rounded bg-surface-inset p-0.5">
-                      <For each={[5, 10, 15, 30]}>
+                      <For each={rewindChoices(secondsOf(appSettings()))}>
                         {(secs) => (
                           <button
                             onClick={() => void saveAppSetting({ default_rewind_seconds: secs })}
                             class={
                               "rounded-[3px] px-3 py-1 text-xs font-medium " +
-                              (Number(appSettings()?.default_rewind_seconds) === secs
+                              (secondsOf(appSettings()) === secs
                                 ? "bg-accent text-accent-contrast"
                                 : "text-text-secondary hover:text-text-primary")
                             }

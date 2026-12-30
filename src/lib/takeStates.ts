@@ -30,7 +30,7 @@ export const TAKE_STATE_DEFS: TakeStateDef[] = [
   { key: "alternative", label: "Alternative", short: "ALT", glyph: "○", dot: "bg-take-alternative", badge: "bg-take-alternative text-black", text: "text-take-alternative", projection: "backup" },
   { key: "discarded", label: "Discarded", short: "DISC", glyph: "✕", dot: "bg-take-discarded", badge: "bg-take-discarded text-white", text: "text-take-discarded", projection: "excluded" },
   { key: "superseded", label: "Superseded", short: "SUP", glyph: "↩", dot: "bg-take-superseded", badge: "bg-take-superseded text-black", text: "text-take-superseded", projection: "excluded" },
-  { key: "abandoned", label: "Abandoned", short: "ABD", glyph: "∅", dot: "bg-take-abandoned", badge: "bg-take-abandoned text-white", text: "text-take-abandoned", projection: "scrapped" },
+  { key: "abandoned", label: "Left out", short: "OUT", glyph: "∅", dot: "bg-take-abandoned", badge: "bg-take-abandoned text-white", text: "text-take-abandoned", projection: "scrapped" },
 ];
 
 const DEFAULTS: Record<string, TakeStateDef> = Object.fromEntries(TAKE_STATE_DEFS.map((d) => [d.key, d]));
@@ -39,7 +39,7 @@ export const PROJECTION_LABEL: Record<Projection, string> = {
   ships: "Ships in the output",
   backup: "Kept as a backup",
   excluded: "Excluded from the output",
-  scrapped: "Scrapped (empty/abandoned)",
+  scrapped: "Left out by Rewind",
 };
 
 // Configurable label overrides (persisted). localStorage now; 3-tier settings scope later.

@@ -17,7 +17,7 @@ export interface ActionDef {
 }
 
 export const ACTION_DEFS: ActionDef[] = [
-  { id: "rewind", icon: "⏪", lucide: "replay", label: "Rewind", title: "Scrap this take and start fresh · the take is discarded, not kept. Partial rewind coming.", group: 1 },
+  { id: "rewind", icon: "⏪", lucide: "replay", label: "Rewind", title: "Leave out the last seconds and go on recording", group: 1 },
   { id: "segment", icon: "＋", lucide: "plus", label: "Segment", title: "Start a new segment", group: 1 },
   { id: "take", icon: "＋", lucide: "plus", label: "Take", title: "Keep this take as Good and start a fresh take in this segment", group: 1 },
   { id: "retry", icon: "↺", lucide: "refresh", label: "Retry", title: "Keep this take as an Alternative backup and start a fresh take", group: 1 },
@@ -108,3 +108,16 @@ export function moveActionTo(id: string, toIndex: number) {
   });
 }
 export function resetActions() { setCfg({ hidden: [], shown: [], order: [] }); }
+
+/**
+ * Keep the object of every item that says the same as before. The bar builds a button anew for a new
+ * object, and a recording updates it every second. A button that is replaced between pressing and
+ * releasing the mouse loses the click. Handlers do not count: they only depend on the id.
+ */
+export function keepUnchanged<T extends { id: string }>(before: T[], next: T[]): T[] {
+  return next.map((item) => {
+    const old = before.find((candidate) => candidate.id === item.id);
+    const keys = Object.keys(item) as (keyof T)[];
+    return old && keys.every((key) => typeof item[key] === "function" || old[key] === item[key]) ? old : item;
+  });
+}

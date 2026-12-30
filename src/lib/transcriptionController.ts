@@ -27,6 +27,8 @@ export interface TranscriptControlApi {
 export interface TranscriptTarget {
   takeRef: TakeRef;
   takeOwnershipId: TakeOwnershipId;
+  /** The footage of the Take. Undo can change it, and then an older transcript is out of date. */
+  footage?: string;
 }
 
 export interface UserSafeFailure {
@@ -151,7 +153,7 @@ function safePayloadFailure(error: TranscriptFailureSummary | null, fallback: st
 
 function targetKey(target: TranscriptTarget): string {
   const { project, segment, take } = target.takeRef;
-  return `${project}/${segment}/${take}/${target.takeOwnershipId}`;
+  return `${project}/${segment}/${take}/${target.takeOwnershipId}/${target.footage ?? ""}`;
 }
 
 function validPayload(payload: TranscriptUpdatedPayload, target: TranscriptTarget): boolean {
@@ -612,7 +614,9 @@ const PHASE_LABEL: Record<TranscriptPhase, string> = {
 };
 
 export function transcriptStatusText(payload: TranscriptUpdatedPayload | null): string {
-  if (!payload || payload.status === "none") return "No transcript yet.";
+  if (!payload || payload.status === "none") {
+    return payload?.staleArtifactAvailable ? "No transcript yet. The previous transcript was preserved." : "No transcript yet.";
+  }
   if (payload.status === "ok") return "Transcript is ready.";
   if (payload.status === "failed") {
     const detail = safePayloadFailure(payload.error, "Transcription did not complete.")?.message

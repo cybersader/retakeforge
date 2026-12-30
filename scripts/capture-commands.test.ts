@@ -34,13 +34,13 @@ function harness() {
     },
     retry: action("retry"),
     newTake: action("newTake"),
-    abandonActive: action("abandonActive"),
+    rewind: action("rewind"),
     setTakeState: action("setTakeState") as ProjectActions["setTakeState"],
     addMarker: action("addMarker") as ProjectActions["addMarker"],
     markRecording: action("markRecording") as ProjectActions["markRecording"],
   } satisfies Pick<
     ProjectActions,
-    "newSegment" | "startRecording" | "retry" | "newTake" | "abandonActive" | "setTakeState" | "addMarker" | "markRecording"
+    "newSegment" | "startRecording" | "retry" | "newTake" | "rewind" | "setTakeState" | "addMarker" | "markRecording"
   >;
   const controller = new CaptureCommandController({
     state: {
@@ -75,6 +75,17 @@ function harness() {
 }
 
 describe("CaptureCommandController", () => {
+  test("the Rewind key works only in Capture, and the global one everywhere", async () => {
+    const h = harness();
+    h.setPreview({ projectId: h.project.id, hidden: true });
+    expect(h.controller.status("capture.rewind", { source: "local" })).toEqual({ available: false, reason: "This key works in Capture." });
+    await h.controller.run("capture.rewind", { source: "global", ageMs: 40 });
+    expect(h.calls).toEqual([{ action: "rewind", args: [40] }]);
+    h.setPreview({ projectId: h.project.id, hidden: false });
+    await h.controller.run("capture.rewind", { source: "local", ageMs: 0 });
+    expect(h.calls).toHaveLength(2);
+  });
+
   test("the backend decides whether something is recorded, not an old project", async () => {
     const h = harness();
     h.setArmed(false);
@@ -98,7 +109,7 @@ describe("CaptureCommandController", () => {
     expect(h.calls).toEqual([
       { action: "retry", args: [h.segment.id] },
       { action: "newTake", args: [h.segment.id] },
-      { action: "abandonActive", args: [h.segment.id] },
+      { action: "rewind", args: [undefined] },
     ]);
   });
 

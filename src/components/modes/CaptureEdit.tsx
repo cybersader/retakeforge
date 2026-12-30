@@ -6,16 +6,18 @@ import { FocusIndicator } from "../shared/FocusIndicator";
 import { ModuleName } from "../shared/ModuleName";
 import { TAKE_STATE } from "../shared/takeState";
 import { stateLabel } from "../../lib/takeStates";
-import { actionButtonTitle, visibleActionDefs } from "../../lib/actions";
+import { followRange, footageOf } from "../../lib/previewRange";
+import { actionButtonTitle, keepUnchanged, visibleActionDefs } from "../../lib/actions";
 import { countLabel } from "../../lib/countLabel";
 import { inspectorEmptyLabel, takeStateBadgeTitle } from "../../lib/creatorUi";
+import { loadRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../../lib/rewindSeconds";
 import { ACTION_CATALOG, keysForEntry } from "../../lib/actionCatalog";
 import { markerTypes, behaviorForKind, MARKER_BEHAVIOR_LABEL, type MarkerBehaviorKind } from "../../lib/markerTypes";
 import { variant } from "../../lib/appearance";
 import { useObsMeter } from "../../lib/useObsMeter";
 import type { TakeTileData } from "../shared/TakeTile";
 import { useProject } from "../../state/projectStore";
-import { dispatchCommandById, refusedCommand, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
+import { dispatchCommandById, pressAge, refusedCommand, useCommands, useFocusRegion, useCommandRegistry, fmtKeys } from "../../lib/commands";
 import { useStreamStats } from "../../lib/useStreamStats";
 import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
@@ -248,7 +250,7 @@ interface ActionItem {
   lucide?: string;
   label?: string;
   title: string;
-  onClick?: () => void;
+  onClick?: (event: Event) => void;
   variant?: "good" | "danger";
   active?: boolean; // toggled-ON state (e.g. Pause showing "Resume" while capture is held) — amber
   group?: number; // divider grouping (registry-driven)
@@ -307,7 +309,7 @@ function ActionBar(props: { items: ActionItem[]; onExport?: () => void; onQuickE
     <button
       // Blur after click so a focused toolbar button does not capture subsequent Space or
       // Enter presses instead of letting the hotkey dispatcher handle them.
-      onClick={(e) => { it.onClick?.(); e.currentTarget.blur(); }}
+      onClick={(e) => { it.onClick?.(e); e.currentTarget.blur(); }}
       // Prevent double-firing when a focused button handles Space/Enter on keyup while the
       // document-level keydown hotkey dispatcher already ran the action (which would toggle
       // pause and immediately resume). Mouse clicks still trigger onClick normally.
@@ -475,18 +477,18 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     }
   });
   // The previewed take's GOP range — only in the REAL app (sim/demo have no fMP4 IPC).
-  // `equals` by take id: the object identity is the <Show keyed> remount key, so it must
-  // stay STABLE across project polls (a growing `last` must not remount the session).
-  const previewRange = createMemo(
-    () => {
+  // The object identity is the <Show keyed> remount key, so it stays the same while a Take grows.
+  const follow = followRange<{ take: string; projectId: number; first: number; last: number; growing: boolean; dur: number; name: string }>();
+  const openedRange = () => {
       const id = previewTakeId();
       if (id == null || !hasTauri() || targetContextProjectId() !== proj.project.id) return undefined;
       for (const s of proj.project.segments) {
         const t = s.takes.find((tk) => tk.id === id);
         if (t && t.durationMs > 0) {
           return {
-            key: `${proj.project.id}:${takeKey(t)}`,
+            take: `${proj.project.id}:${takeKey(t)}`,
             projectId: proj.project.id,
+            growing: proj.project.recordingTakeId === id,
             first: t.bufferRange.firstGopIndex,
             last: t.bufferRange.lastGopIndex,
             dur: t.durationMs,
@@ -495,10 +497,8 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         }
       }
       return undefined;
-    },
-    undefined,
-    { equals: (a, b) => a?.key === b?.key },
-  );
+  };
+  const previewRange = createMemo<ReturnType<typeof follow>>((mounted) => follow(mounted, openedRange()));
   // Whether a Take is open (previewActive) is
   // separate from whether playback is running (playWanted). In the 'select' take-click
   // variant, clicking a take loads it paused at the first frame so play/Space starts
@@ -628,6 +628,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
       takeRef: { project: proj.project.id, segment: on.segmentId, take: on.takeId },
       takeOwnershipId: takeOnPageData()?.takeOwnershipId,
       recordingTake: proj.project.recordingTakeId === on.takeId,
+      footage: footageOf(takeOnPageData()),
     };
   };
   // marker ticks for the previewed take's scrubber (positionMs → % of take length).
@@ -938,15 +939,16 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     const key = entry && keysForEntry(entry)[0];
     return key ? `Press ${fmtKeys(key)} to continue` : "Click Resume to continue";
   };
-  const fireAction = (actionBarId: string) => {
+  const fireAction = (actionBarId: string, press: Event) => {
     const commandId = actionCommand(actionBarId);
     if (!commandId) return;
-    void capture.run(commandId, { source: "ui" }).catch((error) =>
+    void capture.run(commandId, { source: "ui", ageMs: pressAge(press) }).catch((error) =>
       log.warn("action", `${commandId} failed: ${error}`),
     );
   };
-  const actionItems = (): ActionItem[] =>
-    visibleActionDefs().map((d) => {
+  void loadRewindSeconds();
+  const actionItems = createMemo<ActionItem[]>((before) =>
+    keepUnchanged(before, visibleActionDefs().map((d) => {
       // Resolve the button's hotkey from the unified action catalog (override or default).
       const ent = ACTION_CATALOG.find((e) => e.actionBarId === d.id);
       const keys = ent ? keysForEntry(ent).map(fmtKeys).join("/") : undefined;
@@ -956,18 +958,18 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         group: d.group,
         icon: d.id === "pause" ? (isPaused() ? "▶" : "⏸") : d.icon,
         lucide: d.id === "pause" ? (isPaused() ? "play" : "pause") : d.lucide,
-        label: d.id === "pause" ? (isPaused() ? "Resume" : "Pause") : d.label,
-        title: d.title,
+        label: d.id === "pause" ? (isPaused() ? "Resume" : "Pause") : d.id === "rewind" ? rewindLabel(rewindSeconds()) : d.label,
+        title: d.id === "rewind" ? rewindHint(rewindSeconds()) : d.title,
         variant: d.variant,
         // Pause lights up amber while capture is held — the button itself shows the state
         // (was just an icon/label swap that read as "nothing happened").
         active: d.id === "pause" && isPaused(),
-        onClick: () => fireAction(d.id),
+        onClick: (press) => fireAction(d.id, press),
         disabled: !status.available,
         disabledReason: status.reason,
         keys,
       };
-    });
+    })), []);
 
   const moveSel = (d: number) => {
     const list = segments();

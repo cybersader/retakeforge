@@ -13,6 +13,8 @@
 import type { MarkerBehavior, Project, Segment, Take, TakeState } from "../types/primitives";
 import type { ProjectSource } from "../state/projectStore";
 import { demoProject } from "../demo/sampleProject";
+import { rewindSeconds } from "../lib/rewindSeconds";
+import { rewindTake } from "../lib/rewindTake";
 
 export interface SimProjectSource extends ProjectSource {
   /** Deterministic one-GOP step for focused tests and preview harnesses. */
@@ -257,13 +259,8 @@ export function makeSimSource(tickMs = 1000): SimProjectSource {
       emit();
       return ret();
     },
-    abandonActive: (segId) => {
-      // Scrap the take that's recording (Rewind) — then clear the pointer so the next GOP starts
-      // a fresh recording take.
-      const t = findTake(project.recordingTakeId)
-        ?? project.segments.find((s) => s.id === segId)?.takes.find((x) => x.state === "active");
-      if (t) t.state = "abandoned";
-      project.recordingTakeId = undefined;
+    rewind: () => {
+      rewindTake(project, rewindSeconds() * 1000, tickMs);
       emit();
       return ret();
     },

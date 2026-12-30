@@ -9,7 +9,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 - Replay remembers which hints you have used or had time to read. To see them again, choose "Show the hints again" in the Back menu or under the three dots on the start screen.
 
+### Changed
+- **Rewind goes back some seconds:** Until now Rewind left out the whole Take, and the setting for the seconds did nothing. Now the part before stays in the video. The last seconds become a row of their own, marked "OUT", and recording goes on behind it. The button shows the number of seconds, and you can change it in Settings under Buffer. A cut is only possible at a keyframe, so Rewind can leave out up to one keyframe interval more, and the new part begins with the next keyframe. To go further back, press again within two seconds. Rewind does not go past a pause or into another Take. If the Take is shorter than the seconds, it begins again. Nothing is deleted: after you stop the stream, Undo puts the seconds back, together with everything you recorded since.
+- The setting "Rewind keeps footage" is gone from the settings. It had no effect on this page.
+- Takes that Rewind left out are called "Left out" instead of "Abandoned".
+
 ### Fixed
+- **One press of a key is one action:** A key that was held down on the recording page ran its action again and again, so one long press on Retry or New Take could do more than you wanted.
+- **A transcript belongs to its footage:** If Rewind or Undo changes the length of a Take, RetakeForge says that the transcript is from before, and no longer shows the old words as ready.
+- **Undo keeps every recorded second in its place:** Undo and Redo around New Segment, New Take, Discard and deleted Takes could leave out a second that was recorded meanwhile, or go on in the wrong Take.
+- **A click on the action bar always counts:** While you recorded, the buttons were built anew about every second. If that happened between pressing and releasing the mouse, the click was lost.
 - **The live preview keeps its picture at every window size:** If you made the window small, for example 800 by 500, the preview turned black until the window was larger again. The recording was right. Now the picture stays while you change the size, and goes on at once.
 - **Back to live always works while a Take opens:** "Cancel" in the middle of the picture disappeared when the Take began to play, so a click could come too late. In Capture, "PREVIEW ESC ✕" at the top left now is the way back. It stays at its place while a Take loads and plays. Escape works as before.
 - **The end of a Take is no fault:** On Linux, RetakeForge took the normal end of a Take for a recording that had changed, and noted that in its log.
