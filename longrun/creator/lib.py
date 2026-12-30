@@ -769,8 +769,57 @@ def find_play_icons(raw, x0=64, x1=90, y0=150, y1=560):
     return out
 
 
+def _find_preview_box(rgb, w, h):
+    """Locate the synthetic dark-blue video frame inside a 390x230 preview crop."""
+    xs, ys = [], []
+    for y in range(h):
+        row = y * w * 3
+        for x in range(w):
+            o = row + x * 3
+            r, g, b = rgb[o], rgb[o + 1], rgb[o + 2]
+            if b > 95 and b > r + 40 and g > r + 20:
+                xs.append(x)
+                ys.append(y)
+    if len(xs) < 200:
+        return None
+    xs.sort()
+    ys.sort()
+    n = len(xs)
+    x0, x1 = xs[int(n * 0.01)], xs[int(n * 0.99)]
+    y0, y1 = ys[int(n * 0.01)], ys[int(n * 0.99)]
+    if (x1 - x0) < 160 or (y1 - y0) < 90:
+        return None
+    return x0, y0, x1 - x0 + 1, y1 - y0 + 1
+
+
+def _decode_preview_counter(rgb, w, h, box):
+    """Decode the 14-bit dual-row barcode counter from a raw RGB preview crop; returns -1 if unreadable."""
+    if not box:
+        return -1
+    bx0, by0, bw, bh = box
+    word = 0
+    for bit in range(16):
+        cx = bx0 + int(((128 + bit * 24 + 12) / 640.0) * bw)
+        y1 = by0 + int((20.0 / 360.0) * bh)
+        y2 = by0 + int((48.0 / 360.0) * bh)
+        if not (0 <= cx < w and 0 <= y1 < h and 0 <= y2 < h):
+            return -1
+        o1 = (y1 * w + cx) * 3
+        o2 = (y2 * w + cx) * 3
+        v1 = (rgb[o1] + rgb[o1 + 1] + rgb[o1 + 2]) // 3
+        v2 = (rgb[o2] + rgb[o2 + 1] + rgb[o2 + 2]) // 3
+        if abs(v1 - v2) < 50:
+            return -1
+        if v1 > v2:
+            word |= (1 << bit)
+    if (word & 1) != 1 or ((word >> 15) & 1) != 0:
+        return -1
+    return (word >> 1) & 0x3FFF
+
+
 def play_take(row=0, label="play"):
-    """Click the Play icon on a Take row in Segment 1, then verify the preview moves before OCR."""
+    """Click the Play icon on a Take row in Segment 1, sample 4 raw frames without OCR between
+    polls, verify frames genuinely advance across multiple intervals, and check for refusal."""
     _, pos, _ = wait_text(["Segment 1"], limit=15, name=f"{label}-list", region=(0, 60, 600, 400))
     raw = picture()
     icons = find_play_icons(raw)
@@ -779,23 +828,43 @@ def play_take(row=0, label="play"):
     else:
         seg_y = pos[1] if pos else 138
         tx, ty = 77, seg_y + 36 + row * 34
-    click_xy(tx, ty, wait=1.0)
-    # Sample motion right away while the Take is still playing (before OCR runs).
-    bright, moving, luma, diff = False, False, 0.0, 0.0
-    reached_end = False
-    for _ in range(3):
-        bright, moving, luma, diff = preview_check(gap=1.6)
-        if bright and moving:
-            break
-        clk = read_player_clock()
-        if bright and clk is not None and clk[1] >= 3 and clk[0] >= clk[1] - 1:
-            reached_end = True
-            break
-        time.sleep(0.5)
+    click_xy(tx, ty, wait=0.5)
+    # Grab 4 raw preview crops spaced 1.4s apart with zero OCR between samples.
+    w, h = 390, 230
+    frames = []
+    for i in range(4):
+        if i > 0:
+            time.sleep(1.4)
+        frames.append(grab_rgb(w, h, 1045, 160))
+    box = next((_find_preview_box(f, w, h) for f in frames if len(f) == w * h * 3), None)
+    ctrs = [_decode_preview_counter(f, w, h, box) if len(f) == w * h * 3 else -1 for f in frames]
+    diffs = []
+    for a, b in zip(frames, frames[1:]):
+        if a and b and len(a) == len(b):
+            diffs.append(round(sum(abs(p - q) for p, q in zip(a, b)) / len(a), 2))
+        else:
+            diffs.append(0.0)
+    non_empty = [f for f in frames if f]
+    if non_empty:
+        max_luma = max(max(f) for f in non_empty)
+        luma = round(sum(non_empty[0]) / len(non_empty[0]), 1)
+        bright = max_luma > 60 and luma > 18
+    else:
+        luma = 0.0
+        bright = False
+    valid = [c for c in ctrs if c >= 0]
+    if len(valid) >= 3:
+        # Require decoded frame numbers to keep rising across at least two intervals (>1s of video);
+        # a freeze after the first GOP (e.g. [319, 336, 336, 336]) or a moving clock alone fails.
+        moving = len(set(valid)) >= 3 and (valid[-1] - valid[0]) > 30 and (valid[-1] > valid[1] or (len(valid) == 3 and valid[2] > valid[1]))
+    else:
+        moving = sum(1 for d in diffs if d > 1.2) >= 2
+    print(f"PLAY_CHECK {label}: diffs={diffs} ctrs={ctrs} luma={luma} moving={moving}", flush=True)
     raw = picture(f"{label}-playing")
     txt = ocr_text(words(raw, fast=True)).lower()
     refused = ("does not say which video" in txt) or ("preview unavailable" in txt) or ("could not play" in txt)
-    return (not refused) and bright and (moving or reached_end), luma, diff, refused
+    diff_summary = round(diffs[1] if len(diffs) > 1 else (diffs[0] if diffs else 0.0), 2)
+    return (not refused) and bright and moving, luma, diff_summary, refused
 
 
 def export_mp4(dest_path, name="export", timeout_s=120, close_during=False):
