@@ -223,25 +223,26 @@ export function ExportPrep() {
   // Assembled-cut preview: plays every shipping take back-to-back on a virtual timeline.
   // The plan maps each GOP to (seq, baseMs) in output order using backend durations; desktop-only,
   // and keyed remount on plan change cancels any prior session.
-  const [assembled, setAssembled] = createSignal<Array<{ seq: number; baseMs: number }> | undefined>();
+  const [assembled, setAssembled] = createSignal<{
+    items: Array<{ seq: number; baseMs: number; durationMs: number }>;
+    durationMs: number;
+    takes: Array<{ takeId: number; startMs: number; endMs: number }>;
+  } | undefined>();
   const [assembledState, setAssembledState] = createSignal<PreviewState | undefined>();
   const [assembledApi, setAssembledApi] = createSignal<TakePlayerApi | undefined>();
   const [assembledBusy, setAssembledBusy] = createSignal(false);
   // Current position in the assembled cut (ms), driving the timeline strip playhead.
   const [assembledMs, setAssembledMs] = createSignal<number | undefined>();
-  // Currently playing shipping take, computed with the same ordered accumulation as the
-  // playhead and timeline blocks so the highlighted chip matches the frame on screen.
+  const assembledDurationMs = () => assembled()?.durationMs ?? proj.totalOutputMs();
+  // Currently playing shipping take, using the assembled plan's real take spans when open.
   const playingTakeId = createMemo<number | undefined>(() => {
-    if (!assembled() || assembledMs() == null) return undefined;
+    const plan = assembled();
+    if (!plan || assembledMs() == null) return undefined;
     const ms = assembledMs()!;
-    let off = 0;
-    for (const l of proj.exportLanes()) {
-      for (const pt of l.parts.filter((q) => q.ships)) {
-        if (ms < off + pt.durMs) return pt.takeId;
-        off += pt.durMs;
-      }
+    for (const t of plan.takes) {
+      if (ms < t.endMs) return t.takeId;
     }
-    return undefined;
+    return plan.takes[plan.takes.length - 1]?.takeId;
   });
   // Trick-play hover preview on the timeline strip and theater scrubber. Fetches 160x90 JPEG
   // GOP keyframes via tauriThumb (protocol or invoke transport), cached per seq with one
@@ -269,7 +270,7 @@ export function ExportPrep() {
   /** Output-ms → absolute GOP seq: exact via the assembled plan when open, else
    *  proportional inside the take that owns this span (good enough for trick-play). */
   const seqAtMs = (ms: number): number | undefined => {
-    const plan = assembled();
+    const plan = assembled()?.items;
     if (plan?.length) {
       let cur = plan[0];
       for (const p of plan) { if (p.baseMs <= ms) cur = p; else break; }
@@ -295,7 +296,7 @@ export function ExportPrep() {
   };
   const hoverScrub = (e: PointerEvent & { currentTarget: HTMLElement }) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const d = proj.totalOutputMs();
+    const d = assembledDurationMs();
     if (!d || !r.width) return;
     const ms = Math.max(0, Math.min(d, ((e.clientX - r.left) / r.width) * d));
     requestThumb(seqAtMs(ms), e.clientX, r.top, ms);
@@ -336,7 +337,8 @@ export function ExportPrep() {
     const mine = ++opening;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const plan: Array<{ seq: number; baseMs: number }> = [];
+      const items: Array<{ seq: number; baseMs: number; durationMs: number }> = [];
+      const takes: Array<{ takeId: number; startMs: number; endMs: number }> = [];
       let base = 0;
       let skipped = 0; // shipping takes whose footage is gone (pre-spool runs, swept spools)
       for (const seg of proj.project.segments) {
@@ -347,21 +349,23 @@ export function ExportPrep() {
             lastSeq: t.bufferRange.lastGopIndex,
           });
           if (!durs.length) { skipped++; continue; }
+          const startMs = base;
           for (const [seq, durMs] of durs) {
-            plan.push({ seq, baseMs: base });
+            items.push({ seq, baseMs: base, durationMs: durMs });
             base += durMs;
           }
+          takes.push({ takeId: t.id, startMs, endMs: base });
         }
       }
       if (mine !== opening) return; // Closed again while it was read.
-      if (!plan.length) {
+      if (!items.length) {
         setExportStatus("Nothing to preview: no shipping takes have available footage.");
         return;
       }
       // Report skipped takes explicitly so missing on-disk footage is never hidden silently.
       setExportStatus(skipped > 0 ? `Previewing without ${skipped} take${skipped === 1 ? "" : "s"}, footage no longer on disk` : "");
-      log.info("action", `assembled preview: ${plan.length} GOP(s), ~${Math.round(base / 1000)}s${skipped ? `, ${skipped} take(s) skipped (no footage)` : ""}`);
-      setAssembled(plan);
+      log.info("action", `assembled preview: ${items.length} GOP(s), ~${Math.round(base / 1000)}s${skipped ? `, ${skipped} take(s) skipped (no footage)` : ""}`);
+      setAssembled({ items, durationMs: base, takes });
     } catch (e) {
       log.error("action", "Assembled preview not built", {
         command: "get_gop_durations",
@@ -531,14 +535,14 @@ export function ExportPrep() {
                     onPointerLeave={() => setHoverThumb(undefined)}
                     onPointerDown={(e) => {
                       const r = e.currentTarget.getBoundingClientRect();
-                      const d = proj.totalOutputMs();
+                      const d = assembledDurationMs();
                       if (!d || !r.width) return;
                       assembledApi()?.seekMs(Math.max(0, Math.min(d, ((e.clientX - r.left) / r.width) * d)));
                     }}
                   >
                     <div
                       class="absolute inset-y-0 left-0 rounded-full bg-accent"
-                      style={{ width: `${Math.min(100, ((assembledMs() ?? 0) / Math.max(1, proj.totalOutputMs())) * 100)}%` }}
+                      style={{ width: `${Math.min(100, ((assembledMs() ?? 0) / Math.max(1, assembledDurationMs())) * 100)}%` }}
                     />
                     {/* segment boundaries */}
                     <For each={proj.exportLanes().slice(0, -1)}>
@@ -556,7 +560,7 @@ export function ExportPrep() {
                     </For>
                   </div>
                   <span class="shrink-0 font-mono text-xs text-white">
-                    {fmtChapter(assembledMs() ?? 0)} / {fmtChapter(proj.totalOutputMs())}
+                    {fmtChapter(assembledMs() ?? 0)} / {fmtChapter(assembledDurationMs())}
                   </span>
                 </div>
               </Show>
@@ -570,7 +574,7 @@ export function ExportPrep() {
               style={{ "aspect-ratio": ASPECT_CSS[vp.forceAspect] }}
             >
               <div class="absolute left-1.5 top-1.5 z-10 flex items-center gap-1.5 rounded bg-black/55 px-2 py-0.5 text-xs text-white backdrop-blur-sm">
-                Assembled preview, {fmtChapter(proj.totalOutputMs())}
+                Assembled preview, {fmtChapter(assembledDurationMs())}
                 <Show when={assembled()}>
                   <button onClick={closeAssembled} title="Close preview (back to placeholder)" aria-label="Close preview" class="ml-1 inline-flex items-center text-white/70 hover:text-white">
                     <Icon name="x" size={11} />
@@ -596,8 +600,8 @@ export function ExportPrep() {
                   <TakePlayer
                     firstSeq={0}
                     lastSeq={0}
-                    plan={plan()}
-                    durationMs={proj.totalOutputMs()}
+                    plan={plan().items}
+                    durationMs={plan().durationMs}
                     takeName="Assembled cut"
                     onState={setAssembledState}
                     onTime={setAssembledMs}
@@ -691,7 +695,8 @@ export function ExportPrep() {
                                     // Seek slightly past the take boundary (+40ms, about 1 frame)
                                     // so seeking to an exact boundary does not resolve to the
                                     // preceding keyframe from the previous take.
-                                    if (assembledApi()) assembledApi()!.seekMs(blockOffsetMs() + 40);
+                                    const start = assembled()?.takes.find((x) => x.takeId === pt.takeId)?.startMs ?? blockOffsetMs();
+                                    if (assembledApi()) assembledApi()!.seekMs(start + 40);
                                     else void playAssembled();
                                   }}
                                   title={`${l.name} · Take ${pt.n} · ${pt.dur} · click to ${assembledApi() ? "seek here" : "play the cut"}`}
@@ -718,13 +723,13 @@ export function ExportPrep() {
                   <div
                     data-rf-name="Timeline playhead"
                     class="pointer-events-none absolute inset-y-0 z-10 w-px bg-accent shadow-[0_0_3px_var(--token-accent)]"
-                    style={{ left: `${Math.min(100, (assembledMs()! / Math.max(1, proj.totalOutputMs())) * 100)}%` }}
+                    style={{ left: `${Math.min(100, (assembledMs()! / Math.max(1, assembledDurationMs())) * 100)}%` }}
                   />
                 </Show>
               </div>
               <span class="ml-1.5 flex shrink-0 items-center font-mono text-[10px] text-text-secondary">
                 <Show when={assembled() && assembledMs() != null} fallback={fmtChapter(proj.totalOutputMs())}>
-                  {fmtChapter(assembledMs()!)} / {fmtChapter(proj.totalOutputMs())}
+                  {fmtChapter(assembledMs()!)} / {fmtChapter(assembledDurationMs())}
                 </Show>
               </span>
             </div>

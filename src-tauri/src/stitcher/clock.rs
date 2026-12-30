@@ -298,6 +298,51 @@ fn length_of(gop: &GopTimes, shape: &GopShape, lone_picture: Option<i64>) -> i64
     }
 }
 
+/// Real length of each group in a sequence, using the exact same rules as [`OutputClock`]:
+/// stored length when it already reaches past the last picture, otherwise the distance to the
+/// following group of the same recording when they run on without a break, else
+/// [`GopShape::length_alone`] with the picture length learned from neighbours.
+pub fn real_lengths_ms<F>(gops: &[GopTimes], mut continues_to: F) -> Vec<u64>
+where
+    F: FnMut(usize, usize) -> bool,
+{
+    let mut out = vec![0u64; gops.len()];
+    let mut lone_picture: Option<i64> = None;
+    let mut prev_shape: Option<(usize, GopShape)> = None;
+
+    for (i, gop) in gops.iter().enumerate() {
+        let Some(shape) = gop.shape else {
+            out[i] = gop.length_ms.max(0) as u64;
+            continue;
+        };
+        if let Some((before, earlier)) = prev_shape {
+            if continues_to(before, i) {
+                if let Some(distance) = distance_to_next(&gops[before], &earlier, shape.start) {
+                    lone_picture = earlier.picture_hint(distance).or(lone_picture);
+                    out[before] = distance.max(1) as u64;
+                }
+            }
+        }
+        let len = length_of(gop, &shape, lone_picture);
+        let fallback = if len > 0 { len } else { gop.length_ms.max(0) };
+        out[i] = fallback as u64;
+        lone_picture = shape.picture_hint(fallback).or(lone_picture);
+        prev_shape = Some((i, shape));
+    }
+    out
+}
+
+/// Real length of one group seen on its own.
+pub fn real_length_ms(gop: &GopTimes) -> u64 {
+    match gop.shape {
+        Some(shape) => {
+            let len = length_of(gop, &shape, None);
+            (if len > 0 { len } else { gop.length_ms.max(0) }) as u64
+        }
+        None => gop.length_ms.max(0) as u64,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
