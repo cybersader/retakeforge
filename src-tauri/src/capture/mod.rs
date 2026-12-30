@@ -31,7 +31,7 @@ use ipc::*;
 use std::sync::Arc;
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Mutex, MutexGuard,
     },
     thread::JoinHandle,
@@ -127,6 +127,7 @@ pub(crate) struct CaptureService {
     session: Mutex<Session>,
     closed: AtomicBool,
     ffmpeg_ready: AtomicBool,
+    bwdif_state: AtomicU8,
 }
 impl CaptureService {
     pub fn new(feed: Arc<DvrFeed>, server: Arc<RtmpServer<RingBuffer>>) -> Self {
@@ -137,6 +138,7 @@ impl CaptureService {
             session: Mutex::default(),
             closed: AtomicBool::new(false),
             ffmpeg_ready: AtomicBool::new(false),
+            bwdif_state: AtomicU8::new(0),
         }
     }
     pub fn is_active(&self) -> bool {
@@ -245,6 +247,26 @@ impl CaptureService {
         // It is there but slow. Starting the camera will tell, and the next list asks again.
         answer.unwrap_or(ffmpeg::Ffmpeg::Ready)
     }
+    fn deinterlace_available(&self, ffmpeg: ffmpeg::Ffmpeg) -> bool {
+        if cfg!(target_os = "macos") || ffmpeg != ffmpeg::Ffmpeg::Ready {
+            return false;
+        }
+        match self.bwdif_state.load(Ordering::Relaxed) {
+            2 => true,
+            1 => false,
+            _ => match ffmpeg::check_bwdif() {
+                Some(true) => {
+                    self.bwdif_state.store(2, Ordering::Relaxed);
+                    true
+                }
+                Some(false) => {
+                    self.bwdif_state.store(1, Ordering::Relaxed);
+                    false
+                }
+                None => false,
+            },
+        }
+    }
     fn available(&self) -> Result<MutexGuard<'_, Session>, Reject> {
         let session = self.session.try_lock().map_err(|_| Reject::Busy)?;
         let session = self.reap(session, false)?;
@@ -326,6 +348,7 @@ impl CaptureService {
                 device_id,
                 mode_id,
                 duration_secs,
+                deinterlace,
             } => {
                 let mut catalog = self.catalog.try_lock().map_err(|_| Reject::Busy)?;
                 refresh(&mut catalog, Some((catalog_epoch, &device_id)))?;
@@ -340,12 +363,15 @@ impl CaptureService {
                 if !(5..=60).contains(&duration_secs) {
                     return Err(Reject::UnsupportedMode);
                 }
+                let deinterlace = deinterlace && self.deinterlace_available(self.ffmpeg());
                 session.probe.start(
                     device.clone(),
                     mode.clone(),
                     duration_secs,
                     mirror,
-                    probe::camera,
+                    move |device, mode, run, status| {
+                        probe::camera(device, mode, deinterlace, run, status)
+                    },
                 )
             }
             CaptureRequest::Status {} => self
@@ -358,6 +384,7 @@ impl CaptureService {
                 let mut catalog = self.catalog.try_lock().map_err(|_| Reject::Busy)?;
                 let catalog_epoch = refresh(&mut catalog, None)?;
                 let ffmpeg = self.ffmpeg();
+                let deinterlace_available = self.deinterlace_available(ffmpeg);
                 tracing::debug!(name: "rf.camera_catalog", epoch=catalog_epoch);
                 let devices: Vec<_> = catalog
                     .devices
@@ -370,15 +397,16 @@ impl CaptureService {
                     .filter(|d| d.modes.iter().any(|m| m.supported))
                     .count();
                 if ffmpeg == ffmpeg::Ffmpeg::Ready && usable == devices.len() {
-                    tracing::info!(name: "rf.camera_list", count=devices.len(), usable, ffmpeg=?ffmpeg);
+                    tracing::info!(name: "rf.camera_list", count=devices.len(), usable, ffmpeg=?ffmpeg, deinterlace_available);
                 } else {
-                    tracing::warn!(name: "rf.camera_list", count=devices.len(), usable, ffmpeg=?ffmpeg);
+                    tracing::warn!(name: "rf.camera_list", count=devices.len(), usable, ffmpeg=?ffmpeg, deinterlace_available);
                 }
                 Ok(CaptureReply::Devices {
                     catalog_epoch,
                     devices,
                     ffmpeg,
                     system: ffmpeg::system(),
+                    deinterlace_available,
                 })
             }
             CaptureRequest::Start {
@@ -387,6 +415,7 @@ impl CaptureService {
                 mode_id,
                 audio_mode,
                 source_kind,
+                deinterlace,
             } => {
                 let mut catalog = self.catalog.try_lock().map_err(|_| Reject::Busy)?;
                 refresh(&mut catalog, Some((catalog_epoch, &device_id)))?;
@@ -402,6 +431,7 @@ impl CaptureService {
                     .iter()
                     .find(|m| m.mode_id == mode_id && m.supported)
                     .ok_or(Reject::UnsupportedMode)?;
+                let deinterlace = deinterlace && self.deinterlace_available(self.ffmpeg());
                 let control = Arc::new(supervisor::Control::new(Status {
                     run_id: Some(serial.to_string()),
                     state: Phase::Opening,
@@ -413,12 +443,13 @@ impl CaptureService {
                     ..Default::default()
                 }));
                 crate::local_log::CAMERA.store(serial, Ordering::Relaxed);
-                tracing::info!(name: "rf.source", kind="camera", width=mode.width, height=mode.height, fps_num=mode.fps_num, fps_den=mode.fps_den);
+                tracing::info!(name: "rf.source", kind="camera", width=mode.width, height=mode.height, fps_num=mode.fps_num, fps_den=mode.fps_den, deinterlace);
                 let worker = supervisor::spawn(
                     supervisor::Camera {
                         device: device.clone(),
                         mode: mode.clone(),
                         reconnect: platform::can_reconnect(device, &catalog.devices),
+                        deinterlace,
                     },
                     self.server.camera_turn(),
                     control.clone(),

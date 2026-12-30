@@ -178,10 +178,11 @@ pub(super) fn command(
     mode: &CaptureModeDto,
     encoder: &'static str,
     probe: bool,
+    deinterlace: bool,
 ) -> Result<Command, Reject> {
     if !mode.supported
         || !matches!((mode.fps_num, mode.fps_den), (30, 1) | recipe::NTSC)
-        || (encoder == "copy" && mode.pixel_format != "h264")
+        || (encoder == "copy" && (mode.pixel_format != "h264" || deinterlace))
         || mode.width == 0
         || mode.height == 0
         || mode.width > 1920
@@ -203,9 +204,9 @@ pub(super) fn command(
             input,
         ]);
     if probe {
-        recipe::probe_output(&mut cmd, encoder);
+        recipe::probe_output(&mut cmd, encoder, deinterlace);
     } else {
-        recipe::output(&mut cmd, encoder, mode);
+        recipe::output(&mut cmd, encoder, mode, deinterlace);
     }
     Ok(cmd)
 }
@@ -219,15 +220,20 @@ impl Pipe {
         mode: &CaptureModeDto,
         encoder: &'static str,
         probe: bool,
+        deinterlace: bool,
     ) -> Result<Self, Reject> {
         if !device.dto.modes.contains(mode) {
             return Err(Reject::UnsupportedMode);
         }
         let mut cmd: Command = match &device.binding {
             #[cfg(any(test, target_os = "windows"))]
-            Binding::DirectShow(selector) => {
-                super::windows::build_dshow_ffmpeg_args(selector, mode, encoder, probe)?
-            }
+            Binding::DirectShow(selector) => super::windows::build_dshow_ffmpeg_args(
+                selector,
+                mode,
+                encoder,
+                probe,
+                deinterlace,
+            )?,
             #[cfg(any(test, target_os = "macos"))]
             Binding::AvFoundation(index) => {
                 super::macos::build_avfoundation_ffmpeg_args(*index, mode, encoder, probe)?

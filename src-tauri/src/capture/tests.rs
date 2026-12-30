@@ -269,7 +269,7 @@ fn synthetic_camera(num: u32, den: u32) -> Command {
         .output()
         .unwrap();
     if String::from_utf8_lossy(&available.stdout).contains("libopenh264") {
-        recipe::output(&mut cmd, "libopenh264", &mode);
+        recipe::output(&mut cmd, "libopenh264", &mode, false);
     } else {
         cmd.args([
             "-profile:v",
@@ -279,7 +279,7 @@ fn synthetic_camera(num: u32, den: u32) -> Command {
             "-tune",
             "zerolatency",
         ]);
-        recipe::output(&mut cmd, "libx264", &mode);
+        recipe::output(&mut cmd, "libx264", &mode, false);
     }
     cmd
 }
@@ -589,6 +589,7 @@ fn catalog_revalidation_ambiguity_and_fractional_rate_rejection() {
         mode_id: fractional.mode_id.clone(),
         source_kind: SourceKind::Direct,
         audio_mode: AudioMode::SilentSynthetic,
+        deinterlace: false,
     };
     assert_eq!(
         service

@@ -137,7 +137,7 @@ export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, 
 export function createDelaySession(port: DelayPort, initial: Target, capture: CapturePort,
   openStage: (target: Target, delay: StageDelay, show: StageReporter, freshStart: boolean, playNowAt?: number, from?: GoOn) => Playback,
   hidden = () => document.hidden, reviewHost: ReviewPort = reviewPortLive,
-  sleep: { port?: SleepPort; io?: WakeIO } = {}, memory: CameraMemory = {}, menuShowing = () => false) {
+  sleep: { port?: SleepPort; io?: WakeIO } = {}, memory: CameraMemory = {}, menuShowing = () => false, settings?: StartSettings) {
   const [reviewing, setReviewing] = createSignal(false);
   const [reviewRefused, setReviewRefused] = createSignal(false);
   const [deskReviewEligible, setDeskReviewEligible] = createSignal(false);
@@ -164,7 +164,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   let stage: Playback | undefined;
   let poll: ReturnType<typeof setInterval> | undefined;
   let cameraPoll: ReturnType<typeof setInterval> | undefined;
-  const [camera, setCamera] = createSignal(createCameraSetup(capture, memory));
+  const [camera, setCamera] = createSignal(createCameraSetup(capture, memory, settings));
   const [status, showStatus] = createSignal<SessionStatus>("identify");
   const [awakeRefused, setAwakeRefused] = createSignal(false);
   const reportRunning = createStageReport(sleep.port, (sleep.io ?? browserIO).timer, setAwakeRefused);
@@ -249,7 +249,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     if (kept.camera.source === "direct") {
       if (!await lens.stop()) return "camera";
       if (!current()) return;
-      lens = createCameraSetup(capture, memory);
+      lens = createCameraSetup(capture, memory, settings);
       setCamera(lens);
       const started = await lens.restore(kept.camera);
       if (!current()) { void lens.stop(); return; }
@@ -637,7 +637,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         return;
       }
       target = display.target;
-      const next = createCameraSetup(capture, memory);
+      const next = createCameraSetup(capture, memory, settings);
       if (!reviewing()) void review.close(); // Also drops a check that is still on its way.
       batch(() => {
         if (!revoked) forgetDesk();
@@ -804,7 +804,7 @@ export function DelayStage(props: {
       setShows({ playback, from: camera().fromObs() ? "obs" : "auto" });
       return playback;
     }, () => document.hidden, reviewPort, { port: props.host ? props.host.sleep : sleepPortLive },
-    { obsSeen: settings.get("videoFrom") === "obs" }, () => menuOpen());
+    { obsSeen: settings.get("videoFrom") === "obs" }, () => menuOpen(), settings);
   // Only video that really arrives counts, so looking around in the camera window changes nothing.
   createEffect(() => {
     const now = shows();
@@ -960,7 +960,7 @@ export function DelayStage(props: {
   createEffect(() => { if (reviewing() || !visible()) noUndo(); });
   // After Stop, the video that Undo needs comes from the camera that is still open. Another source, a camera that was
   // closed, or the choice not to show it ends the offer, and the camera is released at once.
-  createEffect(on(() => [camera(), camera().fromObs(), camera().device()?.device_id, camera().mode()?.mode_id, settings.get("liveBeforeStart")].map((v, i) => i ? v : camera()),
+  createEffect(on(() => [camera(), camera().fromObs(), camera().device()?.device_id, camera().mode()?.mode_id, camera().deinterlace(), settings.get("liveBeforeStart")].map((v, i) => i ? v : camera()),
     (now, before) => { if (before && untrack(undoable) && untrack(status) === "identify" && now.some((v, i) => v !== before[i])) noUndo(); }));
   createEffect(() => {
     const before = undoable();

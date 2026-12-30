@@ -16,6 +16,7 @@ pub(super) const ARRIVAL_MS: std::ops::RangeInclusive<u64> = 18..=50;
 /// The keyframe distance that every encoder here is told to use.
 pub(super) const GOP_FRAMES: usize = 30;
 pub(super) const NTSC: (u32, u32) = (30000, 1001);
+pub(super) const DEINTERLACE_FILTER: &str = "bwdif=mode=0:parity=auto:deint=0";
 
 pub(super) fn steady_rate(frames: u64, ms: u64) -> bool {
     frames * 1000 >= 29 * ms
@@ -47,6 +48,9 @@ pub(crate) fn mode(
             None
         }
         (30, 1) | NTSC => Some("Choose an even-sized mode up to 1920 x 1080."),
+        (25, 1) | (50, 1) => Some(
+            "Replay only uses 29.97 or 30 pictures per second. Cameras that send 25 or 50 fps are not supported.",
+        ),
         _ => Some("Choose a camera mode with 29.97 or 30 fps."),
     };
     let rate = match (fps_num, fps_den) {
@@ -73,13 +77,14 @@ pub(crate) fn mode(
 }
 
 #[cfg(any(test, target_os = "windows"))]
-pub(super) fn windows_candidates(mode: &CaptureModeDto) -> impl Iterator<Item = &'static str> {
-    mode.copy_eligible.then_some("copy").into_iter().chain([
-        "h264_nvenc",
-        "h264_qsv",
-        "h264_amf",
-        "libx264",
-    ])
+pub(super) fn windows_candidates(
+    mode: &CaptureModeDto,
+    deinterlace: bool,
+) -> impl Iterator<Item = &'static str> {
+    (mode.copy_eligible && !deinterlace)
+        .then_some("copy")
+        .into_iter()
+        .chain(["h264_nvenc", "h264_qsv", "h264_amf", "libx264"])
 }
 
 #[cfg(any(test, target_os = "macos"))]
@@ -91,21 +96,30 @@ pub(super) fn macos_candidates(mode: &CaptureModeDto) -> impl Iterator<Item = &'
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use macos_candidates as candidates;
+pub(super) fn candidates(
+    mode: &CaptureModeDto,
+    _deinterlace: bool,
+) -> impl Iterator<Item = &'static str> {
+    macos_candidates(mode)
+}
 #[cfg(target_os = "windows")]
 pub(super) use windows_candidates as candidates;
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-pub(super) fn candidates(_: &CaptureModeDto) -> impl Iterator<Item = &'static str> {
+pub(super) fn candidates(_: &CaptureModeDto, _: bool) -> impl Iterator<Item = &'static str> {
     std::iter::once("libx264")
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn candidates(mode: &CaptureModeDto) -> impl Iterator<Item = &'static str> {
+pub(super) fn candidates(
+    mode: &CaptureModeDto,
+    deinterlace: bool,
+) -> impl Iterator<Item = &'static str> {
     use std::path::Path;
     candidates_for(
         mode,
         Path::new("/proc/driver/nvidia/version").exists()
             || Path::new("/sys/module/nvidia_drm").exists(),
+        deinterlace,
     )
 }
 
@@ -113,13 +127,14 @@ pub(super) fn candidates(mode: &CaptureModeDto) -> impl Iterator<Item = &'static
 fn candidates_for(
     mode: &CaptureModeDto,
     nvidia_present: bool,
+    deinterlace: bool,
 ) -> impl Iterator<Item = &'static str> {
     let encoders = if nvidia_present {
         ["h264_nvenc", "h264_vaapi", "h264_qsv"]
     } else {
         ["h264_vaapi", "h264_qsv", "h264_nvenc"]
     };
-    mode.copy_eligible
+    (mode.copy_eligible && !deinterlace)
         .then_some("copy")
         .into_iter()
         .chain(encoders)
@@ -134,8 +149,237 @@ mod tests {
     fn assert_order(nvidia: bool, encoders: [&str; 5]) {
         let mjpeg = mode("mjpeg", 1920, 1080, 30, 1);
         let h264 = mode("h264", 1920, 1080, 30, 1);
-        assert!(candidates_for(&mjpeg, nvidia).eq(encoders));
-        assert!(candidates_for(&h264, nvidia).eq(std::iter::once("copy").chain(encoders)));
+        assert!(candidates_for(&mjpeg, nvidia, false).eq(encoders));
+        assert!(candidates_for(&h264, nvidia, false).eq(std::iter::once("copy").chain(encoders)));
+        assert!(candidates_for(&h264, nvidia, true).eq(encoders));
+    }
+
+    #[test]
+    fn pal_25_and_50_fps_modes_stay_refused_with_plain_words() {
+        for (num, den) in [(25, 1), (50, 1)] {
+            let pal = mode("yuyv422", 720, 576, num, den);
+            assert!(!pal.supported);
+            let reason = pal.unsupported_reason.as_deref().unwrap_or("");
+            assert!(reason.contains("29.97 or 30"), "{reason}");
+            assert!(reason.contains("25 or 50"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn switch_off_ffmpeg_args_are_byte_for_byte_identical_for_every_os_and_encoder() {
+        let collect = |cmd: Command| -> Vec<String> {
+            cmd.get_args()
+                .map(|a| a.to_str().unwrap().to_owned())
+                .collect()
+        };
+        fn expected_tail<'a>(encoder: &'a str, rate: &'a str, probe: bool) -> Vec<&'a str> {
+            let mut v = vec!["-map", "0:v:0", "-an", "-c:v", encoder];
+            if encoder != "copy" {
+                if encoder == "libx264" {
+                    v.extend([
+                        "-profile:v",
+                        "baseline",
+                        "-preset",
+                        "veryfast",
+                        "-tune",
+                        "zerolatency",
+                        "-flags",
+                        "+cgop",
+                        "-sc_threshold",
+                        "0",
+                    ]);
+                }
+                match encoder {
+                    "h264_nvenc" => v.extend(["-zerolatency", "1"]),
+                    "h264_qsv" => v.extend(["-async_depth", "1"]),
+                    "h264_amf" => v.extend(["-usage", "lowlatency"]),
+                    "h264_videotoolbox" => v.extend(["-realtime", "1", "-allow_sw", "0"]),
+                    _ => {}
+                }
+                let vf = match encoder {
+                    "h264_vaapi" => "format=nv12,hwupload",
+                    "h264_qsv" | "h264_nvenc" | "h264_amf" => "format=nv12",
+                    _ => "format=yuv420p",
+                };
+                v.extend(["-vf", vf]);
+                if probe {
+                    v.extend(["-fps_mode", "passthrough", "-enc_time_base", "1:1000"]);
+                } else {
+                    v.extend(["-r", rate, "-fps_mode", "cfr"]);
+                }
+                v.extend([
+                    "-g",
+                    "30",
+                    "-keyint_min",
+                    "30",
+                    "-bf",
+                    "0",
+                    "-threads",
+                    "2",
+                    "-b:v",
+                    "8M",
+                ]);
+            }
+            v.extend([
+                "-f",
+                "flv",
+                "-flvflags",
+                "no_metadata+no_duration_filesize+no_sequence_end",
+                "-flush_packets",
+                "1",
+                "pipe:1",
+            ]);
+            v
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let h264 = mode("h264", 1920, 1080, 30, 1);
+            let mjpeg = mode("mjpeg", 1280, 720, 30000, 1001);
+            for (selected, rate, encoders) in [
+                (&h264, "30/1", &["copy"][..]),
+                (
+                    &mjpeg,
+                    "30000/1001",
+                    &[
+                        "h264_vaapi",
+                        "h264_qsv",
+                        "h264_nvenc",
+                        "libopenh264",
+                        "libx264",
+                    ][..],
+                ),
+            ] {
+                for &encoder in encoders {
+                    for probe in [false, true] {
+                        let cmd = if probe {
+                            probe_command(selected, 9, encoder, false)
+                        } else {
+                            command(selected, 9, encoder, false)
+                        };
+                        let mut want =
+                            vec!["-hide_banner", "-loglevel", "error", "-nostdin", "-nostats"];
+                        if encoder == "h264_vaapi" {
+                            want.extend(["-vaapi_device", "/dev/dri/renderD128"]);
+                        }
+                        let size = format!("{}x{}", selected.width, selected.height);
+                        want.extend([
+                            "-f",
+                            "v4l2",
+                            "-input_format",
+                            selected.pixel_format.as_ref(),
+                            "-video_size",
+                            &size,
+                            "-framerate",
+                            rate,
+                            "-i",
+                            "/proc/self/fd/9",
+                        ]);
+                        want.extend(expected_tail(encoder, rate, probe));
+                        let want: Vec<String> = want.into_iter().map(str::to_owned).collect();
+                        assert_eq!(collect(cmd), want, "linux {encoder} probe={probe}");
+                    }
+                }
+            }
+        }
+
+        // Windows (DirectShow) and macOS (AVFoundation) across all encoders.
+        let win_h264 = mode("h264", 1920, 1080, 30, 1);
+        let win_yuyv = mode("yuyv422", 720, 480, 30000, 1001);
+        for (selected, rate, opt, encoders) in [
+            (&win_h264, "30/1", ["-vcodec", "h264"], &["copy"][..]),
+            (
+                &win_yuyv,
+                "30000/1001",
+                ["-pixel_format", "yuyv422"],
+                &["h264_nvenc", "h264_qsv", "h264_amf", "libx264"][..],
+            ),
+        ] {
+            for &encoder in encoders {
+                for probe in [false, true] {
+                    let cmd = super::super::windows::build_dshow_ffmpeg_args(
+                        "Cam", selected, encoder, probe, false,
+                    )
+                    .unwrap();
+                    let size = format!("{}x{}", selected.width, selected.height);
+                    let mut want = vec![
+                        "-hide_banner",
+                        "-nostdin",
+                        "-nostats",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "dshow",
+                        opt[0],
+                        opt[1],
+                        "-video_size",
+                        &size,
+                        "-framerate",
+                        rate,
+                        "-i",
+                        "video=Cam",
+                    ];
+                    want.extend(expected_tail(encoder, rate, probe));
+                    let want: Vec<String> = want.into_iter().map(str::to_owned).collect();
+                    assert_eq!(collect(cmd), want, "windows {encoder} probe={probe}");
+                }
+            }
+        }
+
+        let mac = mode("auto", 1920, 1080, 30, 1);
+        for encoder in ["h264_videotoolbox", "libx264"] {
+            for probe in [false, true] {
+                let cmd =
+                    super::super::macos::build_avfoundation_ffmpeg_args(0, &mac, encoder, probe)
+                        .unwrap();
+                let mut want = vec![
+                    "-hide_banner",
+                    "-nostdin",
+                    "-nostats",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "avfoundation",
+                    "-video_size",
+                    "1920x1080",
+                    "-framerate",
+                    "30/1",
+                    "-i",
+                    "0:none",
+                ];
+                want.extend(expected_tail(encoder, "30/1", probe));
+                let want: Vec<String> = want.into_iter().map(str::to_owned).collect();
+                assert_eq!(collect(cmd), want, "macos {encoder} probe={probe}");
+            }
+        }
+    }
+
+    #[test]
+    fn switch_on_prepends_bwdif_once_for_every_encoder() {
+        let m = mode("uyvy422", 720, 480, 30000, 1001);
+        for (encoder, expected_vf) in [
+            (
+                "h264_vaapi",
+                "bwdif=mode=0:parity=auto:deint=0,format=nv12,hwupload",
+            ),
+            ("h264_qsv", "bwdif=mode=0:parity=auto:deint=0,format=nv12"),
+            ("h264_nvenc", "bwdif=mode=0:parity=auto:deint=0,format=nv12"),
+            ("h264_amf", "bwdif=mode=0:parity=auto:deint=0,format=nv12"),
+            (
+                "libopenh264",
+                "bwdif=mode=0:parity=auto:deint=0,format=yuv420p",
+            ),
+            ("libx264", "bwdif=mode=0:parity=auto:deint=0,format=yuv420p"),
+        ] {
+            let mut cmd = Command::new("ffmpeg");
+            output(&mut cmd, encoder, &m, true);
+            let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+            assert!(
+                args.windows(2).any(|w| w == ["-vf", expected_vf]),
+                "{encoder}: {args:?}"
+            );
+            assert_eq!(args.iter().filter(|&&a| a == "-c:v").count(), 1);
+        }
     }
 
     #[test]
@@ -160,8 +404,8 @@ mod tests {
         for (num, den, rate) in [(30, 1, "30/1"), (30000, 1001, "30000/1001")] {
             let selected = mode("mjpeg", 1280, 720, num, den);
             for (cmd, live) in [
-                (command(&selected, 9, "libopenh264"), true),
-                (probe_command(&selected, 9, "libopenh264"), false),
+                (command(&selected, 9, "libopenh264", false), true),
+                (probe_command(&selected, 9, "libopenh264", false), false),
             ] {
                 let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
                 assert!(args.windows(2).any(|p| p == ["-framerate", rate]));
@@ -201,16 +445,26 @@ mod tests {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn command(mode: &CaptureModeDto, fd: i32, encoder: &'static str) -> Command {
+pub(super) fn command(
+    mode: &CaptureModeDto,
+    fd: i32,
+    encoder: &'static str,
+    deinterlace: bool,
+) -> Command {
     let mut cmd = input(mode, fd, encoder);
-    output(&mut cmd, encoder, mode);
+    output(&mut cmd, encoder, mode, deinterlace);
     cmd
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn probe_command(mode: &CaptureModeDto, fd: i32, encoder: &'static str) -> Command {
+pub(super) fn probe_command(
+    mode: &CaptureModeDto,
+    fd: i32,
+    encoder: &'static str,
+    deinterlace: bool,
+) -> Command {
     let mut cmd = input(mode, fd, encoder);
-    probe_output(&mut cmd, encoder);
+    probe_output(&mut cmd, encoder, deinterlace);
     cmd
 }
 
@@ -236,20 +490,31 @@ fn input(mode: &CaptureModeDto, fd: i32, encoder: &'static str) -> Command {
     cmd
 }
 
-pub(super) fn probe_output(cmd: &mut Command, encoder: &'static str) {
+pub(super) fn probe_output(cmd: &mut Command, encoder: &'static str, deinterlace: bool) {
     // CFR would silently fill dim-light drops with duplicate pictures.
     encode(
         cmd,
         encoder,
         &["-fps_mode", "passthrough", "-enc_time_base", "1:1000"],
+        deinterlace,
     );
 }
 
-pub(crate) fn output(cmd: &mut Command, encoder: &'static str, mode: &CaptureModeDto) {
-    encode(cmd, encoder, &["-r", &rate(mode), "-fps_mode", "cfr"]);
+pub(crate) fn output(
+    cmd: &mut Command,
+    encoder: &'static str,
+    mode: &CaptureModeDto,
+    deinterlace: bool,
+) {
+    encode(
+        cmd,
+        encoder,
+        &["-r", &rate(mode), "-fps_mode", "cfr"],
+        deinterlace,
+    );
 }
 
-fn encode(cmd: &mut Command, encoder: &'static str, cadence: &[&str]) {
+fn encode(cmd: &mut Command, encoder: &'static str, cadence: &[&str], deinterlace: bool) {
     cmd.args(["-map", "0:v:0", "-an", "-c:v", encoder]);
     if encoder != "copy" {
         if encoder == "libx264" {
@@ -281,12 +546,17 @@ fn encode(cmd: &mut Command, encoder: &'static str, cadence: &[&str]) {
             }
             _ => {}
         }
-        let filter = match encoder {
+        let base_filter = match encoder {
             "h264_vaapi" => "format=nv12,hwupload",
             "h264_qsv" | "h264_nvenc" | "h264_amf" => "format=nv12",
             _ => "format=yuv420p",
         };
-        cmd.args(["-vf", filter]).args(cadence).args([
+        let filter: std::borrow::Cow<'static, str> = if deinterlace {
+            format!("{DEINTERLACE_FILTER},{base_filter}").into()
+        } else {
+            base_filter.into()
+        };
+        cmd.args(["-vf", filter.as_ref()]).args(cadence).args([
             "-g",
             "30",
             "-keyint_min",

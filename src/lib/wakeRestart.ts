@@ -5,7 +5,7 @@ import type { StageDelay } from "./delayStage";
 export type CameraIdentity =
   /** OBS keeps its own connection, so there is nothing to open again. */
   | { source: "obs" }
-  | { source: "direct"; device_id: string; mode_id: string; name: string };
+  | { source: "direct"; device_id: string; mode_id: string; name: string; deinterlace?: boolean };
 /** What was running, and therefore the only thing that may start again without a person. */
 export interface Kept { delay: StageDelay; camera: CameraIdentity; playNowAt?: number }
 /** Why Live Delay is not back yet. */

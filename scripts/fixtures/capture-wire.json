@@ -12,7 +12,7 @@
   "replies": [
     { "kind": "disabled" },
     {
-      "kind": "devices", "catalog_epoch": "18446744073709551615", "ffmpeg": "ready", "system": "debian",
+      "kind": "devices", "catalog_epoch": "18446744073709551615", "ffmpeg": "ready", "system": "debian", "deinterlace_available": true,
       "devices": [{
         "device_id": "cam1", "name": "Front camera", "subtitle": "No camera audio",
         "modes": [

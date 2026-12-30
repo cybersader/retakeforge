@@ -32,6 +32,14 @@ const KNOWN: &[(&str, &[&str])] = &[
     ("videoFrom", &["auto", "obs"]),
     // One yes/no flag per hint, in the order in hint.ts.
     ("learnedHints", &["0000000000000", "1111111111111"]),
+    // Opaque 64-hex camera IDs with experimental deinterlacing turned on (comma-separated, at most 16).
+    (
+        "deinterlaceCameras",
+        &[
+            "",
+            "0000000000000000000000000000000000000000000000000000000000000001",
+        ],
+    ),
 ];
 /// Someone may have limited what people can do on the TV. If that cannot be read, the limit stays.
 const LIMIT: (&str, &str) = ("adjustOnTv", "off");
@@ -58,6 +66,24 @@ fn seconds(value: &str) -> Option<u64> {
     Some(whole.parse::<u64>().ok()? * 1000 + format!("{part:0<3}").parse::<u64>().ok()?)
 }
 
+fn deinterlace_cameras_ok(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for id in value.split(',') {
+        if ids.len() == 16
+            || id.len() != 64
+            || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            || ids.contains(&id)
+        {
+            return false;
+        }
+        ids.push(id);
+    }
+    !ids.is_empty()
+}
+
 fn known(name: &str, value: &str) -> Option<(&'static str, String)> {
     let (name, values) = KNOWN.iter().find(|(known, _)| *known == name)?;
     let possible = MIN_PLAY_MS..=MAX_PLAY_MS;
@@ -65,6 +91,7 @@ fn known(name: &str, value: &str) -> Option<(&'static str, String)> {
         || (*name == "learnedHints"
             && value.len() == 13
             && value.bytes().all(|b| matches!(b, b'0' | b'1')))
+        || (*name == "deinterlaceCameras" && deinterlace_cameras_ok(value))
         || (*name == LAST_DELAY && seconds(value).is_some_and(|ms| possible.contains(&ms)));
     fits.then(|| (*name, value.into()))
 }
@@ -408,6 +435,20 @@ mod tests {
             ("learnedHints", "000000000000"),
             ("learnedHints", "00000000000001"),
             ("learnedHints", "000000000000x"),
+            ("deinterlaceCameras", "short"),
+            ("deinterlaceCameras", "../../x"),
+            (
+                "deinterlaceCameras",
+                "000000000000000000000000000000000000000000000000000000000000000A",
+            ),
+            (
+                "deinterlaceCameras",
+                "0000000000000000000000000000000000000000000000000000000000000001,",
+            ),
+            (
+                "deinterlaceCameras",
+                "0000000000000000000000000000000000000000000000000000000000000001,0000000000000000000000000000000000000000000000000000000000000001",
+            ),
             ("title", "A name"),
             ("", ""),
         ] {

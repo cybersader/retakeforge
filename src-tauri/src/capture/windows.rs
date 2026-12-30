@@ -212,11 +212,12 @@ pub(super) fn build_dshow_ffmpeg_args(
     mode: &CaptureModeDto,
     encoder: &'static str,
     probe: bool,
+    deinterlace: bool,
 ) -> Result<Command, Reject> {
     if !selector_ok(selector) {
         return Err(Reject::DeviceUnavailable);
     }
-    if !recipe::windows_candidates(mode).any(|e| e == encoder) {
+    if !recipe::windows_candidates(mode, deinterlace).any(|e| e == encoder) {
         return Err(Reject::UnsupportedMode);
     }
     let options = match mode.pixel_format.as_ref() {
@@ -231,5 +232,6 @@ pub(super) fn build_dshow_ffmpeg_args(
         mode,
         encoder,
         probe,
+        deinterlace,
     )
 }

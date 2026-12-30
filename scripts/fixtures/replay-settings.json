@@ -4,5 +4,6 @@
   "adjustOnTv": ["on", "off"],
   "delaySeconds": ["none", "12", "45"],
   "videoFrom": ["auto", "obs"],
-  "learnedHints": ["0000000000000", "1111111111111"]
+  "learnedHints": ["0000000000000", "1111111111111"],
+  "deinterlaceCameras": ["", "0000000000000000000000000000000000000000000000000000000000000001"]
 }
