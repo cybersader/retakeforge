@@ -418,7 +418,16 @@ fn measure(
         let whole = shown.len() - usize::from(video && case.b_frames > 0);
         for pair in shown[..whole].windows(2) {
             let off = (pair[1] - pair[0] - step).abs();
-            assert!(off <= if video { 2.1 } else { 0.1 }, "{kind}: {pair:?}");
+            assert!(off <= 2.1, "{}: {kind} {pair:?}", case.name);
+        }
+        if !video {
+            // Every sound packet right behind the other from the first to the last. The times that the
+            // exporters get are whole milliseconds.
+            let grid = shown.iter().zip(0u32..);
+            let off = grid.map(|(at, n)| (at - shown[0] - f64::from(n) * step).abs());
+            let off = off.fold(0.0, f64::max);
+            println!("{}: {kind} off the grid by {off:.2} ms", case.name);
+            assert!(off <= 1.0, "{}: {off} ms", case.name);
         }
         let mut shift = vec![(0.0, 0.0); gops.len()];
         let (mut silent, mut left_out) = (0, 0);

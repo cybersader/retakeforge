@@ -82,6 +82,7 @@ const SOUND_ALONE_MS: i64 = 250;
 /// belongs to its picture.
 pub struct OutputClock {
     gops: Vec<Placed>,
+    first_picture: i64,
     end: i64,
 }
 
@@ -101,6 +102,7 @@ impl OutputClock {
         let mut sound_end = FIRST_PACKET_MS;
         let mut lone_picture = None;
         let mut origin = i64::MAX;
+        let mut first_picture = None;
         let mut file_end = 0;
         for (i, gop) in gops.iter().enumerate() {
             let Some(shape) = gop.shape else {
@@ -161,6 +163,7 @@ impl OutputClock {
             // Nothing holds the last picture of a file longer than usual, except its sound.
             file_end = (start + shape.last_shown + last_length).max(sound_end);
             origin = origin.min(start + shape.first_presented);
+            first_picture.get_or_insert(start + shape.first_shown);
             placed.push(Placed {
                 earliest: start + shape.first_packet,
                 start,
@@ -191,6 +194,7 @@ impl OutputClock {
         }
         Self {
             gops: placed,
+            first_picture: first_picture.unwrap_or(FIRST_PACKET_MS),
             end: file_end - origin,
         }
     }
@@ -222,10 +226,11 @@ impl OutputClock {
         self.gops[gop].part_end
     }
 
-    /// The first sound of the file and the beginning of its first picture, both in the FLV.
+    /// The first sound of the file and the moment at which its first picture is shown, both in the
+    /// FLV. B-frames are shown later than their packet.
     pub fn first_sound(&self) -> Option<(i64, i64)> {
         let sound = self.gops.iter().find_map(|gop| gop.sound)?;
-        Some((sound, self.gops.first()?.start))
+        Some((sound, self.first_picture))
     }
 
     /// The first sound after this group, and whether a join lies before it.
@@ -702,6 +707,32 @@ mod tests {
                 "{}",
                 clock.file_ms(3, 0)
             );
+        }
+    }
+
+    /// The file begins with whatever comes first, a picture or a sound, and the chapters count from there.
+    #[test]
+    fn sound_that_begins_late_does_not_move_the_chapters() {
+        for b_frames in [false, true] {
+            let late = if b_frames { 67 } else { 0 };
+            for begins in [0, 10, 60, 67, 90, 400, 5_000] {
+                let source = Source { b_frames, ..STEADY };
+                let mut gops = source.gops(3, 12);
+                for gop in &mut gops {
+                    gop.frames
+                        .retain(|f| f.is_video || f.timestamp_ms >= 3_000 + begins);
+                }
+                let clock = one_take(&gops);
+                let pictures = times(&gops, true);
+                let sounds = times(&gops, false);
+                let begin = sounds[0].min(pictures[0] + late);
+                for n in 1..10 {
+                    let shown = pictures[n * 30] + late - begin;
+                    assert_eq!(clock.file_ms(n, 0) as i64, shown, "{b_frames} {begins}");
+                }
+                // The sound begins with the pictures too, less than one packet later.
+                assert!(sounds[0] < pictures[0] + late + 22, "{b_frames} {begins}");
+            }
         }
     }
 
