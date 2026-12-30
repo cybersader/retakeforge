@@ -160,7 +160,7 @@ def main():
     if icons5:
         lib.click_xy(icons5[0][0], icons5[0][1], wait=1.2)
     raw5b = lib.picture("guide-step5-preview-esc")
-    txt5b = lib.ocr_text(lib.words(raw5b)) + " " + lib.ocr_crop(1045, 165, 220, 42)
+    txt5b = lib.ocr_text(lib.words(raw5b)) + " " + lib.ocr_crop(1062, 174, 96, 20)
     lib.key("Escape", wait=0.8)
     # Stop OBS to verify NO VIDEO and "The stream stopped. Start streaming in OBS."
     lib.stop_obs()

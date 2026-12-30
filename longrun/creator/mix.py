@@ -221,7 +221,7 @@ def test_c_5s_short_last_group_and_true_gap():
     write_settings(5.0)
     lib.start_app()
     lib.create_project("mix-c-gap")
-    lib.ensure_source_video()
+    lib.ensure_source_mkv()
     # Stream 24 s where PTS jumps forward by +6.5 s at T=14 s (real discontinuity > 4 s threshold, passthrough so no fill frames)
     lib.tools_sh(
         "nohup ffmpeg -nostdin -v error -re -i /rf/source.mkv -t 24 "

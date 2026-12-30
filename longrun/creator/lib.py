@@ -1128,7 +1128,11 @@ def ocr_crop(x, y, w, h, blue=False):
     ).stdout
     if not raw:
         return ""
-    flags = ["-channel", "B", "-separate", "+channel", "-resize", "300%", "-negate"] if blue else ["-colorspace", "Gray", "-resize", "300%", "-negate"]
+    flags = (
+        ["-channel", "B", "-separate", "+channel", "-resize", "300%", "-normalize", "-negate"]
+        if blue
+        else ["-colorspace", "Gray", "-resize", "300%", "-normalize", "-negate"]
+    )
     big = tools("nice", "-n", "19", "convert", "-", *flags, "png:-", capture=True, input_bytes=raw).stdout
     if not big:
         return ""
