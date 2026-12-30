@@ -422,7 +422,6 @@ function BrokenGalleryCard(props: {
             )}
           </Show>
         </div>
-        <p class="text-[11px] text-danger">{problemText()}</p>
         <Show when={props.selected}>
           <p role="status" class="text-[11px] text-text-secondary">
             Cannot play this clip. Nothing was removed from the disk.

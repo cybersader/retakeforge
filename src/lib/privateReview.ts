@@ -521,6 +521,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     resetDraft(selectedTake());
     setTrimNotice("");
     setTrimError("");
+    setError("");
     setTrimOpen(!trimOpen());
   }
   /** Close the trim without saving. A save that never answered is given up, and its late answer is ignored. */
