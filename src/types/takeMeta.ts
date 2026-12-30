@@ -50,6 +50,7 @@ const codes = [
   "invalid_meta",
   "stale_revision",
   "busy",
+  "disk_full",
   "storage_error",
   "denied",
 ] as const;

@@ -50,6 +50,7 @@ struct PendingRelease {
     generation: u64,
     take: ReviewTakeDto,
     object_sha256: String,
+    export_stem: String,
 }
 
 #[derive(Default)]
@@ -276,6 +277,7 @@ impl From<ReviewStoreError> for Code {
             ReviewStoreError::NotFound => Self::NotFound,
             ReviewStoreError::InvalidRange => Self::InvalidRange,
             ReviewStoreError::StaleRevision => Self::StaleRevision,
+            ReviewStoreError::DiskFull => Self::DiskFull,
             ReviewStoreError::StorageError => Self::StorageError,
         }
     }
@@ -444,9 +446,21 @@ impl Pilot {
             let pending = store.prepare_trim(id, revision, range)?;
             let take = self.review_access(caller(), Some(ticket), |access| {
                 access.cancel_export();
-                pending.publish().map_err(|_| Code::StorageError)
+                pending.publish().map_err(|e| {
+                    if super::save_store::is_disk_full(&e) {
+                        Code::DiskFull
+                    } else {
+                        Code::StorageError
+                    }
+                })
             })?;
-            store.sync_trims().map_err(|_| Code::StorageError)?;
+            store.sync_trims().map_err(|e| {
+                if super::save_store::is_disk_full(&e) {
+                    Code::DiskFull
+                } else {
+                    Code::StorageError
+                }
+            })?;
             Ok::<_, Code>(Reply::Trimmed { take })
         };
         let mut grant = None;
@@ -466,7 +480,7 @@ impl Pilot {
                         message,
                     });
                 }
-                let (take, suggested_filename, object_sha256) =
+                let (take, suggested_filename, export_stem, export_location, object_sha256) =
                     store.export_details(&take_id, expected_revision)?;
                 let token = SourceId::mint().map_err(|_| Code::Denied)?;
                 return self.review_access(caller(), Some(ticket), |access| {
@@ -488,12 +502,13 @@ impl Pilot {
                         trimmed: take.trimmed,
                         audio_origin: take.audio_origin,
                         suggested_filename,
-                        export_location: "Local exports folder".to_owned(),
+                        export_location,
                     };
                     access.release = Some(PendingRelease {
                         token,
                         take,
                         object_sha256,
+                        export_stem,
                         generation: access.revocation_generation,
                         expires_at: Instant::now() + Duration::from_secs(60),
                     });
@@ -527,7 +542,11 @@ impl Pilot {
                     }
                     Ok(pending)
                 })?;
-                let mut export = ready()?.stage_export(&approved.take, &approved.object_sha256)?;
+                let mut export = ready()?.stage_export(
+                    &approved.take,
+                    &approved.object_sha256,
+                    &approved.export_stem,
+                )?;
                 loop {
                     export.prepare_link()?;
                     let linked = self.review_access(caller(), Some(ticket), |access| {
@@ -551,14 +570,15 @@ impl Pilot {
                     export.advance()?;
                 }
             }
-            Request::List {} => Reply::Takes {
-                takes: ready()?.list_takes(|| {
+            Request::List {} => {
+                let (takes, broken) = ready()?.list_takes_with_problems(|| {
                     self.review
                         .access
                         .lock()
                         .is_ok_and(|a| a.revocation_generation == ticket.revocation_generation)
-                })?,
-            },
+                })?;
+                Reply::Takes { takes, broken }
+            }
             Request::OpenMedia { take_id } => {
                 let (take, object_sha256) = ready()?
                     .review_take(&take_id)

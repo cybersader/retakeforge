@@ -71,7 +71,7 @@ Clicking a Segment header selects that Segment in the list for navigation, and n
 
 ### Discard While Recording
 
-Pressing **X** (or clicking **Discard**) while a Take is recording marks the running Take **Discarded** and immediately continues recording in a new Take inside the same Segment (even if you moved that Segment earlier). Because OBS finishes writing up to the next keyframe, stopping the stream right after **Discard** also discards that short remainder so the end of a mistake does not become a **Good** Take. If you discard a Take that had already ended, no other Take changes.
+Pressing **X** (or clicking **Discard**) while a Take is recording marks the running Take **Discarded** and immediately continues recording in a new Take inside the same Segment (even if you moved that Segment earlier). Because cuts happen at keyframes, continuing to record after **Discard** can keep up to about one second of the mistake at the beginning of the next Take, while stopping the stream right after **Discard** discards that short remainder so the end of a mistake does not become a **Good** Take. If you discard a Take that had already ended, no other Take changes.
 
 ![Segment 1 showing an Alternative backup and a Good Take, and Segment 2 showing a Discarded Take followed by a live Take with a chapter marker in the Take Inspector.](../../../assets/recording/takes-retry-discard-marker.png)
 

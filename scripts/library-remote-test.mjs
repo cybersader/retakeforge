@@ -200,7 +200,7 @@ export async function libraryRemoteGridTest(page, base) {
     const first = (await state()).text.includes(choose);
     async function filterToNothing() {
       await page.mouse.move(300, 300); await page.mouse.move(320, 320);
-      const search = 'input[type="search"]';
+      const search = 'input[role="searchbox"]';
       await page.type(search, "missing clip");
       await until("no matches", () => !document.querySelector("button[data-take-id]"));
       await page.$eval(search, el => el.blur()); await press("ArrowDown");
@@ -223,13 +223,13 @@ export async function libraryRemoteGridTest(page, base) {
     await focusOn("Clip 4");
     await page.mouse.move(300, 300);
     await page.mouse.move(320, 320);
-    await until("the page for the mouse", () => !document.querySelector("[data-couch]") && document.querySelector('input[type="search"]').offsetParent);
+    await until("the page for the mouse", () => !document.querySelector("[data-couch]") && document.querySelector('input[role="searchbox"]').offsetParent);
     const none = await state();
-    await page.click('input[type="search"]');
+    await page.click('input[role="searchbox"]');
     await page.keyboard.type("Clip 33");
     await press("ArrowLeft");
     await press("Backspace"); // Deletes the first 3.
-    const typed = await page.$eval('input[type="search"]', el => el.value);
+    const typed = await page.$eval('input[role="searchbox"]', el => el.value);
     await press("Enter");
     const stayed = await state();
     await until("one clip", () => document.querySelectorAll("button[data-take-id]").length === 1);

@@ -95,7 +95,7 @@ fn review(r: &Rig, request: review_wire::Request) -> review_wire::Reply {
 
 fn listed(r: &Rig) -> Vec<review_wire::ReviewTakeDto> {
     match review(r, review_wire::Request::List {}) {
-        review_wire::Reply::Takes { takes } => takes,
+        review_wire::Reply::Takes { takes, .. } => takes,
         other => panic!("{other:?}"),
     }
 }

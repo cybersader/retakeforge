@@ -19,6 +19,11 @@ import type { TakeMetaController } from "../../lib/takeMeta";
 import type { TakeThumbsController } from "../../lib/takeThumbs";
 import type { Hex } from "../../types/delayLoop";
 import { MAX_MARKERS, normalizeMetaBody } from "../../types/takeMeta";
+import {
+  playbackToStoredMs,
+  storedToPlaybackMs,
+  type PlaybackItem,
+} from "../../lib/playbackBuffer";
 import { TakePlayer, type TakePlayerApi } from "../modules/Viewport/TakePlayer";
 import { LibraryTrimBar } from "./LibraryTrimBar";
 
@@ -68,6 +73,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
   let blobUrl: string | undefined;
   let video: HTMLVideoElement | undefined;
   let takePlayerApi: TakePlayerApi | undefined;
+  let planItems: readonly PlaybackItem[] | undefined;
   let simTimer: number | undefined;
   const [metadataReady, setMetadataReady] = createSignal(false);
   let creatorEnded = false;
@@ -133,7 +139,8 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
     }
     if (creatorMedia()) {
       creatorEnded = false;
-      takePlayerApi?.seekMs(clamped);
+      const target = planItems ? storedToPlaybackMs(planItems, clamped) : clamped;
+      takePlayerApi?.seekMs(target);
       c.setCurrentTimeMs(clamped);
       return;
     }
@@ -179,7 +186,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
       const start = c.activeStartMs();
       const end = c.activeEndMs();
       if (c.currentTimeMs() < start || c.currentTimeMs() >= end) {
-        takePlayerApi.seekMs(start);
+        takePlayerApi.seekMs(planItems ? storedToPlaybackMs(planItems, start) : start);
         c.setCurrentTimeMs(start);
       }
       takePlayerApi.play();
@@ -406,11 +413,11 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
   });
 
   return (
-    <div class="flex flex-col gap-3 lg:min-h-0 lg:flex-1">
+    <div class="flex min-h-0 flex-1 flex-col gap-2 lg:gap-3">
       <div
         class={props.full
           ? "rf-full-picture"
-          : "relative flex aspect-video min-h-48 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-surface-raised lg:aspect-auto lg:min-h-52 lg:flex-1"}
+          : "relative flex min-h-24 flex-1 items-center justify-center overflow-hidden rounded-xl border border-hairline bg-surface-raised"}
       >
         <Show
           when={!isSynthetic()}
@@ -466,6 +473,15 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
                   startPaused={false}
                   onCancel={props.onLeave}
                   cancelLabel="Back"
+                  onPlan={items => {
+                    if (!current()) return;
+                    planItems = items;
+                    const at = c.currentTimeMs();
+                    const target = storedToPlaybackMs(items, at);
+                    if (at > 0 && target !== at && takePlayerApi) {
+                      takePlayerApi.seekMs(target);
+                    }
+                  }}
                   ready={api => {
                     takePlayerApi = api;
                     queueMicrotask(() => {
@@ -483,7 +499,7 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
                   }}
                   onTime={ms => {
                     if (!current()) return;
-                    const rounded = Math.round(ms);
+                    const rounded = Math.round(planItems ? playbackToStoredMs(planItems, ms) : ms);
                     const end = c.activeEndMs();
                     if (c.playing() && !creatorEnded && rounded >= end) {
                       creatorEnded = true;
@@ -547,8 +563,8 @@ export function LibraryPlayer(props: LibraryPlayerProps) {
         )}
       </Show>
 
-      <div inert={props.full} class="divide-y divide-hairline rounded-xl border border-hairline bg-surface-raised">
-        <div class="px-3.5 py-3">
+      <div inert={props.full} class="shrink-0 divide-y divide-hairline rounded-xl border border-hairline bg-surface-raised">
+        <div class="px-3 py-2 lg:px-3.5 lg:py-3">
           <LibraryTrimBar
             controller={c}
             durationMs={grant.duration_ms}

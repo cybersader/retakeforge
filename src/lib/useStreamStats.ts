@@ -98,10 +98,14 @@ export interface SharedPollerHost {
   fetchStats: () => Promise<StreamStats>;
   setInterval: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
   clearInterval: (id: ReturnType<typeof setInterval>) => void;
+  now?: () => number;
   onTransition?: (next: StreamStats) => void;
   onFailure?: (reason: string) => void;
   onRecovered?: (repeats: number) => void;
 }
+
+/** An answer that takes longer than this is given up, because one lost answer must not stop the page for good. */
+export const LOST_ANSWER_MS = 5_000;
 
 export function createSharedStreamStatsPoller(host: SharedPollerHost) {
   const [stats, setStats] = createSignal<StreamStats>(IDLE);
@@ -110,13 +114,19 @@ export function createSharedStreamStatsPoller(host: SharedPollerHost) {
   let nextId = 1;
   let timer: ReturnType<typeof setInterval> | undefined;
   let activeIntervalMs: number | undefined;
-  let inflight = false;
+  let inflight = 0;
+  let asked = 0;
+  let askedAt = 0;
+  const now = host.now ?? (() => performance.now());
 
   const poll = async () => {
-    if (inflight || subscribers.size === 0) return;
-    inflight = true;
+    if (subscribers.size === 0 || (inflight && now() - askedAt < LOST_ANSWER_MS)) return;
+    const mine = ++asked;
+    inflight = mine;
+    askedAt = now();
     try {
       const next = await host.fetchStats();
+      if (mine !== asked) return; // A newer question has been asked since.
       pollFailures.recordSuccess((_key, repeats) => {
         host.onRecovered?.(repeats);
       });
@@ -126,12 +136,13 @@ export function createSharedStreamStatsPoller(host: SharedPollerHost) {
       }
       setStats(next);
     } catch (error) {
+      if (mine !== asked) return;
       const reason = sanitizeLogError(error);
       pollFailures.recordFailure(reason, () => {
         host.onFailure?.(reason);
       });
     } finally {
-      inflight = false;
+      if (inflight === mine) inflight = 0;
     }
   };
 

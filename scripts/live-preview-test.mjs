@@ -393,7 +393,7 @@ export async function livePreviewTest(page, base) {
     await page.evaluate(() => { window.__media.broken = 1_000; });
     // Recorded footage plays there only in the desktop app.
     await page.evaluate(() => history.replaceState(history.state, "", "?ui=forge&data=live"));
-    await page.click('[title="Library"]');
+    await page.click('[data-rf-name="Open library"]');
     await page.waitForSelector("button[data-take-id]");
     await page.click("button[data-take-id]");
     await page.waitForSelector(loading);

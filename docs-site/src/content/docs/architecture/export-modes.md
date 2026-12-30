@@ -22,7 +22,7 @@ Putting the temporary working folder (`retakeforge-export-*`) beside your record
 
 - Keeps the original encoded video quality without re-encoding CPU overhead.
 - Cuts happen only at keyframe boundaries, so configure [OBS encoder settings](../getting-started/obs-setup.md) with a 1-second keyframe interval and `bframes=0`.
-- At a cut between non-contiguous groups, the last frame before the cut may extend slightly (up to about 25 ms) so audio does not overlap across the join, keeping audio and video synchronized.
+- At a cut, the pictures follow each other without a gap, and so do the audio packets. Audio packets (about 21 ms at 48 kHz) do not line up with pictures, so RetakeForge leaves one out or puts a silent one in where that fits better. Sound stays within about half a packet (11 ms) of its picture at every cut, and the difference does not add up. The recorded audio itself is copied unchanged.
 - If a project mixes Takes recorded with different OBS codec settings, the first exported group with known headers sets the container header and RetakeForge warns you to verify playback before sharing.
 
 ## Boundary Re-encode (Planned, Not Yet Implemented)

@@ -227,7 +227,7 @@ describe("private export consent", () => {
     expect(c.preparedExport()).toBeUndefined();
     expect(c.consentChecked() || c.exporting()).toBe(false);
     expect(c.exportReceipt()).toEqual({ filename: "copy-1.mp4", exportedDurationMs: 4000, trimmed: true, exportLocation: "Local exports folder" });
-    expect(receiptText(c.exportReceipt()!)).toBe("Exported copy: copy-1.mp4 (4.0 s)");
+    expect(receiptText(c.exportReceipt()!)).toBe("Exported copy: copy-1.mp4 (4.0 s) in Local exports folder");
     await c.prepareExport();
     expect(c.exportReceipt()).toBeUndefined();
     expect(c.consentChecked()).toBe(false);
@@ -241,7 +241,7 @@ describe("private export consent", () => {
   });
   test("confirmation distinguishes the suggested name and destination from the outgoing range", () => {
     expect(releaseDetails(prepared())).toEqual({ range: "Trimmed copy (1.0 s to 5.0 s, 4.0 s)",
-      location: "Local exports folder", filename: "Suggested filename: copy.mp4" });
+      location: "Local exports folder", filename: "File name: copy.mp4" });
     expect(releaseDetails(prepared(older)).range).toBe("Full clip (6.0 s)");
   });
   test("Escape cancels and returns focus only before confirmation starts", async () => {
@@ -1502,5 +1502,69 @@ describe("DelayStage background-ingest parking and warm Live Delay return", () =
     expect(s.camera().running()).toBe(false);
     expect(sim.getActiveRun()).toBeUndefined();
     expect(captureCalls.filter(c => c.op === "stop")).toHaveLength(1);
+  });
+});
+
+describe("broken clips in private review", () => {
+  test("parses broken clips alongside healthy takes and matches total savedCount", async () => {
+    const missingId = "3".repeat(32);
+    const unreadableId = "4".repeat(32);
+    const reply: ReviewReply = {
+      kind: "takes",
+      takes: [newer],
+      broken: [
+        { take_id: missingId, created_at_utc: "2026-12-18T00:00:00.000Z", problem: "missing" },
+        { take_id: unreadableId, problem: "unreadable" },
+      ],
+    };
+    expect(parseReviewReply(reply)).toEqual(reply);
+    expect(() => parseReviewReply({
+      kind: "takes",
+      takes: [newer],
+      broken: [{ take_id: missingId, problem: "unknown" }],
+    })).toThrow();
+
+    const { c, open, overrides } = fixture();
+    overrides.list = reply;
+    await open();
+    expect(c.takes()).toEqual([newer]);
+    expect(c.brokenTakes()).toEqual([
+      { take_id: missingId, created_at_utc: "2026-12-18T00:00:00.000Z", problem: "missing" },
+      { take_id: unreadableId, problem: "unreadable" },
+    ]);
+    expect(c.savedCount()).toBe(3);
+    expect(c.selectedTake()).toEqual(newer);
+    expect(c.error()).toBe("");
+  });
+
+  test("disk_full on trim and export reports drive full without claiming a copy may exist", async () => {
+    const { c, open, overrides } = fixture();
+    await open();
+
+    overrides.set_trim = { kind: "rejected", code: "disk_full", message: "The drive is full. Free up space and try again." };
+    c.toggleTrim();
+    c.setDraftStartMs(1500);
+    expect(await c.saveTrim()).toBe(false);
+    expect(c.trimError()).toContain("drive is full");
+    expect(c.error()).toContain("drive is full");
+    c.toggleTrim();
+    expect(c.trimError()).toBe("");
+    expect(c.error()).toBe("");
+
+    c.toggleTrim();
+    c.setDraftStartMs(1500);
+    expect(await c.saveTrim()).toBe(false);
+    expect(c.trimError()).toContain("drive is full");
+    expect(c.error()).toContain("drive is full");
+    c.discardTrim();
+    expect(c.trimError()).toBe("");
+    expect(c.error()).toBe("");
+
+    await c.prepareExport();
+    c.setConsentChecked(true);
+    overrides.confirm_export = { kind: "rejected", code: "disk_full", message: "The drive is full. Free up space and try again." };
+    await c.confirmExport();
+    expect(c.exportError()).toContain("drive is full");
+    expect(c.exportError()).not.toContain("already exist");
   });
 });

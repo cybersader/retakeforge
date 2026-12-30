@@ -46,10 +46,12 @@ pub enum Route {
     VideoFrag {
         seq: u64,
         base_ms: Option<u64>,
+        slot_ms: Option<u64>,
     },
     AudioFrag {
         seq: u64,
         base_ms: Option<u64>,
+        slot_ms: Option<u64>,
     },
     /// Without a number, the header of the first stream.
     InitVideo {
@@ -68,19 +70,31 @@ pub enum Route {
 /// present but empty/garbage is a 400 (silently dropping it would flip the backend's
 /// persist-on-playback heuristic, which keys on base presence).
 pub fn route(path: &str, query: Option<&str>) -> Route {
-    let base_ms = match parse_base(query) {
+    let base_ms = match parse_u64_param(query, "base") {
         Ok(b) => b,
+        Err(()) => return Route::BadRequest,
+    };
+    let slot_ms = match parse_u64_param(query, "slot") {
+        Ok(s) => s,
         Err(()) => return Route::BadRequest,
     };
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     match segs.as_slice() {
         ["health"] => Route::Health,
         ["frag", "v", seq] => match seq.parse() {
-            Ok(seq) => Route::VideoFrag { seq, base_ms },
+            Ok(seq) => Route::VideoFrag {
+                seq,
+                base_ms,
+                slot_ms,
+            },
             Err(_) => Route::BadRequest,
         },
         ["frag", "a", seq] => match seq.parse() {
-            Ok(seq) => Route::AudioFrag { seq, base_ms },
+            Ok(seq) => Route::AudioFrag {
+                seq,
+                base_ms,
+                slot_ms,
+            },
             Err(_) => Route::BadRequest,
         },
         ["init", "v"] => Route::InitVideo { seq: None },
@@ -98,13 +112,13 @@ pub fn route(path: &str, query: Option<&str>) -> Route {
     }
 }
 
-/// Extract `base` from a query string: absent → Ok(None); `base=N` → Ok(Some(N));
+/// Extract a numeric query parameter: absent → Ok(None); `key=N` → Ok(Some(N));
 /// present-but-empty or non-numeric → Err (→ 400). Other params are ignored.
-fn parse_base(query: Option<&str>) -> Result<Option<u64>, ()> {
+fn parse_u64_param(query: Option<&str>, key: &str) -> Result<Option<u64>, ()> {
     let Some(q) = query else { return Ok(None) };
     for pair in q.split('&') {
         let mut it = pair.splitn(2, '=');
-        if it.next() == Some("base") {
+        if it.next() == Some(key) {
             return match it.next().unwrap_or("").parse() {
                 Ok(v) => Ok(Some(v)),
                 Err(_) => Err(()),
@@ -655,14 +669,24 @@ pub fn handle(
                 return;
             };
             match r {
-                Route::VideoFrag { seq, base_ms } => {
-                    let (s, b) =
-                        frag_status(crate::commands::serve_video_fragment(&state, seq, base_ms));
+                Route::VideoFrag {
+                    seq,
+                    base_ms,
+                    slot_ms,
+                } => {
+                    let (s, b) = frag_status(crate::commands::serve_video_fragment(
+                        &state, seq, base_ms, slot_ms,
+                    ));
                     (s, "video/mp4", None, b)
                 }
-                Route::AudioFrag { seq, base_ms } => {
-                    let (s, b) =
-                        frag_status(crate::commands::serve_audio_fragment(&state, seq, base_ms));
+                Route::AudioFrag {
+                    seq,
+                    base_ms,
+                    slot_ms,
+                } => {
+                    let (s, b) = frag_status(crate::commands::serve_audio_fragment(
+                        &state, seq, base_ms, slot_ms,
+                    ));
                     (s, "video/mp4", None, b)
                 }
                 Route::InitVideo { seq } => {
@@ -763,21 +787,24 @@ mod tests {
             route("/frag/v/42", None),
             Route::VideoFrag {
                 seq: 42,
-                base_ms: None
+                base_ms: None,
+                slot_ms: None,
             }
         );
         assert_eq!(
             route("/frag/v/42", Some("base=1000")),
             Route::VideoFrag {
                 seq: 42,
-                base_ms: Some(1000)
+                base_ms: Some(1000),
+                slot_ms: None,
             }
         );
         assert_eq!(
-            route("/frag/a/7", Some("base=0")),
+            route("/frag/a/7", Some("base=0&slot=1000")),
             Route::AudioFrag {
                 seq: 7,
-                base_ms: Some(0)
+                base_ms: Some(0),
+                slot_ms: Some(1000),
             }
         );
         assert_eq!(route("/init/v", None), Route::InitVideo { seq: None });
@@ -801,11 +828,14 @@ mod tests {
             route("/frag/v/1", Some("other=x")),
             Route::VideoFrag {
                 seq: 1,
-                base_ms: None
+                base_ms: None,
+                slot_ms: None,
             }
         );
         assert_eq!(route("/frag/v/1", Some("base=")), Route::BadRequest);
         assert_eq!(route("/frag/v/1", Some("base=abc")), Route::BadRequest);
+        assert_eq!(route("/frag/v/1", Some("base=0&slot=")), Route::BadRequest);
+        assert_eq!(route("/frag/v/1", Some("slot=abc")), Route::BadRequest);
         assert_eq!(route("/frag/v/notanum", None), Route::BadRequest);
         assert_eq!(route("/thumb/notanum", None), Route::BadRequest);
     }

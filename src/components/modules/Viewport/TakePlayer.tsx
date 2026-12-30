@@ -8,7 +8,7 @@ import { variant } from "../../../lib/appearance";
 import { resolveMediaTransport, fetchFragment, b64ToBuf } from "../../../lib/mediaTransport";
 import {
   PlaybackBuffer, loadPlanEvidence, spanSeqs, playbackStatusText,
-  type BufferedSnapshot, type PlanEvidence, type PlaybackPlan, type PlaybackStatus,
+  type BufferedSnapshot, type PlanEvidence, type PlaybackItem, type PlaybackPlan, type PlaybackStatus,
 } from "../../../lib/playbackBuffer";
 import { PlaybackEnd } from "../../../lib/playbackEnd";
 import { log } from "../../../logger";
@@ -35,7 +35,7 @@ export function TakePlayer(props: {
   firstSeq: number;
   lastSeq: number;
   /** Assembled cut: explicit virtual-timeline bases, overriding firstSeq..lastSeq. */
-  plan?: Array<{ seq: number; baseMs: number }>;
+  plan?: Array<{ seq: number; baseMs: number; durationMs?: number }>;
   durationMs: number;
   takeName: string;
   onState?: (s: PreviewState) => void;
@@ -44,6 +44,8 @@ export function TakePlayer(props: {
   onProgress?: (frac: number) => void;
   /** Authoritative planned duration, never the growing appended prefix. */
   onDuration?: (ms: number) => void;
+  /** Resolved playback plan items (with real and stored per-GOP lengths). */
+  onPlan?: (items: readonly PlaybackItem[]) => void;
   onBuffered?: (snapshot: BufferedSnapshot) => void;
   /** `canRetry` travels WITH the status from this session: an "error" status alone cannot tell
    *  the transport whether Retry could change anything. False means the media cannot be played
@@ -231,6 +233,10 @@ export function TakePlayer(props: {
           props.onDuration?.(snapshot.durationMs);
         }
       },
+      onPlan: items => {
+        if (disposed || id !== generation) return;
+        props.onPlan?.(items);
+      },
       onChange: () => changed(session, el),
       onProgress: fraction => { if (!disposed && id === generation) props.onProgress?.(fraction); },
       onError: (message, retryable) => {
@@ -284,7 +290,7 @@ export function TakePlayer(props: {
         return {
           video: { buffer: video, init: vInit.data },
           audio: audio && aInit ? { buffer: audio, init: aInit.data } : undefined,
-          fetch: (kind, item) => fetchFragment(transport, kind, item.seq, item.baseMs),
+          fetch: (kind, item) => fetchFragment(transport, kind, item.seq, item.baseMs, item.durationMs),
           buffered: () => el.buffered,
           currentTime: () => el.currentTime,
           seal: () => {

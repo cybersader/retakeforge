@@ -367,9 +367,11 @@ function Shell(props: {
         <button
           type="button"
           data-rf-name="Open library"
-          title="Library"
           aria-pressed={libraryOpen()}
-          onClick={() => setLibraryOpen(true)}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            setLibraryOpen(true);
+          }}
           class={
             "flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium transition-colors " +
             (libraryOpen()

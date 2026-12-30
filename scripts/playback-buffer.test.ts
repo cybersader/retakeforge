@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs";
 import {
   PlaybackBuffer, containsTime, itemIndex, takeIntervals, playbackStatusText,
   residentEndpoint, loadPlanEvidence, spanSeqs, UnsupportedMediaError,
+  storedToPlaybackMs, playbackToStoredMs,
   TIMING_PAGE_SEQS, TIMING_PAGE_LIMIT,
   type AppendBuffer, type BufferedSnapshot, type HeaderState, type InitEvidence,
-  type PlanEvidence, type PlanEvidenceOptions, type PlaybackIO, type PlaybackPlan,
+  type PlanEvidence, type PlanEvidenceOptions, type PlaybackIO, type PlaybackItem, type PlaybackPlan,
 } from "../src/lib/playbackBuffer";
 
 /** A plan's initialization is evidence the backend built from the SELECTED media; the lifecycle
@@ -958,5 +959,162 @@ describe("transport presentation contract (not native render qualification)", ()
     const reset = capture.slice(capture.indexOf("createEffect(on(session, ()"));
     expect(reset.indexOf("setPlaybackRetryable(true)")).toBeGreaterThan(-1);
     expect(reset.indexOf("setPlaybackRetryable(true)")).toBeLessThan(reset.indexOf("}));"));
+  });
+});
+
+describe("old recording real durations, fragment slots, and mark alignment", () => {
+  test("plan items carry real per-GOP slot lengths and deliver them identically to fragment fetches", async () => {
+    const seqs = Array.from({ length: 12 }, (_, i) => 10 + i);
+    const plan = await loadPlanEvidence({
+      seqs,
+      alive: () => true,
+      decode: () => new ArrayBuffer(4),
+      page: async (pageSeqs) => ({
+        items: pageSeqs.map((seq) => ({
+          seq,
+          durationMs: 1000,
+          storedDurationMs: 966,
+          hasAudio: true,
+        })),
+        missing: [],
+        audio: "required",
+        audioHeader: "usable",
+        videoHeader: "usable",
+        videoInit: { data: "AQ==", codec: "avc1.42C01E" },
+        audioInit: { data: "AQ==", codec: "mp4a.40.2" },
+        sampleWithAudio: [10],
+        sampleWithoutAudio: [],
+      }),
+    });
+
+    expect(plan.durationMs).toBe(12_000);
+    expect(plan.items.length).toBe(12);
+    for (let i = 0; i < plan.items.length; i++) {
+      expect(plan.items[i].baseMs).toBe(i * 1000);
+      expect(plan.items[i].durationMs).toBe(1000);
+      expect(plan.items[i].storedDurationMs).toBe(966);
+      if (i + 1 < plan.items.length) {
+        expect(plan.items[i].baseMs! + plan.items[i].durationMs!).toBe(plan.items[i + 1].baseMs);
+      }
+    }
+
+    const seen: Array<{ kind: "v" | "a"; seq: number; baseMs?: number; durationMs?: number }> = [];
+    let announcedPlan: readonly PlaybackItem[] | undefined;
+    const videoBuf = new FakeBuffer();
+    const audioBuf = new FakeBuffer();
+    const session = new PlaybackBuffer({
+      sessionId: 1,
+      loadPlan: async () => plan,
+      open: async () => ({
+        video: { buffer: videoBuf, init: plan.init.video.data },
+        audio: { buffer: audioBuf, init: plan.init.audio!.data },
+        fetch: async (kind, item) => {
+          seen.push({ kind, seq: item.seq, baseMs: item.baseMs, durationMs: item.durationMs });
+          const start = (item.baseMs ?? 0) / 1000;
+          const end = start + (item.durationMs ?? 1000) / 1000;
+          return fragment(start, end);
+        },
+        buffered: () => videoBuf.buffered,
+        currentTime: () => 0,
+        seal: () => {},
+        close: () => {},
+      }),
+      positionMs: () => 0,
+      onSnapshot: () => {},
+      onPlan: (items) => { announcedPlan = items; },
+      onChange: () => {},
+      onError: (msg) => { throw new Error(msg); },
+    });
+    await session.start();
+    await tick();
+    session.dispose();
+
+    expect(announcedPlan?.length).toBe(12);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const req of seen) {
+      const idx = req.seq - 10;
+      expect(req.baseMs).toBe(plan.items[idx].baseMs);
+      expect(req.durationMs).toBe(plan.items[idx].durationMs);
+    }
+  });
+
+  test("assembled keep plans preserve per-item slot durations alongside real total duration", async () => {
+    const keepItems: PlaybackItem[] = [
+      { seq: 1, baseMs: 0, durationMs: 1000 },
+      { seq: 2, baseMs: 1000, durationMs: 480 },
+      { seq: 9, baseMs: 1480, durationMs: 1000 },
+    ];
+    const plan = await loadPlanEvidence({
+      seqs: [1, 2, 9],
+      alive: () => true,
+      decode: () => new ArrayBuffer(4),
+      keep: { items: keepItems, durationMs: 2480 },
+      page: async () => ({
+        items: [
+          { seq: 1, durationMs: 1000, storedDurationMs: 960, hasAudio: true },
+          { seq: 2, durationMs: 480, storedDurationMs: 440, hasAudio: true },
+          { seq: 9, durationMs: 1000, storedDurationMs: 960, hasAudio: true },
+        ],
+        missing: [],
+        audio: "required",
+        audioHeader: "usable",
+        videoHeader: "usable",
+        videoInit: { data: "AQ==", codec: "avc1.42C01E" },
+        audioInit: { data: "AQ==", codec: "mp4a.40.2" },
+        sampleWithAudio: [1],
+        sampleWithoutAudio: [],
+      }),
+    });
+    expect(plan.durationMs).toBe(2480);
+    expect(plan.items.map((x) => [x.seq, x.baseMs, x.durationMs])).toEqual([
+      [1, 0, 1000],
+      [2, 1000, 480],
+      [9, 1480, 1000],
+    ]);
+  });
+
+  test("stored markers on an old recording map to the exact export chapter picture and round-trip", () => {
+    const oldItems: PlaybackItem[] = Array.from({ length: 12 }, (_, i) => ({
+      seq: i,
+      baseMs: i * 1000,
+      durationMs: 1000,
+      storedDurationMs: 966,
+    }));
+    // Mark recorded at start of GOP 10 on alpha.18 stored axis (10 * 966 = 9660) stands at 10,000 ms (matching OutputClock::file_ms(10, 0)).
+    expect(storedToPlaybackMs(oldItems, 10 * 966)).toBe(10_000);
+    expect(storedToPlaybackMs(oldItems, 10 * 966 + 500)).toBe(10_500);
+    // Placing a new mark at 10,500 ms during preview stores 10,160 ms, which maps right back to 10,500 ms.
+    const storedBack = playbackToStoredMs(oldItems, 10_500);
+    expect(storedBack).toBe(10 * 966 + 500);
+    expect(storedToPlaybackMs(oldItems, storedBack)).toBe(10_500);
+    // End of an old Take maps to the stored end without cutting playback short.
+    expect(playbackToStoredMs(oldItems, 11_999)).toBe(12 * 966);
+    expect(playbackToStoredMs(oldItems, 11_592)).toBeLessThan(12 * 966);
+
+    // New recordings (storedDurationMs === durationMs) are an exact identity.
+    const newItems: PlaybackItem[] = Array.from({ length: 12 }, (_, i) => ({
+      seq: i,
+      baseMs: i * 1000,
+      durationMs: 1000,
+      storedDurationMs: 1000,
+    }));
+    for (const ms of [0, 350, 5000, 10_500, 11_999]) {
+      expect(storedToPlaybackMs(newItems, ms)).toBe(ms);
+      expect(playbackToStoredMs(newItems, ms)).toBe(ms);
+    }
+  });
+
+  test("TakePlayer, ExportPrep, CaptureEdit, and LibraryPlayer pass slot lengths and real durations", () => {
+    const player = readFileSync(new URL("../src/components/modules/Viewport/TakePlayer.tsx", import.meta.url), "utf8");
+    expect(player).toContain("fetchFragment(transport, kind, item.seq, item.baseMs, item.durationMs)");
+    const exportPrep = readFileSync(new URL("../src/components/modes/ExportPrep.tsx", import.meta.url), "utf8");
+    expect(exportPrep).toContain("plan={plan().items}");
+    expect(exportPrep).toContain("durationMs={plan().durationMs}");
+    const capture = readFileSync(new URL("../src/components/modes/CaptureEdit.tsx", import.meta.url), "utf8");
+    expect(capture).toContain("storedToPlaybackMs(plan, m.positionMs)");
+    expect(capture).toContain("playbackToStoredMs(plan, playheadMs())");
+    const libPlayer = readFileSync(new URL("../src/components/library/LibraryPlayer.tsx", import.meta.url), "utf8");
+    expect(libPlayer).toContain("storedToPlaybackMs(planItems, clamped)");
+    expect(libPlayer).toContain("playbackToStoredMs(planItems, ms)");
   });
 });

@@ -718,6 +718,10 @@ label[for] {
   font-size: max(14px, calc(var(--u) * 23));
   line-height: 1.35;
 }
+.rf-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
 .rf-couch-foot p + p {
   color: var(--token-text-secondary);
   font-size: max(12px, calc(var(--u) * 19));

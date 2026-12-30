@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createRoot } from "solid-js";
-import { createSharedStreamStatsPoller, type StreamStats } from "../src/lib/useStreamStats";
+import { createSharedStreamStatsPoller, LOST_ANSWER_MS, type StreamStats } from "../src/lib/useStreamStats";
 import {
   cachedThumb,
   clearThumbCache,
@@ -19,6 +19,36 @@ const sampleStats = (gops: number): StreamStats => ({
 });
 
 describe("shared stream stats poller", () => {
+  test("one answer that never comes does not stop the page, and a late one is not believed", async () => {
+    let now = 0;
+    let tick = () => {};
+    const waiting: ((s: StreamStats) => void)[] = [];
+    const settle = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
+    await createRoot(async (dispose) => {
+      const poller = createSharedStreamStatsPoller({
+        fetchStats: () => new Promise<StreamStats>((done) => { waiting.push(done); }),
+        setInterval: (fn) => { tick = fn; return 1 as unknown as ReturnType<typeof setInterval>; },
+        clearInterval: () => {},
+        now: () => now,
+      });
+      const stop = poller.subscribe(300);
+      now = LOST_ANSWER_MS - 1;
+      tick();
+      expect(waiting.length).toBe(1);
+      now = LOST_ANSWER_MS;
+      tick();
+      expect(waiting.length).toBe(2);
+      waiting[1](sampleStats(9));
+      await settle();
+      expect(poller.stats().gops_completed).toBe(9);
+      waiting[0](sampleStats(3));
+      await settle();
+      expect(poller.stats().gops_completed).toBe(9);
+      stop();
+      dispose();
+    });
+  });
+
   test("six subscribers share one timer at the shortest interval and skip overlapping polls", async () => {
     const activeTimers = new Map<number, { fn: () => void; ms: number }>();
     let timerSeq = 1;

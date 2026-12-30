@@ -188,16 +188,26 @@ fn timing(
     let track: Vec<_> = packets.iter().filter(|p| p.video == video).collect();
     let first = track.first().context("Missing track packets")?;
     let origin = to_ticks(first.ms, timescale);
+    // FLV has whole milliseconds. A sound packet that is this close to the end of the one before it
+    // follows it without a hole, as in FFmpeg.
+    let rounding = 2 * i64::from(timescale) / 1000;
+    let mut at: Vec<i64> = Vec::with_capacity(track.len());
+    for p in &track {
+        let own = to_ticks(p.ms, timescale) - origin;
+        let follows = at.last().map(|last| last + i64::from(last_duration));
+        at.push(match follows {
+            Some(follows) if !video && (follows - own).abs() <= rounding => follows,
+            _ => own,
+        });
+    }
     let mut min_pts = i64::MAX;
     let mut max_end = i64::MIN;
     let mut samples = Vec::with_capacity(track.len());
     for (i, p) in track.iter().enumerate() {
-        let dts = to_ticks(p.ms, timescale) - origin;
+        let dts = at[i];
         let offset = i32::try_from(to_ticks(p.composition_ms, timescale))?;
-        // TODO: Match FFmpeg AAC stream-copy timestamp rounding instead of preserving each
-        // millisecond-quantized FLV DTS. The measured difference is under 1 ms.
-        let duration = if let Some(next) = track.get(i + 1) {
-            u32::try_from(to_ticks(next.ms, timescale) - origin - dts)?
+        let duration = if let Some(next) = at.get(i + 1) {
+            u32::try_from(next - dts)?
         } else {
             last_duration
         };
