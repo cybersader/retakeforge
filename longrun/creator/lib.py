@@ -696,7 +696,7 @@ def open_existing_project(name="reopen", limit=25):
             return True
         pos = (
             find_phrase(w, "Open", region=(240, 100, 620, 280))
-            or find_phrase(w, "segments", region=(240, 100, 620, 280))
+            or find_phrase(w, "segment", region=(240, 100, 620, 280))
             or find_phrase(w, "New project", region=(240, 100, 580, 240))
         )
         if pos:
@@ -772,10 +772,12 @@ def play_take(row=0, label="play"):
         tx, ty = 77, seg_y + 36 + row * 34
     click_xy(tx, ty, wait=1.5)
     # Sample motion right away while the Take is still playing (before OCR runs).
-    bright, moving, luma, diff = preview_check()
-    if not (bright and moving):
-        time.sleep(1.0)
-        bright, moving, luma, diff = preview_check()
+    bright, moving, luma, diff = False, False, 0.0, 0.0
+    for _ in range(3):
+        bright, moving, luma, diff = preview_check(gap=2.2)
+        if bright and moving:
+            break
+        time.sleep(0.8)
     raw = picture(f"{label}-playing")
     txt = ocr_text(words(raw, fast=True)).lower()
     refused = ("does not say which video" in txt) or ("preview unavailable" in txt) or ("could not play" in txt)

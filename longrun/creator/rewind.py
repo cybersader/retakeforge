@@ -23,11 +23,13 @@ def set_rewind_5s():
 
 
 def fresh_recording(label):
+    lib.stop_obs()
     lib.stop_app()
     lib.app_sh("rm -rf /rf/.local/share/com.retakeforge.app/projects /rf/.local/share/com.retakeforge.app/app-state.json 2>/dev/null || true")
     set_rewind_5s()
     lib.start_app()
     lib.create_project(label)
+    lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
     lib.start_recording(label)
 
 
@@ -44,8 +46,8 @@ def export_and_analyze(label):
 def main():
     lib.stop_app()
     lib.start_app()
-    lib.say("OBS connected and streaming", lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800))
     lib.say("created project", lib.create_project("rewind-probe"))
+    lib.say("OBS connected and streaming", lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800))
     lib.say("started recording", lib.start_recording("rewind-probe"))
     raw = lib.picture("rewind-button-check")
     bar_text = lib.ocr_text(lib.words(raw))
@@ -55,6 +57,7 @@ def main():
         lib.stop_obs()
         print("RESULT rewind: SKIP (Rewind button has no seconds)", flush=True)
         sys.exit(0)
+    lib.say("default Rewind button shows seconds (e.g. Rewind 10 s)", has_seconds)
 
     # A. 5 s Rewind keeps prefix and drops ~5 s
     fresh_recording("5s")
@@ -71,7 +74,6 @@ def main():
     )
 
     # B. Twice in a row
-    lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
     fresh_recording("twice")
     time.sleep(18)
     lib.key("shift+r", wait=0.6)
@@ -85,7 +87,6 @@ def main():
     )
 
     # C. Held key (1.2 s) triggers only one rewind
-    lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
     fresh_recording("held")
     time.sleep(14)
     lib.tools("xdotool", "keydown", "Shift_L", "keydown", "r")
@@ -101,25 +102,31 @@ def main():
     )
 
     # D. Mark then Rewind
-    lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800)
     fresh_recording("mark")
     time.sleep(5)
     lib.key("m", wait=0.5)  # early mark (should survive)
     time.sleep(8)
-    lib.key("m", wait=0.5)  # late mark inside last 5 s (should be dropped by Rewind)
+    lib.key("m", wait=0.5)  # late mark inside last 5 s (should move to abandoned tail)
     time.sleep(2)
     lib.key("shift+r", wait=1.0)
     time.sleep(4)
     lib.picture("rewind-mark-after")
+    lib.stop_obs()
+    time.sleep(2.5)
     proj = lib.read_project()
-    marks = []
+    active_marks = []
+    abandoned_marks = []
     if proj:
         for s in proj.get("segments", []):
             for t in s.get("takes", []):
                 if t.get("state") == "active":
-                    marks.extend(t.get("markers", []))
-    lib.say(f"mark before cut survived and mark in rewound tail removed (active marks={len(marks)})", len(marks) == 1)
-    lib.stop_obs()
+                    active_marks.extend(t.get("markers", []))
+                elif t.get("state") == "abandoned":
+                    abandoned_marks.extend(t.get("markers", []))
+    lib.say(
+        f"mark before cut survived and mark in rewound tail moved out (active={len(active_marks)} abandoned={len(abandoned_marks)})",
+        len(active_marks) == 1 and len(abandoned_marks) == 1,
+    )
     lib.finish("rewind")
 
 

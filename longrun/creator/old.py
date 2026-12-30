@@ -76,15 +76,22 @@ def main():
 
     if ok_old and ok_new and old_a is not None:
         new_a = lib.analyze_app_mp4(new_exp)
-        # Allow new exporter to keep all frames of old_a (alpha.18 could drop up to a few trailing frames).
+        # alpha.18's older exporter compressed timestamps and could drop ~6-10 frames on muxing;
+        # next/alpha.19 must preserve every frame cleanly with identical start/end counters and zero drops.
+        old_set = set(c for c in old_a["counters"] if c >= 0)
+        new_set = set(c for c in new_a["counters"] if c >= 0)
         preserved = (
             new_a["frame_count"] >= old_a["frame_count"]
-            and new_a["frame_count"] - old_a["frame_count"] <= 6
-            and new_a["counters"][:len(old_a["counters"])] == old_a["counters"]
             and new_a["bad_frames"] == 0
+            and new_a["duplicates"] == 0
+            and len(new_a["cuts"]) == 0
+            and abs(new_a["duration_s"] - new_a["expected_dur_s"]) <= 0.15
+            and new_a["first_counter"] == old_a["first_counter"]
+            and new_a["last_counter"] == old_a["last_counter"]
+            and old_set.issubset(new_set)
         )
         lib.say(
-            f"exported pictures preserved ({new_a['frame_count']} vs {old_a['frame_count']}, seeks {new_a['seeks_ok']}/{new_a['seeks_total']})",
+            f"exported pictures preserved cleanly (new={new_a['frame_count']} old={old_a['frame_count']} dur={new_a['duration_s']}s seeks={new_a['seeks_ok']}/{new_a['seeks_total']})",
             preserved and new_a["seeks_ok"] == new_a["seeks_total"],
         )
 
