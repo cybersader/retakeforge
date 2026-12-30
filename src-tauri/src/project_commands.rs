@@ -2717,7 +2717,18 @@ pub struct ProjectSummary {
 #[serde(rename_all = "camelCase")]
 pub struct UnreadableProject {
     pub id: u64,
+    pub kind: String,
     pub reason: String,
+    pub backup_modified_at: Option<String>,
+    pub folder_name: String,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedBackup {
+    pub project: Project,
+    pub backup_modified_at: String,
+    pub damaged_file_name: Option<String>,
 }
 
 pub fn list_projects_impl(app: &crate::AppState) -> Vec<ProjectSummary> {
@@ -2750,10 +2761,21 @@ pub fn list_unreadable_projects_impl(app: &crate::AppState) -> Vec<UnreadablePro
         .into_iter()
         .filter_map(|(id, dir)| match crate::storage::load_project(&dir) {
             Ok(_) => None,
-            Err(e) => Some(UnreadableProject {
-                id,
-                reason: e.user_message(),
-            }),
+            Err(e) => {
+                let kind = e.reason_kind().to_string();
+                let backup_modified_at = if kind == "damaged" {
+                    crate::storage::inspect_readable_backup(&dir)
+                } else {
+                    None
+                };
+                Some(UnreadableProject {
+                    id,
+                    kind,
+                    reason: e.read_user_message(),
+                    backup_modified_at,
+                    folder_name: format!("project-{id}"),
+                })
+            }
         })
         .collect()
 }
@@ -2854,7 +2876,7 @@ pub fn open_project_impl(app: &crate::AppState, id: u64) -> Result<Project, Stri
             error = %e.log_summary(),
             "Project not opened"
         );
-        e.user_message()
+        e.read_user_message()
     })?;
     normalize_restored_project(&mut p);
     if let Err(error) = normalize_and_persist_take_ownership_ids(&mut p, &dir) {
@@ -2899,7 +2921,7 @@ pub fn rename_project_file_impl(app: &crate::AppState, id: u64, name: &str) -> R
             error = %e.log_summary(),
             "Project not renamed"
         );
-        e.user_message()
+        e.read_user_message()
     })?;
     p.name = name.to_string();
     p.modified_at = now();
@@ -3165,6 +3187,66 @@ pub async fn project_create(
     .await?;
     let _transition = mutation.begin_transition()?;
     let result = create_project_impl(app.inner(), &name);
+    drop(_transition);
+    drop(barrier);
+    result
+}
+
+pub fn open_project_backup_impl(app: &crate::AppState, id: u64) -> Result<OpenedBackup, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if app.assignment_started.load(SeqCst) {
+        return Err("Stop recording before switching projects".into());
+    }
+    let dir = project_dir_for(&app.data_dir, id);
+    let opened = crate::storage::open_project_backup(&dir).map_err(|e| {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_open_backup",
+            project = id,
+            error = %e.log_summary(),
+            "Project backup not opened"
+        );
+        e.user_message()
+    })?;
+    let mut p = opened.project;
+    normalize_restored_project(&mut p);
+    if let Err(error) = normalize_and_persist_take_ownership_ids(&mut p, &dir) {
+        tracing::warn!(
+            target: "retakeforge::project",
+            project_id = id,
+            error = %error,
+            "Project backup opened without complete transcript ownership; affected takes are not transcribable"
+        );
+    }
+    p.last_opened_at = now();
+    tracing::info!(
+        target: "retakeforge::project",
+        command = "project_open_backup",
+        project = id,
+        "Opened backup copy for project-{id}"
+    );
+    let installed = install_open_project(app, p, dir)?;
+    Ok(OpenedBackup {
+        project: installed,
+        backup_modified_at: opened.backup_modified_at,
+        damaged_file_name: opened.damaged_file_name,
+    })
+}
+
+#[tauri::command]
+pub async fn project_open_backup(
+    id: u64,
+    app_handle: tauri::AppHandle,
+    app: State<'_, crate::AppState>,
+) -> Result<OpenedBackup, String> {
+    let mutation = app.project_lifecycle.lock_exclusive().await;
+    let barrier = crate::transcription::commands::fence_lifecycle(
+        &app_handle,
+        crate::transcription::coordinator::LifecycleScope::All,
+    )
+    .await?;
+    let _transition = mutation.begin_transition()?;
+    let result = open_project_backup_impl(app.inner(), id);
     drop(_transition);
     drop(barrier);
     result
@@ -4651,17 +4733,52 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = crate::AppState::new(dir.path().to_path_buf());
         let ok_id = create_project_impl(&app, "Good").unwrap().id;
-        let broken_dir = project_dir_for(&app.data_dir, ok_id + 1).join(".retakeforge");
-        std::fs::create_dir_all(&broken_dir).unwrap();
-        std::fs::write(broken_dir.join("project.json"), "{ damaged json").unwrap();
+        let broken_with_bak = ok_id + 1;
+        let broken_rf = project_dir_for(&app.data_dir, broken_with_bak).join(".retakeforge");
+        std::fs::create_dir_all(&broken_rf).unwrap();
+        std::fs::write(broken_rf.join("project.json"), "{ damaged json").unwrap();
+        let mut bak = seed_demo_project();
+        bak.id = broken_with_bak;
+        bak.name = "Backup copy".into();
+        bak.modified_at = "2026-12-29T18:00:00Z".into();
+        std::fs::write(
+            broken_rf.join("project.json.bak"),
+            serde_json::to_string_pretty(&bak).unwrap(),
+        )
+        .unwrap();
+
+        let broken_no_bak = ok_id + 2;
+        let no_bak_rf = project_dir_for(&app.data_dir, broken_no_bak).join(".retakeforge");
+        std::fs::create_dir_all(&no_bak_rf).unwrap();
+        std::fs::write(no_bak_rf.join("project.json"), "{ damaged json").unwrap();
 
         let readable = list_projects_impl(&app);
         assert_eq!(readable.len(), 1);
         let unreadable = list_unreadable_projects_impl(&app);
-        assert_eq!(unreadable.len(), 1);
-        assert_eq!(unreadable[0].id, ok_id + 1);
-        assert!(unreadable[0].reason.contains("damaged"));
-        assert!(!unreadable[0].reason.contains("Serde("));
+        assert_eq!(unreadable.len(), 2);
+        assert_eq!(unreadable[0].id, broken_with_bak);
+        assert_eq!(unreadable[0].kind, "damaged");
+        assert_eq!(
+            unreadable[0].backup_modified_at.as_deref(),
+            Some("2026-12-29T18:00:00Z")
+        );
+        assert_eq!(
+            unreadable[0].folder_name,
+            format!("project-{broken_with_bak}")
+        );
+        assert_eq!(unreadable[1].id, broken_no_bak);
+        assert_eq!(unreadable[1].backup_modified_at, None);
+
+        // Explicit recovery opens the backup and keeps the damaged file beside it.
+        let opened = open_project_backup_impl(&app, broken_with_bak).unwrap();
+        assert_eq!(opened.project.name, "Backup copy");
+        let kept = opened.damaged_file_name.expect("damaged copy kept");
+        assert_eq!(
+            std::fs::read_to_string(broken_rf.join(kept)).unwrap(),
+            "{ damaged json"
+        );
+        assert_eq!(list_projects_impl(&app).len(), 2);
+        assert_eq!(list_unreadable_projects_impl(&app).len(), 1);
     }
 
     #[test]

@@ -777,7 +777,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         command: "capture.start",
         error: sanitizeLogError(error),
       });
-      showActionNotice(captureActionError("capture.start"));
+      showActionNotice(captureActionError("capture.start", error));
     });
   };
   const [hasEverStreamed, setHasEverStreamed] = createSignal(false);
@@ -961,7 +961,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
         command: commandId,
         error: sanitizeLogError(error),
       });
-      showActionNotice(captureActionError(commandId));
+      showActionNotice(captureActionError(commandId, error));
     });
   };
   void loadRewindSeconds();

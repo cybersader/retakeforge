@@ -238,9 +238,7 @@ describe("ForgeMenuBar dispatches through the command registry with matching con
     expect(logs).toEqual([
       "Project not created | command=project_create error=Stop recording before creating a project",
     ]);
-    expect(errors.at(-1)).toBe(
-      "Could not create a project while recording. Stop recording and try again.",
-    );
+    expect(errors.at(-1)).toBe("Stop recording before creating a project.");
 
     const ok = await runCreateProject({
       hasTauri: true,

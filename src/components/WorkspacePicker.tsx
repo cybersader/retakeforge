@@ -6,7 +6,9 @@ import { BrandMark } from "./shared/BrandMark";
 import { hasTauri } from "../lib/globalKeymap";
 import { log } from "../logger";
 import {
+  openedBackupNotice,
   sanitizeLogError,
+  unreadableProjectCardCopy,
   unreadableProjectsNotice,
   workspaceActionError,
   type UnreadableProjectSummary,
@@ -129,16 +131,18 @@ function AppearanceMenu() {
   );
 }
 
-export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) {
+export function WorkspacePicker(props: { onOpen: (projectId: number, initialNotice?: string) => void }) {
   const [spaces, setSpaces] = createStore<WorkspaceRow[]>(structuredClone(INITIAL));
   const [wsIdx, setWsIdx] = createSignal(0);
   // First-run welcome: auto-shows once on a fresh install and stays re-openable via
   // the "Setup guide" button as an OBS setup reference. Tauri-only because browser
   // sim/demo sessions start with fresh storage and would otherwise block headless runs.
   const [showWelcome, setShowWelcome] = createSignal(hasTauri() && firstRunPending());
-  // Action failure banner (open, create, rename, delete, restore, list) and damaged-file notice.
+  // Action failure banner (open, create, rename, delete, restore, list) and unreadable project list.
   const [pickerError, setPickerError] = createSignal<string>();
   const [unreadableNotice, setUnreadableNotice] = createSignal<string>();
+  const [unreadableProjects, setUnreadableProjects] = createSignal<UnreadableProjectSummary[]>([]);
+  const [recoveringId, setRecoveringId] = createSignal<number | undefined>();
   const ws = () => spaces[wsIdx()];
   let nextId = 100;
   // Archived view: switches the grid to archived projects so they can be restored or deleted.
@@ -216,8 +220,10 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
       })));
       try {
         const unreadable = await invoke<UnreadableProjectSummary[]>("unreadable_projects_list");
+        setUnreadableProjects(unreadable);
         setUnreadableNotice(unreadableProjectsNotice(unreadable));
       } catch {
+        setUnreadableProjects([]);
         setUnreadableNotice(undefined);
       }
     } catch (e) {
@@ -229,6 +235,27 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
     }
   };
   onMount(() => { void refresh(); void refreshArchived(); });
+
+  const openBackup = async (item: UnreadableProjectSummary) => {
+    if (!hasTauri() || recoveringId() != null) return;
+    setRecoveringId(item.id);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<{ backupModifiedAt: string }>("project_open_backup", { id: item.id });
+      setPickerError(undefined);
+      props.onOpen(item.id, openedBackupNotice(res.backupModifiedAt || item.backupModifiedAt || ""));
+    } catch (e) {
+      log.warn("project", "Project backup not opened", {
+        command: "project_open_backup",
+        project: item.id,
+        error: sanitizeLogError(e),
+      });
+      setPickerError(workspaceActionError("open-backup", e));
+      void refresh();
+    } finally {
+      setRecoveringId(undefined);
+    }
+  };
 
   const open = async (id: number) => {
     if (hasTauri()) {
@@ -558,6 +585,36 @@ export function WorkspacePicker(props: { onOpen: (projectId: number) => void }) 
                     </button>
                   </div>
                 )}
+              </For>
+              <For each={unreadableProjects()}>
+                {(item) => {
+                  const copy = () => unreadableProjectCardCopy(item);
+                  return (
+                    <div
+                      data-rf-name="Unreadable project card"
+                      class="flex flex-col gap-2 rounded-xl border border-warn/40 bg-warn/10 p-3"
+                    >
+                      <div class="flex items-center gap-1.5 text-sm font-semibold text-text-primary">
+                        <Icon name="alert" size={14} class="shrink-0 text-warn" />
+                        <span>Project {item.id}</span>
+                      </div>
+                      <div class="text-xs font-medium text-text-primary">{copy().summary}</div>
+                      <div class="text-[11px] leading-snug text-text-secondary">{copy().detail}</div>
+                      <Show when={copy().actionLabel}>
+                        {(label) => (
+                          <button
+                            type="button"
+                            disabled={recoveringId() === item.id}
+                            onClick={() => void openBackup(item)}
+                            class="mt-1 self-start rounded border border-accent-border bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent hover:brightness-110 disabled:opacity-50"
+                          >
+                            {recoveringId() === item.id ? "Opening copy..." : label()}
+                          </button>
+                        )}
+                      </Show>
+                    </div>
+                  );
+                }}
               </For>
               <button
                 onClick={() => void newProject()}

@@ -169,12 +169,12 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
           project: project.id,
           error: sanitizeLogError(e),
         });
-        setSourceError(projectSyncError(e));
+        setSourceError(projectSyncError(e, command === "project_load"));
         setSourceStatus("error");
       });
 
   // Seed from the backend if a source is provided (demo seed shows instantly meanwhile).
-  if (source) sync(source.load());
+  if (source) sync(source.load(), "project_load");
 
   // Live push channel (capture): reconcile each backend-pushed Project. Keeps the UI in
   // lockstep with live recording without polling. Unsubscribed when the provider unmounts.

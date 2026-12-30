@@ -26,7 +26,34 @@ impl From<serde_json::Error> for StorageError {
 }
 
 impl StorageError {
-    /// Short user-facing cause without Rust debug formatting or full filesystem paths.
+    /// Machine-readable reason kind for unreadable project files so the UI never guesses "damaged".
+    pub fn reason_kind(&self) -> &'static str {
+        match self {
+            StorageError::Serde(_) => "damaged",
+            StorageError::Io(error) => match error.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "permission",
+                ErrorKind::NotFound => "notFound",
+                _ => "io",
+            },
+        }
+    }
+
+    /// Short user-facing cause for read/load operations without Rust debug text or paths.
+    pub fn read_user_message(&self) -> String {
+        match self {
+            StorageError::Io(error) => match error.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                    "You do not have permission to read the project file. Check folder permissions and try again."
+                }
+                ErrorKind::NotFound => "The project file is missing.",
+                _ => "Could not read the project file. Try again, or check retakeforge.log.",
+            }
+            .to_string(),
+            StorageError::Serde(_) => "The project file is damaged.".to_string(),
+        }
+    }
+
+    /// Short user-facing cause for write/save operations without Rust debug text or paths.
     pub fn user_message(&self) -> String {
         match self {
             StorageError::Io(error) => match error.kind() {
@@ -37,13 +64,10 @@ impl StorageError {
                     "The drive is full. Free disk space and try again."
                 }
                 ErrorKind::NotFound => "The project file could not be found.",
-                _ => "Could not read or save the project file. Check disk space and permissions.",
+                _ => "Could not save the project file. Nothing was changed. Try again, or check retakeforge.log.",
             }
             .to_string(),
-            StorageError::Serde(_) => {
-                "The project file is damaged. Check the backup file or open another project."
-                    .to_string()
-            }
+            StorageError::Serde(_) => "The project file is damaged.".to_string(),
         }
     }
 
@@ -139,6 +163,120 @@ pub fn has_project(project_dir: &Path) -> bool {
     ["project.json", "project.json.bak"]
         .iter()
         .any(|name| rf_path(project_dir, name).exists())
+}
+
+/// Inspect `project.json.bak` without changing anything on disk. Returns its timestamp string
+/// only when the backup parses cleanly as a valid `Project`.
+pub fn inspect_readable_backup(project_dir: &Path) -> Option<String> {
+    let bak_path = rf_path(project_dir, "project.json.bak");
+    let project: Project = read_json(&bak_path).ok()?;
+    Some(backup_timestamp(&bak_path, &project))
+}
+
+fn backup_timestamp(bak_path: &Path, project: &Project) -> String {
+    if !project.modified_at.trim().is_empty() {
+        return project.modified_at.clone();
+    }
+    fs::metadata(bak_path)
+        .and_then(|m| m.modified())
+        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
+        .unwrap_or_default()
+}
+
+pub struct BackupOpenResult {
+    pub project: Project,
+    pub backup_modified_at: String,
+    pub damaged_file_name: Option<String>,
+}
+
+fn unique_damaged_path(live_path: &Path) -> (PathBuf, String) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let parent = live_path.parent().unwrap_or_else(|| Path::new("."));
+    let base_name = format!("project.json.damaged-{stamp}");
+    let base_path = parent.join(&base_name);
+    if !base_path.exists() {
+        return (base_path, base_name);
+    }
+    for n in 1u32..1000 {
+        let name = format!("project.json.damaged-{stamp}-{n}");
+        let path = parent.join(&name);
+        if !path.exists() {
+            return (path, name);
+        }
+    }
+    (base_path, base_name)
+}
+
+fn write_raw_copy(bytes: &[u8], dest: &Path) -> Result<(), StorageError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let temp = dest.with_extension(format!(
+        "damaged.tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    install(&temp, dest)
+}
+
+/// Explicitly open `project.json.bak` for a damaged project after the user clicks to recover.
+/// Keeps the damaged `project.json` under a separate name beside it (never deletes it). If
+/// saving the damaged copy aside or installing the backup fails (for example on a full disk),
+/// nothing is changed on disk.
+pub fn open_project_backup(project_dir: &Path) -> Result<BackupOpenResult, StorageError> {
+    open_project_backup_with_keep_step(project_dir, write_raw_copy)
+}
+
+fn open_project_backup_with_keep_step(
+    project_dir: &Path,
+    keep_step: impl FnOnce(&[u8], &Path) -> Result<(), StorageError>,
+) -> Result<BackupOpenResult, StorageError> {
+    let _saving = saving();
+    let live_path = rf_path(project_dir, "project.json");
+    let bak_path = rf_path(project_dir, "project.json.bak");
+    let project: Project = read_json(&bak_path)?;
+    let backup_modified_at = backup_timestamp(&bak_path, &project);
+
+    let mut kept_path: Option<PathBuf> = None;
+    let mut damaged_file_name: Option<String> = None;
+    if live_path.exists() {
+        let damaged_bytes = fs::read(&live_path)?;
+        let (dest, name) = unique_damaged_path(&live_path);
+        keep_step(&damaged_bytes, &dest)?;
+        kept_path = Some(dest);
+        damaged_file_name = Some(name);
+    }
+
+    let temp = match write_beside(&live_path, &project) {
+        Ok(temp) => temp,
+        Err(error) => {
+            if let Some(ref kept) = kept_path {
+                let _ = fs::remove_file(kept);
+            }
+            return Err(error);
+        }
+    };
+    if let Err(error) = install(&temp, &live_path) {
+        if let Some(ref kept) = kept_path {
+            let _ = fs::remove_file(kept);
+        }
+        return Err(error);
+    }
+
+    Ok(BackupOpenResult {
+        project,
+        backup_modified_at,
+        damaged_file_name,
+    })
 }
 
 /// Save what `read` returns, and keep the version before as `project.json.bak`. `read` runs when it is
@@ -803,5 +941,119 @@ mod tests {
         let re = serde_json::to_string(&p).unwrap();
         let back: Project = serde_json::from_str(&re).unwrap();
         assert_eq!(back.segments[0].takes[0].duration_ms, 2000);
+    }
+
+    #[test]
+    fn open_project_backup_keeps_damaged_file_aside_and_opens_valid_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project_dir = tmp.path().join("project-2");
+        let rf_dir = project_dir.join(".retakeforge");
+        fs::create_dir_all(&rf_dir).unwrap();
+
+        let mut good = rich_project();
+        good.id = 2;
+        good.name = "Recovered".into();
+        good.modified_at = "2026-12-29T18:30:00Z".into();
+        fs::write(
+            rf_dir.join("project.json.bak"),
+            serde_json::to_string_pretty(&good).unwrap(),
+        )
+        .unwrap();
+        fs::write(rf_dir.join("project.json"), "{ damaged json").unwrap();
+
+        assert_eq!(
+            inspect_readable_backup(&project_dir).as_deref(),
+            Some("2026-12-29T18:30:00Z")
+        );
+
+        let opened = open_project_backup(&project_dir).unwrap();
+        assert_eq!(opened.project.name, "Recovered");
+        assert_eq!(opened.backup_modified_at, "2026-12-29T18:30:00Z");
+        let kept_name = opened.damaged_file_name.expect("damaged file kept aside");
+        assert!(kept_name.starts_with("project.json.damaged-"));
+        assert_eq!(
+            fs::read_to_string(rf_dir.join(&kept_name)).unwrap(),
+            "{ damaged json"
+        );
+        let reloaded = load_project(&project_dir).unwrap();
+        assert_eq!(reloaded.name, "Recovered");
+    }
+
+    #[test]
+    fn open_project_backup_rejects_damaged_or_missing_copy_without_touching_live_file() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Case 1: damaged backup
+        let dir1 = tmp.path().join("project-3");
+        let rf1 = dir1.join(".retakeforge");
+        fs::create_dir_all(&rf1).unwrap();
+        fs::write(rf1.join("project.json"), "{ damaged live").unwrap();
+        fs::write(rf1.join("project.json.bak"), "{ damaged bak").unwrap();
+        assert_eq!(inspect_readable_backup(&dir1), None);
+        assert!(open_project_backup(&dir1).is_err());
+        assert_eq!(
+            fs::read_to_string(rf1.join("project.json")).unwrap(),
+            "{ damaged live"
+        );
+
+        // Case 2: missing backup
+        let dir2 = tmp.path().join("project-4");
+        let rf2 = dir2.join(".retakeforge");
+        fs::create_dir_all(&rf2).unwrap();
+        fs::write(rf2.join("project.json"), "{ damaged live").unwrap();
+        assert_eq!(inspect_readable_backup(&dir2), None);
+        assert!(open_project_backup(&dir2).is_err());
+        assert_eq!(
+            fs::read_to_string(rf2.join("project.json")).unwrap(),
+            "{ damaged live"
+        );
+    }
+
+    #[test]
+    fn open_project_backup_leaves_everything_unchanged_when_disk_is_full_keeping_damaged_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project_dir = tmp.path().join("project-5");
+        let rf_dir = project_dir.join(".retakeforge");
+        fs::create_dir_all(&rf_dir).unwrap();
+
+        let mut good = rich_project();
+        good.id = 5;
+        let bak_json = serde_json::to_string_pretty(&good).unwrap();
+        fs::write(rf_dir.join("project.json.bak"), &bak_json).unwrap();
+        fs::write(rf_dir.join("project.json"), "{ damaged live").unwrap();
+
+        let err = open_project_backup_with_keep_step(&project_dir, |_bytes, _dest| {
+            Err(StorageError::Io(std::io::Error::from(
+                ErrorKind::StorageFull,
+            )))
+        })
+        .err()
+        .expect("must fail on simulated ENOSPC");
+
+        assert!(err.user_message().contains("drive is full"));
+        assert_eq!(
+            fs::read_to_string(rf_dir.join("project.json")).unwrap(),
+            "{ damaged live"
+        );
+        assert_eq!(
+            fs::read_to_string(rf_dir.join("project.json.bak")).unwrap(),
+            bak_json
+        );
+        let extras: Vec<_> = fs::read_dir(&rf_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|name| name != "project.json" && name != "project.json.bak")
+            .collect();
+        assert!(extras.is_empty(), "unexpected leftover files: {extras:?}");
+    }
+
+    #[test]
+    fn permission_denied_read_error_is_never_called_damaged() {
+        let err = StorageError::Io(std::io::Error::from(ErrorKind::PermissionDenied));
+        assert_eq!(err.reason_kind(), "permission");
+        let msg = err.read_user_message();
+        assert!(msg.to_lowercase().contains("permission"));
+        assert!(!msg.to_lowercase().contains("damaged"));
     }
 }

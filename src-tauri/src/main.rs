@@ -1670,6 +1670,7 @@ fn main() {
             project_commands::unreadable_projects_list,
             project_commands::project_create,
             project_commands::project_open,
+            project_commands::project_open_backup,
             project_commands::project_rename_file,
             project_commands::project_delete,
             project_commands::archived_projects_list,
