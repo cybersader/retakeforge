@@ -80,6 +80,44 @@ def check_step_words(step_num, steps, screen_texts, skip_extra=()):
     )
 
 
+def has_preview_esc_pill(raw):
+    """Verify the PREVIEW [ESC] pill at top-left of the preview viewport by position and colour (no tiny-label OCR)."""
+    rgb = lib.tools("convert", "-", "-depth", "8", "rgb:-", capture=True, input_bytes=raw).stdout
+    if len(rgb) < 1440 * 900 * 3:
+        return False, "short-rgb"
+
+    def stats(x0, y0, x1, y1):
+        vals = []
+        for y in range(y0, y1):
+            row = y * 1440 * 3
+            for x in range(x0, x1):
+                o = row + x * 3
+                vals.append((rgb[o] + rgb[o + 1] + rgb[o + 2]) // 3)
+        vals.sort()
+        return vals[len(vals) // 2], vals[-1], sum(1 for v in vals if v > 130)
+
+    p_med, p_max, p_br = stats(1064, 175, 1122, 189)
+    e_med, e_max, e_br = stats(1126, 175, 1155, 189)
+    red_px = 0
+    for y in range(175, 189):
+        row = y * 1440 * 3
+        for x in range(1064, 1085):
+            o = row + x * 3
+            r, g, b = rgb[o], rgb[o + 1], rgb[o + 2]
+            if r > 150 and r > g + 60 and r > b + 60:
+                red_px += 1
+    ok = (
+        red_px < 4
+        and p_med < 55
+        and p_br >= 35
+        and 65 <= e_med <= 125
+        and (e_med - p_med) >= 30
+        and 12 <= e_br <= 120
+        and e_max < 210
+    )
+    return ok, f"red={red_px} prev=({p_med},{p_max},{p_br}) esc=({e_med},{e_max},{e_br})"
+
+
 def main():
     md_path = sys.argv[1] if len(sys.argv) > 1 else "docs-site/src/content/docs/getting-started/first-recording.md"
     lib.say(f"loaded guide file {md_path}", os.path.isfile(md_path))
@@ -120,7 +158,7 @@ def main():
     txt3 = lib.ocr_text(lib.words(raw3))
     check_step_words(3, steps, [txt3, txt2])
 
-    # Step 4: Retry (R) -> Alternative, Rewind (Shift+R), Discard (X) -> Discarded
+    # Step 4: Retry (R) -> Alternative, Rewind (Shift+R) -> OUT, Discard (X) -> Discarded
     lib.key("r", wait=1.0)
     time.sleep(8)
     raw4a = lib.picture("guide-step4-after-retry")
@@ -132,6 +170,18 @@ def main():
     raw4_alt = lib.picture("guide-step4-alt-inspector")
     txt4_alt = lib.ocr_text(lib.words(raw4_alt))
     lib.key("Escape", wait=0.6)
+    # Press Shift+R (Rewind) so an OUT (abandoned) row is actually created, verified via project.json + UI row count
+    rows_before_rew = len(lib.find_play_icons(lib.picture()))
+    lib.key("shift+r", wait=1.5)
+    time.sleep(2.5)
+    raw4_rew = lib.picture("guide-step4-after-rewind")
+    rows_after_rew = len(lib.find_play_icons(raw4_rew))
+    proj4 = lib.read_project()
+    ab4 = [t for s in (proj4 or {}).get("segments", []) for t in s.get("takes", []) if t.get("state") == "abandoned"]
+    lib.say(
+        f"step 4: Rewind created an OUT (abandoned) row (ab={len(ab4)} rows={rows_before_rew}->{rows_after_rew})",
+        len(ab4) >= 1 and rows_after_rew > rows_before_rew,
+    )
     # Test Discard on a brief throwaway Take, then let replacement grow
     lib.key("t", wait=0.6)
     time.sleep(3)
@@ -139,7 +189,7 @@ def main():
     time.sleep(4)
     raw4b = lib.picture("guide-step4-after-discard")
     txt4b = lib.ocr_text(lib.words(raw4b))
-    check_step_words(4, steps, [txt4a, txt4_alt, txt4b])
+    check_step_words(4, steps, [txt4a, txt4_alt, txt4b], skip_extra=("OUT",))
 
     # Step 5: Record Two More Parts (+ Segment, Good, Note, SEGMENTS, PREVIEW ESC, Stop Streaming -> NO VIDEO + stopped text)
     lib.key("n", wait=1.0)
@@ -160,18 +210,20 @@ def main():
     if icons5:
         lib.click_xy(icons5[0][0], icons5[0][1], wait=1.2)
     raw5b = lib.picture("guide-step5-preview-esc")
-    crop_prev = lib.ocr_crop(1062, 174, 68, 20, psm=7)
-    crop_esc_wide = lib.ocr_crop(1126, 176, 30, 16, psm=7)
-    crop_esc_inner = lib.ocr_crop(1128, 177, 26, 13, psm=7)
-    crop_pill = lib.ocr_crop(1064, 175, 92, 17, psm=7)
-    txt5b = " ".join([lib.ocr_text(lib.words(raw5b)), crop_prev, crop_esc_wide, crop_esc_inner, crop_pill])
+    txt5b = lib.ocr_text(lib.words(raw5b))
+    pill_ok, pill_info = has_preview_esc_pill(raw5b)
+    insp_preview = "previewing" in txt5b.lower() and "no take" not in txt5b.lower()
+    lib.say(
+        f"step 5: PREVIEW ESC pill visible by position+colour and inspector shows PREVIEWING ({pill_info} insp={insp_preview})",
+        pill_ok and insp_preview,
+    )
     lib.key("Escape", wait=0.8)
     # Stop OBS to verify NO VIDEO and "The stream stopped. Start streaming in OBS."
     lib.stop_obs()
     time.sleep(3.5)
     raw5c = lib.picture("guide-step5-stopped")
     txt5c = lib.ocr_text(lib.words(raw5c))
-    check_step_words(5, steps, [txt5a, txt5b, txt5c], skip_extra=("OBS",))
+    check_step_words(5, steps, [txt5a, txt5b, txt5c], skip_extra=("OBS", "PREVIEW ESC"))
 
     # Step 6: Review and Choose Your Takes (SEGMENTS, G -> Good, X -> Discard, Ctrl+Z Undo, Ctrl+Shift+Z Redo)
     icons6 = lib.find_play_icons(raw5c)

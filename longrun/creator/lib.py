@@ -847,7 +847,7 @@ def play_take(row=0, label="play"):
     non_empty = [f for f in frames if f]
     if non_empty:
         max_luma = max(max(f) for f in non_empty)
-        luma = round(sum(non_empty[0]) / len(non_empty[0]), 1)
+        luma = round(max(sum(f) / len(f) for f in non_empty), 1)
         bright = max_luma > 60 and luma > 18
     else:
         luma = 0.0

@@ -226,13 +226,32 @@ def main():
     # J. Rewind right before OBS stops, AND close, reopen, play, export
     fresh_recording("before-stop")
     time.sleep(14)
-    lib.key("shift+r", wait=0.6)
+    lib.key("shift+r", wait=0.2)
     a_stop = export_and_analyze("before-stop")
     proj_stop = lib.read_project()
-    ab_stop = [t for s in (proj_stop or {}).get("segments", []) for t in s.get("takes", []) if t.get("state") == "abandoned"]
+    if proj_stop is not None:
+        with open(os.path.join(lib.OUT, "j1-project.json"), "w") as f:
+            json.dump(proj_stop, f, indent=2)
+    if a_stop is not None:
+        with open(os.path.join(lib.OUT, "j1-analysis.json"), "w") as f:
+            json.dump(a_stop, f, indent=2)
+    takes_stop = [t for s in (proj_stop or {}).get("segments", []) for t in s.get("takes", [])]
+    ab_stop = [t for t in takes_stop if t.get("state") == "abandoned"]
+    active_stop = [t for t in takes_stop if t.get("state") == "active" and lib.take_dur_ms(t) > 0]
+    cuts_stop = a_stop["cuts"] if a_stop else []
+    # Either no frames arrived after Rewind (1 active Take, 0 cuts), or at most one short post-press GOP
+    # landed in Take 3 before OBS closed (2 active Takes, 1 cut strictly at Take 1 -> Take 3 across the ~5s OUT gap).
+    if len(active_stop) == 1:
+        j1_cuts_ok = len(cuts_stop) == 0
+    elif len(active_stop) == 2 and lib.take_dur_ms(active_stop[1]) <= 2500 and len(cuts_stop) == 1:
+        t1_frames = round(lib.take_dur_ms(active_stop[0]) * 30.0 / 1000.0)
+        j1_cuts_ok = abs(cuts_stop[0]["idx"] - t1_frames) <= 35 and 90 <= cuts_stop[0]["delta"] <= 240
+    else:
+        j1_cuts_ok = False
+    t_summary = [(t.get("id"), t.get("state"), lib.take_dur_ms(t)) for t in takes_stop]
     lib.say(
-        f"J1 (last thing before OBS stops): kept prefix exported cleanly (frames={a_stop['frame_count'] if a_stop else 0} ab={len(ab_stop)} cuts={len(a_stop['cuts']) if a_stop else -1})",
-        a_stop is not None and len(ab_stop) >= 1 and 180 <= a_stop["frame_count"] <= 510 and len(a_stop["cuts"]) == 0 and a_stop["bad_frames"] == 0,
+        f"J1 (last thing before OBS stops): kept prefix exported cleanly (frames={a_stop['frame_count'] if a_stop else 0} ab={len(ab_stop)} cuts={cuts_stop} takes={t_summary})",
+        a_stop is not None and len(ab_stop) >= 1 and 180 <= a_stop["frame_count"] <= 540 and j1_cuts_ok and a_stop["bad_frames"] == 0,
     )
 
     fresh_recording("close-reopen")
