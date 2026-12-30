@@ -1208,6 +1208,8 @@ pub struct StreamStatsInfo {
     /// Whether groups go into Takes at this moment. The page shows REC by this alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_armed: Option<bool>,
+    /// What the last Rewind of this recording left out.
+    pub left_out: Option<crate::rewind::LeftOut>,
     /// Seconds of footage that still fit on the disk while recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_space_left_s: Option<u64>,
@@ -1318,6 +1320,7 @@ pub async fn get_stream_stats(state: State<'_, AppState>) -> Result<StreamStatsI
         recording_integrity_error: Some(state.recording_integrity_error.load(Ordering::SeqCst)),
         recording_stop: state.recording_stop.lock().ok().and_then(|stop| *stop),
         recording_armed: Some(state.assignment_started.load(Ordering::SeqCst)),
+        left_out: crate::rewind::left_out(&state),
         recording_space_left_s: Some(state.recording_space_left_s.load(Ordering::SeqCst))
             .filter(|seconds| *seconds != crate::recording::SPACE_UNKNOWN),
         takes_missing_footage: state.takes_missing_footage.load(Ordering::SeqCst),

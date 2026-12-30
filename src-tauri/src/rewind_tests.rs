@@ -975,6 +975,48 @@ fn only_the_last_discard_counts() {
     assert_eq!(video(&d.project()), span(&[3..=5]));
 }
 
+/// The line beside Export. It waits for the group that was open at the press.
+#[test]
+fn the_page_learns_how_much_was_left_out() {
+    let said = |d: &Desk| left_out(&d.app).map(|out| (out.ms, out.settled));
+    let mut d = Desk::new(5.0, 1000);
+    d.say(20_400);
+    assert_eq!(said(&d), None);
+    d.rewind();
+    let first = left_out(&d.app).unwrap();
+    assert_eq!((first.ms, first.settled), (5_000, false));
+    d.say(700);
+    assert_eq!(said(&d), Some((6_000, true)));
+    // A second press in a row counts with the first one, and is an answer of its own.
+    d.rewind();
+    assert!(left_out(&d.app).unwrap().press > first.press);
+    assert!(!said(&d).unwrap().1);
+    d.say(1_000);
+    let length = |project: &Project| -> u64 {
+        let takes = project.segments[0].takes.iter();
+        let out = takes.filter(|t| t.state == Abandoned);
+        out.map(|t| t.duration_ms).sum()
+    };
+    assert_eq!(said(&d), Some((length(&d.project()), true)));
+    assert_eq!(said(&d), Some((12_000, true)));
+    // One later on does not.
+    d.say(9_000);
+    d.rewind();
+    d.say(1_000);
+    assert_eq!(said(&d).unwrap(), (6_000, true));
+    // Pause drops the open group, and Stop brings nothing more either.
+    d.rewind();
+    assert!(!said(&d).unwrap().1);
+    d.pause();
+    assert!(said(&d).unwrap().1);
+    // A new recording has nothing to say yet.
+    d.resume();
+    d.stop();
+    assert!(said(&d).unwrap().1);
+    d.start();
+    assert_eq!(said(&d), None);
+}
+
 /// Discard, New Take before the next keyframe, and Undo of that New Take when the group has arrived.
 #[test]
 fn undo_of_new_take_leaves_the_end_of_a_discard_out() {

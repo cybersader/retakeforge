@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
 import { hasTauri } from "./globalKeymap";
 import { log } from "../logger";
+import type { LeftOut } from "./leftOut";
 import type { RecordingStop } from "./recordingState";
 
 /**
@@ -25,6 +26,8 @@ export interface StreamStats {
   recording_stop?: RecordingStop | null;
   /** Whether groups go into Takes at this moment. REC follows this alone; older backends omit it. */
   recording_armed?: boolean;
+  /** What the last Rewind of this recording left out. */
+  left_out?: LeftOut | null;
   /** Seconds of footage that still fit on the disk; only while recording. */
   recording_space_left_s?: number | null;
   /** Takes of the open project whose footage is not on the disk as a whole. */

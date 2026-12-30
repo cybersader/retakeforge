@@ -209,6 +209,8 @@ pub struct Rewound {
     pub wall_ms: u64,
     /// The press that made this step for Undo. Later ones can move the end of the open part.
     pub made: u64,
+    /// Another number for every press, whether it made a step or not.
+    pub press: u64,
     pub paused: bool,
     /// The good part before the cut, if one is left.
     pub before: Option<TakeId>,
@@ -216,6 +218,8 @@ pub struct Rewound {
     pub at_pause: bool,
     /// The Take that recording went on with.
     pub going_on: TakeId,
+    /// Every Take that this press and those in a row before it left out.
+    pub out: Vec<TakeId>,
 }
 
 impl Rewound {
