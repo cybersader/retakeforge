@@ -97,7 +97,7 @@ fn reset(id: &str, revision: u64) -> Request {
     }
 }
 fn takes(r: &Rig) -> Vec<ReviewTakeDto> {
-    let Reply::Takes { takes } = step(r, Request::List {}) else {
+    let Reply::Takes { takes, .. } = step(r, Request::List {}) else {
         panic!("no list")
     };
     takes
@@ -2546,4 +2546,71 @@ fn a_second_screen_closes_clips_that_were_open_on_a_lone_tv() {
         Code::MirroredDisplay,
     );
     assert_eq!(r.pilot.serve_review(&get, lone_tv), Err(MediaError::Denied));
+}
+
+#[test]
+fn broken_clips_stay_listed_without_hiding_healthy_clips_or_changing_disk() {
+    let cases = [
+        ("missing", ClipProblem::Missing),
+        ("truncated", ClipProblem::Damaged),
+        ("unreadable", ClipProblem::Unreadable),
+    ];
+    for (case, expected_problem) in cases {
+        let tmp = TempDir::new().unwrap();
+        let (r, victim_id, _, victim_sha) = save_range(rig(tmp.path()), 15, 1000, 5000);
+        let (r, healthy_id, _, healthy_sha) = save_range(r, 15, 3000, 8000);
+        assert_ne!(victim_sha, healthy_sha);
+        drop(r);
+
+        let victim_obj = tmp.path().join(format!("objects/{victim_sha}.mp4"));
+        let victim_manifest = tmp.path().join(format!("takes/{victim_id}.json"));
+        let manifest_before = fs::read(&victim_manifest).unwrap();
+        let healthy_obj = tmp.path().join(format!("objects/{healthy_sha}.mp4"));
+        let healthy_before = fs::read(&healthy_obj).unwrap();
+
+        match case {
+            "missing" => fs::remove_file(&victim_obj).unwrap(),
+            "truncated" => {
+                let bytes = fs::read(&victim_obj).unwrap();
+                fs::write(&victim_obj, &bytes[..bytes.len() / 2]).unwrap();
+            }
+            "unreadable" => {
+                fs::set_permissions(&victim_obj, fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            _ => unreachable!(),
+        }
+
+        let r = rig(tmp.path());
+        let Reply::Ready { saved_count, .. } = step(&r, Request::Describe {}) else {
+            panic!("{case}: describe did not return Ready");
+        };
+        assert_eq!(saved_count, 2, "{case}: start count should stay 2");
+
+        let Reply::Takes { takes, broken } = step(&r, Request::List {}) else {
+            panic!("{case}: list should not fail when one clip is {case}");
+        };
+        assert_eq!(takes.len(), 1, "{case}: healthy clip must stay listed");
+        assert_eq!(takes[0].take_id, healthy_id);
+        assert_eq!(broken.len(), 1, "{case}: broken clip must be reported");
+        assert_eq!(broken[0].take_id, victim_id);
+        assert_eq!(broken[0].problem, expected_problem);
+        assert!(broken[0].created_at_utc.is_some());
+        assert_eq!(
+            takes.len() + broken.len(),
+            saved_count as usize,
+            "{case}: start count must equal total cards"
+        );
+
+        // Metadata listing must also keep working when one clip is unreadable/missing/damaged.
+        let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
+        assert!(store.list_meta(|| true).is_ok());
+
+        // Nothing on disk was deleted or modified by listing.
+        assert_eq!(fs::read(&victim_manifest).unwrap(), manifest_before);
+        assert_eq!(fs::read(&healthy_obj).unwrap(), healthy_before);
+
+        if case == "unreadable" {
+            fs::set_permissions(&victim_obj, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
 }

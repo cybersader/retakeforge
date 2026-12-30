@@ -162,7 +162,17 @@ export function LibraryShell(props: LibraryShellProps) {
     setPosters(new Map());
   });
 
-  const allNumbers = createMemo(() => new Map(c.takes().map((take, i, all) => [take.take_id, all.length - i])));
+  const allNumbers = createMemo(() => {
+    const items = [
+      ...c.takes().map(t => ({ take_id: t.take_id, created_at_utc: t.created_at_utc })),
+      ...c.brokenTakes().map(b => ({ take_id: b.take_id, created_at_utc: b.created_at_utc ?? "" })),
+    ].sort((a, b) => {
+      const ta = a.created_at_utc ? Date.parse(a.created_at_utc) : 0;
+      const tb = b.created_at_utc ? Date.parse(b.created_at_utc) : 0;
+      return tb - ta || b.take_id.localeCompare(a.take_id);
+    });
+    return new Map(items.map((item, i, all) => [item.take_id, all.length - i]));
+  });
   /** Text that waits for its pack to load counts too. */
   const packDirty = () => !!resumedNote() || packs.active().some(slot => slot.dirty());
   const exportOpen = () => c.preparingExport() || !!c.preparedExport();
@@ -798,6 +808,7 @@ export function LibraryShell(props: LibraryShellProps) {
               thumbs={thumbs}
               source={source}
               takes={visibleTakes()}
+              brokenTakes={c.brokenTakes()}
               allNumbers={allNumbers()}
               posters={posters()}
               query={query()}

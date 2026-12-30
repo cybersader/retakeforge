@@ -226,7 +226,10 @@ impl Store {
                 Err(e)
                     if matches!(
                         e.kind(),
-                        ErrorKind::NotFound | ErrorKind::InvalidData | ErrorKind::UnexpectedEof
+                        ErrorKind::NotFound
+                            | ErrorKind::InvalidData
+                            | ErrorKind::UnexpectedEof
+                            | ErrorKind::PermissionDenied
                     ) =>
                 {
                     continue;

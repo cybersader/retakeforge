@@ -1,6 +1,6 @@
 //! Private, single-writer library. Only an operation receipt acknowledges a Take.
 //! Keep objects and manifests immutable, even when a later commit step fails.
-use super::review_wire::{ReviewTakeDto as ReviewTake, MIN_TRIM_MS};
+use super::review_wire::{BrokenTakeDto, ClipProblem, ReviewTakeDto as ReviewTake, MIN_TRIM_MS};
 use super::save::Pin;
 use super::save_wire::{Code, Disabled, Intent, Reply};
 use super::wire;
@@ -1139,8 +1139,26 @@ impl Store {
         &self,
         current: impl Fn() -> bool,
     ) -> Result<Vec<ReviewTake>, ReviewStoreError> {
+        self.list_takes_with_problems(current)
+            .map(|(takes, _)| takes)
+    }
+
+    pub fn list_takes_with_problems(
+        &self,
+        current: impl Fn() -> bool,
+    ) -> Result<(Vec<ReviewTake>, Vec<BrokenTakeDto>), ReviewStoreError> {
+        self.still_in_place()?;
         let releases = self.release_index()?;
         let mut takes = Vec::new();
+        let mut broken = Vec::new();
+        let mut seen_ops = std::collections::HashSet::new();
+
+        let classify_io = |e: &io::Error| match e.kind() {
+            ErrorKind::NotFound => ClipProblem::Missing,
+            ErrorKind::PermissionDenied => ClipProblem::Unreadable,
+            _ => ClipProblem::Damaged,
+        };
+
         for item in fs::read_dir(&self.takes)? {
             if !current() {
                 return Err(ReviewStoreError::Revoked);
@@ -1153,26 +1171,68 @@ impl Store {
             let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
                 continue;
             };
-            match self.committed(id).and_then(|m| {
-                self.object(&m)?;
-                self.describe(m, None, &releases)
-            }) {
+            let manifest = match self.committed(id) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            seen_ops.insert(manifest.operation_id.clone());
+            let created_at_utc = manifest.created_at_utc.clone();
+            match self
+                .object(&manifest)
+                .and_then(|_| self.describe(manifest, None, &releases))
+            {
                 Ok(take) => takes.push(take),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::NotFound | ErrorKind::InvalidData | ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    continue
-                }
-                Err(_) => return Err(ReviewStoreError::StorageError),
+                Err(e) => broken.push(BrokenTakeDto {
+                    take_id: id.to_owned(),
+                    created_at_utc: Some(created_at_utc),
+                    problem: classify_io(&e),
+                }),
             }
         }
+
+        // Any committed receipt in ops/ whose manifest was missing, damaged or unreadable stays
+        // visible as a broken clip card so the Start-screen count matches the cards shown.
+        for item in fs::read_dir(&self.ops)? {
+            if !current() {
+                return Err(ReviewStoreError::Revoked);
+            }
+            let item = item?;
+            if !item.file_type()?.is_file() {
+                continue;
+            }
+            let name = item.file_name();
+            let name_str = name.to_string_lossy();
+            if !valid_name(&name_str, ".json") {
+                continue;
+            }
+            let op_id = &name_str[..64];
+            if seen_ops.contains(op_id) {
+                continue;
+            }
+            let take_id = &op_id[..32];
+            let problem = match json::<Receipt>(&item.path()) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => classify_io(&e),
+                Ok(r) if r.schema_version != SCHEMA || r.take_id != take_id => ClipProblem::Damaged,
+                Ok(_) => match json::<Manifest>(&self.takes.join(format!("{take_id}.json"))) {
+                    Err(e) => classify_io(&e),
+                    Ok(_) => ClipProblem::Damaged,
+                },
+            };
+            broken.push(BrokenTakeDto {
+                take_id: take_id.to_owned(),
+                created_at_utc: None,
+                problem,
+            });
+        }
+
         takes.sort_unstable_by(|a, b| {
             (&b.created_at_utc, &b.take_id).cmp(&(&a.created_at_utc, &a.take_id))
         });
-        Ok(takes)
+        broken.sort_unstable_by(|a, b| {
+            (&b.created_at_utc, &b.take_id).cmp(&(&a.created_at_utc, &a.take_id))
+        });
+        Ok((takes, broken))
     }
 
     pub fn prepare_trim(

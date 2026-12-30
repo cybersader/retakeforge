@@ -1504,3 +1504,36 @@ describe("DelayStage background-ingest parking and warm Live Delay return", () =
     expect(captureCalls.filter(c => c.op === "stop")).toHaveLength(1);
   });
 });
+
+describe("broken clips in private review", () => {
+  test("parses broken clips alongside healthy takes and matches total savedCount", async () => {
+    const missingId = "3".repeat(32);
+    const unreadableId = "4".repeat(32);
+    const reply: ReviewReply = {
+      kind: "takes",
+      takes: [newer],
+      broken: [
+        { take_id: missingId, created_at_utc: "2026-12-18T00:00:00.000Z", problem: "missing" },
+        { take_id: unreadableId, problem: "unreadable" },
+      ],
+    };
+    expect(parseReviewReply(reply)).toEqual(reply);
+    expect(() => parseReviewReply({
+      kind: "takes",
+      takes: [newer],
+      broken: [{ take_id: missingId, problem: "unknown" }],
+    })).toThrow();
+
+    const { c, open, overrides } = fixture();
+    overrides.list = reply;
+    await open();
+    expect(c.takes()).toEqual([newer]);
+    expect(c.brokenTakes()).toEqual([
+      { take_id: missingId, created_at_utc: "2026-12-18T00:00:00.000Z", problem: "missing" },
+      { take_id: unreadableId, problem: "unreadable" },
+    ]);
+    expect(c.savedCount()).toBe(3);
+    expect(c.selectedTake()).toEqual(newer);
+    expect(c.error()).toBe("");
+  });
+});

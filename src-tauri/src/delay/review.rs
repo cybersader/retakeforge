@@ -551,14 +551,15 @@ impl Pilot {
                     export.advance()?;
                 }
             }
-            Request::List {} => Reply::Takes {
-                takes: ready()?.list_takes(|| {
+            Request::List {} => {
+                let (takes, broken) = ready()?.list_takes_with_problems(|| {
                     self.review
                         .access
                         .lock()
                         .is_ok_and(|a| a.revocation_generation == ticket.revocation_generation)
-                })?,
-            },
+                })?;
+                Reply::Takes { takes, broken }
+            }
             Request::OpenMedia { take_id } => {
                 let (take, object_sha256) = ready()?
                     .review_take(&take_id)

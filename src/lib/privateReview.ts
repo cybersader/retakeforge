@@ -1,7 +1,7 @@
 import { batch, createSignal } from "solid-js";
 import { reviewMediaUrl, reviewPortLive, type ReviewPort } from "../ipc/review";
 import type { Hex } from "../types/delayLoop";
-import { closedOnTv, confirmsPrivateDisplay, type ExportPrepared, type ReviewReply, type ReviewRequest, type ReviewTakeDto } from "../types/review";
+import { closedOnTv, confirmsPrivateDisplay, type BrokenTakeDto, type ExportPrepared, type ReviewReply, type ReviewRequest, type ReviewTakeDto } from "../types/review";
 import type { LibraryProblem } from "../types/save";
 import type { MetaBody } from "../types/takeMeta";
 import { libraryProblem } from "./clipLibrary";
@@ -61,6 +61,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   const [minTrimMs, setMinTrimMs] = createSignal(0);
   const [blockMessage, setBlockMessage] = createSignal("");
   const [takes, setTakes] = createSignal<ReviewTakeDto[]>([]);
+  const [brokenTakes, setBrokenTakes] = createSignal<BrokenTakeDto[]>([]);
   const [selectedId, setSelectedId] = createSignal<Hex>();
   const selectedIndex = () => takes().findIndex(t => t.take_id === selectedId());
   const selectedTake = () => takes()[selectedIndex()] as ReviewTakeDto | undefined;
@@ -191,6 +192,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       setSavedCount(0);
       setMinTrimMs(0);
       setTakes([]);
+      setBrokenTakes([]);
       select();
       setDetailsDraft(undefined);
       setNoteDraft(undefined);
@@ -311,7 +313,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     if (!galleryOpen) openedOnTv = onlyTv;
     galleryOpen = true;
     const id = ++openSeq;
-    batch(() => { select(); setTakes([]); setLoading(true); });
+    batch(() => { select(); setTakes([]); setBrokenTakes([]); setLoading(true); });
     const reply = await step({ op: "list" });
     if (id !== openSeq) return;
     setLoading(false);
@@ -319,7 +321,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       setError(reply.kind === "rejected" ? reply.message : "Could not load saved clips.");
       return;
     }
-    const clips = updateTakes(reply.takes);
+    const clips = updateTakes(reply.takes, reply.broken ?? []);
     const first = preferred ? clips.find(t => t.take_id === preferred) : clips[0];
     if (first) await selectTake(first.take_id);
     else if (preferred) {
@@ -332,7 +334,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     const epoch = session;
     if (availability() !== "ready") return;
     const reply = await step({ op: "list" });
-    if (epoch === session && reply.kind === "takes" && !savingTrim()) updateTakes(reply.takes);
+    if (epoch === session && reply.kind === "takes" && !savingTrim()) updateTakes(reply.takes, reply.broken ?? []);
   }
   const hasNext = () => selectedIndex() >= 0 && selectedIndex() + 1 < takes().length;
   const hasPrev = () => selectedIndex() > 0;
@@ -343,10 +345,16 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     if (autoAdvance() && !editorOpen && !trimOpen() && !preparingExport() && !preparedExport()) return advance();
   }
 
-  function updateTakes(items: ReviewTakeDto[]) {
+  function updateTakes(items: ReviewTakeDto[], broken: BrokenTakeDto[] = []) {
     const clips = [...items].sort((a, b) => Date.parse(b.created_at_utc) - Date.parse(a.created_at_utc));
+    const unavailable = [...broken].sort((a, b) => {
+      const ta = a.created_at_utc ? Date.parse(a.created_at_utc) : 0;
+      const tb = b.created_at_utc ? Date.parse(b.created_at_utc) : 0;
+      return tb - ta || b.take_id.localeCompare(a.take_id);
+    });
     setTakes(clips);
-    setSavedCount(clips.length);
+    setBrokenTakes(unavailable);
+    setSavedCount(clips.length + unavailable.length);
     return clips;
   }
   function clearConfirmation() {
@@ -404,7 +412,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       }
       const latest = refreshed.takes.find(t => t.take_id === take.take_id);
       batch(() => {
-        updateTakes(refreshed.takes);
+        updateTakes(refreshed.takes, refreshed.broken ?? []);
         if (!latest || latest.bytes !== take.bytes || latest.duration_ms !== take.duration_ms) {
           select();
           void closeMedia();
@@ -594,7 +602,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       const latest = refreshed.kind === "takes" ? refreshed.takes.find(t => t.take_id === take.take_id) : undefined;
       if (refreshed.kind === "takes" && latest?.bytes === take.bytes && latest.duration_ms === take.duration_ms) {
         batch(() => {
-          updateTakes(refreshed.takes);
+          updateTakes(refreshed.takes, refreshed.broken ?? []);
           resetDraft(latest);
           setTrimOpen(false);
         });
@@ -622,7 +630,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
 
   return {
     availability, displayPrivate, closedOnTv: tvClosed, libraryProblem: problem, savedCount, minTrimMs, blockMessage, checkAvailability, revokePrivacy, list, refresh, close,
-    takes, selectedId, selectedTake, selectTake, clearSelection, mediaGrant, mediaUrl, loading, error,
+    takes, brokenTakes, selectedId, selectedTake, selectTake, clearSelection, mediaGrant, mediaUrl, loading, error,
     hasNext, hasPrev, navigationDisabled, nextTake, prevTake, playbackEnded, autoAdvance, setAutoAdvance, speed, setSpeed,
     playing, setPlaying, currentTimeMs, setCurrentTimeMs, activeStartMs, activeEndMs,
     trimOpen, toggleTrim, discardTrim, savingTrim, trimNotice, draftStartMs, draftEndMs, setDraftStartMs, setDraftEndMs,
