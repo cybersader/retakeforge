@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.1.0-alpha.19] - 2026-12-30
+
 ### Added
 - **Recover a damaged project from its backup copy:** When a project file is damaged, the project stays in **Choose a project** with a card explaining what is wrong instead of disappearing. If a readable backup copy exists beside it, the card offers **Open the copy from \<time\>** and keeps the damaged file under another name beside it without deleting it. If no readable copy exists, the card tells you your footage is still on disk and names the project folder.
 - **Replay remembers hints you have seen:** Replay remembers which hints you have used or had time to read. To see them again, choose **Show the hints again** in the Back menu or under the three dots on the start screen.
