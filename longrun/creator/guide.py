@@ -166,6 +166,8 @@ def main():
         + lib.ocr_crop(1062, 174, 68, 20, psm=7)
         + " "
         + lib.ocr_crop(1126, 176, 30, 16, psm=7)
+        + " "
+        + lib.ocr_crop(1128, 177, 26, 13, psm=7)
     )
     lib.key("Escape", wait=0.8)
     # Stop OBS to verify NO VIDEO and "The stream stopped. Start streaming in OBS."
