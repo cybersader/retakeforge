@@ -283,7 +283,8 @@ export function plan(params: URLSearchParams) {
     if (!selected.length) return [step.choices.find((c) => c.id === step.initial)!];
     return step.key === 'remotes' ? selected : [selected[0]];
   });
-  const invalidInventory = params.has('inventory') && (!inventory || !allParamsValid);
+  const expectsInventory = params.has('inventory') || [...params.values()].includes('reuse');
+  const invalidInventory = expectsInventory && (!inventory || !allParamsValid);
   const gear: Choice[] = result
     ? [
         ...result.missing.map((id) => ({

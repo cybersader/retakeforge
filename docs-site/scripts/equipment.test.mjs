@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { startGuide } from '../src/components/equipmentGuide';
 import { readFileSync, existsSync } from 'node:fs';
 import { equipment, kinds, pages, groups, plugs, sources } from '../src/components/equipment';
 import { decode, encode, wireChoices, extras, assess } from '../src/components/inventory';
@@ -21,12 +22,31 @@ const cases = [
   ['two separate HDMI cables', school.replace(':mini', ':hdmi').replace('small', 'fullcam'), [20, 130]],
   ['cart already owned', 'v1~none~laptop~~none~none~none~g53', [350, 740]],
 ];
+// Capture the same initial HTML that the browser gets when opening a saved inventory.
+function renderedPlan(inventory) {
+  const url = new URL('https://example.invalid/replay/reuse/');
+  url.searchParams.set('inventory', inventory);
+  const main = { dataset: { setup: '/replay/setup/' }, addEventListener() {} };
+  startGuide({ getElementById: (id) => (id === 'equipment-check' ? main : {}) }, url);
+  return main.innerHTML;
+}
+
 for (const [scenario, raw, expected] of cases)
   test(`Planner and shared checklist: ${scenario}`, () => {
     const s = decode(raw);
     expect(encode(s)).toBe(raw);
     const q = quote(s, false);
     expect(q.total).toEqual(expected);
+    const html = renderedPlan(raw);
+    const items = [...html.matchAll(/data-part="([^"]+)".*?<strong>([^<]+)<\/strong>/g)];
+    expect(items.map((m) => m[1])).toEqual(expected ? q.ids : []);
+    for (const [, id, cost] of items) expect(cost).toBe(dollars(parts[id].price));
+    const verdicts = [...html.matchAll(/data-kind="([^"]+)".*?<\/svg>([^<]+)<\/span>/g)];
+    expect(verdicts.length).toBe(q.owned.length);
+    for (const [, id, v] of verdicts) expect(v).toBe(kinds[id].verdict);
+    if (expected)
+      expect(html).toContain(`<span>Estimated parts</span><strong>${dollars(expected)}</strong>`);
+    else expect(html).not.toContain('$');
     const params = guideQuery(s);
     params.set('venue', 'gym');
     const initial = plan(params);
@@ -58,6 +78,9 @@ test('Reusing equipment changes only the cost of missing parts', () => {
 test('Untrusted links cannot set costs, verdicts, incompatible cables or a default purchase', () => {
   const q = guideQuery(decode(school));
   q.set('view', 'blueprint');
+  const stripped = new URLSearchParams(q);
+  stripped.delete('inventory');
+  expect(plan(stripped).invalidInventory).toBe(true);
   for (const raw of [
     '',
     school + '~10',
@@ -151,5 +174,6 @@ if (existsSync(built))
     const ends = [...html.matchAll(/<use href="#p-([^"]+)"/g)].map((m) => m[1]);
     expect(new Set(ends)).toEqual(new Set(Object.keys(plugs)));
     for (const key of ends) expect(html).toContain(plugs[key][0]);
-    expect(html).not.toMatch(/file:\/\/|localhost:|\/home\//);
+    // Local builds use localhost for the canonical and Open Graph URLs in <head>.
+    expect(html.slice(html.indexOf('<body'))).not.toMatch(/file:\/\/|localhost:|\/home\//);
   });

@@ -19,7 +19,7 @@ import { priceDate, dollars as price, parts, quote, guideQuery } from './setupPl
 
 // All illustrations, wording and attributes come from local records. Only
 // decoded answer IDs enter this view, never raw query text or quoted prices.
-export function startGuide() {
+export function startGuide(document = window.document, location = window.location) {
   const main = document.getElementById('equipment-check'),
     live = document.getElementById('equipment-live');
   const setup = main.dataset.setup;
@@ -254,8 +254,9 @@ export function startGuide() {
       main.scrollIntoView({ block: 'start', behavior: 'instant' });
     }
   }
+  let previous;
   function go(dest) {
-    stack.push({ page, before: structuredClone(s), receiver, adding });
+    stack.push(previous);
     page = dest;
     render();
   }
@@ -364,6 +365,8 @@ export function startGuide() {
     if (!el) return;
     const [verb, ...rest] = el.dataset.go.split(':'),
       key = rest.join(':');
+    // A changed answer must replace the old selection, even when adding a second camera.
+    previous = { page, before: structuredClone(s), receiver, adding };
     switch (verb) {
       case 'back':
         back();
