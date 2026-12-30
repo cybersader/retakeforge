@@ -13,7 +13,12 @@ RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agre
 - **The remote is new:** RetakeForge Replay now works with only a TV remote, and Back opens a menu with **Stop Live Delay**. Nobody has tried it with a real remote and TV yet. `v0.1.0-alpha.13` and older have no Stop button while delayed video plays.
 - **A TV as the only screen:** Saved clips stay closed on such a computer until you open the three dots menu on the start screen, choose **Settings**, and set **Show saved clips when a TV is the only screen** to **On, the whole room can see them**.
 - **Live Delay works best with hardware graphics:** On a Linux computer without them, such as a virtual machine, Live Delay can take a few seconds longer to start, and the picture can drop out briefly when the computer is busy.
-- **Untested hardware and multi-machine paths:** Nobody has tried Replay with a real TV, a real remote and phone, or a physical Windows PC or Mac yet, and Remote Clip Sharing has not been tested between two real computers. A real USB camera has only been tried for a few minutes on an earlier version.
+- **Discard tail while recording:** Pressing **Discard** while recording can keep up to one second of the mistake at the beginning of the next Take, up to the next keyframe.
+- **No clip deletion yet:** Saved clips in the Library cannot be deleted from inside the app yet.
+- **Creator Library scope:** The recording app's Library shows only the open project, and trims made there do not apply when you export the project.
+- **Undo waits for the stream to stop:** In the recording app, **Undo** and **Redo** work only after streaming in OBS has stopped.
+- **Older recording lengths:** Projects recorded in earlier versions still show a slightly short length in the Segment list, though playback and export use the real length.
+- **Untested hardware and editors:** This version has not been tried on a physical Windows PC or Mac, with a real TV, remote, or phone, with a real camera, or in an external video editing program, and Remote Clip Sharing has not been tested between two real computers.
 - **Included decoders and separate runtime tools:** Default installers include the experimental pure-Rust ArtCraft media backend, which compiles in H.264 and AAC decoders (`craft-video` and `craft-audio`). Installers do not bundle the FFmpeg program or OBS Studio; install FFmpeg on your `PATH` for default MP4 export and Replay Direct Capture, and install OBS Studio 28+ for Creator Mode.
 - **No direct peer transfer in installers:** Optional direct computer-to-computer clip transfer (`remote-share-iroh`) is left out of standard published installers.
 

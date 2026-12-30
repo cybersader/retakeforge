@@ -3,7 +3,7 @@ title: The Forge Layout
 description: How the project picker, four workflow modes, top bar, and Capture panels fit together in RetakeForge.
 ---
 
-When you open RetakeForge in Creator Mode, you start on the **Choose a project** screen (with the **Welcome to RetakeForge** setup guide shown on first launch, and available again via **Setup guide** at the top right). Once you open a project, RetakeForge shows its four-mode workspace called **The Forge**.
+When you open RetakeForge in Creator Mode, you start on the **Choose a project** screen (with the **Welcome to RetakeForge** setup guide shown on first launch, and available again via **Setup guide** at the top right). If a project file is damaged or cannot be read, it stays on **Choose a project** as a card explaining what is wrong, with **Open the copy from \<time\>** when a readable backup copy exists beside it (keeping the damaged file beside it) or naming its folder so you can find your footage. Once you open a project, RetakeForge shows its four-mode workspace called **The Forge**.
 
 ## Top Bar and Four Workflow Modes
 
@@ -18,7 +18,7 @@ Switch modes from the top bar, with **Ctrl+1** through **Ctrl+4** (**Cmd+1** thr
 | **Review** `EXP` | Review *(experimental)* | `Ctrl/Cmd+3` | Single-Take view and side-by-side Compare overlay |
 | **Export** | Export-Prep | `Ctrl/Cmd+4` | Assembled cut preview, chapter editing, marker promotion, and MP4 export |
 
-The primary creator flow uses **Capture** and **Export**. Clicking **Library** opens your saved clips library overlay; click back to return to your project.
+The primary creator flow uses **Capture** and **Export**. Clicking **Library** opens the Library overlay for the currently open project's Takes (trims made there do not apply when you export the project); click **Back to Forge** or press **Esc** to return.
 
 ## Capture Workspace
 
@@ -29,7 +29,7 @@ The primary creator flow uses **Capture** and **Export**. Clicking **Library** o
 | **Segment Browser** (`SEGMENTS`) | Segment cards with Take rows, state badges, combined Good Take duration, inline rename, drag reorder, and delete confirmation |
 | **Viewport and Transport** | Live preview from OBS (running about one keyframe interval plus a second behind OBS) or playback of an opened Take with **PREVIEW ESC** at top left, **Start Recording** when video arrives before recording begins, scrubber, and frame-step popover |
 | **Take Inspector** | Current Take header, auto-saving **Note** box, transcript controls (where available), and editable **Markers in this take** list |
-| **Action Bar** | Default visible buttons for **Rewind**, **+ Segment**, **+ Take**, **Retry**, **Discard**, **Marker**, **Label** (disabled), **Pause**/**Resume**, and the **Export** split button (with **Quick export to MP4…** in its menu). **Good** and **Chapter** are hidden from the bar by default and can be enabled in **Settings > Action bar**; their hotkeys (**G** and **C**) always work in Capture |
+| **Action Bar** | Default visible buttons for **Rewind**, **+ Segment**, **+ Take**, **Retry**, **Discard**, **Marker**, **Label** (disabled), **Pause**/**Resume**, and the **Export** split button (with **Quick export to MP4…** in its menu). After a **Rewind**, a brief `Left out:` line appears beside **Export** for about 5 seconds once the skipped length is settled. **Good** and **Chapter** are hidden from the bar by default and can be enabled in **Settings > Action bar**; their hotkeys (**G** and **C**) always work in Capture |
 
 Use the **⋯** button at the top right of the Viewport to pick a column size preset (**S**, **M**, **L**), force aspect ratio, toggle the stats overlay, or enter **Manual resize** mode to drag the divider between the Segment Browser and the right column. Click the expand icon beside **⋯** to enter theater mode (**Esc** exits).
 
