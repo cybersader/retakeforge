@@ -2788,6 +2788,7 @@ fn export_handles_double_dots_and_strips_bidi_only_from_filename() {
 #[test]
 fn export_never_replaces_case_or_accent_equivalent_files_including_on_publish_race() {
     use crate::delay::meta_wire::MetaBody;
+    use std::io;
 
     let tmp = TempDir::new().unwrap();
     let (r, id, _, _) = export_source(&tmp);
@@ -2923,11 +2924,12 @@ fn export_never_replaces_case_or_accent_equivalent_files_including_on_publish_ra
 #[test]
 fn clip_title_never_reaches_logs_or_issue_report_through_export_filename() {
     use crate::delay::meta_wire::MetaBody;
-    use crate::diag::schema::{
+    use retakeforge::diag::schema::{
         ClockSyncMode, DomSkeletonPayload, FeBundleInput, FeClockSyncSummary, FeDroppedCounts,
         LauncherKind, SymptomTag,
     };
-    use crate::diag::DiagRecorder;
+    use retakeforge::diag::DiagRecorder;
+    use std::io;
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::fmt::MakeWriter;
 
