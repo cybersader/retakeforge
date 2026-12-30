@@ -61,6 +61,14 @@ impl SavedGroups {
         let at = self.0.binary_search_by_key(&seq, |group| group.seq).ok()?;
         self.0.get(at)
     }
+
+    /// Where the last group of the running Take ends.
+    pub fn end_of_running(&self, project: &Project) -> Option<u64> {
+        let take = find(project, project.recording_take_id?)?;
+        let last = self.get(take.buffer_range.last_gop_index);
+        last.filter(|_| take.duration_ms > 0)
+            .map(SavedGroup::end_ms)
+    }
 }
 
 /// The moment of a press.

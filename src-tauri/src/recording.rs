@@ -270,7 +270,9 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
                 .project
                 .write()
                 .map_err(|_| Failure::new(StopCause::Unknown, "project_lock"))?;
+            let mut last_end_ms = None;
             if let Ok(mut groups) = app.saved_groups.lock() {
+                last_end_ms = groups.end_of_running(&project);
                 groups.push(SavedGroup {
                     seq: incoming.seq,
                     source: incoming.source_id,
@@ -286,6 +288,7 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
                 incoming.seq,
                 incoming.pts_ms,
                 length_ms,
+                last_end_ms,
                 resume_continue,
                 incoming.source_id,
                 &now(),

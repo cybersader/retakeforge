@@ -167,6 +167,7 @@ impl Step {
         }
         for seq in unplaced {
             recorded_since = true;
+            let last_end_ms = groups.end_of_running(&target);
             let placed = groups.get(seq).is_some_and(|group| {
                 live_apply_gop(
                     &mut target,
@@ -174,6 +175,7 @@ impl Step {
                     seq,
                     group.pts_ms,
                     group.length_ms,
+                    last_end_ms,
                     group.after_pause,
                     group.source,
                     &live.modified_at,
@@ -470,6 +472,7 @@ mod tests {
                 seq,
                 seq * 1000,
                 1000,
+                None,
                 false,
                 SOURCE,
                 "now",
