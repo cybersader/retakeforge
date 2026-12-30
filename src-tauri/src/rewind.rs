@@ -472,13 +472,29 @@ pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, Strin
     let seconds = app
         .settings
         .read()
-        .map_err(|error| error.to_string())?
+        .map_err(|error| {
+            tracing::warn!(
+                target: "retakeforge::project",
+                command = "project_rewind",
+                error = "settings lock poisoned",
+                "Rewind not applied"
+            );
+            error.to_string()
+        })?
         .default_rewind_seconds;
     // The open group is named before the project is locked. If it is saved meanwhile, the Take knows it.
     let open = app.buffer.next_seq();
     let at_ms = app.stats.last_timestamp_ms.load(SeqCst);
     let before = {
-        let mut project = app.project.write().map_err(|error| error.to_string())?;
+        let mut project = app.project.write().map_err(|error| {
+            tracing::warn!(
+                target: "retakeforge::project",
+                command = "project_rewind",
+                error = "project lock poisoned",
+                "Rewind not applied"
+            );
+            error.to_string()
+        })?;
         if !app.assignment_started.load(SeqCst) {
             return Ok(project.clone());
         }
@@ -491,12 +507,31 @@ pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, Strin
             open: (!app.is_paused.load(SeqCst)).then_some(open),
             just_resumed: app.resume_pending.load(SeqCst),
         };
-        let groups = app.saved_groups.lock().map_err(|error| error.to_string())?;
+        let groups = app.saved_groups.lock().map_err(|error| {
+            tracing::warn!(
+                target: "retakeforge::project",
+                command = "project_rewind",
+                project = project.id,
+                take = project.recording_take_id.unwrap_or(0),
+                at_ms = press.at_ms,
+                error = "saved groups lock poisoned",
+                "Rewind not applied"
+            );
+            error.to_string()
+        })?;
         let before = project.clone();
         let now = chrono::Utc::now().to_rfc3339();
         if !rewind(&mut project, &groups, &press, &now) {
             // A half-made change must not stay.
             *project = before;
+            tracing::info!(
+                target: "retakeforge::project",
+                command = "project_rewind",
+                project = project.id,
+                take = project.recording_take_id.unwrap_or(0),
+                at_ms = press.at_ms,
+                "Rewind had no effect"
+            );
             return Ok(project.clone());
         }
         stamp(&mut project, at_ms);

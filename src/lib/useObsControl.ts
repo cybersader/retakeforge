@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, onMount, type Accessor } from "solid-js";
 import { hasTauri } from "./globalKeymap";
 import { log } from "../logger";
+import { sanitizeLogError } from "./failureMessages";
 
 /** Live OBS state returned by the existing OBS WebSocket IPC. */
 export interface ObsStatus {
@@ -311,6 +312,7 @@ export class ObsOperationController {
     }
     this.setPending(resource, true);
     this.options.onError?.(resource, null);
+    let loggedFailure = false;
 
     try {
       const before = await this.refreshForAction(resource);
@@ -330,7 +332,11 @@ export class ObsOperationController {
         // Do not reconcile: with the request still outstanding, no status read can settle this.
         const reason = `Timed out while changing OBS ${RESOURCE_LABEL[resource]}. ${command} is still outstanding.`;
         this.options.onError?.(resource, reason);
-        log.warn("obs", `${command} outstanding: frontend wait expired`);
+        loggedFailure = true;
+        log.warn("obs", "OBS command did not finish in time", {
+          command,
+          error: "timeout",
+        });
         throw new Error(reason);
       }
       const mutationError = mutation.error;
@@ -350,11 +356,21 @@ export class ObsOperationController {
           ? `OBS did not reach the requested ${RESOURCE_LABEL[resource]} state`
           : `OBS did not confirm the requested ${RESOURCE_LABEL[resource]} state`;
       this.options.onError?.(resource, reason);
-      log.warn("obs", `${command} failed: ${reason}`);
+      loggedFailure = true;
+      log.warn("obs", "OBS command not applied", {
+        command,
+        error: sanitizeLogError(reason),
+      });
       throw new Error(reason);
     } catch (error) {
       const reason = errorText(error);
       this.options.onError?.(resource, reason);
+      if (!loggedFailure) {
+        log.warn("obs", "OBS command not applied", {
+          command: `obs_${operation}_${resource}`,
+          error: sanitizeLogError(reason),
+        });
+      }
       throw error;
     } finally {
       this.setPending(resource, false);
@@ -397,9 +413,18 @@ export class ObsOperationController {
           ? "OBS did not start streaming to RetakeForge"
           : "OBS did not confirm the stream destination change";
       this.options.onError?.(resource, reason);
+      log.warn("obs", "OBS stream destination not updated", {
+        command: "obs_point_stream_to_local",
+        error: sanitizeLogError(reason),
+      });
       throw new Error(reason);
     } catch (error) {
-      this.options.onError?.(resource, errorText(error));
+      const reason = errorText(error);
+      this.options.onError?.(resource, reason);
+      log.warn("obs", "OBS stream destination not updated", {
+        command: "obs_point_stream_to_local",
+        error: sanitizeLogError(reason),
+      });
       throw error;
     } finally {
       this.setPending(resource, false);
@@ -579,6 +604,7 @@ export function createObsControl(options: CreateObsControlOptions = {}): ObsCont
   const [path, setPathSignal] = createSignal("");
   const [pendingVersion, setPendingVersion] = createSignal(0);
   const [errors, setErrors] = createSignal<Partial<Record<ObsResource, string>>>({});
+  const [controlError, setControlError] = createSignal<string | null>(null);
   const [scenes, setScenes] = createSignal<string[]>([]);
   const [currentScene, setCurrentScene] = createSignal<string | null>(null);
   const [sceneSwitchPending, setSceneSwitchPending] = createSignal(false);
@@ -593,6 +619,7 @@ export function createObsControl(options: CreateObsControlOptions = {}): ObsCont
   };
   const choosePath = async () => {
     if (!desktopAvailable() || !client.pickCustomPath) return;
+    setControlError(null);
     try {
       const picked = await client.pickCustomPath();
       if (picked) {
@@ -600,17 +627,30 @@ export function createObsControl(options: CreateObsControlOptions = {}): ObsCont
         setStatus((current) => ({ ...current, error: null }));
       }
     } catch (error) {
-      setStatus((current) => ({ ...current, error: errorText(error) }));
+      const reason = errorText(error);
+      log.warn("obs", "OBS executable path not updated", {
+        command: "obs_pick_custom_path",
+        error: sanitizeLogError(reason),
+      });
+      setControlError(reason);
+      setStatus((current) => ({ ...current, error: reason }));
     }
   };
   const clearPath = async () => {
     if (!desktopAvailable() || !client.clearCustomPath) return;
+    setControlError(null);
     try {
       await client.clearCustomPath();
       setPathSignal("");
       setStatus((current) => ({ ...current, error: null }));
     } catch (error) {
-      setStatus((current) => ({ ...current, error: errorText(error) }));
+      const reason = errorText(error);
+      log.warn("obs", "OBS executable path not cleared", {
+        command: "obs_clear_custom_path",
+        error: sanitizeLogError(reason),
+      });
+      setControlError(reason);
+      setStatus((current) => ({ ...current, error: reason }));
     }
   };
 
@@ -664,9 +704,10 @@ export function createObsControl(options: CreateObsControlOptions = {}): ObsCont
   const actionError = (resource?: ObsResource) => {
     const current = errors();
     if (resource) return current[resource] ?? null;
-    return current.stream ?? current.record ?? current.vcam ?? null;
+    return current.stream ?? current.record ?? current.vcam ?? controlError() ?? null;
   };
   const dismissError = (resource?: ObsResource) => {
+    if (resource === undefined) setControlError(null);
     setErrors((current) => {
       if (resource === undefined) return Object.keys(current).length === 0 ? current : {};
       if (!(resource in current)) return current;
@@ -719,6 +760,7 @@ export function createObsControl(options: CreateObsControlOptions = {}): ObsCont
 
   const launch = async () => {
     if (!desktopAvailable()) return;
+    setControlError(null);
     try {
       const where = await client.launch();
       setStatus((current) => ({
@@ -729,7 +771,13 @@ export function createObsControl(options: CreateObsControlOptions = {}): ObsCont
       scheduleRefresh(8000);
       scheduleRefresh(12000);
     } catch (error) {
-      setStatus((current) => ({ ...current, error: errorText(error) }));
+      const reason = errorText(error);
+      log.warn("obs", "OBS did not launch", {
+        command: "obs_launch",
+        error: sanitizeLogError(reason),
+      });
+      setControlError(reason);
+      setStatus((current) => ({ ...current, error: reason }));
     }
   };
 
@@ -739,6 +787,7 @@ export function createObsControl(options: CreateObsControlOptions = {}): ObsCont
     if (!desktopAvailable()) return "dropped";
     if (sceneSwitchPending()) return "noop";
     setSceneSwitchPending(true);
+    setControlError(null);
     try {
       await client.switchScene(scene, password() || null);
       const current = status();
@@ -751,7 +800,13 @@ export function createObsControl(options: CreateObsControlOptions = {}): ObsCont
       scheduleRefresh(250);
       return "changed";
     } catch (error) {
-      setStatus((current) => ({ ...current, error: errorText(error) }));
+      const reason = errorText(error);
+      log.warn("obs", "OBS scene not switched", {
+        command: "obs_switch_scene",
+        error: sanitizeLogError(reason),
+      });
+      setControlError(reason);
+      setStatus((current) => ({ ...current, error: reason }));
       return "dropped";
     } finally {
       setSceneSwitchPending(false);

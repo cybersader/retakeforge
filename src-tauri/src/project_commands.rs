@@ -1686,10 +1686,14 @@ pub fn execute_marker_behavior_impl(
 /// loses curation (segments, takes, keep-states, markers, names). Writes
 /// `<data-dir>/autosave/.retakeforge/project.json` with one-deep `.bak` rotation. Failure is
 /// logged and never blocks the mutation (data stays in memory).
+static AUTOSAVE_REPEATS: crate::local_log::RepeatCounter = crate::local_log::RepeatCounter::new();
+static VERB_LOG_REPEATS: crate::local_log::RepeatCounter = crate::local_log::RepeatCounter::new();
+
 pub fn autosave_project(app: &crate::AppState) {
     use std::sync::atomic::Ordering::SeqCst;
     // The project and its folder are read together when it is this save's turn, so a save that
     // waited never puts an older project over a newer one, or into another folder.
+    let project_id = std::cell::Cell::new(0u64);
     let read = || {
         #[cfg(test)]
         {
@@ -1698,6 +1702,7 @@ pub fn autosave_project(app: &crate::AppState) {
             std::thread::sleep(std::time::Duration::from_millis(slow));
         }
         let project = app.project.read().ok()?;
+        project_id.set(project.id);
         let dir = app.current_project_dir.lock().ok()?.clone();
         // The legacy single `autosave/` slot remains the fallback until a project is opened.
         let dir = dir.unwrap_or_else(|| app.data_dir.join("autosave"));
@@ -1710,14 +1715,27 @@ pub fn autosave_project(app: &crate::AppState) {
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
             app.last_autosave_epoch_ms.store(now_ms, SeqCst);
-            app.autosave_failed.store(false, SeqCst);
+            let was_failed = app.autosave_failed.swap(false, SeqCst);
+            let repeats = AUTOSAVE_REPEATS.record_recovery();
+            if was_failed || repeats > 0 {
+                tracing::info!(
+                    target: "retakeforge::project",
+                    command = "autosave_project",
+                    project = project_id.get(),
+                    repeats,
+                    "Project autosave recovered"
+                );
+            }
         }
         Err(e) => {
-            // It is tried again while the disk is full. One line is enough.
-            if !app.autosave_failed.swap(true, SeqCst) {
+            app.autosave_failed.store(true, SeqCst);
+            if AUTOSAVE_REPEATS.record_failure() {
                 tracing::warn!(
                     target: "retakeforge::project",
-                    "Autosave failed (changes remain in memory): {e:?}"
+                    command = "autosave_project",
+                    project = project_id.get(),
+                    error = %e.log_summary(),
+                    "Project changes not saved to disk"
                 );
             }
         }
@@ -1748,8 +1766,31 @@ pub fn log_verb(app: &crate::AppState, verb: &str, segment_id: Option<u64>, take
                 .open(dir.join("verb-log.jsonl"))
         })
         .and_then(|mut f| writeln!(f, "{line}"));
-    if let Err(e) = res {
-        tracing::warn!(target: "retakeforge::project", "Verb log append failed: {e}");
+    match res {
+        Ok(()) => {
+            let repeats = VERB_LOG_REPEATS.record_recovery();
+            if repeats > 0 {
+                tracing::info!(
+                    target: "retakeforge::project",
+                    command = "log_verb",
+                    repeats,
+                    "Verb log recovered"
+                );
+            }
+        }
+        Err(e) => {
+            if VERB_LOG_REPEATS.record_failure() {
+                tracing::warn!(
+                    target: "retakeforge::project",
+                    command = "log_verb",
+                    verb,
+                    segment = ?segment_id,
+                    take = ?take_id,
+                    error = ?e.kind(),
+                    "Verb timestamp not written to disk"
+                );
+            }
+        }
     }
 }
 
@@ -1927,7 +1968,14 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
         Ok(project) => project,
         Err(e) => {
             ustack.push(step); // refused — don't consume the stack
-            tracing::warn!(target: "retakeforge::project", "Undo refused: {e}");
+            tracing::warn!(
+                target: "retakeforge::project",
+                command = "project_undo",
+                project = p.id,
+                take = p.recording_take_id.unwrap_or(0),
+                error = %e,
+                "Undo refused"
+            );
             return Err(e);
         }
     };
@@ -1964,7 +2012,14 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
         Ok(project) => project,
         Err(e) => {
             rstack.push(step); // refused — don't consume the stack
-            tracing::warn!(target: "retakeforge::project", "Redo refused: {e}");
+            tracing::warn!(
+                target: "retakeforge::project",
+                command = "project_redo",
+                project = p.id,
+                take = p.recording_take_id.unwrap_or(0),
+                error = %e,
+                "Redo refused"
+            );
             return Err(e);
         }
     };
@@ -2674,6 +2729,25 @@ pub struct ProjectSummary {
     pub modified_at: String,
 }
 
+/// Summary of an on-disk project folder whose project file could not be read.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadableProject {
+    pub id: u64,
+    pub kind: String,
+    pub reason: String,
+    pub backup_modified_at: Option<String>,
+    pub folder_name: String,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedBackup {
+    pub project: Project,
+    pub backup_modified_at: String,
+    pub damaged_file_name: Option<String>,
+}
+
 pub fn list_projects_impl(app: &crate::AppState) -> Vec<ProjectSummary> {
     list_project_dirs(&app.data_dir)
         .into_iter()
@@ -2686,8 +2760,38 @@ pub fn list_projects_impl(app: &crate::AppState) -> Vec<ProjectSummary> {
                 modified_at: p.modified_at.clone(),
             }),
             Err(e) => {
-                tracing::warn!("Skipping unreadable project-{id}: {e:?}");
+                tracing::warn!(
+                    target: "retakeforge::project",
+                    command = "projects_list",
+                    project = id,
+                    error = %e.log_summary(),
+                    "Project file not read and omitted from list"
+                );
                 None
+            }
+        })
+        .collect()
+}
+
+pub fn list_unreadable_projects_impl(app: &crate::AppState) -> Vec<UnreadableProject> {
+    list_project_dirs(&app.data_dir)
+        .into_iter()
+        .filter_map(|(id, dir)| match crate::storage::load_project(&dir) {
+            Ok(_) => None,
+            Err(e) => {
+                let kind = e.reason_kind().to_string();
+                let backup_modified_at = if kind == "damaged" {
+                    crate::storage::inspect_readable_backup(&dir)
+                } else {
+                    None
+                };
+                Some(UnreadableProject {
+                    id,
+                    kind,
+                    reason: e.read_user_message(),
+                    backup_modified_at,
+                    folder_name: format!("project-{id}"),
+                })
             }
         })
         .collect()
@@ -2747,8 +2851,22 @@ pub fn create_project_impl(app: &crate::AppState, name: &str) -> Result<Project,
         name.trim().into()
     };
     let dir = project_dir_for(&app.data_dir, next_id);
-    crate::storage::save_project(&dir, &fresh).map_err(|e| format!("{e:?}"))?;
-    tracing::info!(target: "retakeforge::project", "Created project-{next_id} \"{}\"", fresh.name);
+    if let Err(e) = crate::storage::save_project(&dir, &fresh) {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_create",
+            project = next_id,
+            error = %e.log_summary(),
+            "Project not created"
+        );
+        return Err(e.user_message());
+    }
+    tracing::info!(
+        target: "retakeforge::project",
+        command = "project_create",
+        project = next_id,
+        "Created project-{next_id}"
+    );
     install_open_project(app, fresh, dir)
 }
 
@@ -2767,8 +2885,16 @@ pub fn open_project_impl(app: &crate::AppState, id: u64) -> Result<Project, Stri
         return Err("Stop recording before switching projects".into());
     }
     let dir = project_dir_for(&app.data_dir, id);
-    let mut p = crate::storage::load_project(&dir)
-        .map_err(|e| format!("Could not open project-{id}: {e:?}"))?;
+    let mut p = crate::storage::load_project(&dir).map_err(|e| {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_open",
+            project = id,
+            error = %e.log_summary(),
+            "Project not opened"
+        );
+        e.read_user_message()
+    })?;
     normalize_restored_project(&mut p);
     if let Err(error) = normalize_and_persist_take_ownership_ids(&mut p, &dir) {
         tracing::warn!(
@@ -2779,7 +2905,12 @@ pub fn open_project_impl(app: &crate::AppState, id: u64) -> Result<Project, Stri
         );
     }
     p.last_opened_at = now();
-    tracing::info!(target: "retakeforge::project", "Opened project-{id} \"{}\"", p.name);
+    tracing::info!(
+        target: "retakeforge::project",
+        command = "project_open",
+        project = id,
+        "Opened project-{id}"
+    );
     install_open_project(app, p, dir)
 }
 
@@ -2799,10 +2930,28 @@ pub fn rename_project_file_impl(app: &crate::AppState, id: u64, name: &str) -> R
         return Ok(());
     }
     let dir = project_dir_for(&app.data_dir, id);
-    let mut p = crate::storage::load_project(&dir).map_err(|e| format!("{e:?}"))?;
+    let mut p = crate::storage::load_project(&dir).map_err(|e| {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_rename_file",
+            project = id,
+            error = %e.log_summary(),
+            "Project not renamed"
+        );
+        e.read_user_message()
+    })?;
     p.name = name.to_string();
     p.modified_at = now();
-    crate::storage::save_project(&dir, &p).map_err(|e| format!("{e:?}"))
+    crate::storage::save_project(&dir, &p).map_err(|e| {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_rename_file",
+            project = id,
+            error = %e.log_summary(),
+            "Project rename not saved"
+        );
+        e.user_message()
+    })
 }
 
 /// Delete archives rather than unlinking: move the whole project dir to
@@ -2824,8 +2973,18 @@ pub fn archive_project_impl(app: &crate::AppState, id: u64) -> Result<(), String
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let dest = archive_root.join(format!("project-{id}-{stamp}"));
-    std::fs::rename(&dir, &dest).map_err(|e| format!("Could not archive project-{id}: {e}"))?;
+    let archive_name = format!("project-{id}-{stamp}");
+    let dest = archive_root.join(&archive_name);
+    std::fs::rename(&dir, &dest).map_err(|e| {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_delete",
+            project = id,
+            error = ?e.kind(),
+            "Project not archived"
+        );
+        "Could not archive the project. Check folder permissions and try again.".to_string()
+    })?;
     let was_open = {
         let mut project_slot = app.project.write().map_err(|e| e.to_string())?;
         let mut directory_slot = app.current_project_dir.lock().map_err(|e| e.to_string())?;
@@ -2846,13 +3005,26 @@ pub fn archive_project_impl(app: &crate::AppState, id: u64) -> Result<(), String
             redo.clear();
         }
     }
-    tracing::info!(target: "retakeforge::project", "Archived project-{id} → {:?}", dest);
+    tracing::info!(
+        target: "retakeforge::project",
+        command = "project_delete",
+        project = id,
+        archive = %archive_name,
+        "Archived project-{id}"
+    );
     Ok(())
 }
 
 #[tauri::command]
 pub async fn projects_list(app: State<'_, crate::AppState>) -> Result<Vec<ProjectSummary>, String> {
     Ok(list_projects_impl(app.inner()))
+}
+
+#[tauri::command]
+pub async fn unreadable_projects_list(
+    app: State<'_, crate::AppState>,
+) -> Result<Vec<UnreadableProject>, String> {
+    Ok(list_unreadable_projects_impl(app.inner()))
 }
 
 /// Archive a project and return the refreshed list (so the picker updates in one round-trip).
@@ -3037,6 +3209,66 @@ pub async fn project_create(
     result
 }
 
+pub fn open_project_backup_impl(app: &crate::AppState, id: u64) -> Result<OpenedBackup, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if app.assignment_started.load(SeqCst) {
+        return Err("Stop recording before switching projects".into());
+    }
+    let dir = project_dir_for(&app.data_dir, id);
+    let opened = crate::storage::open_project_backup(&dir).map_err(|e| {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_open_backup",
+            project = id,
+            error = %e.log_summary(),
+            "Project backup not opened"
+        );
+        e.user_message()
+    })?;
+    let mut p = opened.project;
+    normalize_restored_project(&mut p);
+    if let Err(error) = normalize_and_persist_take_ownership_ids(&mut p, &dir) {
+        tracing::warn!(
+            target: "retakeforge::project",
+            project_id = id,
+            error = %error,
+            "Project backup opened without complete transcript ownership; affected takes are not transcribable"
+        );
+    }
+    p.last_opened_at = now();
+    tracing::info!(
+        target: "retakeforge::project",
+        command = "project_open_backup",
+        project = id,
+        "Opened backup copy for project-{id}"
+    );
+    let installed = install_open_project(app, p, dir)?;
+    Ok(OpenedBackup {
+        project: installed,
+        backup_modified_at: opened.backup_modified_at,
+        damaged_file_name: opened.damaged_file_name,
+    })
+}
+
+#[tauri::command]
+pub async fn project_open_backup(
+    id: u64,
+    app_handle: tauri::AppHandle,
+    app: State<'_, crate::AppState>,
+) -> Result<OpenedBackup, String> {
+    let mutation = app.project_lifecycle.lock_exclusive().await;
+    let barrier = crate::transcription::commands::fence_lifecycle(
+        &app_handle,
+        crate::transcription::coordinator::LifecycleScope::All,
+    )
+    .await?;
+    let _transition = mutation.begin_transition()?;
+    let result = open_project_backup_impl(app.inner(), id);
+    drop(_transition);
+    drop(barrier);
+    result
+}
+
 #[tauri::command]
 pub async fn project_open(
     id: u64,
@@ -3099,13 +3331,24 @@ pub fn new_project_impl(app: &crate::AppState) -> Result<Project, String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let archived = dir.join(format!("project-archived-{stamp}.json"));
+        let archived_name = format!("project-archived-{stamp}.json");
+        let archived = dir.join(&archived_name);
         match std::fs::copy(&cur, &archived) {
             Ok(_) => {
-                tracing::info!(target: "retakeforge::project", "New project: prior autosave archived to {:?}", archived)
+                tracing::info!(
+                    target: "retakeforge::project",
+                    command = "project_new",
+                    archive = %archived_name,
+                    "Archived prior autosave"
+                )
             }
             Err(e) => {
-                tracing::warn!(target: "retakeforge::project", "New project: could not archive prior autosave: {e}")
+                tracing::warn!(
+                    target: "retakeforge::project",
+                    command = "project_new",
+                    error = ?e.kind(),
+                    "Prior autosave not archived"
+                )
             }
         }
     }
@@ -4518,6 +4761,59 @@ mod tests {
         assert!(v["gops_completed"].is_u64());
         assert!(v["wall"].as_str().unwrap().contains('T'));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_projects_are_reported_with_plain_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new(dir.path().to_path_buf());
+        let ok_id = create_project_impl(&app, "Good").unwrap().id;
+        let broken_with_bak = ok_id + 1;
+        let broken_rf = project_dir_for(&app.data_dir, broken_with_bak).join(".retakeforge");
+        std::fs::create_dir_all(&broken_rf).unwrap();
+        std::fs::write(broken_rf.join("project.json"), "{ damaged json").unwrap();
+        let mut bak = seed_demo_project();
+        bak.id = broken_with_bak;
+        bak.name = "Backup copy".into();
+        bak.modified_at = "2026-12-29T18:00:00Z".into();
+        std::fs::write(
+            broken_rf.join("project.json.bak"),
+            serde_json::to_string_pretty(&bak).unwrap(),
+        )
+        .unwrap();
+
+        let broken_no_bak = ok_id + 2;
+        let no_bak_rf = project_dir_for(&app.data_dir, broken_no_bak).join(".retakeforge");
+        std::fs::create_dir_all(&no_bak_rf).unwrap();
+        std::fs::write(no_bak_rf.join("project.json"), "{ damaged json").unwrap();
+
+        let readable = list_projects_impl(&app);
+        assert_eq!(readable.len(), 1);
+        let unreadable = list_unreadable_projects_impl(&app);
+        assert_eq!(unreadable.len(), 2);
+        assert_eq!(unreadable[0].id, broken_with_bak);
+        assert_eq!(unreadable[0].kind, "damaged");
+        assert_eq!(
+            unreadable[0].backup_modified_at.as_deref(),
+            Some("2026-12-29T18:00:00Z")
+        );
+        assert_eq!(
+            unreadable[0].folder_name,
+            format!("project-{broken_with_bak}")
+        );
+        assert_eq!(unreadable[1].id, broken_no_bak);
+        assert_eq!(unreadable[1].backup_modified_at, None);
+
+        // Explicit recovery opens the backup and keeps the damaged file beside it.
+        let opened = open_project_backup_impl(&app, broken_with_bak).unwrap();
+        assert_eq!(opened.project.name, "Backup copy");
+        let kept = opened.damaged_file_name.expect("damaged copy kept");
+        assert_eq!(
+            std::fs::read_to_string(broken_rf.join(kept)).unwrap(),
+            "{ damaged json"
+        );
+        assert_eq!(list_projects_impl(&app).len(), 2);
+        assert_eq!(list_unreadable_projects_impl(&app).len(), 1);
     }
 
     #[test]

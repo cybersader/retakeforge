@@ -2,6 +2,7 @@ import { createSignal, onCleanup, onMount } from "solid-js";
 import { hasTauri } from "./globalKeymap";
 import { log } from "../logger";
 import type { LeftOut } from "./leftOut";
+import { createPollFailureTracker, sanitizeLogError } from "./failureMessages";
 import type { RecordingStop } from "./recordingState";
 
 /**
@@ -133,11 +134,18 @@ export function useStreamStats(intervalMs = 300): () => StreamStats {
   if (!hasTauri()) return stats; // demo: stay idle
 
   let timer: ReturnType<typeof setInterval> | undefined;
+  const pollFailures = createPollFailureTracker();
   onMount(async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const poll = async () => {
       try {
         const next = await invoke<StreamStats>("get_stream_stats");
+        pollFailures.recordSuccess((_key, repeats) => {
+          log.info("stream", "Stream status poll recovered", {
+            command: "get_stream_stats",
+            repeats,
+          });
+        });
         const prev = stats();
         // Log the moment the UI learns of a stream/pause transition, so the lag between
         // OBS stopping and the UI reflecting it (target `frontend`, category [stream]) is
@@ -146,8 +154,14 @@ export function useStreamStats(intervalMs = 300): () => StreamStats {
           log.info("stream", `streaming=${next.is_streaming} paused=${next.is_paused} gops=${next.gop_count}`);
         }
         setStats(next);
-      } catch {
-        /* backend not ready / between frames — keep last value */
+      } catch (error) {
+        const reason = sanitizeLogError(error);
+        pollFailures.recordFailure(reason, () => {
+          log.warn("stream", "Stream status poll failed", {
+            command: "get_stream_stats",
+            error: reason,
+          });
+        });
       }
     };
     void poll();

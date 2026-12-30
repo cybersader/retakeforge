@@ -198,7 +198,7 @@ impl ClipFolders {
         let folders = Self::resolve(&Places::read(data.ok(), paths.home_dir().ok()));
         for (name, folder) in [("clip", &folders.library), ("export", &folders.exports)] {
             match folder {
-                Ok(path) => tracing::info!("The {name} folder is {}", path.display()),
+                Ok(_) => tracing::info!(folder = name, "The {name} folder is ready"),
                 Err(reason) => {
                     tracing::warn!(name: "rf.folder_unavailable", folder=name, code=?reason)
                 }

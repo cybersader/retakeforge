@@ -1672,7 +1672,11 @@ impl GopSpool {
         let mut codec_memo = match read_sidecar(path) {
             Ok(sidecar) => sidecar,
             Err(error) => {
-                tracing::warn!("Codec sidecar invalid for {:?}: {}", path, error);
+                tracing::warn!(
+                    spool = %crate::local_log::path_hint(path),
+                    error = ?error.kind(),
+                    "Codec sidecar unreadable"
+                );
                 None
             }
         };
@@ -1782,9 +1786,16 @@ impl GopSpool {
         while files.len() > keep {
             let victim = files.remove(0);
             match fs::remove_file(&victim) {
-                Ok(()) => tracing::info!("Spool retention: removed {:?}", victim),
+                Ok(()) => tracing::info!(
+                    spool = %crate::local_log::path_hint(&victim),
+                    "Spool retention removed old spool"
+                ),
                 Err(error) => {
-                    tracing::warn!("Spool retention: could not remove {:?}: {}", victim, error)
+                    tracing::warn!(
+                        spool = %crate::local_log::path_hint(&victim),
+                        error = ?error.kind(),
+                        "Spool retention could not remove old spool"
+                    )
                 }
             }
             let _ = fs::remove_file(sidecar_path(&victim));
@@ -1850,9 +1861,9 @@ impl GopSpool {
                 Ok(SeqCoverageEvidence::NativeV2(_) | SeqCoverageEvidence::LegacyOrAbsent) => None,
                 Err(error) => {
                     tracing::warn!(
-                        "Spool retention: keeping {:?} because sidecar evidence could not be read safely: {}",
-                        victim,
-                        error
+                        spool = %crate::local_log::path_hint(&victim),
+                        error = ?error.kind(),
+                        "Spool retention kept spool because sidecar evidence could not be read safely"
                     );
                     retained.push(victim);
                     continue;
@@ -1868,8 +1879,8 @@ impl GopSpool {
                 || in_doubt.contains(&victim);
             if pins_project_media {
                 tracing::info!(
-                    "Spool retention: pinned {:?} because its seq coverage is project-referenced",
-                    victim
+                    spool = %crate::local_log::path_hint(&victim),
+                    "Spool retention pinned project-referenced spool"
                 );
                 retained.push(victim);
                 continue;
@@ -1877,26 +1888,31 @@ impl GopSpool {
 
             match fs::remove_file(&victim) {
                 Ok(()) => {
-                    tracing::info!("Spool retention: removed {:?}", victim);
+                    let hint = crate::local_log::path_hint(&victim);
+                    tracing::info!(spool = %hint, "Spool retention removed old spool");
                     if let Err(error) = fs::remove_file(sidecar_path(&victim)) {
                         if error.kind() != io::ErrorKind::NotFound {
                             tracing::warn!(
-                                "Spool retention: could not remove sidecar for {:?}: {}",
-                                victim,
-                                error
+                                spool = %hint,
+                                error = ?error.kind(),
+                                "Spool retention could not remove sidecar"
                             );
                         }
                     }
                     if let Err(error) = append_sweep_tombstone(data_dir, &victim, known_coverage) {
                         tracing::warn!(
-                            "Spool retention: could not append tombstone for {:?}: {}",
-                            victim,
-                            error
+                            spool = %hint,
+                            error = ?error.kind(),
+                            "Spool retention could not append tombstone"
                         );
                     }
                 }
                 Err(error) => {
-                    tracing::warn!("Spool retention: could not remove {:?}: {}", victim, error);
+                    tracing::warn!(
+                        spool = %crate::local_log::path_hint(&victim),
+                        error = ?error.kind(),
+                        "Spool retention could not remove old spool"
+                    );
                     retained.push(victim);
                 }
             }
@@ -2213,7 +2229,11 @@ impl GopSpool {
         }
         let epoch = CodecEpoch::from_headers(0, avc, aac);
         if let Err(error) = self.merge_codec_sidecar(&[epoch]) {
-            tracing::warn!("Codec sidecar merge failed for {:?}: {}", self.path, error);
+            tracing::warn!(
+                spool = %crate::local_log::path_hint(&self.path),
+                error = ?error.kind(),
+                "Codec sidecar merge failed"
+            );
         }
     }
 
@@ -2360,7 +2380,11 @@ impl GopSpool {
             }
             Ok(None) => Ok(None),
             Err(error) => {
-                tracing::warn!("Codec sidecar read failed for {:?}: {}", self.path, error);
+                tracing::warn!(
+                    spool = %crate::local_log::path_hint(&self.path),
+                    error = ?error.kind(),
+                    "Codec sidecar read failed"
+                );
                 Err(error)
             }
         }

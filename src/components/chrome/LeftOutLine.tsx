@@ -45,7 +45,7 @@ export function LeftOutLine(props: {
   return (
     <>
       {/* Always there, because a screen reader only reads changes in a place that it knows. */}
-      <span role="status" class="sr-only" data-rf-name="Left out status">{text()}</span>
+      <span aria-live="polite" aria-atomic="true" class="sr-only" data-rf-name="Left out status">{text()}</span>
       <Show when={text()}>
         <span
           ref={line}

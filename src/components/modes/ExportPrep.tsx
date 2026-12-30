@@ -9,6 +9,7 @@ import { useProject } from "../../state/projectStore";
 import { useCommands } from "../../lib/commands";
 import { useModePlayback } from "../../context/CaptureCommandProvider";
 import { createProjectExport } from "../../lib/projectExport";
+import { sanitizeLogError } from "../../lib/failureMessages";
 import { shipsToOutput } from "../../lib/takeStates";
 import { TakePlayer, type TakePlayerApi, type PreviewState } from "../modules/Viewport/TakePlayer";
 import { hasTauri } from "../../lib/globalKeymap";
@@ -358,12 +359,15 @@ export function ExportPrep() {
         return;
       }
       // Report skipped takes explicitly so missing on-disk footage is never hidden silently.
-      setExportStatus(skipped > 0 ? `Previewing without ${skipped} take${skipped === 1 ? "" : "s"} · footage no longer on disk` : "");
+      setExportStatus(skipped > 0 ? `Previewing without ${skipped} take${skipped === 1 ? "" : "s"}, footage no longer on disk` : "");
       log.info("action", `assembled preview: ${plan.length} GOP(s), ~${Math.round(base / 1000)}s${skipped ? `, ${skipped} take(s) skipped (no footage)` : ""}`);
       setAssembled(plan);
     } catch (e) {
-      log.error("action", `assembled preview failed: ${e}`);
-      setExportStatus(`Preview failed: ${e}`);
+      log.error("action", "Assembled preview not built", {
+        command: "get_gop_durations",
+        error: sanitizeLogError(e),
+      });
+      setExportStatus("Could not build the assembled preview. Try again or check that footage is on disk.");
     } finally {
       if (mine === opening) setAssembledBusy(false);
     }
@@ -376,7 +380,13 @@ export function ExportPrep() {
     const names = proj.exportLanes().map((l) => l.chapter).filter(Boolean);
     const copied = names.length === 1 ? "Copied the name of 1 Segment" : `Copied the names of ${names.length} Segments`;
     try { await navigator.clipboard.writeText(names.join("\n")); setExportStatus(copied); }
-    catch { setExportStatus("Couldn't copy to clipboard"); }
+    catch (e) {
+      log.warn("action", "Chapter names not copied", {
+        command: "clipboard.writeText",
+        error: sanitizeLogError(e),
+      });
+      setExportStatus("Could not copy chapter names to the clipboard. Try again.");
+    }
   };
   const exportActions = (): OverflowItem[] => [
     { id: "export", label: "Export MP4", icon: <Icon name="export" size={13} />, variant: "primary", title: "Export the recording to an MP4 (E)", onClick: doExport },

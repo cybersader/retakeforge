@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { hasTauri } from "../../lib/globalKeymap";
 import { LOW_SPACE_SECONDS, missingMessage, saveFailed, spaceMessage, stopMessage } from "../../lib/recordingState";
+import { AUTOSAVE_FAILED_BANNER, sanitizeLogError } from "../../lib/failureMessages";
 import { useStreamStats } from "../../lib/useStreamStats";
 import { useProject } from "../../state/projectStore";
 import { log } from "../../logger";
@@ -33,7 +34,10 @@ export function RecordingNotice() {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("recording_stop_dismiss");
     } catch (error) {
-      log.warn("action", `recording_stop_dismiss failed: ${error}`);
+      log.warn("action", "Recording notice dismissal not persisted", {
+        command: "recording_stop_dismiss",
+        error: sanitizeLogError(error),
+      });
     }
   };
 
@@ -53,6 +57,13 @@ export function RecordingNotice() {
     }
   });
   onCleanup(() => clearTimeout(timer));
+
+  // Autosave failure notice: stays until dismissed or autosave recovers, never flashes on polls.
+  const [autosaveDismissed, setAutosaveDismissed] = createSignal(false);
+  createEffect(() => {
+    if (!stats().autosave_failed) setAutosaveDismissed(false);
+  });
+  const showAutosaveFailed = () => Boolean(stats().autosave_failed) && !autosaveDismissed();
 
   // Once per project, until the person has read it.
   const project = useProject();
@@ -79,6 +90,20 @@ export function RecordingNotice() {
           </button>
         </div>
         )}
+      </Show>
+      <Show when={showAutosaveFailed()}>
+        <div data-rf-name="Autosave failed" role="alert" class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
+          <Icon name="alert" size={13} class="shrink-0 text-warn" />
+          <span class="min-w-0 flex-1 text-text-primary">{AUTOSAVE_FAILED_BANNER}</span>
+          <button
+            onClick={() => setAutosaveDismissed(true)}
+            title="Dismiss"
+            aria-label="Dismiss"
+            class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+          >
+            <Icon name="x" size={13} />
+          </button>
+        </div>
       </Show>
       <Show when={missing()}>
         <div data-rf-name="Missing footage" role="status" class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">

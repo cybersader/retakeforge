@@ -316,6 +316,8 @@ pub fn save_id(operation: &str) -> u64 {
     KEY.hash_one(operation)
 }
 
+pub use crate::log_redact::{path_hint, sanitize_ffmpeg_error, RepeatCounter};
+
 pub fn screen(private: bool, only_tv: bool) {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let kind = if only_tv {

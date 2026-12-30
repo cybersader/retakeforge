@@ -183,7 +183,13 @@ impl Step {
                 .is_ok()
             });
             if !placed {
-                tracing::error!(target: "retakeforge::project", seq, "A saved group found no Take");
+                tracing::error!(
+                    target: "retakeforge::project",
+                    command = "history_restore",
+                    project = target.id,
+                    seq,
+                    "A saved group found no Take"
+                );
             }
         }
         // The step waits for the first group after a press. If a Take that was begun later got that group,
