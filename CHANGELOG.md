@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Takes that Rewind left out are called "Left out" instead of "Abandoned".
 
 ### Fixed
+- **Long recordings keep memory steady with the live preview on:** On Linux, recording with the live preview kept growing the web view's memory by well over 100 MB an hour because glibc kept freed video buffers in Creator mode, six separate UI timers polled stream status at once, and filmstrip mode cached every thumbnail without a limit. Creator now uses the same fixed allocator limits as Replay, shares one stream-status poller across the window, and caps the thumbnail cache with least-recently-used eviction.
 - **A Take that has played to its end stays there:** On Linux, the picture sometimes jumped from the end back to about one second, and a marker went there too. Now the last picture stays, and a marker belongs to the end. Play begins from the start again.
 - **No extra Take at the end of a recording:** With keyframes several seconds apart, a short last part became a Take of its own when you stopped the stream. It now belongs to the Take that you were recording. If nothing arrives for more than about three seconds, a new Take still begins.
 - **Help offers only keys that work:** The key L for labels is no longer in the list, because labels are not available yet. If you open Help from the menu, it says that Esc or a click closes it. The message for Undo and Redo during a recording now names both.
