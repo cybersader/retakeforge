@@ -198,7 +198,7 @@ export function SaveRangeStrip(props: { chooser: SaveChooser; player: PublicPlay
 /** Messages, hints and Save, at the end of the usual controls. The place for the text is always there, mostly empty. */
 export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPlayback; room: RoomSave;
   /** The last input was a key or a remote, so hints name keys. */
-  byKeys: boolean; focus: SpanPart | "save" | "other" | undefined; live: boolean;
+  byKeys: boolean; focus: SpanPart | "save" | "choose" | "other" | undefined; live: boolean;
   hidden: boolean; steady: boolean; ready: boolean; press: () => void;
   remoteWay?: RemoteWay; afterSave?: JSX.Element }) {
   const { chooser: c, player: p, room } = props;
@@ -213,14 +213,19 @@ export function SaveRangeActions(props: { chooser: SaveChooser; player: PublicPl
     // Old news once another stream plays, unless that is the very thing it is about.
     if (state.kind === "failed" && (state.continuity === room.continuity() || state.hint === saveText.otherCamera.hint)) return state.hint;
     if (state.kind === "saving") return "";
-    if (c.saved()) return props.byKeys ? justSavedHint(way(), true) : "";
+    if (c.saved()) {
+      if (way() === "as_now") return props.byKeys ? justSavedHint("as_now", true) : "";
+      if (props.focus !== "start" && props.focus !== "end" && props.focus !== "whole") {
+        return props.byKeys ? justSavedHint(way(), true, props.focus === "choose") : "";
+      }
+    }
     if (c.leaving()) return "The start of this clip is about to roll off. Save now to keep it.";
     if (c.shortened()) return "The oldest video has rolled off, so this clip now starts later.";
     if (c.span() && c.longest() && props.focus !== "save") return "12 seconds is the longest clip you can save.";
   };
   const hint = room.hints.during(() => {
     if (props.hidden || message() !== undefined) return;
-    if (props.byKeys) return props.focus ?? "picture";
+    if (props.byKeys) return props.focus === "choose" ? "other" : props.focus ?? "picture";
     if (props.steady && !c.span()) return "drag";
   });
   const tip = () => message() ?? (hint() === "drag" ? "Drag an edge to change the clip." : hint() ? keys() : "");

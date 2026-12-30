@@ -383,6 +383,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     setFrames(true); seek(cursor() - 10000);
   }
   function clearPart() {
+    if (!repeat) return;
     repeat = undefined; decoder?.keep(undefined);
     if (mode() === "replay" && !join() && !stopped) transport(false, speed());
   }

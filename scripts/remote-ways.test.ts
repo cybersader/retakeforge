@@ -10,6 +10,7 @@ import {
   resolveStageButton,
   stageDockHint,
   type FullScreenClipFocus,
+  type NewRemoteWay,
   type RemoteWay,
   type SixButton,
   type StageButtonContext,
@@ -22,15 +23,11 @@ const buttons: readonly SixButton[] = ["back", "up", "down", "left", "right", "o
 const base: StageButtonContext = {
   mode: "live",
   panelOpen: false,
-  panelByKeys: false,
   focus: "picture",
   justSaved: false,
-  playbackUndo: false,
-  canAdjust: true,
-  settled: true,
 };
 
-function row(way: RemoteWay, ctx: Partial<StageButtonContext>) {
+function row(way: NewRemoteWay, ctx: Partial<StageButtonContext>) {
   const full: StageButtonContext = { ...base, ...ctx };
   return Object.fromEntries(buttons.map(b => [b, resolveStageButton(way, full, b)])) as Record<SixButton, ReturnType<typeof resolveStageButton>>;
 }
@@ -59,54 +56,6 @@ describe("remoteWays single source of truth", () => {
     }
   });
 
-  test("As now table matches today cell for cell", () => {
-    expect(row("as_now", { mode: "live", panelOpen: false })).toEqual({
-      back: { kind: "open_menu" },
-      up: { kind: "focus_edge" },
-      down: { kind: "focus_save" },
-      left: { kind: "scrub", deltaMs: -1000 },
-      right: { kind: "show_controls" },
-      ok: { kind: "toggle_pause", keepHidden: false },
-    });
-    expect(row("as_now", { mode: "live", panelOpen: true, panelByKeys: true })).toEqual({
-      back: { kind: "hide_controls" },
-      up: { kind: "focus_edge" },
-      down: { kind: "focus_save" },
-      left: { kind: "scrub", deltaMs: -1000 },
-      right: { kind: "scrub", deltaMs: 1000 },
-      ok: { kind: "toggle_pause", keepHidden: false },
-    });
-    expect(row("as_now", { mode: "lookback", panelOpen: true })).toEqual({
-      back: { kind: "return_live", keepHidden: false },
-      up: { kind: "focus_edge" },
-      down: { kind: "focus_save" },
-      left: { kind: "scrub", deltaMs: -1000 },
-      right: { kind: "scrub", deltaMs: 1000 },
-      ok: { kind: "toggle_pause", keepHidden: false },
-    });
-    expect(row("as_now", { mode: "live", panelOpen: true, panelByKeys: true, focus: "dock" })).toEqual({
-      back: { kind: "hide_controls" },
-      up: { kind: "focus_edge" },
-      down: { kind: "noop" },
-      left: { kind: "move_button", direction: -1 },
-      right: { kind: "move_button", direction: 1 },
-      ok: { kind: "press_button" },
-    });
-    expect(row("as_now", { mode: "lookback", panelOpen: true, focus: "edge" })).toEqual({
-      back: { kind: "exit_range_to_live" },
-      up: { kind: "next_edge" },
-      down: { kind: "focus_save" },
-      left: { kind: "nudge_edge", direction: -1 },
-      right: { kind: "nudge_edge", direction: 1 },
-      ok: { kind: "advance_edge" },
-    });
-    expect(resolveStageButton("as_now", { ...base, playbackUndo: true }, "back")).toEqual({ kind: "undo_unless_burst" });
-    expect(resolveStageButton("as_now", { ...base, settled: false }, "back")).toEqual({ kind: "noop" });
-    // With adjustOnTv off, Up and Down control Frames as today.
-    expect(resolveStageButton("as_now", { ...base, canAdjust: false }, "up")).toEqual({ kind: "set_frames", open: true });
-    expect(resolveStageButton("as_now", { ...base, canAdjust: false }, "down")).toEqual({ kind: "set_frames", open: false });
-  });
-
   test("Back replays table covers every state cell that differs from As now", () => {
     const pictureExpected = {
       back: { kind: "rewind_10s", keepSpeed: true, keepHidden: true },
@@ -118,12 +67,9 @@ describe("remoteWays single source of truth", () => {
     };
     // Live clear, Controls picture focused, Look-Back, Oldest, Slow, and Playback Undo all share the same picture row.
     expect(row("back_replays", { mode: "live", panelOpen: false })).toEqual(pictureExpected);
-    expect(row("back_replays", { mode: "live", panelOpen: true, panelByKeys: true })).toEqual(pictureExpected);
+    expect(row("back_replays", { mode: "live", panelOpen: true })).toEqual(pictureExpected);
     expect(row("back_replays", { mode: "lookback", panelOpen: false })).toEqual(pictureExpected);
     expect(row("back_replays", { mode: "lookback", panelOpen: true })).toEqual(pictureExpected);
-    expect(row("back_replays", { mode: "live", playbackUndo: true })).toEqual(pictureExpected);
-    // Even with adjustOnTv off, Up still opens the menu and Down focuses Save.
-    expect(row("back_replays", { mode: "live", canAdjust: false })).toEqual(pictureExpected);
 
     // Button row and Just saved: Back rewinds and leaves row, Up opens menu.
     const dockExpected = {
@@ -159,18 +105,8 @@ describe("remoteWays single source of truth", () => {
       ok: { kind: "toggle_pause", keepHidden: true },
     });
 
-    // Playback Undo on Live clear: Back stays Live (never undoes on Back), Up opens menu (with Undo at top).
-    expect(row("left_replays", { mode: "live", panelOpen: false, playbackUndo: true })).toEqual({
-      back: { kind: "noop" },
-      up: { kind: "open_menu" },
-      down: { kind: "focus_save" },
-      left: { kind: "rewind_10s", keepSpeed: true, keepHidden: true },
-      right: { kind: "cycle_speed", keepHidden: true },
-      ok: { kind: "toggle_pause", keepHidden: true },
-    });
-
     // Controls open on Live, picture focused: Back hides controls.
-    expect(row("left_replays", { mode: "live", panelOpen: true, panelByKeys: true })).toEqual({
+    expect(row("left_replays", { mode: "live", panelOpen: true })).toEqual({
       back: { kind: "hide_controls" },
       up: { kind: "open_menu" },
       down: { kind: "focus_save" },
@@ -284,11 +220,14 @@ describe("remoteWays single source of truth", () => {
       .toBe("OK pauses. Up changes the clip, down goes to Save. Back twice opens the menu.");
     expect(stageDockHint("back_replays", "save", { paused: false, live: false, length: " 6s", canAdjust: true }))
       .toContain("Left chooses the part");
+    expect(stageDockHint("back_replays", "choose", { paused: false, live: false, length: " 6s", canAdjust: true }))
+      .toContain("OK chooses a part");
     expect(stageDockHint("left_replays", "save", { paused: false, live: false, length: " 6s", canAdjust: false }))
       .not.toContain("Left chooses");
 
     expect(justSavedHint("as_now", true)).toBe("OK goes back to Live. Up changes the clip.");
     expect(justSavedHint("back_replays", true)).toBe("OK goes back to Live. Left chooses a part.");
+    expect(justSavedHint("back_replays", true, true)).toBe("OK chooses a part. Right goes to Live, up opens the menu.");
 
     expect(clipScreenHint("as_now", { inButtons: false, inClipMenu: false, problem: false, ended: false, playing: true, fromPage: false }))
       .toContain("Back shows all clips");
@@ -296,6 +235,10 @@ describe("remoteWays single source of truth", () => {
       .toContain("Back rewinds 10 s");
     expect(clipScreenHint("back_replays", { inButtons: false, inClipMenu: false, problem: false, ended: false, playing: true, fromPage: false }))
       .toContain("Up opens the clip menu");
+    expect(clipScreenHint("back_replays", { inButtons: false, inClipMenu: false, problem: false, ended: false, playing: true, fromPage: true }))
+      .toContain("Up opens the clip menu");
+    expect(clipScreenHint("back_replays", { inButtons: false, inClipMenu: false, problem: false, ended: false, playing: true, fromPage: true }))
+      .not.toContain("Up returns to the page");
 
     expect(menuHint(false)).toBe("Up or down moves, OK chooses. Back closes this menu.");
     expect(menuHint(true)).toBe("Right selects Stop. OK chooses. Back cancels.");

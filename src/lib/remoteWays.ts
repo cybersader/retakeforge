@@ -7,6 +7,8 @@ import type { SpanPart } from "./saveSpan";
  */
 export type RemoteWay = "as_now" | "back_replays" | "left_replays";
 
+export type NewRemoteWay = Exclude<RemoteWay, "as_now">;
+
 export type SixButton = "back" | "up" | "down" | "left" | "right" | "ok";
 
 export type StageFocus = "picture" | "dock" | "edge";
@@ -14,17 +16,9 @@ export type StageFocus = "picture" | "dock" | "edge";
 export interface StageButtonContext {
   mode: "live" | "lookback";
   panelOpen: boolean;
-  /** True when the panel was opened or touched by keys (not just hovered with a mouse). */
-  panelByKeys: boolean;
   focus: StageFocus;
   /** True when the Save button is disabled because the current range was just saved. */
   justSaved: boolean;
-  /** True when Playback Undo is currently offered on stage (within its 10 s window). */
-  playbackUndo: boolean;
-  /** True when the filmstrip range chooser is available (`adjustOnTv === "on"` and Save enabled). */
-  canAdjust: boolean;
-  /** True when the screen has settled past the 1 s OK/Back guard (used by `as_now` Back -> Menu). */
-  settled: boolean;
 }
 
 export type StageWayAction =
@@ -34,20 +28,14 @@ export type StageWayAction =
   | { kind: "return_live"; keepHidden: boolean }
   | { kind: "toggle_pause"; keepHidden: boolean }
   | { kind: "focus_save" }
-  | { kind: "focus_edge" }
   | { kind: "next_edge" }
   | { kind: "nudge_edge"; direction: -1 | 1 }
   | { kind: "advance_edge" }
   | { kind: "move_button"; direction: -1 | 1 }
   | { kind: "press_button" }
-  | { kind: "scrub"; deltaMs: number }
-  | { kind: "show_controls" }
   | { kind: "hide_controls" }
   | { kind: "exit_to_picture" }
   | { kind: "exit_range_to_picture" }
-  | { kind: "exit_range_to_live" }
-  | { kind: "set_frames"; open: boolean }
-  | { kind: "undo_unless_burst" }
   | { kind: "noop" };
 
 export interface MenuWayRules {
@@ -83,62 +71,19 @@ export function remoteWayRules(way: RemoteWay): MenuWayRules {
 }
 
 /**
- * Resolves an unmodified six-button remote press on the playing stage (Live Delay, Look-Back,
- * Oldest, Slow, Button row, Choose part, Just saved, or Playback Undo).
+ * Resolves an unmodified six-button remote press on the playing stage for the two experimental
+ * layouts (`back_replays` and `left_replays`). `as_now` keeps the original LookBackOverlay path.
  *
  * Dedicated keys (J, S, V, Space, End, Home, F13..F16, media keys, Shift+Arrows, phone page)
  * are outside this table and always keep their dedicated meaning.
  */
 export function resolveStageButton(
-  way: RemoteWay,
+  way: NewRemoteWay,
   ctx: StageButtonContext,
   button: SixButton,
 ): StageWayAction {
-  if (way === "as_now") return resolveAsNow(ctx, button);
   if (way === "back_replays") return resolveBackReplays(ctx, button);
   return resolveLeftReplays(ctx, button);
-}
-
-function resolveAsNow(ctx: StageButtonContext, button: SixButton): StageWayAction {
-  if (button === "back") {
-    if (ctx.playbackUndo) return { kind: "undo_unless_burst" };
-    if (ctx.focus === "edge") return { kind: "exit_range_to_live" };
-    if (ctx.mode === "lookback") return { kind: "return_live", keepHidden: false };
-    if (ctx.panelOpen) {
-      if (ctx.panelByKeys) return { kind: "hide_controls" };
-      return ctx.settled ? { kind: "open_menu" } : { kind: "hide_controls" };
-    }
-    return ctx.settled ? { kind: "open_menu" } : { kind: "noop" };
-  }
-
-  if (ctx.focus === "edge") {
-    switch (button) {
-      case "up": return { kind: "next_edge" };
-      case "down": return { kind: "focus_save" };
-      case "left": return { kind: "nudge_edge", direction: -1 };
-      case "right": return { kind: "nudge_edge", direction: 1 };
-      case "ok": return { kind: "advance_edge" };
-    }
-  }
-
-  if (ctx.focus === "dock") {
-    switch (button) {
-      case "up": return ctx.canAdjust ? { kind: "focus_edge" } : { kind: "set_frames", open: true };
-      case "down": return { kind: "noop" };
-      case "left": return { kind: "move_button", direction: -1 };
-      case "right": return { kind: "move_button", direction: 1 };
-      case "ok": return { kind: "press_button" };
-    }
-  }
-
-  // Picture focused (Live clear, Controls picture focused, Look-Back, Oldest, Slow)
-  switch (button) {
-    case "up": return ctx.canAdjust ? { kind: "focus_edge" } : { kind: "set_frames", open: true };
-    case "down": return ctx.canAdjust ? { kind: "focus_save" } : { kind: "set_frames", open: false };
-    case "left": return { kind: "scrub", deltaMs: -1000 };
-    case "right": return ctx.mode === "live" && !ctx.panelOpen ? { kind: "show_controls" } : { kind: "scrub", deltaMs: 1000 };
-    case "ok": return { kind: "toggle_pause", keepHidden: false };
-  }
 }
 
 function resolveBackReplays(ctx: StageButtonContext, button: SixButton): StageWayAction {
@@ -312,7 +257,7 @@ export function resolveFullScreenClipButton(
 
 export function stageDockHint(
   way: RemoteWay,
-  focus: SpanPart | "save" | "other" | undefined,
+  focus: SpanPart | "save" | "choose" | "other" | undefined,
   opts: { paused: boolean; live: boolean; length: string; canAdjust: boolean },
 ): string {
   switch (focus) {
@@ -324,6 +269,8 @@ export function stageDockHint(
       return opts.canAdjust
         ? `OK saves this${opts.length}. Left chooses the part, up opens the menu.`
         : `OK saves this${opts.length}. Up opens the menu.`;
+    case "choose":
+      return "OK chooses a part. Right goes to Save, up opens the menu.";
     case "other":
       if (way === "as_now") return "OK presses the outlined button. Left or right picks another.";
       return "OK presses the outlined button. Left or right picks another, up opens the menu.";
@@ -356,8 +303,9 @@ export function barePictureHint(way: RemoteWay, live: boolean): string {
   return "";
 }
 
-export function justSavedHint(way: RemoteWay, canAdjust: boolean): string {
+export function justSavedHint(way: RemoteWay, canAdjust: boolean, onChoose = false): string {
   if (way === "as_now") return "OK goes back to Live. Up changes the clip.";
+  if (onChoose) return "OK chooses a part. Right goes to Live, up opens the menu.";
   return canAdjust ? "OK goes back to Live. Left chooses a part." : "OK goes back to Live.";
 }
 
@@ -367,7 +315,7 @@ export function clipScreenHint(
 ): string {
   if (opts.inClipMenu) return "Up or down moves, OK chooses. Back closes this menu.";
   if (way === "back_replays") {
-    const leave = opts.fromPage ? "Up returns to the page." : "Up opens the clip menu.";
+    const leave = "Up opens the clip menu.";
     if (opts.inButtons) return `Left or right moves, OK chooses. Back rewinds 10 s. ${leave}`;
     if (opts.problem) return `OK tries again. Left or right changes the clip. ${leave}`;
     if (opts.ended) return `OK plays it again. Back rewinds 10 s. ${leave}`;

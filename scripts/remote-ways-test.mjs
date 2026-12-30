@@ -24,9 +24,10 @@ export async function remoteWaysBrowserTest(page, base) {
   const savesCount = () => page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").length);
   const badgeText = () => page.$eval(".lb-badge", el => el.textContent?.replace(/\s+/g, " ").trim() ?? "");
 
-  async function openStage(way, { surface = "room_tv", undo = 6000, stored = false, state = "live" } = {}) {
+  async function openStage(way, { surface = "room_tv", undo = 6000, stored = false, state = "live", adjust = "on" } = {}) {
     await page.setViewport({ width: 1280, height: 720 });
-    const query = `fixture=capture&chrome=0&surface=${surface}&state=${state}&undo=${undo}&history=55${stored ? "&stored=1" : `&remoteButtons=${way}`}`;
+    const adjustQ = adjust === "off" ? "&adjust=off" : "";
+    const query = `fixture=capture&chrome=0&surface=${surface}&state=${state}&undo=${undo}&history=55${adjustQ}${stored ? "&stored=1" : `&remoteButtons=${way}`}`;
     await navigate(page, `${base}/?${query}`);
     if (state === "live") {
       await modeIs("live", 15_000);
@@ -338,6 +339,173 @@ export async function remoteWaysBrowserTest(page, base) {
     await openFullScreenClip("left_replays");
     await press("Escape");
     await waitFor(page, () => !document.querySelector("[data-rf-full-screen]"), 5000);
+    return { PASS: true };
+  });
+
+  await run("adjustOffDownOkSavesExactlyOneClipInNewWays", async () => {
+    for (const way of ["back_replays", "left_replays"]) {
+      await openStage(way, { surface: "room_tv", adjust: "off", undo: 6000 });
+      assert.equal(await page.$(".lb-range"), null, `${way}: adjust=off must hide range strip`);
+      const before = await savesCount();
+      await press("ArrowDown");
+      await focusMatches(".lb-save");
+      await press("Enter");
+      await waitFor(page, n => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").length === n + 1, 6000, before);
+      await focusMatches(".lb-live");
+      // Immediate second OK (and Select) right after Save must not make a second clip.
+      await page.keyboard.press("Enter");
+      await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Select", bubbles: true, cancelable: true })));
+      await sleep(300);
+      assert.equal(await savesCount(), before + 1, `${way}: second OK after adjust=off Save must not make a second clip`);
+    }
+    return { PASS: true };
+  });
+
+  await run("tabToOutsideButtonsAndEnterActivatesThemInAllThreeWays", async () => {
+    async function tabTo(selector) {
+      for (let i = 0; i < 40; i++) {
+        if (await page.evaluate(sel => !!document.activeElement?.matches(sel), selector)) return;
+        await page.keyboard.press("Tab");
+        await sleep(35);
+      }
+      const active = await page.evaluate(() => document.activeElement?.outerHTML?.slice(0, 120) ?? "none");
+      throw new Error(`Could not Tab to ${selector}; active=${active}`);
+    }
+
+    for (const way of ["as_now", "back_replays", "left_replays"]) {
+      await openStage(way, { surface: "desk", undo: 6000 });
+      // Enter Look-Back then return to Live so Undo is offered on stage.
+      await press("KeyJ");
+      await modeIs("lookback");
+      await press("End");
+      await modeIs("live", 10_000);
+      await waitFor(page, () => !!document.querySelector('[data-rf-undo][data-on="true"]'), 5000);
+
+      await tabTo('[data-rf-undo][data-on="true"]');
+      await press("Enter");
+      // Undo must run (consuming Undo and returning to Look-Back playing), NOT pause Live Delay!
+      await waitFor(page, () =>
+        document.querySelector(".lb-badge")?.dataset.mode === "lookback"
+        && !document.querySelector('[data-rf-undo][data-on="true"]')
+        && !document.querySelector(".lb-badge")?.textContent?.includes("Paused"),
+      6000);
+
+      await press("End");
+      await modeIs("live", 10_000);
+      // Reveal stage actions (`Saved clips` is inert while chrome is hidden).
+      await press("ArrowDown");
+      await panelHidden(false);
+      await tabTo("[data-rf-saved-clips]");
+      await press("Enter");
+      await waitFor(page, () => !!document.querySelector("header button") && !document.querySelector(".lb-badge"), 8000);
+    }
+    return { PASS: true };
+  });
+
+  await run("loopingPartClearedByUpMenuAndSpeedChange", async () => {
+    for (const way of ["back_replays", "left_replays"]) {
+      await openStage(way, { surface: "room_tv", undo: 6000 });
+      const rw = way === "back_replays" ? "Escape" : "ArrowLeft";
+      const spd = way === "back_replays" ? "ArrowLeft" : "ArrowRight";
+
+      // Rewind 30 s so there is plenty of footage ahead of the 6 s part.
+      await press(rw, rw, rw);
+      await modeIs("lookback");
+      await press("ArrowDown");
+      await focusMatches("[data-range-save]");
+      await press("ArrowLeft");
+      await focusMatches("[data-range-choose]");
+      await press("Enter");
+      await focusMatches(".lb-range-start");
+      // Nudging + waiting past SETTLE_MS (700 ms) starts the looping chosen part!
+      await press("ArrowLeft");
+      await waitFor(page, () => document.querySelector(".lb-range")?.dataset.state === "chosen", 4000);
+      const endMs = await page.evaluate(() => Number(document.querySelector(".lb-range")?.dataset.endMs ?? NaN));
+      assert.ok(Number.isFinite(endMs), `${way}: expected finite endMs on chosen part`);
+      await sleep(1000); // Let saveChooser's 700 ms settle timer call playPart(s)!
+      // Move to dock and open Live menu with Up, then close with Back.
+      await press("ArrowDown");
+      await focusMatches("[data-range-save]");
+      await press("ArrowUp");
+      await waitFor(page, () => !!document.querySelector("[data-rf-live-menu]"), 4000);
+      await press("Escape");
+      await waitFor(page, () => !document.querySelector("[data-rf-live-menu]"), 4000);
+      // Playback must continue past the old chosen end (no ghost loop jumping back!).
+      await waitFor(page, target => {
+        const mode = document.querySelector(".lb-badge")?.dataset.mode;
+        const cur = Number(document.querySelector("#delay-frames")?.getAttribute("aria-valuenow") ?? NaN);
+        return mode === "live" || (Number.isFinite(cur) && cur > target);
+      }, 10_000, endMs + 1500);
+
+      // Repeat for speed change clearing a looping part.
+      await press("End");
+      await modeIs("live", 10_000);
+      await press(rw, rw, rw);
+      await modeIs("lookback");
+      await press("ArrowDown");
+      await focusMatches("[data-range-save]");
+      await press("ArrowLeft");
+      await focusMatches("[data-range-choose]");
+      await press("Enter");
+      await focusMatches(".lb-range-start");
+      await press("ArrowLeft");
+      await waitFor(page, () => document.querySelector(".lb-range")?.dataset.state === "chosen", 4000);
+      const endMs2 = await page.evaluate(() => Number(document.querySelector(".lb-range")?.dataset.endMs ?? NaN));
+      await sleep(1000); // Let playPart(s) start looping!
+      await page.evaluate(() => (document.activeElement)?.blur?.());
+      await press(spd);
+      await waitFor(page, () => document.querySelector(".lb-badge")?.textContent?.includes("0.5x"), 5000);
+      // Cycle speed back to 1x so it advances promptly past endMs2.
+      await press(spd, spd);
+      await waitFor(page, target => {
+        const mode = document.querySelector(".lb-badge")?.dataset.mode;
+        const cur = Number(document.querySelector("#delay-frames")?.getAttribute("aria-valuenow") ?? NaN);
+        return mode === "live" || (Number.isFinite(cur) && cur > target);
+      }, 10_000, endMs2 + 1500);
+    }
+    return { PASS: true };
+  });
+
+  await run("point4FromPageClipHintNamesClipMenu", async () => {
+    await page.evaluateOnNewDocument(data => { window.__RF_LIBRARY_CLIP__ = data; }, clipB64);
+    await page.setViewport({ width: 1280, height: 720 });
+    await navigate(page, `${base}/?fixture=library&media=real&remoteButtons=back_replays&mode=watch`);
+    await waitFor(page, () => [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Full screen"), 8000);
+    await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Full screen").click());
+    await waitFor(page, () => !!document.querySelector("[data-rf-full-screen]"), 5000);
+    const clipHint = await page.$eval(".rf-full-words span", el => el.textContent?.trim() ?? "");
+    assert.match(clipHint, /Up opens the clip menu\./, `Expected clip menu hint for fromPage, got: ${clipHint}`);
+    assert.doesNotMatch(clipHint, /Up returns to the page\./, `Stale fromPage hint found: ${clipHint}`);
+    return { PASS: true };
+  });
+
+  await run("point5JustSavedHintFollowsOutline", async () => {
+    for (const way of ["back_replays", "left_replays"]) {
+      await openStage(way, { surface: "room_tv", undo: 6000 });
+      const rw = way === "back_replays" ? "Escape" : "ArrowLeft";
+      await press(rw);
+      await modeIs("lookback");
+      await press("ArrowDown");
+      await focusMatches("[data-range-save]");
+      await press("ArrowLeft");
+      await focusMatches("[data-range-choose]");
+      await press("Enter");
+      await focusMatches(".lb-range-start");
+      await press("ArrowLeft");
+      await press("ArrowDown");
+      await focusMatches("[data-range-save]");
+      const before = await savesCount();
+      await press("Enter");
+      await waitFor(page, n => window.__RF_CAPTURE_FIXTURE__.getLog().filter(e => e.category === "save.committed").length > n, 6000, before);
+      await focusMatches(".lb-live");
+      const liveHint = await page.$eval(".lb-range-tip", el => el.textContent?.trim() ?? "");
+      assert.match(liveHint, /OK goes back to Live/, `${way}: expected Live hint on Live button, got: ${liveHint}`);
+      await press("ArrowLeft");
+      await focusMatches("[data-range-choose]");
+      const chooseHint = await page.$eval(".lb-range-tip", el => el.textContent?.trim() ?? "");
+      assert.doesNotMatch(chooseHint, /OK goes back to Live/, `${way}: stale Live hint stayed on Choose part: ${chooseHint}`);
+      assert.match(chooseHint, /OK chooses a part/i, `${way}: expected Choose part hint, got: ${chooseHint}`);
+    }
     return { PASS: true };
   });
 

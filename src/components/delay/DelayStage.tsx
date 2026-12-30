@@ -1133,13 +1133,14 @@ export function DelayStage(props: {
     : deskPrivate() ? (review.libraryProblem() && libraryProblemMessage[review.libraryProblem()!]) || "Saved clips cannot open right now."
       : "Saved clips are private, so they do not open on this screen.";
   const menuPress = createMenuPress();
-  let lookBackBack: ((settled: boolean) => boolean) | undefined;
+  let lookBackBack: (() => boolean) | undefined;
   /** Presses of Back that are closer together belong to one wish. */
   const BACKS_IN_A_ROW_MS = 600;
   let lastBack = -Infinity;
   let presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void; reveal(keys: boolean): void } | undefined, backs = 0;
   const stageKeys = createStageKeys({
     whole: !props.contained,
+    remoteWay,
     screen: createMemo(() => {
       if (reviewing() && idle()) return "clips";
       if (screenEmpty()) return "empty";
@@ -1601,6 +1602,42 @@ export function DelayStage(props: {
           }
           const inARow = performance.now() - lastBack < BACKS_IN_A_ROW_MS;
           lastBack = performance.now();
+          if (remoteWay() === "as_now") {
+            if (undoable()) {
+              // A press that still waits is the newest thing somebody did, so Back takes that back first.
+              // Several quick presses out of Look-Back mean Live. Only a press on its own takes the one before back.
+              if (!menuPress.isSecondForm(form)) {
+                menuPress.used(form);
+                const dropped = presses?.drop();
+                if (remoteBridge.waiting()) backs++; // The same for a press from a phone.
+                else if (!dropped && !inARow) undo();
+              }
+              return true;
+            }
+            if (menuOpen()) {
+              if (menuPress.isSecondForm(form)) return true;
+              menuPress.used(form);
+              hints.learned("menu");
+              setMenuWanted(false);
+              return true;
+            }
+            if (onStage() && player()) {
+              // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
+              // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
+              const second = menuPress.isSecondForm(form);
+              backs++;
+              const done = lookBackBack?.();
+              if (second) return true;
+              menuPress.used(form);
+              if (!done && stageKeys.settled()) {
+                setMenuRefused(false);
+                setMenuWanted(true);
+              }
+              return true;
+            }
+            // A stray press must never end practice. While Live Delay starts, only Stop can stop it.
+            return false;
+          }
           if (menuOpen()) {
             if (menuPress.isSecondForm(form)) return true;
             menuPress.used(form);
@@ -1609,14 +1646,11 @@ export function DelayStage(props: {
             return true;
           }
           // On Start and Held screens, Back always undoes in every remote layout.
-          // On the playing stage, Back undoes only when the layout assigns Back to Undo (`as_now`).
-          if (undoable() && (!onStage() || wayRules().backUndoesOnStage)) {
-            // A press that still waits is the newest thing somebody did, so Back takes that back first.
-            // Several quick presses out of Look-Back mean Live. Only a press on its own takes the one before back.
+          if (undoable() && !onStage()) {
             if (!menuPress.isSecondForm(form)) {
               menuPress.used(form);
               const dropped = presses?.drop();
-              if (remoteBridge.waiting()) backs++; // The same for a press from a phone.
+              if (remoteBridge.waiting()) backs++;
               else if (!dropped && !inARow) undo();
             }
             return true;
@@ -1627,9 +1661,7 @@ export function DelayStage(props: {
             backs++;
             if (second) return true;
             menuPress.used(form);
-            const settled = stageKeys.settled();
-            const done = lookBackBack?.(settled);
-            if (!done && settled && remoteWay() === "as_now") openMenu();
+            lookBackBack?.();
             return true;
           }
           // A stray press must never end practice. While Live Delay starts, only Stop can stop it.
@@ -1726,7 +1758,6 @@ export function DelayStage(props: {
             menuOpen={menuOpen}
             remoteWay={remoteWay}
             openMenu={openMenu}
-            playbackUndoOffered={() => Boolean(undoable())}
             startByKeys={stageKeys.pressed()}
             onChromeHiddenChange={setChromeHidden}
             starting={() => status() !== "playing"}

@@ -1,6 +1,6 @@
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { goBack, watchBackKeys } from "../../lib/backNav";
-import { resolveMenuButton, type SixButton } from "../../lib/remoteWays";
+import { resolveMenuButton, type RemoteWay, type SixButton } from "../../lib/remoteWays";
 
 /** An OK this soon after the screen changed was meant for the screen before. */
 export const OK_GUARD_MS = 1000;
@@ -45,10 +45,13 @@ export function nearestBox(from: Box, boxes: readonly Box[], arrow: Arrow): numb
 export function createStageKeys(options: {
   /** False where the screen is only a part of a page, so it never takes the keys of the rest. */
   whole: boolean;
+  /** Active six-button remote layout; "Select" counts as OK only in the two experimental ways. */
+  remoteWay?: () => RemoteWay;
   /** Names what is on the screen. `playing` is the picture alone, `returning` the same until Live is back, `clips` is not ours, `empty` shows nothing yet. */
   screen: () => string;
 }) {
   const { screen } = options;
+  const allowSelect = () => (options.remoteWay?.() ?? "as_now") !== "as_now";
   // Before the first press nobody knows whether this is a remote, so the selection shows until a mouse moves.
   const [keys, setKeys] = createSignal(true);
   const [pressed, setPressed] = createSignal(false);
@@ -168,7 +171,7 @@ export function createStageKeys(options: {
     if (screen() === "empty") { e.preventDefault(); e.stopImmediatePropagation(); return; }
     // A window belongs to the stage even when a click left the selection nowhere.
     const area = topWindow();
-    const arrow = arrows[e.key], ok = e.key === "Enter" || e.key === " " || e.key === "Select", text = !!target.closest(TEXT);
+    const arrow = arrows[e.key], ok = e.key === "Enter" || e.key === " " || (allowSelect() && e.key === "Select"), text = !!target.closest(TEXT);
     const back = e.key === "Escape" || e.key === "Backspace";
     if (arrow || ok || e.key === "Tab") used();
     const take = () => { e.preventDefault(); e.stopImmediatePropagation(); };
@@ -208,6 +211,11 @@ export function createStageKeys(options: {
       if (active !== walkedTo) return;
       if (ok) { take(); chooseNext(active); return; }
     }
+    if (ok && e.key === "Select" && active instanceof HTMLElement) {
+      take();
+      active.click();
+      return;
+    }
     if (!arrow) return;
     take();
     move(arrow, root);
@@ -226,9 +234,10 @@ export function createStageKeys(options: {
       return focus(all[(at + (e.shiftKey ? -1 : 1) + all.length) % all.length]);
     }
     if (ok) {
-      if (e.key !== "Enter") return;
+      if (e.key !== "Enter" && !(allowSelect() && e.key === "Select")) return;
       if (active.matches(TICK)) { take(); active.click(); }
       else if (active === walkedTo && active instanceof HTMLSelectElement) { take(); chooseNext(active); }
+      else if (e.key === "Select") { take(); active.click(); }
       return;
     }
     // A text keeps its arrows. Someone who came with the arrows can go on with up and down.

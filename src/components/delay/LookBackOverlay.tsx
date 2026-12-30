@@ -6,7 +6,7 @@ import {
 } from "../../lib/delayRemoteKeys";
 import {
   barePictureHint, remoteWayRules, resolveStageButton,
-  type RemoteWay, type SixButton, type StageButtonContext, type StageFocus,
+  type NewRemoteWay, type RemoteWay, type SixButton, type StageButtonContext, type StageFocus,
 } from "../../lib/remoteWays";
 import { goBack } from "../../lib/backNav";
 import { pageEvent } from "../../logger";
@@ -41,15 +41,13 @@ export function LookBackOverlay(props: {
   suppressedCodes: ReadonlySet<string>;
   bindPhysicalInput: (handler: ((event: PhysicalRemoteEvent) => void) | undefined) => void;
   /** What Back does here: returns true if it handled Back on the stage, false if DelayStage should open the menu. */
-  bindBack: (handler: ((settled: boolean) => boolean) | undefined) => void;
+  bindBack: (handler: (() => boolean) | undefined) => void;
   /** The menu lies on top. Only Save still works, so nobody loses a clip to an open menu. */
   menuOpen: () => boolean;
   /** Active six-button remote layout ("as_now", "back_replays", or "left_replays"). */
   remoteWay?: () => RemoteWay;
   /** Opens the Live Delay menu directly (used by Up in the two experimental layouts). */
   openMenu?: () => void;
-  /** True while Playback Undo is offered on the stage. */
-  playbackUndoOffered?: () => boolean;
   /** Someone used a key or a remote to get here, so the first hints name keys. */
   startByKeys: boolean;
   onChromeHiddenChange?: (hidden: boolean) => void;
@@ -88,7 +86,7 @@ export function LookBackOverlay(props: {
   /** A key or a remote brought the controls up, or used them since. */
   let wokenByKeys = false;
   function usedKeys() { setByKeys(true); wokenByKeys = true; }
-  const [focus, setFocus] = createSignal<SpanPart | "save" | "other">();
+  const [focus, setFocus] = createSignal<SpanPart | "save" | "choose" | "other">();
   let hide: ReturnType<typeof setTimeout>, commit: ReturnType<typeof setTimeout> | undefined;
   let drag: { id: number; x: number; y: number; t: number; speed: number; sign: number; rail: boolean; wasHidden: boolean } | undefined;
   const wall = createStripWall();
@@ -143,7 +141,7 @@ export function LookBackOverlay(props: {
   const strip = createMemo(() => props.adjust() && room.state().kind !== "hidden");
   // Building the panel while Live Delay is starting makes the picture drop out a second time. After a
   // return nobody asked for the controls, so they stay away until the next press, touch or movement.
-  const startHidden = untrack(strip);
+  const startHidden = untrack(strip) || untrack(compact);
   const [steady, setSteady] = createSignal(!startHidden);
   if (startHidden) setPanelState("hidden");
   // The strip is not even built until the controls are first wanted.
@@ -337,35 +335,34 @@ export function LookBackOverlay(props: {
     if (done) finish(); else commit = setTimeout(finish, 80);
   }
   function backToLive() { dropPresses(); clearGesture(); clearWayReadout(); p.returnLive(); }
-  function stageContext(settled = true): StageButtonContext {
+  function stageContext(): StageButtonContext {
     const f = byKeys() ? focus() : undefined;
     const stageFocus: StageFocus =
       f === "start" || f === "end" || f === "whole" ? "edge"
-      : f === "save" || f === "other" ? "dock"
+      : f === "save" || f === "choose" || f === "other" ? "dock"
       : "picture";
     return {
       mode: live() ? "live" : "lookback",
       panelOpen: !hidden(),
-      panelByKeys: wokenByKeys,
       focus: stageFocus,
       justSaved: range.saved(),
-      playbackUndo: Boolean(props.playbackUndoOffered?.()),
-      canAdjust: strip(),
-      settled,
     };
   }
-  function back(settled = true): boolean {
+  function back(): boolean {
     if (comingLive()) { dropPresses(); return true; }
     const currentWay = way();
-    const ctx = stageContext(settled);
-    // Preserve mouse-adjusted range or old Frames drawer handling in `as_now`.
-    if (currentWay === "as_now" && (range.span() || (!strip() && p.frames()))) {
+    if (currentWay === "as_now") {
       if (!hidden() && byKeys() && !focus() && strip()) room.hints.learned("picture");
-      show();
-      backToLive();
-      return true;
+      // The strip needs the filmstrip data all the time. Only the old Frames drawer is something to close.
+      if (!live() || range.span() || (!strip() && p.frames())) { show(); backToLive(); return true; }
+      // A press that still waits for Look-Back to open is taken back, or it would open after Back.
+      if (goal !== undefined || p.entryWaits() || later.length) backToLive();
+      else if (hidden()) return false;
+      const usesThePress = wokenByKeys;
+      hideControls();
+      return usesThePress;
     }
-    const action = resolveStageButton(currentWay, { ...ctx, playbackUndo: false }, "back");
+    const action = resolveStageButton(currentWay, stageContext(), "back");
     switch (action.kind) {
       case "rewind_10s":
         if (byKeys() && !focus()) room.hints.learned("picture");
@@ -386,34 +383,19 @@ export function LookBackOverlay(props: {
         if (range.span()) { range.clear(); p.clearPart(); }
         hideControls();
         return true;
-      case "exit_range_to_live":
-        if (!live() || range.span()) {
-          if (byKeys() && !focus() && strip()) room.hints.learned("picture");
-          show();
-          backToLive();
-        } else {
-          hideControls();
-        }
-        return true;
       case "return_live":
         if (byKeys() && !focus() && strip()) room.hints.learned("picture");
-        if (action.kind === "return_live" && action.keepHidden) hideControls();
+        if (action.keepHidden) hideControls();
         else show();
         backToLive();
         return true;
-      case "hide_controls": {
+      case "hide_controls":
         if (!hidden() && byKeys() && !focus() && strip()) room.hints.learned("picture");
         if (goal !== undefined || p.entryWaits() || later.length) backToLive();
-        const usesThePress = currentWay !== "as_now" || wokenByKeys;
         hideControls();
-        return usesThePress;
-      }
-      case "open_menu":
-        if (goal !== undefined || p.entryWaits() || later.length) { backToLive(); hideControls(); return true; }
-        if (!hidden()) hideControls();
-        return false;
+        return true;
       default:
-        return currentWay !== "as_now" || !settled;
+        return true;
     }
   }
   function rewindNow(keepSpeed = false) { range.clear(); p.rewind10s(keepSpeed); }
@@ -557,6 +539,29 @@ export function LookBackOverlay(props: {
     }
   }
   function key(e: KeyboardEvent) {
+    const currentWay = way();
+    if (currentWay === "as_now") {
+      const edge = strip() && props.canControl() && (e.target as Element).closest?.(".lb-range [role='slider']");
+      if (edge && (e.key === "End" || e.key === "Enter")) {
+        e.preventDefault(); usedKeys();
+        if (e.key === "End") range.toLimit(1);
+        // OK on a basic remote: start, then end, then Save. It never saves by itself.
+        else if (!e.repeat) {
+          room.hints.learned(range.part());
+          if (focus() === "start") focusPart("end"); else focusSave();
+        }
+        show(); return;
+      }
+      const action = resolveDelayRemoteKey(e, {
+        ...readDelayRemoteKeyContext(e, hidden()), suppressedCodes: props.suppressedCodes,
+      });
+      if (!action) return;
+      e.preventDefault();
+      if (action.kind === "back") { if (!e.repeat) goBack(e.key); return; }
+      dispatch(action, "dom", e.repeat);
+      return;
+    }
+
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     const edge = strip() && props.canControl() && (e.target as Element).closest?.(".lb-range [role='slider']");
     if (edge && e.key === "End") {
@@ -572,15 +577,22 @@ export function LookBackOverlay(props: {
         if (!e.repeat) goBack(e.key);
         return;
       }
-      const currentWay = way();
+      // OK on any focused interactive control outside the picture (dock buttons, Saved clips, Hide live, Undo)
+      // activates that control instead of pausing the video.
+      if (btn === "ok" && !edge && ctx.targetInteractive) {
+        if (e.key === "Select") {
+          e.preventDefault();
+          if (!e.repeat && document.activeElement instanceof HTMLElement) document.activeElement.click();
+        }
+        return;
+      }
       const onPicture = !focus();
-      const pictureHintVisible = currentWay === "as_now" ? (!hidden() && byKeys() && onPicture) : (hidden() && byKeys() && onPicture);
-      const stateCtx = stageContext(true);
-      // If focus is on an edge slider via click or key, honor edge controls.
+      const pictureHintVisible = hidden() && byKeys() && onPicture;
+      const stateCtx = stageContext();
       const effectiveCtx: StageButtonContext = edge ? { ...stateCtx, focus: "edge" }
         : ctx.targetInteractive && dock.contains(document.activeElement) ? { ...stateCtx, focus: "dock" }
         : stateCtx;
-      const action = resolveStageButton(currentWay, effectiveCtx, btn);
+      const action = resolveStageButton(currentWay as NewRemoteWay, effectiveCtx, btn);
 
       if (action.kind === "press_button") {
         if (e.key === "Select") {
@@ -591,14 +603,14 @@ export function LookBackOverlay(props: {
       }
 
       e.preventDefault();
-      if (e.repeat && action.kind !== "scrub" && action.kind !== "nudge_edge") return;
+      if (e.repeat && action.kind !== "nudge_edge") return;
 
       switch (action.kind) {
         case "noop": return;
         case "open_menu":
           if (pictureHintVisible) room.hints.learned("picture");
           room.otherInput(); usedKeys();
-          range.clear(); hideControls(); clearWayReadout();
+          range.clear(); p.clearPart(); hideControls(); clearWayReadout();
           props.openMenu?.();
           return;
         case "rewind_10s":
@@ -611,7 +623,7 @@ export function LookBackOverlay(props: {
           if (pictureHintVisible) room.hints.learned("picture");
           room.otherInput(); usedKeys();
           if (action.keepHidden) hideControls(); else show();
-          act(() => { range.clear(); const next = nextReplaySpeed(p.speed()); p.setSpeed(next); flashWayReadout("speed", next); });
+          act(() => { range.clear(); p.clearPart(); const next = nextReplaySpeed(p.speed()); p.setSpeed(next); flashWayReadout("speed", next); });
           return;
         case "return_live":
           if (pictureHintVisible) room.hints.learned("picture");
@@ -630,11 +642,6 @@ export function LookBackOverlay(props: {
           room.otherInput(); usedKeys(); clearWayReadout();
           show(); focusSave();
           return;
-        case "focus_edge":
-          if (pictureHintVisible) room.hints.learned("picture");
-          room.otherInput(); usedKeys(); clearWayReadout();
-          show(); focusPart(range.span() ? range.part() : "start");
-          return;
         case "next_edge":
           room.otherInput(); usedKeys(); show();
           focusPart(order[(order.indexOf(range.part()) + 1) % order.length]);
@@ -652,19 +659,10 @@ export function LookBackOverlay(props: {
           room.otherInput(); usedKeys(); show();
           const all = buttons();
           const next = all[all.indexOf(document.activeElement as HTMLButtonElement) + action.direction];
-          if (next && place() === "other") room.hints.learned("other");
+          if (next && (place() === "other" || place() === "choose")) room.hints.learned("other");
           next?.focus();
           return;
         }
-        case "show_controls":
-          room.otherInput(); usedKeys(); show();
-          return;
-        case "scrub":
-          dispatch({ kind: "scrub", deltaMs: action.deltaMs }, "dom", e.repeat);
-          return;
-        case "set_frames":
-          dispatch({ kind: "set_frames", open: action.open }, "dom", e.repeat);
-          return;
       }
       return;
     }
@@ -689,7 +687,7 @@ export function LookBackOverlay(props: {
     const isSave = (el: Element | null) => !!el?.closest(".lb-save");
     window.addEventListener("keydown", e => {
       if (e.key === "Tab" && panelState() === "unseen") setPanelState("hidden"); // Nobody can see where it would go.
-      const focused = document.activeElement, ok = e.key === "Enter" || e.key === " ";
+      const focused = document.activeElement, ok = e.key === "Enter" || e.key === " " || (way() !== "as_now" && e.key === "Select");
       if (ok && sentToLive && focused?.matches(".lb-live") && (e.repeat || room.againSave())) {
         e.preventDefault(); e.stopImmediatePropagation();
         return;
@@ -705,7 +703,7 @@ export function LookBackOverlay(props: {
     }, { capture: true, signal: life.signal });
     panel.addEventListener("click", e => {
       if (performance.now() - wokenAt < 400) { e.preventDefault(); e.stopPropagation(); }
-      else if (!range.saved() && place() === "other" && (e.target as Element).closest("button")) room.hints.learned("other");
+      else if (!range.saved() && (place() === "other" || place() === "choose") && (e.target as Element).closest("button")) room.hints.learned("other");
     }, { capture: true, signal: life.signal });
     window.addEventListener("keydown", key, { signal: life.signal });
     surface.addEventListener("pointerdown", () => { pressed = performance.now(); }, { capture: true, signal: life.signal });
@@ -807,7 +805,7 @@ export function LookBackOverlay(props: {
         onPointerDown={() => setByKeys(false)} onFocusOut={() => setFocus(undefined)}
         onFocusIn={e => {
           const part = order.find(name => e.target.classList.contains(`lb-range-${name}`));
-          setFocus(part ?? (e.target.matches("[data-range-save]") ? "save" : "other"));
+          setFocus(part ?? (e.target.matches("[data-range-save]") ? "save" : e.target.matches("[data-range-choose]") ? "choose" : "other"));
           // Browsers also call focus "visible" when a touch puts it there.
           if (e.target.matches(":focus-visible") && performance.now() - pressed > 500) usedKeys();
           show();
@@ -827,14 +825,14 @@ export function LookBackOverlay(props: {
             </Show>
             <Show when={strip()} fallback={
               <>
-                <SaveControl room={room} span={quick()?.span} ready={canSave()} press={save} />
-                <button class="lb-live" title="Return to Live Delay" aria-pressed={view().at === "live" && !view().held} onClick={backToLive}><i class="lb-lamp" aria-hidden="true" />Live</button>
+                <SaveControl room={room} span={quick()?.span} ready={canSave()} press={save} remoteSave />
+                <button class="lb-live" title="Return to Live Delay" aria-pressed={view().at === "live" && !view().held} onClick={() => { hideControls(); backToLive(); }}><i class="lb-lamp" aria-hidden="true" />Live</button>
               </>
             }>
               <SaveRangeActions chooser={range} player={p} room={room} byKeys={byKeys()} focus={focus()} live={view().at === "live"}
                 hidden={hidden() || props.menuOpen() || !props.canControl()} steady={steady()} ready={canSave()} press={save}
                 remoteWay={way()}
-                afterSave={<button class="lb-live" title="Return to Live Delay" aria-pressed={view().at === "live" && !view().held} onClick={backToLive}><i class="lb-lamp" aria-hidden="true" />Live</button>} />
+                afterSave={<button class="lb-live" title="Return to Live Delay" aria-pressed={view().at === "live" && !view().held} onClick={() => { hideControls(); backToLive(); }}><i class="lb-lamp" aria-hidden="true" />Live</button>} />
             </Show>
           </>
         }>
