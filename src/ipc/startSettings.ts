@@ -14,9 +14,29 @@ export const startSettingValues = {
   videoFrom: ["auto", "obs"],
   /** Thirteen yes/no answers in the order in hint.ts. Resetting all of them takes one write. */
   learnedHints: ["0000000000000", "1111111111111"],
+  /** Opaque 64-hex camera IDs with experimental deinterlacing turned on (at most 16). */
+  deinterlaceCameras: ["", "0000000000000000000000000000000000000000000000000000000000000001"],
 } as const;
 export type SettingName = keyof typeof startSettingValues;
-export type SettingValue<N extends SettingName> = N extends "delaySeconds" | "learnedHints" ? string : typeof startSettingValues[N][number];
+export type SettingValue<N extends SettingName> = N extends "delaySeconds" | "learnedHints" | "deinterlaceCameras" ? string : typeof startSettingValues[N][number];
+const HEX_CAMERA_ID = /^[0-9a-f]{64}$/;
+export function isStoredCameraId(id: string): boolean {
+  return HEX_CAMERA_ID.test(id);
+}
+export function deinterlaceCamerasOk(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (value === "") return true;
+  const parts = value.split(",");
+  return parts.length <= 16 && new Set(parts).size === parts.length && parts.every(isStoredCameraId);
+}
+export function parseDeinterlaceCameras(raw: string): string[] {
+  return raw && deinterlaceCamerasOk(raw) ? raw.split(",") : [];
+}
+export function toggleDeinterlaceCamera(raw: string, deviceId: string, on: boolean): string {
+  const list = parseDeinterlaceCameras(raw).filter(id => id !== deviceId);
+  if (on && isStoredCameraId(deviceId)) list.push(deviceId);
+  return list.slice(-16).join(",");
+}
 /** Milliseconds from a text such as "7" or "7.321". */
 export function delayFrom(value: string): number | undefined {
   if (!/^\d{1,6}(\.\d{1,3})?$/.test(value)) return;
@@ -25,6 +45,7 @@ export function delayFrom(value: string): number | undefined {
 }
 const allowed = (name: SettingName, value: unknown) => (startSettingValues[name] as readonly unknown[]).includes(value) ||
   (name === "learnedHints" && typeof value === "string" && /^[01]{13}$/.test(value)) ||
+  (name === "deinterlaceCameras" && deinterlaceCamerasOk(value)) ||
   (name === "delaySeconds" && typeof value === "string" && delayFrom(value) !== undefined);
 
 type Choices = { [N in SettingName]: SettingValue<N> };

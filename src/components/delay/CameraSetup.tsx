@@ -2,6 +2,7 @@ import { cameraMessage, pageEvent } from "../../logger";
 import { batch, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { isU64 } from "../../types/delayLoop";
 import type { CapturePort } from "../../ipc/capture";
+import { isStoredCameraId, parseDeinterlaceCameras, toggleDeinterlaceCamera, type StartSettings } from "../../ipc/startSettings";
 import type { CameraIdentity } from "../../lib/wakeRestart";
 import type { CaptureDeviceDto, CaptureModeDto, CaptureReply, CaptureRequest, CaptureSystem, FfmpegState, ObsVideo, ProbeIssue, ProbeReply, U64 } from "../../types/capture";
 
@@ -65,6 +66,10 @@ function recommended(device: CaptureDeviceDto) {
   return device.modes.find(m => m.supported && m.width === 1920 && m.height === 1080 && m.fps_num === 30 * m.fps_den)
     ?? device.modes.find(m => m.supported);
 }
+function onlyPalRates(device: CaptureDeviceDto) {
+  return device.modes.length > 0 && device.modes.every(m => !m.supported &&
+    ((m.fps_num === 25 && m.fps_den === 1) || (m.fps_num === 50 && m.fps_den === 1)));
+}
 function formatName(mode: CaptureModeDto, index: number) {
   switch (mode.pixel_format.toLowerCase()) {
     case "h264": return "H.264";
@@ -125,11 +130,12 @@ export interface CameraMemory {
 }
 
 /** Lives with DelayStage, not the Identify slate that unmounts when playback begins. */
-export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) {
+export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, settings?: StartSettings) {
   const [catalog, setCatalog] = createSignal<Catalog>();
   const [legacy, setLegacy] = createSignal(false);
   const [device, setDevice] = createSignal<CaptureDeviceDto>();
   const [mode, chooseMode] = createSignal<CaptureModeDto>();
+  const [deinterlaceOverrides, setDeinterlaceOverrides] = createSignal<Record<string, boolean>>({});
   /** True until a person picks a picture quality. Then the recommended one is used. */
   const [automatic, setAutomatic] = createSignal(true);
   /** Known without a list of cameras, so Start does not wait for one. */
@@ -229,6 +235,36 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
   const setBackup = (next: boolean) => press(() => {
     clearFeedback();
     batch(() => { want(next ? "obs" : undefined); chooseBackup(next); setMissing(""); });
+  });
+  const deinterlaceAvailable = () => {
+    const list = catalog();
+    return !!list && list.system !== "macos" && list.ffmpeg === "ready" && list.deinterlace_available;
+  };
+  const showDeinterlace = () => {
+    const list = catalog(), camera = device();
+    return !!list && list.system !== "macos" && list.ffmpeg === "ready" && !backup() && !missing() && !!camera && !!recommended(camera);
+  };
+  function deinterlaceFor(deviceId: string): boolean {
+    const local = deinterlaceOverrides()[deviceId];
+    if (local !== undefined) return local;
+    return !!settings && parseDeinterlaceCameras(settings.get("deinterlaceCameras")).includes(deviceId);
+  }
+  const deinterlace = () => {
+    const camera = device();
+    return !!camera && deinterlaceAvailable() && deinterlaceFor(camera.device_id);
+  };
+  const deinterlaceNotStored = () => !!settings?.notStored("deinterlaceCameras");
+  const setDeinterlace = (next: boolean) => press(() => {
+    const camera = device();
+    if (!camera || !deinterlaceAvailable()) return;
+    clearFeedback();
+    if (next || typeof memory.wanted === "object") {
+      want({ device_id: camera.device_id, name: camera.name, mode_id: automatic() ? undefined : mode()?.mode_id });
+    }
+    setDeinterlaceOverrides(old => ({ ...old, [camera.device_id]: next }));
+    if (settings && isStoredCameraId(camera.device_id)) {
+      settings.set("deinterlaceCameras", toggleDeinterlaceCamera(settings.get("deinterlaceCameras"), camera.device_id, next));
+    }
   });
   async function see() {
     const reply = await port.step({ op: "look" }).catch(() => undefined);
@@ -361,13 +397,14 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (!list || list.ffmpeg !== "ready" || fromObs() || missing()) return;
     if (!camera || !list.devices.includes(camera) || !setting?.supported || !camera.modes.includes(setting)) return;
     return { op: "start", catalog_epoch: list.catalog_epoch, device_id: camera.device_id, mode_id: setting.mode_id,
-      audio_mode: "silent_synthetic", source_kind: "direct" };
+      audio_mode: "silent_synthetic", source_kind: "direct", ...(deinterlace() ? { deinterlace: true } : {}) };
   }
   /** What is chosen now, in a form that can be found again after the computer slept. */
   function identity(): CameraIdentity | undefined {
     if (fromObs()) return { source: "obs" };
     const chosen = choice();
-    return chosen && { source: "direct", device_id: chosen.device_id, mode_id: chosen.mode_id, name: device()!.name };
+    return chosen && { source: "direct", device_id: chosen.device_id, mode_id: chosen.mode_id, name: device()!.name,
+      ...(chosen.deinterlace ? { deinterlace: true } : {}) };
   }
   /** Start exactly this camera with exactly this setting. Never fall back to another one. */
   async function restore(wanted: Extract<CameraIdentity, { source: "direct" }>) {
@@ -383,6 +420,9 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       setMissing("");
       setDevice(same[0]);
       chooseMode(setting);
+      if (wanted.deinterlace !== undefined) {
+        setDeinterlaceOverrides(old => ({ ...old, [same[0].device_id]: !!wanted.deinterlace }));
+      }
     });
     return start();
   }
@@ -398,7 +438,11 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     if (list.ffmpeg !== "ready") return ffmpegHelp(list.ffmpeg, list.system);
     const others = list.devices.filter(d => !madeByObs(d));
     if (!others.length) return "No camera was found. To use one, plug it in and choose “Look for cameras again”.";
-    return others.some(recommended) ? "" : `Live Delay cannot use ${cameraName(others[0], 0)}. To use another camera, plug it in and choose “Look for cameras again”.`;
+    if (others.some(recommended)) return "";
+    if (others.every(onlyPalRates)) {
+      return `Live Delay cannot use ${cameraName(others[0], 0)}, because it only sends 25 or 50 pictures per second. Replay needs 29.97 or 30.`;
+    }
+    return `Live Delay cannot use ${cameraName(others[0], 0)}. To use another camera, plug it in and choose “Look for cameras again”.`;
   }
   /** What to do next, one text for each way. In the window, the cameras are also a subject while OBS sends. */
   function help(inWindow = false): string[] {
@@ -565,9 +609,10 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
       setBusy(false);
     }
   }
-  async function beginProbe({ catalog_epoch, device_id, mode_id }: Extract<CaptureRequest, { op: "start" }>) {
+  async function beginProbe({ catalog_epoch, device_id, mode_id, deinterlace: fixLines }: Extract<CaptureRequest, { op: "start" }>) {
     try {
-      const reply = await port.step({ op: "probe_start", catalog_epoch, device_id, mode_id, duration_secs: 60 });
+      const reply = await port.step({ op: "probe_start", catalog_epoch, device_id, mode_id, duration_secs: 60,
+        ...(fixLines ? { deinterlace: true } : {}) });
       if (reply.kind === "disabled") {
         setLegacy(true);
         return false;
@@ -712,7 +757,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}) 
     setRunning(false);
     return release();
   }
-  return { catalog, legacy, device, selectDevice, mode, setMode, automatic, line: cameraLine, searchHelps, searched, searching, unset, stopAgain, backup, setBackup, fromObs, missing, look, moves, busy, message,
+  return { catalog, legacy, device, selectDevice, mode, setMode, automatic, deinterlace, setDeinterlace, showDeinterlace, deinterlaceAvailable, deinterlaceNotStored,
+    line: cameraLine, searchHelps, searched, searching, unset, stopAgain, backup, setBackup, fromObs, missing, look, moves, busy, message,
     canStart, help, audioLabel, refresh, searchAll, listForWindow, obsWaited, start, check, stop, reconnecting, stopFailed, running,
     showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, startPreview, takePreview, keepOpen, releasePreview, previewing };
 }
@@ -983,7 +1029,13 @@ export function CameraChoices(props: { setup: Setup }) {
     <Show when={!setup.backup() && !setup.missing() && setup.device()}>{camera =>
       <section>
         <h3 id="rf-camera-quality">Picture quality</h3>
-        <Show when={suggested()} fallback={<p class="rf-window-note">Live Delay cannot use this camera. Choose another one.</p>}>{auto =>
+        <Show when={suggested()} fallback={
+          <p class="rf-window-note">
+            {onlyPalRates(camera())
+              ? "Replay only uses 29.97 or 30 pictures per second. Cameras that send 25 or 50 fps are not supported."
+              : "Live Delay cannot use this camera. Choose another one."}
+          </p>
+        }>{auto =>
           <div class="rf-cap-select-wrap">
             <select class="rf-cap-select" disabled={locked()} aria-labelledby="rf-camera-quality" data-rf-camera-quality="true"
               onChange={event => void setup.setMode(camera().modes[event.currentTarget.selectedIndex - 1])}>
@@ -994,6 +1046,32 @@ export function CameraChoices(props: { setup: Setup }) {
             </select>
             <SelectChevron />
           </div>}
+        </Show>
+        <Show when={setup.showDeinterlace()}>
+          <button
+            type="button"
+            role="switch"
+            class="rf-cap-deinterlace"
+            data-rf-deinterlace="true"
+            aria-checked={setup.deinterlace()}
+            disabled={locked() || !setup.deinterlaceAvailable()}
+            onClick={() => void setup.setDeinterlace(!setup.deinterlace())}
+          >
+            <span>
+              Fix jagged lines from older cameras (Experimental)
+              <small>
+                {setup.deinterlaceAvailable()
+                  ? "Turn on if moving people show jagged lines. Remembered for this camera."
+                  : "This FFmpeg build does not have the filter. The camera still works without it."}
+              </small>
+            </span>
+            <i class="rf-window-switch" aria-hidden="true" />
+          </button>
+          <Show when={setup.deinterlaceNotStored()}>
+            <p role="alert" data-rf-not-stored="true" class="rf-window-note">
+              This choice works now, but it could not be saved on this computer. Replay will forget it when you close it.
+            </p>
+          </Show>
         </Show>
       </section>}
     </Show>

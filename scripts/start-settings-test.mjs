@@ -36,7 +36,7 @@ export async function startSettingsTest(page, base) {
     }
     if (command === "capture_step" && request?.op === "look") return { value: { kind: "seen", obs: host.obs, cameras: "1" } };
     if (command === "capture_step" && request?.op === "list") await new Promise(done => setTimeout(done, host.listMs));
-    if (command === "capture_step" && request?.op === "list") return { value: { kind: "devices", catalog_epoch: "1", ffmpeg: "ready", system: "debian",
+    if (command === "capture_step" && request?.op === "list") return { value: { kind: "devices", catalog_epoch: "1", ffmpeg: "ready", system: "debian", deinterlace_available: true,
       devices: host.noCamera ? [] : [{ device_id: "a", name: "Studio Camera A", subtitle: "", modes: [{ mode_id: "m", label: "1080p30", width: 1920, height: 1080,
         fps_num: 30, fps_den: 1, pixel_format: "h264", copy_eligible: true, supported: true, unsupported_reason: null }] }] } };
     if (command === "capture_step" && request?.op === "start") host.starts++;

@@ -79,25 +79,50 @@ fn judge(output: &str) -> Ffmpeg {
     }
 }
 
-/// `None` when it gave no answer in time.
-pub(super) fn check() -> Option<Ffmpeg> {
+fn has_bwdif(output: &str) -> bool {
+    output.lines().any(|line| line.trim() == "Filter bwdif")
+}
+
+fn ffmpeg_command() -> Command {
     let mut cmd = retakeforge::host_command::host_command("ffmpeg");
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    ask(cmd.arg("-version"), Duration::from_secs(3))
+    cmd
 }
 
-fn ask(cmd: &mut Command, limit: Duration) -> Option<Ffmpeg> {
+/// `None` when it gave no answer in time.
+pub(super) fn check() -> Option<Ffmpeg> {
+    ask(ffmpeg_command().arg("-version"), Duration::from_secs(3))
+}
+
+/// Whether this FFmpeg build includes the `bwdif` filter. `None` when it gave no answer in time.
+pub(super) fn check_bwdif() -> Option<bool> {
+    if cfg!(target_os = "macos") {
+        return Some(false);
+    }
+    ask_bwdif(
+        ffmpeg_command().args(["-hide_banner", "-h", "filter=bwdif"]),
+        Duration::from_secs(3),
+    )
+}
+
+enum Output {
+    TimedOut,
+    Failed,
+    Ok(String),
+}
+
+fn run_stdout(cmd: &mut Command, limit: Duration) -> Output {
     let child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
     let Ok(mut child) = child else {
-        return Some(Ffmpeg::Missing);
+        return Output::Failed;
     };
     let deadline = Instant::now() + limit;
     // The whole answer fits into the pipe, so it can be read after the program has ended.
@@ -108,18 +133,34 @@ fn ask(cmd: &mut Command, limit: Duration) -> Option<Ffmpeg> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Output::TimedOut;
             }
         }
     };
     if !ended {
-        return Some(Ffmpeg::Missing);
+        return Output::Failed;
     }
     let mut text = String::new();
     if let Some(stdout) = child.stdout.take() {
         let _ = stdout.take(64 * 1024).read_to_string(&mut text);
     }
-    Some(judge(&text))
+    Output::Ok(text)
+}
+
+fn ask(cmd: &mut Command, limit: Duration) -> Option<Ffmpeg> {
+    match run_stdout(cmd, limit) {
+        Output::TimedOut => None,
+        Output::Failed => Some(Ffmpeg::Missing),
+        Output::Ok(text) => Some(judge(&text)),
+    }
+}
+
+fn ask_bwdif(cmd: &mut Command, limit: Duration) -> Option<bool> {
+    match run_stdout(cmd, limit) {
+        Output::TimedOut => None,
+        Output::Failed => Some(false),
+        Output::Ok(text) => Some(has_bwdif(&text)),
+    }
 }
 
 #[cfg(test)]
@@ -138,6 +179,30 @@ mod tests {
         assert_eq!(ask("echo ffmpeg version 7.1", 5000), Some(Ffmpeg::Ready));
         assert_eq!(ask("exec sleep 30", 100), None);
         assert_eq!(ask("exit 1", 5000), Some(Ffmpeg::Missing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bwdif_filter_check_distinguishes_present_missing_and_timeout() {
+        let check = |script: &str, ms| {
+            super::ask_bwdif(
+                Command::new("sh").args(["-c", script]),
+                Duration::from_millis(ms),
+            )
+        };
+        assert_eq!(
+            check(
+                "printf 'Filter bwdif\\n  Deinterlace the input image.\\n'",
+                5000
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            check("printf \"Unknown filter 'bwdif'.\\n\"", 5000),
+            Some(false)
+        );
+        assert_eq!(check("exit 1", 5000), Some(false));
+        assert_eq!(check("exec sleep 30", 100), None);
     }
 
     #[test]

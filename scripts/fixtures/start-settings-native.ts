@@ -1,9 +1,15 @@
 import { readFileSync } from "node:fs";
 
 const values: Record<string, string[]> = JSON.parse(readFileSync(new URL("./replay-settings.json", import.meta.url), "utf8"));
+const deinterlaceOk = (value: string) => {
+  if (value === "") return true;
+  const parts = value.split(",");
+  return parts.length <= 16 && new Set(parts).size === parts.length && parts.every(id => /^[0-9a-f]{64}$/.test(id));
+};
 /** As in start_settings.rs, "delaySeconds" also takes every other possible length. */
 const fits = (name: string, value: string) => !!values[name]?.includes(value) ||
   (name === "learnedHints" && /^[01]{13}$/.test(value)) ||
+  (name === "deinterlaceCameras" && deinterlaceOk(value)) ||
   (name === "delaySeconds" && /^\d{1,6}(\.\d{1,3})?$/.test(value) && Number(value) >= 4 && Number(value) <= 45);
 type Choices = Record<string, string>;
 export const usualChoices = (): Choices => Object.fromEntries(Object.entries(values).map(([name, all]) => [name, all[0]]));

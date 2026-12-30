@@ -172,7 +172,7 @@ fn both_adapters_share_video_only_closed_gops_and_probe_without_frame_filling() 
     for probe in [true, false] {
         let mode = recipe::mode("mjpeg", 1280, 720, 30, 1);
         let windows =
-            args(build_dshow_ffmpeg_args("Cam Link 4K", &mode, "libx264", probe).unwrap());
+            args(build_dshow_ffmpeg_args("Cam Link 4K", &mode, "libx264", probe, false).unwrap());
         let mode = recipe::mode("auto", 1280, 720, 30, 1);
         let mac = args(build_avfoundation_ffmpeg_args(10, &mode, "libx264", probe).unwrap());
         for (argv, format, input) in [
@@ -219,10 +219,12 @@ fn input_selectors_and_modes_cannot_introduce_another_source_or_flag() {
         "@device_pnp_x:audio=Mic",
         "a\"b",
     ] {
-        assert!(build_dshow_ffmpeg_args(bad, &mode, "libx264", false).is_err());
+        assert!(build_dshow_ffmpeg_args(bad, &mode, "libx264", false, false).is_err());
     }
-    let raw =
-        args(build_dshow_ffmpeg_args("@device_pnp_\\\\?\\usb#1", &mode, "libx264", false).unwrap());
+    let raw = args(
+        build_dshow_ffmpeg_args("@device_pnp_\\\\?\\usb#1", &mode, "libx264", false, false)
+            .unwrap(),
+    );
     assert!(raw.windows(2).any(|p| p == ["-pixel_format", "yuyv422"]));
     assert!(raw
         .windows(2)
@@ -231,7 +233,7 @@ fn input_selectors_and_modes_cannot_introduce_another_source_or_flag() {
         recipe::mode("-f", 640, 480, 30, 1),
         recipe::mode("mjpeg", 640, 480, 30000, 1002),
     ] {
-        assert!(build_dshow_ffmpeg_args("Cam", &bad, "libx264", false).is_err());
+        assert!(build_dshow_ffmpeg_args("Cam", &bad, "libx264", false, false).is_err());
     }
     assert!(build_avfoundation_ffmpeg_args(
         u32::MAX,
@@ -242,7 +244,7 @@ fn input_selectors_and_modes_cannot_introduce_another_source_or_flag() {
     .is_err());
     let device = &parse_avfoundation_devices(AV)[0];
     assert!(matches!(
-        Pipe::camera(device, &mode, "libx264", false),
+        Pipe::camera(device, &mode, "libx264", false, false),
         Err(Reject::UnsupportedMode)
     ));
 }
@@ -298,22 +300,25 @@ fn portable_encoders_prefer_eligible_copy_then_hardware_then_software() {
     for (format, copy) in [("h264", true), ("mjpeg", false)] {
         let mode = recipe::mode(format, 1920, 1080, 30000, 1001);
         let first = copy.then_some("copy").into_iter();
-        assert!(recipe::windows_candidates(&mode).eq(first.clone().chain([
-            "h264_nvenc",
-            "h264_qsv",
-            "h264_amf",
-            "libx264"
-        ])));
+        assert!(
+            recipe::windows_candidates(&mode, false).eq(first.clone().chain([
+                "h264_nvenc",
+                "h264_qsv",
+                "h264_amf",
+                "libx264"
+            ]))
+        );
         assert!(recipe::macos_candidates(&mode).eq(first.chain(["h264_videotoolbox", "libx264"])));
     }
     let h264 = recipe::mode("h264", 1920, 1080, 30000, 1001);
-    let copy = args(build_dshow_ffmpeg_args("Cam", &h264, "copy", false).unwrap());
+    let copy = args(build_dshow_ffmpeg_args("Cam", &h264, "copy", false, false).unwrap());
     assert!(copy.windows(2).any(|p| p == ["-c:v", "copy"]));
     assert!(copy.windows(2).any(|p| p == ["-framerate", "30000/1001"]));
     assert!(!copy
         .iter()
         .any(|arg| matches!(arg.as_str(), "-r" | "-vf" | "-g")));
-    assert!(build_dshow_ffmpeg_args("Cam", &h264, "h264_videotoolbox", false).is_err());
+    assert!(build_dshow_ffmpeg_args("Cam", &h264, "copy", false, true).is_err());
+    assert!(build_dshow_ffmpeg_args("Cam", &h264, "h264_videotoolbox", false, false).is_err());
     let auto = recipe::mode("auto", 1280, 720, 30, 1);
     assert!(build_avfoundation_ffmpeg_args(0, &auto, "copy", false).is_err());
     assert!(build_avfoundation_ffmpeg_args(0, &auto, "h264_nvenc", false).is_err());
@@ -336,7 +341,7 @@ fn portable_encoders_preserve_ntsc_and_measure_without_cfr() {
                 assert!(argv.windows(2).any(|p| p == ["-allow_sw", "0"]));
                 argv
             } else {
-                args(build_dshow_ffmpeg_args("Cam", &windows, encoder, probe).unwrap())
+                args(build_dshow_ffmpeg_args("Cam", &windows, encoder, probe, false).unwrap())
             };
             for pair in [
                 ["-framerate", "30000/1001"],

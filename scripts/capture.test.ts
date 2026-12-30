@@ -5,6 +5,8 @@ import type { ProbeIssue, ProbeReply, ProbeState } from "../src/types/capture";
 import { createDelaySession } from "../src/components/delay/DelayStage";
 import type { Target } from "../src/types/delayLoop";
 import { capturePortLive, type CapturePort } from "../src/ipc/capture";
+import { openStartSettings, parseStartSettingsReply } from "../src/ipc/startSettings";
+import { NativeStartSettings } from "./fixtures/start-settings-native";
 import { parseCaptureReply, parseCaptureRequest, type CaptureModeDto, type CaptureReply, type CaptureRequest } from "../src/types/capture";
 
 const max = "18446744073709551615";
@@ -14,7 +16,7 @@ const unsupported = { ...mode, mode_id: "m0", fps_num: 30000, fps_den: 1001, sup
   unsupported_reason: "Unsupported V4L2 cadence" };
 const device = { device_id: "d1", name: "Front camera", subtitle: "/dev/video9", modes: [unsupported,
   { ...mode, mode_id: "m1", width: 1280, height: 720 }, mode] };
-const catalog = { kind: "devices", catalog_epoch: max, devices: [device], ffmpeg: "ready", system: "debian" } as const satisfies CaptureReply;
+const catalog = { kind: "devices", catalog_epoch: max, devices: [device], ffmpeg: "ready", system: "debian", deinterlace_available: true } as const satisfies CaptureReply;
 const direct = { op: "start", catalog_epoch: max, device_id: "d1", mode_id: "m2",
   audio_mode: "silent_synthetic", source_kind: "direct" } as const;
 const running = { kind: "status", run_id: "9007199254740993", state: "opening", source_kind: "direct", device_name: null,
@@ -805,4 +807,100 @@ test("desktop sends exact capture_step envelopes, rejecting transport and parse 
     if (previous) Object.defineProperty(globalThis, "window", previous);
     else Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+describe("experimental deinterlace switch for older cameras", () => {
+  const idA = "a".repeat(64);
+  const idB = "b".repeat(64);
+  const camA = { ...device, device_id: idA, name: "Tape Cam A", modes: [{ ...mode, mode_id: "uyvy-480", width: 720, height: 480, pixel_format: "uyvy422" }] };
+  const camB = { ...device, device_id: idB, name: "Desk Cam B", modes: [mode] };
+  const twoCams: CaptureReply = { kind: "devices", catalog_epoch: max, devices: [camA, camB], ffmpeg: "ready", system: "debian", deinterlace_available: true };
+
+  test("remembers the switch per camera across restarts, sends deinterlace to start and probe, and leaves other cameras off", async () => {
+    const native = new NativeStartSettings();
+    const openSettings = async () => {
+      native.boot();
+      return openStartSettings({
+        read: async () => parseStartSettingsReply(native.read()),
+        set: async (name, value) => parseStartSettingsReply(native.set(name, value)),
+      });
+    };
+    const settings1 = await openSettings();
+    const calls1: CaptureRequest[] = [];
+    const port1: CapturePort = { async step(request) {
+      if (parseCaptureRequest(request).op === "look") return { kind: "seen", obs: "none", cameras: null };
+      calls1.push(request);
+      if (request.op === "list") return twoCams;
+      if (request.op === "start") return running;
+      if (request.op === "stop") return { ...running, state: "stopped" };
+      if (request.op === "probe_start") return fixture("passed");
+      return idle;
+    } };
+    const first = createCameraSetup(port1, {}, settings1);
+    await first.refresh();
+    expect(first.device()?.device_id).toBe(idA);
+    expect(first.showDeinterlace()).toBe(true);
+    expect(first.deinterlace()).toBe(false);
+    expect(first.choice()).not.toHaveProperty("deinterlace");
+
+    // Start preview, toggle switch on -> stops preview before updating, persists for camA only.
+    expect(await first.startPreview()).toBe(true);
+    await first.setDeinterlace(true);
+    expect(first.previewing()).toBe(false);
+    expect(first.deinterlace()).toBe(true);
+    expect(first.choice()?.deinterlace).toBe(true);
+    expect(await first.startProbe()).toBe(true);
+    expect(calls1.find(r => r.op === "probe_start")).toMatchObject({ device_id: idA, deinterlace: true });
+
+    // Switch to camB: off by default and untouched by camA.
+    await first.selectDevice(first.catalog()!.devices[1]);
+    expect(first.device()?.device_id).toBe(idB);
+    expect(first.deinterlace()).toBe(false);
+    expect(first.choice()).not.toHaveProperty("deinterlace");
+    await first.stop();
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    // Reopen Replay: camA remembers ON, camB stays OFF.
+    const settings2 = await openSettings();
+    const second = createCameraSetup(port1, {}, settings2);
+    await second.refresh();
+    expect(second.device()?.device_id).toBe(idA);
+    expect(second.deinterlace()).toBe(true);
+    expect(second.choice()?.deinterlace).toBe(true);
+    await second.selectDevice(second.catalog()!.devices[1]);
+    expect(second.deinterlace()).toBe(false);
+    await second.stop();
+  });
+
+  test("stays off when FFmpeg lacks bwdif while keeping the camera usable, and hides on macOS", async () => {
+    const noFilter: CaptureReply = { ...twoCams, deinterlace_available: false };
+    const { camera: linuxNoBwdif } = setup(noFilter, running);
+    await linuxNoBwdif.refresh();
+    expect(linuxNoBwdif.showDeinterlace()).toBe(true);
+    expect(linuxNoBwdif.deinterlaceAvailable()).toBe(false);
+    expect(linuxNoBwdif.deinterlace()).toBe(false);
+    await linuxNoBwdif.setDeinterlace(true);
+    expect(linuxNoBwdif.deinterlace()).toBe(false);
+    expect(linuxNoBwdif.canStart()).toBe(true);
+    expect(await linuxNoBwdif.start()).toBe(true);
+    await linuxNoBwdif.stop();
+
+    const macCatalog: CaptureReply = { ...twoCams, system: "macos", deinterlace_available: false };
+    const { camera: mac } = setup(macCatalog);
+    await mac.refresh();
+    expect(mac.showDeinterlace()).toBe(false);
+    expect(mac.deinterlaceAvailable()).toBe(false);
+  });
+
+  test("refuses 25 and 50 fps PAL-only cameras with plain-words explanation", async () => {
+    const palMode: CaptureModeDto = {
+      ...mode, mode_id: "yuyv-576-25", width: 720, height: 576, fps_num: 25, fps_den: 1,
+      supported: false, unsupported_reason: "Replay only uses 29.97 or 30 pictures per second. Cameras that send 25 or 50 fps are not supported.",
+    };
+    const palCatalog: CaptureReply = { ...twoCams, devices: [{ ...camA, name: "PAL Handycam", modes: [palMode] }] };
+    const { camera: pal } = setup(palCatalog);
+    await pal.refresh();
+    expect(pal.help(true).join(" ")).toContain("25 or 50 pictures per second");
+    expect(pal.help(true).join(" ")).toContain("29.97 or 30");
+  });
 });

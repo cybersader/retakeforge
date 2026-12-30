@@ -86,6 +86,7 @@ pub(super) struct Camera {
     pub device: Device,
     pub mode: CaptureModeDto,
     pub reconnect: bool,
+    pub deinterlace: bool,
 }
 
 /// `turn` keeps the video from OBS out of the feed for as long as this camera runs. The camera needs its first
@@ -100,11 +101,12 @@ pub(super) fn spawn(
         .name("pilot-producer".into())
         .spawn(move || {
             let _turn = turn;
-            tracing::info!(name: "rf.camera_start", reconnect=camera.reconnect);
+            tracing::info!(name: "rf.camera_start", reconnect=camera.reconnect, deinterlace=camera.deinterlace);
             direct(
                 camera.device,
                 camera.mode,
                 camera.reconnect,
+                camera.deinterlace,
                 &feed,
                 &control,
             );
@@ -123,6 +125,7 @@ fn direct(
     device: Device,
     mode: CaptureModeDto,
     reconnect: bool,
+    deinterlace: bool,
     feed: &Arc<DvrFeed>,
     control: &Control,
 ) {
@@ -148,7 +151,7 @@ fn direct(
             }
         }
         let mut admitted = false;
-        for encoder in recipe::candidates(&mode) {
+        for encoder in recipe::candidates(&mode, deinterlace) {
             if control.stopped() {
                 return;
             }
@@ -181,9 +184,10 @@ fn direct(
                 control.update(Phase::Opening, None, Some("Checking camera timing"));
             }
             tracing::info!(name: "rf.encoder_try", encoder);
-            let mut pipe = match Pipe::camera(current, &mode, encoder, false).inspect_err(
-                |reason| tracing::warn!(name: "rf.encoder_open", encoder, code=?reason),
-            ) {
+            let mut pipe = match Pipe::camera(current, &mode, encoder, false, deinterlace)
+                .inspect_err(
+                    |reason| tracing::warn!(name: "rf.encoder_open", encoder, code=?reason),
+                ) {
                 Ok(pipe) => pipe,
                 Err(Reject::Unavailable) => continue,
                 Err(_) => break,
@@ -237,6 +241,7 @@ impl Pipe {
         mode: &CaptureModeDto,
         encoder: &'static str,
         probe: bool,
+        deinterlace: bool,
     ) -> Result<Self, Reject> {
         let pin = platform::pin(device)?;
         let build = if probe {
@@ -244,7 +249,7 @@ impl Pipe {
         } else {
             recipe::command
         };
-        let mut cmd = build(mode, pin.as_raw_fd(), encoder);
+        let mut cmd = build(mode, pin.as_raw_fd(), encoder, deinterlace);
         let mut pipe = Self::spawn(&mut cmd, Some(&pin)).map_err(|_| Reject::Unavailable)?;
         pipe.1 = Some(pin);
         Ok(pipe)

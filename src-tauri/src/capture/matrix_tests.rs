@@ -51,7 +51,7 @@ fn evaluate(
         target_secs,
         ..Default::default()
     };
-    evaluate_stream(mode, &run, &mut result, |encoder, eval, status| {
+    evaluate_stream(mode, false, &run, &mut result, |encoder, eval, status| {
         if fail.contains(&encoder) {
             return Err(EncoderUnavailable);
         }
@@ -104,14 +104,20 @@ fn perfect_dts_in_half_second_bursts_expires_the_stage_edge() {
         ..Default::default()
     };
     let start = Instant::now();
-    evaluate_stream(&mode(), &Run::default(), &mut status, |_, eval, s| {
-        eval.push_at(&stream(15, 30, thirty), s, start)?;
-        let mut burst = Vec::new();
-        for i in 15..30 {
-            packet(&mut burst, thirty(i), fixture(&[0x27, 1]));
-        }
-        eval.push_at(&burst, s, start + Duration::from_millis(500))
-    });
+    evaluate_stream(
+        &mode(),
+        false,
+        &Run::default(),
+        &mut status,
+        |_, eval, s| {
+            eval.push_at(&stream(15, 30, thirty), s, start)?;
+            let mut burst = Vec::new();
+            for i in 15..30 {
+                packet(&mut burst, thirty(i), fixture(&[0x27, 1]));
+            }
+            eval.push_at(&burst, s, start + Duration::from_millis(500))
+        },
+    );
     assert_eq!(status.issues, [FrameRateDrop]);
     assert_eq!(status.dropped_or_gap_events, 1);
     failed(status, FrameRateDrop);
@@ -159,22 +165,28 @@ fn oversized_first_gop_cannot_hide_behind_a_smaller_rolling_suffix() {
         ..Default::default()
     };
     let now = Instant::now();
-    evaluate_stream(&mode(), &Run::default(), &mut status, |_, eval, s| {
-        let mut bytes = stream(0, 30, thirty);
-        for i in 0..1802 {
-            let sample = if i % 30 == 0 {
-                fixture(&[0x17, 1])
-            } else if i < 30 {
-                &peak
-            } else {
-                &normal
-            };
-            packet(&mut bytes, thirty(i), sample);
-            eval.push_at(&bytes, s, now + Duration::from_millis(thirty(i).into()))?;
-            bytes.clear();
-        }
-        Ok(())
-    });
+    evaluate_stream(
+        &mode(),
+        false,
+        &Run::default(),
+        &mut status,
+        |_, eval, s| {
+            let mut bytes = stream(0, 30, thirty);
+            for i in 0..1802 {
+                let sample = if i % 30 == 0 {
+                    fixture(&[0x17, 1])
+                } else if i < 30 {
+                    &peak
+                } else {
+                    &normal
+                };
+                packet(&mut bytes, thirty(i), sample);
+                eval.push_at(&bytes, s, now + Duration::from_millis(thirty(i).into()))?;
+                bytes.clear();
+            }
+            Ok(())
+        },
+    );
     assert_eq!(status.sealed_gops, 1);
     assert_eq!(status.attempts.len(), 1);
     assert!(status.summary.as_deref().unwrap().contains("bitrate"));
@@ -391,15 +403,21 @@ fn copy_first_gop_rejected_by_stage_can_try_the_next_candidate() {
         target_secs: 5,
         ..Default::default()
     };
-    evaluate_stream(&mode(), &Run::default(), &mut status, |encoder, eval, s| {
-        if encoder == "copy" {
-            let result = eval.push(&bad, s);
-            assert_eq!(result, Err(IncompatibleStream));
-            assert_eq!((s.sealed_gops, eval.admitted_gops), (1, 0));
-            return result;
-        }
-        eval.push(&stream(152, 30, thirty), s)
-    });
+    evaluate_stream(
+        &mode(),
+        false,
+        &Run::default(),
+        &mut status,
+        |encoder, eval, s| {
+            if encoder == "copy" {
+                let result = eval.push(&bad, s);
+                assert_eq!(result, Err(IncompatibleStream));
+                assert_eq!((s.sealed_gops, eval.admitted_gops), (1, 0));
+                return result;
+            }
+            eval.push(&stream(152, 30, thirty), s)
+        },
+    );
     assert_eq!(status.attempts.len(), 2);
     assert_eq!(status.attempts[0].outcome, AttemptOutcome::Failed);
     assert_eq!(
@@ -417,16 +435,22 @@ fn startup_generation_rotation_is_not_encoder_exhaustion() {
         target_secs: 5,
         ..Default::default()
     };
-    evaluate_stream(&mode(), &Run::default(), &mut status, |_, eval, s| {
-        assert_eq!(eval.pipe_result(None, true), Err(EncoderUnavailable));
-        eval.push(&stream(2, 30, thirty), s)?;
-        eval.feed.reset().unwrap();
-        let mut next = Vec::new();
-        packet(&mut next, thirty(2), fixture(&[0x27, 1]));
-        let outcome = eval.push(&next, s);
-        assert_eq!(outcome, Err(StreamInterrupted));
-        eval.pipe_result(Some(outcome), false)
-    });
+    evaluate_stream(
+        &mode(),
+        false,
+        &Run::default(),
+        &mut status,
+        |_, eval, s| {
+            assert_eq!(eval.pipe_result(None, true), Err(EncoderUnavailable));
+            eval.push(&stream(2, 30, thirty), s)?;
+            eval.feed.reset().unwrap();
+            let mut next = Vec::new();
+            packet(&mut next, thirty(2), fixture(&[0x27, 1]));
+            let outcome = eval.push(&next, s);
+            assert_eq!(outcome, Err(StreamInterrupted));
+            eval.pipe_result(Some(outcome), false)
+        },
+    );
     assert_eq!(status.sealed_gops, 0);
     assert_eq!(status.attempts.len(), 1);
     assert_eq!(status.dropped_or_gap_events, 1);
@@ -447,19 +471,25 @@ fn partial_hardware_output_falls_back_but_running_software_faults_are_terminal()
             target_secs: 5,
             ..Default::default()
         };
-        evaluate_stream(&mode, &Run::default(), &mut status, |encoder, eval, s| {
-            let len = match encoder {
-                "h264_vaapi" => 13,
-                "h264_qsv" => 19,
-                "h264_nvenc" => stream(4, interval, thirty).len(),
-                _ => bytes.len(),
-            };
-            eval.push(&bytes[..len], s)?;
-            if s.elapsed_secs < s.target_secs {
-                eval.push(&[], s)?;
-            }
-            Ok(())
-        });
+        evaluate_stream(
+            &mode,
+            false,
+            &Run::default(),
+            &mut status,
+            |encoder, eval, s| {
+                let len = match encoder {
+                    "h264_vaapi" => 13,
+                    "h264_qsv" => 19,
+                    "h264_nvenc" => stream(4, interval, thirty).len(),
+                    _ => bytes.len(),
+                };
+                eval.push(&bytes[..len], s)?;
+                if s.elapsed_secs < s.target_secs {
+                    eval.push(&[], s)?;
+                }
+                Ok(())
+            },
+        );
         assert_eq!(status.attempts.len(), 4);
         if let Some(issue) = expected {
             assert_eq!(status.issues, [issue]);
@@ -565,6 +595,7 @@ fn start(duration_secs: u32) -> CaptureRequest {
         device_id: "opaque".into(),
         mode_id: mode().mode_id,
         duration_secs,
+        deinterlace: false,
     }
 }
 
@@ -675,7 +706,7 @@ fn mirror_drop_during_probe_survives_worker_updates_and_refreshes_the_report() {
             Some(true),
             move |_, mode, run, status| {
                 wait.recv_timeout(Duration::from_secs(3)).unwrap();
-                evaluate_stream(mode, run, status, |_, eval, s| {
+                evaluate_stream(mode, false, run, status, |_, eval, s| {
                     eval.push(&stream(152, 30, thirty), s)
                 });
             },
@@ -828,6 +859,7 @@ fn exclusive_probe_cancels_and_reaps_even_with_status_contention_and_close() {
             mode_id: mode().mode_id,
             audio_mode: AudioMode::SilentSynthetic,
             source_kind: SourceKind::Direct,
+            deinterlace: false,
         };
         for req in [capture, start(5)] {
             assert_eq!(

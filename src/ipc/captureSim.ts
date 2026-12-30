@@ -22,6 +22,7 @@ export interface CaptureSimRun {
   modeLabel: string | null;
   audioProvenance: "silent_synthetic" | "real_paired";
   encoder: string;
+  deinterlace: boolean;
 }
 
 export interface CaptureSimOptions {
@@ -32,6 +33,7 @@ export interface CaptureSimOptions {
   obs?: ObsVideo;
   ffmpeg?: FfmpegState;
   system?: CaptureSystem;
+  deinterlaceAvailable?: boolean;
   /** Other names for the first cameras. As many cameras as names. */
   names?: string[];
   /** The camera stops before it shows anything, as when the computer refuses it. */
@@ -167,6 +169,8 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
   let signalLost = options.signalLost ?? false;
   let obs = options.obs ?? "none";
   let ffmpeg = options.ffmpeg ?? "ready";
+  const system = options.system ?? "debian";
+  const deinterlaceAvailable = system === "macos" ? false : (options.deinterlaceAvailable ?? true);
   const probeStepSecs = Math.max(5, Math.min(60, Math.round(options.probeStepSecs ?? 20)));
 
   let catalogEpoch = 1n;
@@ -262,7 +266,8 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
           catalog_epoch: String(catalogEpoch),
           devices,
           ffmpeg,
-          system: options.system ?? "debian",
+          system,
+          deinterlace_available: ffmpeg === "ready" && deinterlaceAvailable,
         };
       }
       case "look":
@@ -279,13 +284,15 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
         if (!mode || !mode.supported) {
           return { kind: "rejected", reason: "unsupported_mode", detail: mode?.unsupported_reason ?? null };
         }
+        const deinterlace = !!request.deinterlace && deinterlaceAvailable;
         const run: CaptureSimRun = {
           runId: String(++runSeq),
           sourceKind: "direct",
           deviceName: device.name,
           modeLabel: mode.label,
           audioProvenance: request.audio_mode,
-          encoder: mode.copy_eligible ? "copy" : "hardware",
+          encoder: mode.copy_eligible && !deinterlace ? "copy" : "hardware",
+          deinterlace,
         };
         activeRun = run;
         probe = undefined;
