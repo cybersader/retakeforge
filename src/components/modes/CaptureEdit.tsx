@@ -23,7 +23,7 @@ import { monitorState, saveFailed } from "../../lib/recordingState";
 import { effectivePaused, reconcilePauseOverride } from "../../lib/capturePause";
 import { recordingSegmentId } from "../../lib/captureCommands";
 import { useCaptureCommands, useCapturePreviewContext } from "../../context/CaptureCommandProvider";
-import { numberOf, resolveTakeOnPage, shownPosition } from "../../lib/captureTarget";
+import { numberOf, resolveTakeOnPage } from "../../lib/captureTarget";
 import type { LeftOut } from "../../lib/leftOut";
 import { LeftOutLine } from "../chrome/LeftOutLine";
 import { takeKey } from "../../demo/sampleProject";
@@ -1306,7 +1306,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                       onState={(state) => { if (session() === r && proj.project.id === r.projectId) setPreviewState(state); }}
                       onTime={(ms) => {
                         if (session() !== r || proj.project.id !== r.projectId) return;
-                        setPlayheadMs((before) => Math.round(shownPosition(before, ms, previewRealDurMs() ?? r.dur)));
+                        setPlayheadMs(Math.round(ms));
                       }}
                       onBuffered={(snapshot) => { if (session() === r && proj.project.id === r.projectId) setBuffered(snapshot); }}
                       onStatus={(status, canRetry) => {
