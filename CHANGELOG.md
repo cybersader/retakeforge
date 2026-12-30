@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+- **Experimental switch for older cameras in Replay:** In Replay's Camera window on Linux and Windows, each camera now has an off-by-default **Fix jagged lines from older cameras (Experimental)** switch remembered for that camera alone, using FFmpeg's `bwdif` filter inside the existing capture pass with no second encoding, alongside Linux `uyvy422` and stepwise frame-interval support for budget USB capture sticks. This has been tried with synthetic video only, and not yet with a real tape camcorder or USB composite stick. The switch stays hidden on macOS while macOS cannot request 480-line modes, and 25 or 50 fps PAL-only cameras remain refused with a plain explanation.
+- The Replay setup planner now starts with an illustrated equipment check. Teams can identify camera sockets, try a camera on a TV and share a cost estimate that excludes parts they already have.
+
 ## [0.1.0-alpha.19] - 2026-12-30
 
 ### Added

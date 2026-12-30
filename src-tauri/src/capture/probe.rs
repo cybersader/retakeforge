@@ -162,7 +162,7 @@ impl ProbeIssue {
 // The report is an allowlist, never a redacted copy of the picker or the status.
 fn report(s: &ProbeStatusDto, mode: &CaptureModeDto) -> String {
     let format = match mode.pixel_format.as_ref() {
-        f @ ("mjpeg" | "h264" | "yuyv422" | "nv12") => f,
+        f @ ("mjpeg" | "h264" | "yuyv422" | "uyvy422" | "nv12") => f,
         _ => "unknown",
     };
     serde_json::json!({
@@ -398,6 +398,7 @@ fn evenly(row: &RowEvidence, frames: &[MediaFrame]) -> (RowEvidence, Vec<MediaFr
 /// proven stream on a later fault: that would hide a mid-test unplug or drop.
 fn evaluate_stream(
     mode: &CaptureModeDto,
+    deinterlace: bool,
     run: &Run,
     status: &mut ProbeStatusDto,
     attempt: impl FnMut(
@@ -406,7 +407,13 @@ fn evaluate_stream(
         &mut ProbeStatusDto,
     ) -> Result<(), ProbeIssue>,
 ) {
-    evaluate_candidates(mode, run, status, recipe::candidates(mode), attempt);
+    evaluate_candidates(
+        mode,
+        run,
+        status,
+        recipe::candidates(mode, deinterlace),
+        attempt,
+    );
 }
 
 fn evaluate_candidates(
@@ -525,17 +532,19 @@ impl Run {
 pub(super) fn camera(
     device: &Device,
     mode: &CaptureModeDto,
+    deinterlace: bool,
     run: &Run,
     status: &mut ProbeStatusDto,
 ) {
-    evaluate_stream(mode, run, status, |encoder, eval, progress| {
+    evaluate_stream(mode, deinterlace, run, status, |encoder, eval, progress| {
         if run.control.stopped() {
             return Err(StreamInterrupted);
         }
-        let mut pipe = Pipe::camera(device, mode, encoder, true).map_err(|e| match e {
-            Reject::Unavailable => EncoderUnavailable,
-            _ => StreamInterrupted,
-        })?;
+        let mut pipe =
+            Pipe::camera(device, mode, encoder, true, deinterlace).map_err(|e| match e {
+                Reject::Unavailable => EncoderUnavailable,
+                _ => StreamInterrupted,
+            })?;
         let start = Instant::now();
         let deadline = start + Duration::from_secs(u64::from(progress.target_secs) + 5);
         let last = Cell::new(start);

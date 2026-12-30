@@ -27,6 +27,8 @@ pub(crate) enum CaptureRequest {
         audio_mode: AudioMode,
         #[serde(default)]
         source_kind: SourceKind,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        deinterlace: bool,
     },
     Status {},
     Stop {
@@ -39,6 +41,8 @@ pub(crate) enum CaptureRequest {
         device_id: String,
         mode_id: String,
         duration_secs: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        deinterlace: bool,
     },
     ProbeStatus {},
     ProbeCancel {
@@ -178,6 +182,7 @@ pub(crate) enum CaptureReply {
         devices: Vec<CaptureDeviceDto>,
         ffmpeg: Ffmpeg,
         system: System,
+        deinterlace_available: bool,
     },
     Seen {
         obs: ObsVideo,

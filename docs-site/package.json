@@ -6,7 +6,7 @@
     "dev": "astro dev",
     "start": "astro dev",
     "build": "astro build && bun run gate",
-    "gate": "node scripts/public-gate.mjs",
+    "gate": "node scripts/public-gate.mjs && bun test ./scripts/equipment.test.mjs",
     "preview": "astro preview",
     "astro": "astro"
   },

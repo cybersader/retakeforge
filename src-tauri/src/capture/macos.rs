@@ -92,5 +92,6 @@ pub(super) fn build_avfoundation_ffmpeg_args(
         mode,
         encoder,
         probe,
+        false,
     )
 }

@@ -64,6 +64,119 @@ const _: () = {
 };
 const VIDEO_CAPTURE: u32 = 1;
 const DEVICE_CAPS: u32 = 0x8000_0000;
+const FRMIVAL_DISCRETE: u32 = 1;
+const FRMIVAL_CONTINUOUS: u32 = 2;
+const FRMIVAL_STEPWISE: u32 = 3;
+
+/// Normalize exact 100-ns UVC tick intervals (e.g. 333333/10000000 = 30 fps) used by cheap capture sticks.
+fn normalize_uvc_interval(num: u32, den: u32) -> (u32, u32) {
+    if den == 10_000_000 {
+        match num {
+            333_333 => return (1, 30),
+            333_667 => return (1001, 30000),
+            400_000 => return (1, 25),
+            200_000 => return (1, 50),
+            166_666 | 166_667 => return (1, 60),
+            _ => {}
+        }
+    }
+    (num, den)
+}
+
+fn interval_contains(
+    min_n: u128,
+    min_d: u128,
+    max_n: u128,
+    max_d: u128,
+    step_n: u128,
+    step_d: u128,
+    stepwise: bool,
+    fps_num: u32,
+    fps_den: u32,
+) -> bool {
+    // Frame interval t = fps_den / fps_num seconds.
+    let (t_n, t_d) = (u128::from(fps_den), u128::from(fps_num));
+    if t_n * min_d < min_n * t_d || t_n * max_d > max_n * t_d {
+        return false;
+    }
+    if !stepwise || (min_n * max_d == max_n * min_d) || step_n == 0 || step_d == 0 {
+        return true;
+    }
+    // Fine step (<= 1 ms, e.g. 100-ns UVC ticks) can represent 30 and 29.97 accurately.
+    if step_n * 1000 <= step_d {
+        return true;
+    }
+    // Coarse stepwise: (t - min) must be an exact integer multiple of step.
+    let diff_n = t_n * min_d - min_n * t_d;
+    let diff_d = t_d * min_d;
+    (diff_n * step_d) % (diff_d * step_n) == 0
+}
+
+fn parse_interval(
+    format: &'static str,
+    width: u32,
+    height: u32,
+    kind: u32,
+    values: [u32; 6],
+) -> Vec<CaptureModeDto> {
+    match kind {
+        FRMIVAL_DISCRETE => {
+            let [den, num, ..] = values;
+            if den == 0 || num == 0 {
+                return Vec::new();
+            }
+            let (den, num) = normalize_uvc_interval(den, num);
+            vec![recipe::mode(format, width, height, num, den)]
+        }
+        FRMIVAL_CONTINUOUS | FRMIVAL_STEPWISE => {
+            let [min_n, min_d, max_n, max_d, step_n, step_d] = values;
+            if min_n == 0 || min_d == 0 || max_n == 0 || max_d == 0 {
+                return Vec::new();
+            }
+            let (min_n, min_d) = normalize_uvc_interval(min_n, min_d);
+            let (max_n, max_d) = normalize_uvc_interval(max_n, max_d);
+            let (min_n128, min_d128) = (u128::from(min_n), u128::from(min_d));
+            let (max_n128, max_d128) = (u128::from(max_n), u128::from(max_d));
+            if min_n128 * max_d128 > max_n128 * min_d128 {
+                return Vec::new();
+            }
+            let stepwise = kind == FRMIVAL_STEPWISE;
+            let mut found = Vec::new();
+            for (fps_num, fps_den) in [(30, 1), recipe::NTSC] {
+                if interval_contains(
+                    min_n128,
+                    min_d128,
+                    max_n128,
+                    max_d128,
+                    u128::from(step_n),
+                    u128::from(step_d),
+                    stepwise,
+                    fps_num,
+                    fps_den,
+                ) {
+                    found.push(recipe::mode(format, width, height, fps_num, fps_den));
+                }
+            }
+            if found.is_empty() {
+                // Keep PAL-only (25/50 fps) and other out-of-range sticks visible with their plain-words reason.
+                found.push(recipe::mode(format, width, height, min_d, min_n));
+            }
+            found
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn fourcc_format(fourcc: u32) -> Option<&'static str> {
+    match &fourcc.to_le_bytes() {
+        b"H264" => Some("h264"),
+        b"MJPG" => Some("mjpeg"),
+        b"YUYV" => Some("yuyv422"),
+        b"UYVY" => Some("uyvy422"),
+        b"NV12" => Some("nv12"),
+        _ => None,
+    }
+}
 
 impl Capability {
     fn query(file: &File) -> Option<Self> {
@@ -120,12 +233,8 @@ fn modes(file: &File) -> Vec<CaptureModeDto> {
             break;
         };
         let fourcc = fmt.fourcc;
-        let format = match &fourcc.to_le_bytes() {
-            b"H264" => "h264",
-            b"MJPG" => "mjpeg",
-            b"YUYV" => "yuyv422",
-            b"NV12" => "nv12",
-            _ => continue,
+        let Some(format) = fourcc_format(fourcc) else {
+            continue;
         };
         for index in 0..128 {
             let Some(size) = (Size {
@@ -155,16 +264,14 @@ fn modes(file: &File) -> Vec<CaptureModeDto> {
                 .query(file) else {
                     break;
                 };
-                if interval.kind != 1 {
+                for m in parse_interval(format, width, height, interval.kind, interval.values) {
+                    modes.push(m);
+                    if modes.len() == 512 {
+                        return modes;
+                    }
+                }
+                if interval.kind != FRMIVAL_DISCRETE {
                     break;
-                }
-                let [den, num, ..] = interval.values;
-                if den == 0 || num == 0 {
-                    continue;
-                }
-                modes.push(recipe::mode(format, width, height, num, den));
-                if modes.len() == 512 {
-                    return modes;
                 }
             }
         }
@@ -434,5 +541,76 @@ mod tests {
         };
         let (one, other) = (entry("video10"), entry("video11"));
         assert!(one.0 != other.0 && one.1 != other.1);
+    }
+
+    #[test]
+    fn cheap_usb_sticks_uyvy_and_stepwise_intervals_are_accepted_while_pal_stays_refused() {
+        assert_eq!(fourcc_format(u32::from_le_bytes(*b"UYVY")), Some("uyvy422"));
+        assert_eq!(fourcc_format(u32::from_le_bytes(*b"YUYV")), Some("yuyv422"));
+
+        // Real MacroSilicon MS2100E / "AV TO USB2.0" report:
+        // Size: Discrete 720x480 -> Interval: Stepwise 0.033s - 0.033s step 0.000s (30.000-30.000 fps)
+        let ms2100_ntsc = parse_interval(
+            "yuyv422",
+            720,
+            480,
+            FRMIVAL_STEPWISE,
+            [333_333, 10_000_000, 333_333, 10_000_000, 0, 1],
+        );
+        assert_eq!(ms2100_ntsc.len(), 1);
+        assert!(ms2100_ntsc[0].supported);
+        assert_eq!(ms2100_ntsc[0].mode_id, "yuyv422-720x480-30-1");
+
+        // Real MacroSilicon MS2100E PAL 720x576: Stepwise 0.040s - 0.040s step 0.000s (25.000 fps)
+        let ms2100_pal = parse_interval(
+            "yuyv422",
+            720,
+            576,
+            FRMIVAL_STEPWISE,
+            [400_000, 10_000_000, 400_000, 10_000_000, 0, 1],
+        );
+        assert_eq!(ms2100_pal.len(), 1);
+        assert!(!ms2100_pal[0].supported);
+        assert_eq!(ms2100_pal[0].fps_num, 25);
+        assert_eq!(ms2100_pal[0].fps_den, 1);
+        assert!(ms2100_pal[0]
+            .unsupported_reason
+            .as_deref()
+            .unwrap()
+            .contains("25 or 50"));
+
+        // Real STK1160 / EM2860 analog grabbers: UYVY 720x480 discrete 1001/30000 (29.97 fps)
+        let stk_ntsc = parse_interval(
+            "uyvy422",
+            720,
+            480,
+            FRMIVAL_DISCRETE,
+            [1001, 30000, 0, 0, 0, 0],
+        );
+        assert_eq!(stk_ntsc.len(), 1);
+        assert!(stk_ntsc[0].supported);
+        assert_eq!(stk_ntsc[0].mode_id, "uyvy422-720x480-30000-1001");
+
+        // UVC continuous/fine-stepwise range (1/60s .. 1/5s step 100ns)
+        let fine = parse_interval(
+            "yuyv422",
+            720,
+            480,
+            FRMIVAL_STEPWISE,
+            [166_666, 10_000_000, 2_000_000, 10_000_000, 1, 10_000_000],
+        );
+        assert_eq!(fine.len(), 2);
+        assert!(fine.iter().all(|m| m.supported));
+
+        // Coarse stepwise range 1/60s .. 1/15s step 1/60s hits 30/1 exactly and skips NTSC.
+        let coarse = parse_interval("uyvy422", 720, 480, FRMIVAL_STEPWISE, [1, 60, 1, 15, 1, 60]);
+        assert_eq!(coarse.len(), 1);
+        assert_eq!(coarse[0].mode_id, "uyvy422-720x480-30-1");
+
+        // PAL-only coarse stepwise 1/50s .. 1/25s step 1/50s stays refused.
+        let pal_only = parse_interval("uyvy422", 720, 576, FRMIVAL_STEPWISE, [1, 50, 1, 25, 1, 50]);
+        assert_eq!(pal_only.len(), 1);
+        assert!(!pal_only[0].supported);
+        assert_eq!(pal_only[0].fps_num, 50);
     }
 }

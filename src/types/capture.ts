@@ -47,16 +47,16 @@ export type CaptureRequest =
   /** Cheap enough to ask every second. Opens no camera. */
   | { op: "look" }
   | { op: "start"; catalog_epoch: U64; device_id: string; mode_id: string;
-      audio_mode: typeof audioModes[number]; source_kind?: typeof sources[number] }
+      audio_mode: typeof audioModes[number]; source_kind?: typeof sources[number]; deinterlace?: boolean }
   | { op: "status" }
   | { op: "stop"; run_id: U64 }
-  | { op: "probe_start"; catalog_epoch: U64; device_id: string; mode_id: string; duration_secs: number }
+  | { op: "probe_start"; catalog_epoch: U64; device_id: string; mode_id: string; duration_secs: number; deinterlace?: boolean }
   | { op: "probe_status" }
   | { op: "probe_cancel"; probe_id: U64 };
 export type CaptureReply =
   | ProbeReply
   | { kind: "disabled" }
-  | { kind: "devices"; catalog_epoch: U64; devices: CaptureDeviceDto[]; ffmpeg: FfmpegState; system: CaptureSystem }
+  | { kind: "devices"; catalog_epoch: U64; devices: CaptureDeviceDto[]; ffmpeg: FfmpegState; system: CaptureSystem; deinterlace_available: boolean }
   /** `cameras` changes when one is plugged in or pulled out. Null where nobody can tell cheaply. */
   | { kind: "seen"; obs: ObsVideo; cameras: U64 | null }
   | { kind: "status"; run_id: U64 | null; state: typeof states[number]; source_kind: typeof sources[number] | null;
@@ -89,13 +89,17 @@ const startFields = { op: oneOf("start"), catalog_epoch: isU64, device_id: text,
 const count = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 0xffff_ffff;
 const seconds = (v: unknown): v is number => count(v) && v <= 60;
 const attempt = shape<ProbeAttemptDto>({ encoder: text, outcome: oneOf(...outcomes), reason: nullable(text) });
+const probeStartFields = { op: oneOf("probe_start"), catalog_epoch: isU64,
+  device_id: text, mode_id: text, duration_secs: (v: unknown) => seconds(v) && v >= 5 };
 const requests = [
   shape<Extract<CaptureRequest, { op: "list" | "look" | "status" | "probe_status" }>>({ op: oneOf("list", "look", "status", "probe_status") }),
-  shape<Extract<CaptureRequest, { op: "probe_start" }>>({ op: oneOf("probe_start"), catalog_epoch: isU64,
-    device_id: text, mode_id: text, duration_secs: v => seconds(v) && v >= 5 }),
+  shape<Omit<Extract<CaptureRequest, { op: "probe_start" }>, "deinterlace">>(probeStartFields),
+  shape<Extract<CaptureRequest, { op: "probe_start" }>>({ ...probeStartFields, deinterlace: bool }),
   shape<Extract<CaptureRequest, { op: "probe_cancel" }>>({ op: oneOf("probe_cancel"), probe_id: isU64 }),
-  shape<Omit<Start, "source_kind">>(startFields),
-  shape<Start>({ ...startFields, source_kind: oneOf(...sources) }),
+  shape<Omit<Start, "source_kind" | "deinterlace">>(startFields),
+  shape<Omit<Start, "deinterlace">>({ ...startFields, source_kind: oneOf(...sources) }),
+  shape<Omit<Start, "source_kind">>({ ...startFields, deinterlace: bool }),
+  shape<Start>({ ...startFields, source_kind: oneOf(...sources), deinterlace: bool }),
   shape<Extract<CaptureRequest, { op: "stop" }>>({ op: oneOf("stop"), run_id: isU64 }),
 ];
 type Variant<K extends CaptureReply["kind"]> = Extract<CaptureReply, { kind: K }>;
@@ -107,7 +111,7 @@ const replies = [
     sealed_gops: count, dropped_or_gap_events: count, hdmi_mirror_ready: nullable(bool),
     attempts: list(attempt), issues: list(oneOf(...issues)), summary: nullable(text), report_json: nullable(text) }),
   shape<Variant<"disabled">>({ kind: oneOf("disabled") }),
-  shape<Variant<"devices">>({ kind: oneOf("devices"), catalog_epoch: isU64, devices: list(device), ffmpeg: oneOf(...ffmpegStates), system: oneOf(...systems) }),
+  shape<Variant<"devices">>({ kind: oneOf("devices"), catalog_epoch: isU64, devices: list(device), ffmpeg: oneOf(...ffmpegStates), system: oneOf(...systems), deinterlace_available: bool }),
   shape<Variant<"seen">>({ kind: oneOf("seen"), obs: oneOf(...obsStates), cameras: nullable(isU64) }),
   shape<Variant<"status">>({ kind: oneOf("status"), run_id: nullable(isU64), state: oneOf(...states),
     source_kind: nullable(oneOf(...sources)), device_name: nullable(text), mode_label: nullable(text),
