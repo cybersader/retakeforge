@@ -23,10 +23,10 @@ SOURCE_FPS = 30
 SOURCE_SECS = 240
 SOURCE_FRAMES = SOURCE_FPS * SOURCE_SECS  # 7200 frames before loop wrap
 
-# Audio sync limits: WRONG above 45 ms when packet timestamps are obeyed; raw-sample hole drift
-# prints a NOTE until clock.rs closes timestamp holes at joins (flip to True once repaired).
+# Audio sync limits: WRONG above 45 ms both with packet timestamps obeyed and with raw-sample
+# holes closed (PR 80 closed timestamp holes at joins).
 MAX_AUDIO_SYNC_DRIFT_MS = 45.0
-FAIL_ON_AUDIO_HOLE_DRIFT = False
+FAIL_ON_AUDIO_HOLE_DRIFT = True
 
 
 def note(what):
