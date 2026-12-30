@@ -1,30 +1,32 @@
 # HOW TO START: copy this file to .github/workflows/temp-creator-matrix.yml on a temporary branch
 # (branch test/rehearsal holds the scripts), push, and run workflow_dispatch with:
-#   branch: branch or commit to test (default next/alpha.19)
-#   size: "short" (~25 min total, for each recording-app change) or "release" (all OSes, 2h long, 5 random seeds)
+#   branch: branch, tag, or commit SHA to build and rehearse (default next/alpha.19)
+#   size: "release" (everything: 2h long, 5 random seeds, old alpha.18 + alpha.16, playprobe 5x, all OSes)
+#         or "short" (~25 min quick check on Ubuntu)
 #   repeats: 1 to 5 (default 1); delete the temporary branch when done.
-# HOW TO READ THE RESULT: each job prints "ok" / "NOTE" / "WRONG" lines and one "RESULT <case>: PASS|FAIL|SKIP" line.
-#   "WRONG" fails the job; "NOTE" marks known advisories (such as raw-sample editor drift or held cut frames).
+# HOW TO READ THE RESULT: the final "Summary table" job prints one table of every case and its verdict.
+#   Each job prints "ok" / "NOTE" / "WRONG" lines and one "RESULT <case>: PASS|FAIL|SKIP" line.
+#   "WRONG" fails the job; "NOTE" marks known advisories.
 #   Download the job artifact for numbered PNG screenshots, result.txt, app.log, obs.log, and long-samples.tsv.
-#   For long, check total_slope (MiB/h from min 5); for random, replay any failure with the seed in RESULT.
-#   Lessons kept: .mjs runs with node even with args; Replay menu checks both heights; multi-hour jobs set own timeout; scripts verify on-screen state.
+#   Lessons kept: .mjs runs with node even with args; multi-hour jobs set own timeout; one commit at the top;
+#   at most 3 machines at a time; scripts verify on-screen state.
 name: Creator rehearsal matrix (temporary)
 
 on:
   workflow_dispatch:
     inputs:
       branch:
-        description: "Branch or commit to build and rehearse (for example next/alpha.19)"
+        description: "Branch, tag, or commit SHA to build and rehearse (for example next/alpha.19)"
         required: false
         default: "next/alpha.19"
       size:
-        description: "Matrix size: short (~25 min for recording changes) or release (everything, 2h long, 5 random seeds)"
+        description: "Matrix size: release (everything, 2h long, 5 random seeds, old a18/a16, playprobe) or short (~25 min)"
         required: false
-        default: "short"
+        default: "release"
         type: choice
         options:
-          - short
           - release
+          - short
       repeats:
         description: "How often to run each case (1 to 5)"
         required: false
@@ -39,7 +41,7 @@ concurrency:
 
 jobs:
   plan:
-    name: Plan matrix (${{ inputs.size || 'short' }})
+    name: Plan matrix (${{ inputs.size || 'release' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -49,7 +51,7 @@ jobs:
       - id: pick
         shell: bash
         env:
-          SIZE: ${{ inputs.size || 'short' }}
+          SIZE: ${{ inputs.size || 'release' }}
         run: |
           if [[ "${SIZE}" == "release" ]]; then
             echo "bundles=deb,rpm" >> "$GITHUB_OUTPUT"
@@ -70,8 +72,12 @@ jobs:
             {"name":"close-ubuntu","run":"close.py","package":"deb","system":"ubuntu","timeout":45},
             {"name":"close-fedora","run":"close.py","package":"rpm","system":"fedora","timeout":45},
             {"name":"preview-ubuntu","run":"preview.py 6","package":"deb","system":"ubuntu","timeout":55},
-            {"name":"old-ubuntu","run":"old.py","package":"deb","system":"ubuntu","old_tag":"v0.1.0-alpha.18","timeout":45},
-            {"name":"old-fedora","run":"old.py","package":"rpm","system":"fedora","old_tag":"v0.1.0-alpha.18","timeout":45}
+            {"name":"old-a18-ubuntu","run":"old.py","package":"deb","system":"ubuntu","old_tag":"v0.1.0-alpha.18","timeout":45},
+            {"name":"old-a18-fedora","run":"old.py","package":"rpm","system":"fedora","old_tag":"v0.1.0-alpha.18","timeout":45},
+            {"name":"old-a16-ubuntu","run":"old.py","package":"deb","system":"ubuntu","old_tag":"v0.1.0-alpha.16","timeout":45},
+            {"name":"old-a16-fedora","run":"old.py","package":"rpm","system":"fedora","old_tag":"v0.1.0-alpha.16","timeout":45},
+            {"name":"playprobe-ubuntu","run":"playprobe.py 5","package":"deb","system":"ubuntu","old_tag":"v0.1.0-alpha.18","old16_tag":"v0.1.0-alpha.16","timeout":55},
+            {"name":"playprobe-fedora","run":"playprobe.py 5","package":"rpm","system":"fedora","old_tag":"v0.1.0-alpha.18","old16_tag":"v0.1.0-alpha.16","timeout":55}
           ]}
           JSON
             echo "" >> "$GITHUB_OUTPUT"
@@ -96,11 +102,16 @@ jobs:
     needs: plan
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    outputs:
+      commit: ${{ steps.rev.outputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.branch || 'next/alpha.19' }}
           persist-credentials: false
+      - id: rev
+        shell: bash
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/build-release-target
         with:
           target: linux-x86_64
@@ -131,10 +142,11 @@ jobs:
         shell: bash
         env:
           REPEATS: ${{ inputs.repeats || '1' }}
-          TARGET_BRANCH: ${{ inputs.branch || 'next/alpha.19' }}
+          TARGET_COMMIT: ${{ needs.build.outputs.commit }}
           JOB_TIMEOUT_MIN: ${{ matrix.timeout || 60 }}
           SMALL_MB: ${{ matrix.small_mb || '' }}
           OLD_TAG: ${{ matrix.old_tag || '' }}
+          OLD16_TAG: ${{ matrix.old16_tag || '' }}
           IS_GUIDE: ${{ matrix.is_guide && '1' || '' }}
         run: |
           set -euo pipefail
@@ -148,16 +160,26 @@ jobs:
             old_pkg=(old-files/*.${{ matrix.package }})
             start_pkg="${old_pkg[0]}"
           fi
+          old16_path=""
+          if [[ -n "${OLD16_TAG}" ]]; then
+            mkdir -p old16-files
+            gh release download "${OLD16_TAG}" --repo "${GITHUB_REPOSITORY}" --pattern "*.${{ matrix.package }}" --dir old16-files
+            old16_pkg=(old16-files/*.${{ matrix.package }})
+            old16_path="${old16_pkg[0]}"
+          fi
 
           cmd_timeout=$(( (JOB_TIMEOUT_MIN - 15) * 60 ))
           if (( cmd_timeout < 600 )); then cmd_timeout=600; fi
           read -ra cmd <<< "${{ matrix.run }}"
           if [[ -n "${IS_GUIDE}" ]]; then
-            git fetch origin "${TARGET_BRANCH}" --depth=1
-            git show "FETCH_HEAD:docs-site/src/content/docs/getting-started/first-recording.md" > out/first-recording.md
+            git fetch origin "${TARGET_COMMIT}" --depth=1
+            git show "${TARGET_COMMIT}:docs-site/src/content/docs/getting-started/first-recording.md" > out/first-recording.md
             cmd+=("out/first-recording.md")
           elif [[ -n "${OLD_TAG}" ]]; then
             cmd+=("${new_pkg[0]}" "${{ matrix.system }}")
+            if [[ -n "${old16_path}" ]]; then
+              cmd+=("${old16_path}")
+            fi
           fi
 
           for ((r = 1; r <= REPEATS; r++)); do
@@ -166,9 +188,9 @@ jobs:
             RFID=cre SMALL_DISK_MB="${SMALL_MB}" LIFE_SECONDS=$(( cmd_timeout + 900 )) \
               longrun/creator/setup.sh "${start_pkg}" "${{ matrix.system }}" "${run_out}"
             if [[ "${cmd[0]}" == *.mjs ]]; then
-              CRE_OUT="${run_out}" RFID=cre timeout "${cmd_timeout}" node "longrun/creator/${cmd[0]}" "${cmd[@]:1}" | tee "${run_out}/result.txt"
+              CRE_OUT="${run_out}" RFID=cre OLD_TAG="${OLD_TAG}" timeout "${cmd_timeout}" node "longrun/creator/${cmd[0]}" "${cmd[@]:1}" | tee "${run_out}/result.txt"
             else
-              CRE_OUT="${run_out}" RFID=cre timeout "${cmd_timeout}" python3 "longrun/creator/${cmd[0]}" "${cmd[@]:1}" | tee "${run_out}/result.txt"
+              CRE_OUT="${run_out}" RFID=cre OLD_TAG="${OLD_TAG}" timeout "${cmd_timeout}" python3 "longrun/creator/${cmd[0]}" "${cmd[@]:1}" | tee "${run_out}/result.txt"
             fi
             docker cp cre-app:/rf/app.log "${run_out}/app.log" >/dev/null 2>&1 || true
             docker cp cre-tools:/rf/obs.log "${run_out}/obs.log" >/dev/null 2>&1 || true
@@ -180,3 +202,75 @@ jobs:
           name: "creator-${{ matrix.name }}"
           path: out/
           retention-days: 3
+
+  summary:
+    name: Summary table
+    needs: [plan, build, creator]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: "creator-*"
+          path: collected
+          merge-multiple: false
+      - name: Build single table of Creator results
+        shell: bash
+        env:
+          TESTED_REF: ${{ inputs.branch || 'next/alpha.19' }}
+          TESTED_COMMIT: ${{ needs.build.outputs.commit }}
+          MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, re, sys
+
+          matrix = json.loads(os.environ.get("MATRIX_JSON") or '{"include":[]}').get("include", [])
+          ref = os.environ.get("TESTED_REF", "")
+          commit = os.environ.get("TESTED_COMMIT", "unknown")
+          rows = []
+          any_bad = False
+
+          for item in matrix:
+              name = item["name"]
+              system = item.get("system", "")
+              art_dir = os.path.join("collected", f"creator-{name}")
+              res_files = sorted(glob.glob(os.path.join(art_dir, "run-*", "result.txt")))
+              if not res_files:
+                  rows.append((name, system, "FAIL (missing artifact)", "No result.txt uploaded"))
+                  any_bad = True
+                  continue
+              wrongs, notes, verdicts = [], [], []
+              for rf in res_files:
+                  txt = open(rf, errors="replace").read()
+                  wrongs += [l.strip() for l in txt.splitlines() if l.startswith("WRONG")]
+                  notes += [l.strip() for l in txt.splitlines() if l.startswith("NOTE")]
+                  r_lines = [l.strip() for l in txt.splitlines() if l.startswith("RESULT ")]
+                  verdicts.append(r_lines[-1] if r_lines else "no RESULT line")
+              ok = bool(res_files) and not wrongs and all("PASS" in v for v in verdicts)
+              if not ok:
+                  any_bad = True
+              status = "PASS" if ok else "FAIL"
+              detail = "; ".join(wrongs[:3]) if wrongs else (verdicts[-1] + (f" ({len(notes)} notes)" if notes else ""))
+              rows.append((name, system, status, detail.replace("|", "/")))
+
+          lines = [
+              f"## Creator Rehearsal Results",
+              f"",
+              f"- Ref: `{ref}`",
+              f"- Commit: `{commit}`",
+              f"",
+              "| Case | System | Status | Detail |",
+              "| :--- | :--- | :--- | :--- |",
+          ]
+          for name, system, status, detail in rows:
+              lines.append(f"| `{name}` | {system} | **{status}** | {detail} |")
+          table = "\n".join(lines) + "\n"
+          print(table)
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+                  fh.write(table)
+          if any_bad:
+              sys.exit(1)
+          PY

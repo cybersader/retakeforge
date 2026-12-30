@@ -1,126 +1,326 @@
-# Replay rehearsal matrix (temporary workflow template).
+# HOW TO START: copy this file to .github/workflows/temp-replay-matrix.yml on a temporary branch
+# (branch test/rehearsal holds the scripts), push, and run workflow_dispatch with:
+#   branch: branch, tag, or commit SHA to build and rehearse (default next/alpha.19)
+#   size: "release" (everything: 5h plain + 5h corner kept, pairs, menu, remote, phone, save, look-back, camera)
+#         or "short" (pairs, menu, remote, phone, save, corner, look-back on Ubuntu and Fedora once each)
+# HOW TO READ THE RESULT: the final "Summary table" job prints one table of every case and its verdict.
 # Lessons preserved:
 # - Files ending in .mjs start with node also when they carry arguments (check the first token).
 # - The Replay Back menu is detected at both heights (y = 252, 302, 367, 410, 490, 520).
-# - Multi-hour (for example five-hour) runs set their own per-row timeout instead of sharing 70 minutes.
-# - Every script verifies on-screen state before trusting results.
-name: Replay rehearsal (temporary)
+# - Multi-hour (for example five-hour) runs set their own per-row timeout and LIFE_SECONDS instead of sharing 70 minutes.
+# - One commit given at the top; at most 3 machines at a time; every script verifies on-screen state.
+name: Replay rehearsal matrix (temporary)
+
 on:
-  push:
-    branches: [test/next]
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch, tag, or commit SHA to build and rehearse (for example next/alpha.19)"
+        required: false
+        default: "next/alpha.19"
+      size:
+        description: "Matrix size: release (5h plain + 5h corner kept + full Replay checks) or short (Ubuntu + Fedora once each)"
+        required: false
+        default: "release"
+        type: choice
+        options:
+          - release
+          - short
+
 permissions:
   contents: read
+
+concurrency:
+  group: replay-rehearsal-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  plan:
+    name: Plan Replay matrix (${{ inputs.size || 'release' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      bundles: ${{ steps.pick.outputs.bundles }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+      camera_matrix: ${{ steps.pick.outputs.camera_matrix }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          SIZE: ${{ inputs.size || 'release' }}
+        run: |
+          if [[ "${SIZE}" == "release" ]]; then
+            echo "bundles=appimage,deb,rpm" >> "$GITHUB_OUTPUT"
+            cat <<'JSON' | tr -d '\n' | sed 's/^/matrix=/' >> "$GITHUB_OUTPUT"
+          {"include":[
+            {"name":"plain-5h-fedora","run":"livecorner.py off 300","package":"rpm","system":"fedora","timeout":360,"life":25200},
+            {"name":"corner-5h-fedora","run":"livecorner.py stay 300","package":"rpm","system":"fedora","timeout":360,"life":25200},
+            {"name":"pairs-ubuntu","run":"coach.py during new","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"pairs-fedora","run":"coach.py during new","package":"rpm","system":"fedora","timeout":55},
+            {"name":"menu-ubuntu","run":"menu.py","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"menu-fedora","run":"menu.py","package":"rpm","system":"fedora","timeout":55},
+            {"name":"remote-ubuntu","run":"remote.py","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"remote-fedora","run":"remote.py","package":"rpm","system":"fedora","timeout":55},
+            {"name":"phone-ubuntu","run":"phone.mjs","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"phone-fedora","run":"phone.mjs","package":"rpm","system":"fedora","timeout":55},
+            {"name":"phone-wake-fedora","run":"phone-wake.mjs","package":"rpm","system":"fedora","timeout":55},
+            {"name":"phone-offline-fedora","run":"phone-locked.mjs","package":"rpm","system":"fedora","timeout":55},
+            {"name":"phone-quick-fedora","run":"phone-quick.mjs","package":"rpm","system":"fedora","timeout":55},
+            {"name":"save-ubuntu","run":"presses.py 90","package":"deb","system":"ubuntu","timeout":60},
+            {"name":"save-fedora","run":"presses.py 90","package":"rpm","system":"fedora","timeout":60},
+            {"name":"live-fedora","run":"backs.py 'Live Delay' 4","package":"rpm","system":"fedora","timeout":55},
+            {"name":"lookback-ubuntu","run":"backs.py Look-Back 3","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"lookback-fedora","run":"backs.py Look-Back 3","package":"rpm","system":"fedora","timeout":55},
+            {"name":"first-fedora","run":"first.py","package":"rpm","system":"fedora","timeout":45},
+            {"name":"clicks-fedora","run":"coach.py save new","package":"rpm","system":"fedora","timeout":45},
+            {"name":"start-fedora","run":"start.py","package":"rpm","system":"fedora","timeout":45},
+            {"name":"undo-fedora","run":"undo.py","package":"rpm","system":"fedora","timeout":45},
+            {"name":"camera-long-fedora","run":"camlong.py 90","package":"rpm","system":"fedora","camera":true,"timeout":140}
+          ]}
+          JSON
+            echo "" >> "$GITHUB_OUTPUT"
+            cat <<'JSON' | tr -d '\n' | sed 's/^/camera_matrix=/' >> "$GITHUB_OUTPUT"
+          {"include":[
+            {"name":"camera-check-ubuntu","package":"deb","system":"ubuntu"},
+            {"name":"camera-check-fedora","package":"rpm","system":"fedora"}
+          ]}
+          JSON
+            echo "" >> "$GITHUB_OUTPUT"
+          else
+            echo "bundles=deb,rpm" >> "$GITHUB_OUTPUT"
+            cat <<'JSON' | tr -d '\n' | sed 's/^/matrix=/' >> "$GITHUB_OUTPUT"
+          {"include":[
+            {"name":"pairs-ubuntu","run":"coach.py during new","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"pairs-fedora","run":"coach.py during new","package":"rpm","system":"fedora","timeout":55},
+            {"name":"menu-ubuntu","run":"menu.py","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"menu-fedora","run":"menu.py","package":"rpm","system":"fedora","timeout":55},
+            {"name":"remote-ubuntu","run":"remote.py","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"remote-fedora","run":"remote.py","package":"rpm","system":"fedora","timeout":55},
+            {"name":"phone-ubuntu","run":"phone.mjs","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"phone-fedora","run":"phone.mjs","package":"rpm","system":"fedora","timeout":55},
+            {"name":"save-ubuntu","run":"presses.py 90","package":"deb","system":"ubuntu","timeout":60},
+            {"name":"save-fedora","run":"presses.py 90","package":"rpm","system":"fedora","timeout":60},
+            {"name":"corner-ubuntu","run":"livecorner.py stay 5","package":"deb","system":"ubuntu","timeout":45},
+            {"name":"corner-fedora","run":"livecorner.py stay 5","package":"rpm","system":"fedora","timeout":45},
+            {"name":"lookback-ubuntu","run":"backs.py Look-Back 3","package":"deb","system":"ubuntu","timeout":55},
+            {"name":"lookback-fedora","run":"backs.py Look-Back 3","package":"rpm","system":"fedora","timeout":55}
+          ]}
+          JSON
+            echo "" >> "$GITHUB_OUTPUT"
+            echo 'camera_matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    name: Build Linux packages (${{ inputs.branch || 'next/alpha.19' }})
+    needs: plan
     runs-on: ubuntu-22.04
     timeout-minutes: 45
+    outputs:
+      commit: ${{ steps.rev.outputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { persist-credentials: false }
+        with:
+          ref: ${{ inputs.branch || 'next/alpha.19' }}
+          persist-credentials: false
+      - id: rev
+        shell: bash
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/build-release-target
-        with: { target: linux-x86_64, bundles: "appimage,deb,rpm", release-build: "false", bun-version: "1.3.14" }
+        with:
+          target: linux-x86_64
+          bundles: ${{ needs.plan.outputs.bundles }}
+          release-build: "false"
+          bun-version: "1.3.14"
+
   run:
-    needs: build
+    name: Replay ${{ matrix.name }} (${{ matrix.system }})
+    needs: [plan, build]
     strategy:
+      max-parallel: 3
       fail-fast: false
-      matrix:
-        include:
-          - { name: save-1, run: "presses.py 90" }
-          - { name: save-2, run: "presses.py 90" }
-          - { name: save-3, run: "presses.py 90" }
-          - { name: save-4, run: "presses.py 90" }
-          - { name: save-5, run: "presses.py 90" }
-          - { name: save-6, run: "presses.py 90" }
-          - { name: live-1, run: "backs.py 'Live Delay' 4" }
-          - { name: live-2, run: "backs.py 'Live Delay' 4" }
-          - { name: lookback-1, run: "backs.py Look-Back 3" }
-          - { name: lookback-2, run: "backs.py Look-Back 3" }
-          - { name: remote-1, run: "remote.py" }
-          - { name: remote-2, run: "remote.py" }
-          - { name: pairs-1, run: "coach.py during new" }
-          - { name: pairs-2, run: "coach.py during new" }
-          - { name: phone-all-1, run: "phone.mjs" }
-          - { name: phone-all-2, run: "phone.mjs" }
-          - { name: phone-wake-1, run: "phone-wake.mjs" }
-          - { name: phone-wake-2, run: "phone-wake.mjs" }
-          - { name: phone-offline-1, run: "phone-locked.mjs" }
-          - { name: phone-offline-2, run: "phone-locked.mjs" }
-          - { name: phone-quick-1, run: "phone-quick.mjs" }
-          - { name: phone-quick-2, run: "phone-quick.mjs" }
-          - { name: first, run: "first.py" }
-          - { name: clicks, run: "coach.py save new" }
-          - { name: start-1, run: "start.py" }
-          - { name: start-2, run: "start.py" }
-          - { name: undo-1, run: "undo.py" }
-          - { name: undo-2, run: "undo.py" }
-          - { name: menu-1, run: "menu.py" }
-          - { name: menu-2, run: "menu.py" }
-          - { name: camera-long-1, run: "camlong.py 90", camera: true, timeout: 140 }
-          - { name: camera-long-2, run: "camlong.py 90", camera: true, timeout: 140 }
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout || 70 }}
-    env: { GH_TOKEN: "${{ github.token }}" }
+    env:
+      GH_TOKEN: "${{ github.token }}"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with: { name: release-assets-linux-x86_64, path: files }
+        with:
+          name: release-assets-linux-x86_64
+          path: files
       - if: ${{ matrix.camera }}
+        shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg v4l2loopback-dkms "linux-headers-$(uname -r)" > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg v4l2loopback-dkms "linux-headers-$(uname -r)" > /dev/null
           sudo modprobe -r v4l2loopback || true
-          sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Test camera" exclusive_caps=1; sleep 1; sudo chmod 666 /dev/video10
+          sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="Test camera" exclusive_caps=1
+          sleep 1
+          sudo chmod 666 /dev/video10
           nohup ffmpeg -nostdin -v error -re -f lavfi -i "testsrc2=s=1280x720:r=30" -pix_fmt yuyv422 -f v4l2 /dev/video10 > camera.log 2>&1 &
-          sleep 3; [[ ! -s camera.log ]] || { cat camera.log; exit 1; }
+          sleep 3
+          [[ ! -s camera.log ]] || { cat camera.log; exit 1; }
           echo "CAMERA_ARGS=--device /dev/video10" >> "$GITHUB_ENV"
-      - run: |
+      - name: Run Replay rehearsal case
+        shell: bash
+        env:
+          JOB_TIMEOUT_MIN: ${{ matrix.timeout || 70 }}
+          LIFE_SECONDS: ${{ matrix.life || 21500 }}
+        run: |
           set -euo pipefail
-          chmod 755 longrun/*; mkdir -p out
-          job_timeout=${{ matrix.timeout || 70 }}
-          cmd_timeout=$(( (job_timeout - 15) * 60 ))
+          chmod 755 longrun/*
+          mkdir -p out
+          cmd_timeout=$(( (JOB_TIMEOUT_MIN - 15) * 60 ))
           if (( cmd_timeout < 600 )); then cmd_timeout=600; fi
-          RFID=rep KEEP=1 PLAYBACK_CONTAINER_ARGS="--cap-add SYS_ADMIN --security-opt apparmor=unconfined ${CAMERA_ARGS:-}" longrun/pair.sh files/*.rpm fedora out | tail -3
-          read -ra cmd <<< "${{ matrix.run }}"
+          pkg=(files/*.${{ matrix.package }})
+          RFID=rep KEEP=1 LIFE_SECONDS="${LIFE_SECONDS}" \
+            PLAYBACK_CONTAINER_ARGS="--cap-add SYS_ADMIN --security-opt apparmor=unconfined ${CAMERA_ARGS:-}" \
+            longrun/pair.sh "${pkg[0]}" "${{ matrix.system }}" out | tail -3
+          eval "cmd=(${{ matrix.run }})"
           if [[ "${cmd[0]}" == *.mjs ]]; then
             npm ci --ignore-scripts --no-audit --no-fund > /dev/null
-            sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr zbar-tools imagemagick > /dev/null
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq tesseract-ocr zbar-tools imagemagick > /dev/null
             pid=$(docker inspect -f '{{.State.Pid}}' rep-tools)
             sudo nsenter -t "$pid" -n sudo -u runner env HOME="$HOME" PATH="$PATH" timeout "$cmd_timeout" node "longrun/${cmd[0]}" "${cmd[@]:1}" | tee out/result.txt
           else
             [[ "${cmd[0]}" != start.py ]] || { sudo apt-get update -qq; sudo apt-get install -y -qq tesseract-ocr imagemagick > /dev/null; }
             timeout "$cmd_timeout" python3 "longrun/${cmd[0]}" "${cmd[@]:1}" | tee out/result.txt
           fi
+          docker cp rep-app:/rf/app.log out/app.log >/dev/null 2>&1 || true
+          docker cp rep-app:/rf/app2.log out/app2.log >/dev/null 2>&1 || true
+          ! grep -qE "^WRONG\b|THE APP IS GONE" out/result.txt
       - if: ${{ !cancelled() }}
+        shell: bash
         run: docker exec rep-tools sh -c 'cd /rf && tar cf - r-* press-* back-* 2>/dev/null' | tar xf - -C out || true
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with: { name: "a17-${{ matrix.name }}", path: out/ }
+        with:
+          name: "replay-${{ matrix.name }}"
+          path: out/
+          retention-days: 3
+
   camera:
-    needs: build
+    name: Replay ${{ matrix.name }}
+    needs: [plan, build, run]
+    if: ${{ !cancelled() && (inputs.size || 'release') == 'release' }}
     strategy:
+      max-parallel: 2
       fail-fast: false
-      matrix:
-        include:
-          - { package: deb, system: ubuntu, n: 1 }
-          - { package: deb, system: ubuntu, n: 2 }
-          - { package: rpm, system: fedora, n: 1 }
-          - { package: rpm, system: fedora, n: 2 }
-          - { package: rpm, system: fedora, n: 3 }
+      matrix: ${{ fromJson(needs.plan.outputs.camera_matrix) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { persist-credentials: false }
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with: { name: release-assets-linux-x86_64, path: files }
-      - run: |
+        with:
+          name: release-assets-linux-x86_64
+          path: files
+      - shell: bash
+        run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg v4l2loopback-dkms "linux-headers-$(uname -r)" >/dev/null
           sudo modprobe -r v4l2loopback || true
-      - run: |
-          set -o pipefail; mkdir -p out
-          scripts/linux-camera-check.sh files/*.${{ matrix.package }} ${{ matrix.system }} out 2>&1 | tee result.txt; s=$?; cp result.txt out/; exit $s
+      - shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p out
+          scripts/linux-camera-check.sh files/*.${{ matrix.package }} ${{ matrix.system }} out 2>&1 | tee out/result.txt
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with: { name: "a17-check-${{ matrix.system }}-${{ matrix.n }}", path: out/ }
+        with:
+          name: "replay-${{ matrix.name }}"
+          path: out/
+          retention-days: 3
+
+  summary:
+    name: Summary table
+    needs: [plan, build, run, camera]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: "replay-*"
+          path: collected
+          merge-multiple: false
+      - name: Build single table of Replay results
+        shell: bash
+        env:
+          TESTED_REF: ${{ inputs.branch || 'next/alpha.19' }}
+          TESTED_COMMIT: ${{ needs.build.outputs.commit }}
+          MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
+          CAMERA_JSON: ${{ needs.plan.outputs.camera_matrix }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          items = json.loads(os.environ.get("MATRIX_JSON") or '{"include":[]}').get("include", [])
+          items += json.loads(os.environ.get("CAMERA_JSON") or '{"include":[]}').get("include", [])
+          ref = os.environ.get("TESTED_REF", "")
+          commit = os.environ.get("TESTED_COMMIT", "unknown")
+          rows = []
+          any_bad = False
+
+          for item in items:
+              name = item["name"]
+              system = item.get("system", "")
+              rf = os.path.join("collected", f"replay-{name}", "result.txt")
+              if not os.path.exists(rf):
+                  rows.append((name, system, "FAIL (missing artifact)", "No result.txt uploaded"))
+                  any_bad = True
+                  continue
+              txt = open(rf, errors="replace").read()
+              wrongs = [l.strip() for l in txt.splitlines() if re.match(r"^WRONG\b", l) or "THE APP IS GONE" in l]
+              # Parse script-specific summary counters
+              m_menu = re.search(r"RESULT menu: closed by itself (\d+) of (\d+)", txt)
+              if m_menu and int(m_menu.group(1)) > 0:
+                  wrongs.append(m_menu.group(0))
+              m_back = re.search(r"RESULT [^:]+: ended (\d+), not ready (\d+), of (\d+)", txt)
+              if m_back and (int(m_back.group(1)) > 0 or int(m_back.group(2)) > 0):
+                  wrongs.append(m_back.group(0))
+              m_press = re.search(r"rounds \d+: double press saved nothing (\d+), next press saved nothing (\d+), still locked 30 s later (\d+)", txt)
+              if m_press and any(int(m_press.group(i)) > 0 for i in (1, 2, 3)):
+                  wrongs.append(m_press.group(0))
+              m_pairs = re.search(r"Save, another part, Save: Look-Back was open (\d+) times, clips each time \[([^\]]*)\]", txt)
+              if m_pairs:
+                  vals = [int(x.strip()) for x in m_pairs.group(2).split(",") if x.strip()]
+                  bad_vals = sum(1 for v in vals if v != 2)
+                  if bad_vals > 0 or len(vals) < 35:
+                      wrongs.append(f"pairs non-2 clips: {bad_vals}/{len(vals)}")
+              ok = len(wrongs) == 0 and bool(txt.strip())
+              if not ok:
+                  any_bad = True
+              status = "PASS" if ok else "FAIL"
+              last_lines = [l.strip() for l in txt.splitlines() if l.strip()]
+              detail = "; ".join(wrongs[:3]) if wrongs else (last_lines[-1] if last_lines else "")
+              rows.append((name, system, status, detail.replace("|", "/")))
+
+          lines = [
+              f"## Replay Rehearsal Results",
+              f"",
+              f"- Ref: `{ref}`",
+              f"- Commit: `{commit}`",
+              f"",
+              "| Case | System | Status | Detail |",
+              "| :--- | :--- | :--- | :--- |",
+          ]
+          for name, system, status, detail in rows:
+              lines.append(f"| `{name}` | {system} | **{status}** | {detail} |")
+          table = "\n".join(lines) + "\n"
+          print(table)
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+                  fh.write(table)
+          if any_bad:
+              sys.exit(1)
+          PY

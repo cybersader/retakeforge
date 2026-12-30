@@ -23,13 +23,16 @@ def main():
         sys.exit(2)
     new_pkg = sys.argv[1]
     system = sys.argv[2]
+    old_tag = os.environ.get("OLD_TAG", "v0.1.0-alpha.18")
+    short_tag = old_tag.split("alpha.")[-1] if "alpha." in old_tag else old_tag
+    proj_name = f"old-a{short_tag}"
 
-    # setup.sh already installed the old (alpha.18) package
+    # setup.sh already installed the old package (for example alpha.18 or alpha.16)
     lib.stop_app()
     lib.start_app()
     lib.say("OBS connected and streaming", lib.start_obs(width=640, height=360, keyint=1, bitrate_kbps=1800))
-    lib.say("old package created project", lib.create_project("old-a18"))
-    lib.say("old package started recording", lib.start_recording("old-a18"))
+    lib.say(f"{old_tag} created project", lib.create_project(proj_name))
+    lib.say(f"{old_tag} started recording", lib.start_recording(proj_name))
 
     # Two segments + a retry (12s per kept Take so playback lasts well past the motion check)
     time.sleep(7)
@@ -37,14 +40,14 @@ def main():
     time.sleep(12)
     lib.key("n", wait=1.0)
     time.sleep(12)
-    lib.picture("old-a18-recorded")
+    lib.picture(f"{proj_name}-recorded")
 
     lib.stop_obs()
     time.sleep(3)
 
-    old_exp = "/rf/exports/old-a18.mp4"
-    ok_old = lib.export_mp4(old_exp, name="old-a18-export")
-    lib.say("old package exported baseline MP4", ok_old)
+    old_exp = f"/rf/exports/{proj_name}.mp4"
+    ok_old = lib.export_mp4(old_exp, name=f"{proj_name}-export")
+    lib.say(f"{old_tag} exported baseline MP4", ok_old)
     old_proj = lib.read_project()
     old_spools = lib.spool_files()
     old_sig = take_signature(old_proj) if old_proj else []
@@ -56,15 +59,15 @@ def main():
     # Upgrade in-place to the new package on the SAME /rf user directory
     lib.install_pkg_in_app(new_pkg, system)
     lib.start_app()
-    reopened = lib.open_existing_project("old-a18")
-    lib.say("new package reopened the alpha.18 project", reopened)
+    reopened = lib.open_existing_project(proj_name)
+    lib.say(f"new package reopened the {old_tag} project", reopened)
 
     # Click Play on the second Take row (first Good Take after Retry) in Segment 1 and verify playback works
-    played, luma, diff, refused = lib.play_take(row=1, label="new-old-take")
+    played, luma, diff, refused = lib.play_take(row=1, label=f"new-{proj_name}-take")
     lib.say(f"old Take plays in new package (luma={luma} diff={diff} refused={refused})", played)
 
-    new_exp = "/rf/exports/new-a19.mp4"
-    ok_new = lib.export_mp4(new_exp, name="new-a19-export")
+    new_exp = f"/rf/exports/new-{proj_name}.mp4"
+    ok_new = lib.export_mp4(new_exp, name=f"new-{proj_name}-export")
     lib.say("new package exported old project", ok_new)
 
     new_proj = lib.read_project()
