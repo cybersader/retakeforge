@@ -109,6 +109,7 @@ pub enum Code {
     InvalidMeta,
     StaleRevision,
     Busy,
+    DiskFull,
     StorageError,
     Denied,
 }
@@ -126,6 +127,9 @@ impl Code {
             Self::InvalidMeta => "Check the title, note, tags and markers and try again.",
             Self::StaleRevision => "These details have changed. Reload the Take and try again.",
             Self::Busy => "Review is busy. Try again shortly.",
+            Self::DiskFull => {
+                "Details were not saved because the drive is full. Free up space and try again."
+            }
             Self::StorageError => "The local library could not verify or save these details.",
             Self::Denied => "Private review is not available in this window.",
         }

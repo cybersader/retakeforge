@@ -291,6 +291,7 @@ export async function saveFrozenIntent(
     }
     if (reply.kind === "rejected") {
       if (reply.code === "expired") return { kind: "expired", operation_id };
+      if (reply.code === "disk_full") return { kind: "rejected", operation_id, reason: "failed" };
       if (reply.code === "storage_error") return { kind: "unconfirmed", operation_id };
       if (reply.code === "busy") return { kind: "rejected", operation_id, reason: "busy" };
       // Ahead of what the TV has shown, for example after a change to a longer delay. Waiting would keep another moment.
@@ -377,6 +378,8 @@ export const saveText = {
   unsureStopped: { message: "Live Delay stopped. Check your saved clips.",
     hint: "One clip could not be confirmed. Look for it in your saved clips. The next one was not saved, because Live Delay stopped." },
   off: { message: "Nothing was saved. Save is off.", hint: "Nothing was saved, because Save does not work here right now." },
+  diskFull: { message: "Nothing was saved. The drive is full.",
+    hint: "Nothing was saved because the drive is full. Free up space and press Save again." },
   unconfirmed: { message: "Could not confirm the clip. Check your saved clips.",
     hint: "Replay could not confirm this clip. Look for it in your saved clips. You can press Save again." },
 } as const;
@@ -453,6 +456,7 @@ export function createSaveClient(step: SaveStep, show: (state: SaveState) => voi
       if (reply.kind === "disabled") return { problem: libraryProblem(reply.reason) };
       if (reply.kind === "rejected") {
         switch (reply.code) {
+          case "disk_full": return { failed: saveText.diskFull };
           // A manifest may already exist even if the directory sync failed.
           case "storage_error": return "unsure";
           case "busy": case "not_ready": return "busy";

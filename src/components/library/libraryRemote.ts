@@ -27,8 +27,11 @@ export const keepsItsKeys = (target: EventTarget | null) => inside(target, `${TE
 /** In a text field, Backspace deletes and Escape belongs to the field. */
 export const isTextField = (target: EventTarget | null) => inside(target, TEXT_FIELD);
 
-/** A window on top of the page owns every key. */
-export const windowOnTop = () => !!document.querySelector("dialog[open], [data-overlay]");
+/** A window on top of the page owns every key. Ignore an ancestor container wrapping `within`. */
+export const windowOnTop = (within?: Element) =>
+  [...document.querySelectorAll("dialog[open], [data-overlay]")].some(
+    el => !within || (!el.contains(within) && el !== within),
+  );
 
 /**
  * True after a key of a remote, false after the mouse. The saved clips can open because of a key press,

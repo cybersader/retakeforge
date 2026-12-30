@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { windowOnTop } from "../src/components/library/libraryRemote";
 import { createReviewSim } from "../src/ipc/reviewSim";
 import {
   clipTitle,
@@ -183,5 +184,27 @@ describe("LibrarySource port and reviewSim", () => {
         label: "Clean start",
       },
     ]);
+  });
+
+  test("windowOnTop ignores an ancestor overlay wrapping Library while detecting dialogs and sibling overlays", () => {
+    const prevDoc = globalThis.document;
+    const within = { contains: () => false } as unknown as Element;
+    const wrapper = { contains: (node: unknown) => node === within } as unknown as Element;
+    const siblingOverlay = { contains: () => false } as unknown as Element;
+    const childDialog = { contains: () => false } as unknown as Element;
+    let found: Element[] = [];
+    (globalThis as unknown as { document: unknown }).document = {
+      querySelectorAll: () => found,
+    };
+    try {
+      found = [wrapper];
+      expect(windowOnTop(within)).toBe(false);
+      found = [wrapper, siblingOverlay];
+      expect(windowOnTop(within)).toBe(true);
+      found = [wrapper, childDialog];
+      expect(windowOnTop(within)).toBe(true);
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = prevDoc;
+    }
   });
 });

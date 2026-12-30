@@ -14,6 +14,7 @@ import {
 import {
   clipTitle,
   collectLibraryMoments,
+  dayHeading,
   formatClockTime,
   formatTimecode,
   groupTakesByDay,
@@ -26,7 +27,7 @@ import type { ReviewPacks } from "../../lib/packs";
 import type { TakeMetaController } from "../../lib/takeMeta";
 import type { TakeThumbsController } from "../../lib/takeThumbs";
 import type { Hex } from "../../types/delayLoop";
-import type { ReviewTakeDto } from "../../types/review";
+import type { BrokenTakeDto, ClipProblem, ReviewTakeDto } from "../../types/review";
 import { markerDotClass } from "./LibraryMetaEditor";
 import { nextInGrid, windowOnTop, type RemoteKey } from "./libraryRemote";
 
@@ -45,6 +46,7 @@ export interface LibraryGalleryProps {
   thumbs: TakeThumbsController;
   source: LibrarySource;
   takes: readonly ReviewTakeDto[];
+  brokenTakes?: readonly BrokenTakeDto[];
   allNumbers: ReadonlyMap<string, number>;
   posters: ReadonlyMap<string, string>;
   query: string;
@@ -373,9 +375,68 @@ function GalleryCard(props: {
   );
 }
 
+export function brokenClipProblemText(problem: ClipProblem): string {
+  switch (problem) {
+    case "missing":
+      return "Video file is missing";
+    case "damaged":
+      return "Video file is damaged or cut off";
+    case "unreadable":
+      return "Video file cannot be read";
+  }
+}
+
+function BrokenGalleryCard(props: {
+  broken: BrokenTakeDto;
+  clipNumber?: number;
+  selected: boolean;
+  locked: boolean;
+  onActivate: () => void;
+}) {
+  const title = () => (props.clipNumber ? `Clip ${props.clipNumber}` : "Saved clip");
+  const problemText = () => brokenClipProblemText(props.broken.problem);
+  return (
+    <button
+      type="button"
+      data-take-id={props.broken.take_id}
+      data-broken-clip={props.broken.problem}
+      aria-pressed={props.selected ? "true" : undefined}
+      disabled={props.locked}
+      onClick={props.onActivate}
+      class="rf-clip-card group flex flex-col overflow-hidden rounded-xl border border-danger/40 bg-surface-raised text-left transition-[border-color] hover:border-danger disabled:opacity-45"
+    >
+      <div class="rf-media-edge relative flex aspect-video w-full flex-col items-center justify-center gap-2 overflow-hidden bg-media-hold px-4 text-center">
+        <AlertTriangle class="h-5 w-5 text-danger" aria-hidden="true" />
+        <span class="text-xs font-medium text-danger">{problemText()}</span>
+      </div>
+      <div class="rf-clip-words flex flex-1 flex-col gap-1 p-3">
+        <div class="flex items-baseline justify-between gap-2">
+          <strong class="min-w-0 truncate text-xs font-semibold text-text-primary">
+            {title()}
+          </strong>
+          <Show when={props.broken.created_at_utc}>
+            {utc => (
+              <time dateTime={utc()} class="rf-num shrink-0 text-[11px] text-text-tertiary">
+                {formatClockTime(utc())}
+              </time>
+            )}
+          </Show>
+        </div>
+        <p class="text-[11px] text-danger">{problemText()}</p>
+        <Show when={props.selected}>
+          <p role="status" class="text-[11px] text-text-secondary">
+            Cannot play this clip. Nothing was removed from the disk.
+          </p>
+        </Show>
+      </div>
+    </button>
+  );
+}
+
 export function LibraryGallery(props: LibraryGalleryProps) {
   const packs = props.packs;
   const c = packs.player;
+  const [activeBrokenId, setActiveBrokenId] = createSignal<string>();
 
   const groupedByPack = createMemo(() => {
     const packGroups = packs.groups();
@@ -392,9 +453,44 @@ export function LibraryGallery(props: LibraryGalleryProps) {
       : FILTER_OPTIONS,
   );
 
-  const sections = createMemo(
-    () => groupedByPack() ?? props.source.groupTakes?.(props.takes) ?? groupTakesByDay(props.takes),
-  );
+  const visibleBroken = createMemo(() => {
+    const list = props.brokenTakes ?? [];
+    if (!list.length) return [];
+    if (props.filterState !== "all" || packs.active().some(slot => !!slot.filter())) return [];
+    const q = props.query.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(b => {
+      const num = props.allNumbers.get(b.take_id);
+      const parts = [
+        num ? `Clip ${num}` : "Saved clip",
+        b.created_at_utc ? formatClockTime(b.created_at_utc) : "",
+        brokenClipProblemText(b.problem),
+      ];
+      return parts.join(" ").toLowerCase().includes(q);
+    });
+  });
+
+  const sections = createMemo(() => {
+    const base = groupedByPack() ?? props.source.groupTakes?.(props.takes) ?? groupTakesByDay(props.takes);
+    const broken = visibleBroken();
+    if (!broken.length) {
+      return base.map(g => ({ ...g, broken: [] as BrokenTakeDto[] }));
+    }
+    const merged = base.map(g => ({ ...g, broken: [] as BrokenTakeDto[] }));
+    const byTitle = new Map(merged.map(g => [g.title, g]));
+    for (const item of broken) {
+      const title = item.created_at_utc ? dayHeading(item.created_at_utc) : "Unavailable clips";
+      let group = byTitle.get(title);
+      if (!group) {
+        group = { title, takes: [], broken: [] };
+        merged.push(group);
+        byTitle.set(title, group);
+      }
+      group.broken.push(item);
+    }
+    return merged;
+  });
+  const totalVisibleCards = () => props.takes.length + visibleBroken().length;
   const moments = createMemo(() =>
     collectLibraryMoments(props.takes, props.allNumbers, props.source, id => props.meta.bodyFor(id)),
   );
@@ -435,10 +531,10 @@ export function LibraryGallery(props: LibraryGalleryProps) {
   }
   function focus() {
     const now = document.activeElement;
-    if (windowOnTop() || (now && (scroller.contains(now) || couchTop?.contains(now)) && now !== scroller)) return;
+    if (windowOnTop(scroller) || (now && (scroller.contains(now) || couchTop?.contains(now)) && now !== scroller)) return;
     if (!c.loading()) focusChosen();
   }
-  const hasClips = () => !!props.takes.length && !c.loading() && !c.error();
+  const hasClips = () => totalVisibleCards() > 0 && !c.loading() && !c.error();
   const hint = props.hints.during(() => props.couch && hasClips() && !props.covered && !props.interactionLocked ? "gallery" : undefined);
   function key(pressed: RemoteKey, repeat: boolean): boolean {
     const now = document.activeElement as HTMLButtonElement;
@@ -520,12 +616,14 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         <label class="relative flex min-w-40 flex-1 items-center sm:max-w-72">
           <Search class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-text-tertiary" aria-hidden="true" />
           <input
-            type="search"
+            type="text"
+            role="searchbox"
+            inputMode="search"
             value={props.query}
             onInput={e => props.onQueryChange(e.currentTarget.value)}
             placeholder="Search clips"
             aria-label="Search clips"
-            class="h-8 w-full rounded-lg border border-hairline bg-surface-subtle pl-8 pr-7 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent-border"
+            class="rf-search-input h-8 w-full rounded-lg border border-hairline bg-surface-subtle pl-8 pr-7 text-xs text-text-primary placeholder:text-text-tertiary focus:border-accent-border"
           />
           <Show when={props.query}>
             <button
@@ -613,7 +711,7 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         onFocusIn={event => { chosen = (event.target as HTMLElement).dataset.takeId ?? chosen; }}
       >
         <Show
-          when={props.takes.length > 0}
+          when={totalVisibleCards() > 0}
           fallback={
             <div class="mx-auto flex max-w-md flex-col items-center justify-center gap-3 py-20 text-center">
               <p role="status" class="text-sm text-text-secondary">
@@ -723,24 +821,40 @@ export function LibraryGallery(props: LibraryGalleryProps) {
                     <div class="flex flex-wrap items-baseline gap-2.5">
                       <h2 class="text-sm font-semibold text-text-primary">{group.title}</h2>
                       <span class="rf-num text-xs text-text-tertiary">
-                        {group.takes.length} {group.takes.length === 1 ? "clip" : "clips"}
+                        {group.takes.length + group.broken.length}{" "}
+                        {group.takes.length + group.broken.length === 1 ? "clip" : "clips"}
                       </span>
                       <Show when={group.subtitle}>
                         <span class="text-xs text-text-secondary">{group.subtitle}</span>
                       </Show>
                     </div>
-                    <button
-                      type="button"
-                      disabled={props.interactionLocked}
-                      onClick={() => props.onPlayQueue(group.takes[0].take_id, group.takes.map(t => t.take_id))}
-                      class="rf-desk-only inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-surface-subtle px-2.5 text-xs font-medium text-text-secondary transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
-                    >
-                      <Play class="h-3 w-3 fill-current" aria-hidden="true" />
-                      <span>Play group</span>
-                    </button>
+                    <Show when={group.takes.length > 0}>
+                      <button
+                        type="button"
+                        disabled={props.interactionLocked}
+                        onClick={() => props.onPlayQueue(group.takes[0].take_id, group.takes.map(t => t.take_id))}
+                        class="rf-desk-only inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline bg-surface-subtle px-2.5 text-xs font-medium text-text-secondary transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-text-primary disabled:opacity-40"
+                      >
+                        <Play class="h-3 w-3 fill-current" aria-hidden="true" />
+                        <span>Play group</span>
+                      </button>
+                    </Show>
                   </div>
 
                   <div class="rf-clip-grid grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                    <For each={group.broken}>
+                      {item => (
+                        <BrokenGalleryCard
+                          broken={item}
+                          clipNumber={props.allNumbers.get(item.take_id)}
+                          selected={activeBrokenId() === item.take_id}
+                          locked={props.interactionLocked}
+                          onActivate={() =>
+                            setActiveBrokenId(prev => (prev === item.take_id ? undefined : item.take_id))
+                          }
+                        />
+                      )}
+                    </For>
                     <For each={group.takes}>
                       {take => (
                         <GalleryCard
@@ -773,7 +887,7 @@ export function LibraryGallery(props: LibraryGalleryProps) {
         <footer class="rf-couch-foot" style={{ visibility: !hasClips() || hint() ? "visible" : "hidden" }}>
           <p>{hasClips() ? "The arrows choose a clip, and OK plays it. Back goes to the camera."
             : narrowed() ? "OK shows all clips. Back goes to the camera." : "OK or Back goes to the camera."}</p>
-          <Show when={props.takes.length}>
+          <Show when={totalVisibleCards() > 0}>
             <p>To name, trim, tag or search clips, use the mouse and keyboard.</p>
           </Show>
         </footer>

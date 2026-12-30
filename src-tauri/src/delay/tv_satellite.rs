@@ -2089,7 +2089,7 @@ fn sanitize_save_reply(op_id: &str, reply: SaveReply) -> (u16, TvSaveReceipt) {
                     wall_ms,
                 },
             ),
-            SaveCode::StorageError => (
+            SaveCode::StorageError | SaveCode::DiskFull => (
                 500,
                 TvSaveReceipt::Rejected {
                     operation_id: op_id.to_string(),

@@ -1,6 +1,15 @@
 import { libraryReasons, type LibraryReason } from "./save";
 import { isHex, isU64, type Hex, type Ms, type U64 } from "./delayLoop";
 
+export const clipProblems = ["missing", "damaged", "unreadable"] as const;
+export type ClipProblem = typeof clipProblems[number];
+
+export interface BrokenTakeDto {
+  take_id: Hex;
+  created_at_utc?: string;
+  problem: ClipProblem;
+}
+
 export interface ReviewTakeDto {
   take_id: Hex;
   created_at_utc: string;
@@ -42,7 +51,7 @@ export type ReviewRequest =
   | { op: "cancel_export" };
 
 const blocks = ["mirrored_display", "tv_only_screen", "playback_active"] as const;
-const codes = [...blocks, "not_ready", "not_found", "invalid_range", "stale_revision", "busy", "storage_error", "denied",
+const codes = [...blocks, "not_ready", "not_found", "invalid_range", "stale_revision", "busy", "disk_full", "storage_error", "denied",
   "consent_required", "stale_release", "export_unavailable"] as const;
 export type ReviewCode = typeof codes[number];
 /** Rust checks the display before it looks at the clip library. A library problem therefore still
@@ -64,7 +73,7 @@ export type ReviewReply =
   | { kind: "disabled"; reason: LibraryReason; only_tv: boolean }
   | { kind: "blocked"; code: typeof blocks[number]; message: string; only_tv: boolean }
   | { kind: "ready"; saved_count: number; min_trim_ms: number; library_ready: boolean; only_tv: boolean }
-  | { kind: "takes"; takes: ReviewTakeDto[] }
+  | { kind: "takes"; takes: ReviewTakeDto[]; broken?: BrokenTakeDto[] }
   | { kind: "media_grant"; take_id: Hex; media_token: Hex; bytes: U64; duration_ms: Ms }
   | { kind: "closed" }
   | { kind: "trimmed"; take: ReviewTakeDto }
@@ -120,11 +129,19 @@ const prepared = exact<ExportPrepared>({ ...clipFields, kind: oneOf("export_prep
   original_duration_ms: positive, suggested_filename: text, export_location: text });
 const exported = exact<Variant<"exported">>({ kind: oneOf("exported"), release_id: isHex, take, filename: text,
   exported_bytes: bytes, exported_duration_ms: positive, trim_start_ms: count, trim_end_ms: count, confirmed_at_utc: text });
+const brokenShapeWithTime = exact<Required<BrokenTakeDto>>({ take_id: isHex, created_at_utc: text, problem: oneOf(...clipProblems) });
+const brokenShapeNoTime = exact<Omit<BrokenTakeDto, "created_at_utc">>({ take_id: isHex, problem: oneOf(...clipProblems) });
+const brokenTake: Check = v => brokenShapeWithTime(v) || brokenShapeNoTime(v);
 const replies = [
   exact<Variant<"disabled">>({ kind: oneOf("disabled"), reason: oneOf(...libraryReasons), only_tv: bool }),
   exact<Variant<"blocked">>({ kind: oneOf("blocked"), code: oneOf(...blocks), message: text, only_tv: bool }),
   exact<Variant<"ready">>({ kind: oneOf("ready"), saved_count: count, min_trim_ms: positive, library_ready: bool, only_tv: bool }),
-  exact<Variant<"takes">>({ kind: oneOf("takes"), takes: v => Array.isArray(v) && v.every(take) }),
+  exact<{ kind: "takes"; takes: ReviewTakeDto[] }>({ kind: oneOf("takes"), takes: v => Array.isArray(v) && v.every(take) }),
+  exact<{ kind: "takes"; takes: ReviewTakeDto[]; broken: BrokenTakeDto[] }>({
+    kind: oneOf("takes"),
+    takes: v => Array.isArray(v) && v.every(take),
+    broken: v => Array.isArray(v) && v.every(brokenTake),
+  }),
   exact<Variant<"media_grant">>({ kind: oneOf("media_grant"), take_id: isHex, media_token: isHex, bytes, duration_ms: positive }),
   exact<Variant<"closed">>({ kind: oneOf("closed") }),
   exact<Variant<"trimmed">>({ kind: oneOf("trimmed"), take }),
