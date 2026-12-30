@@ -31,17 +31,24 @@ export function ForgeApp(props: { source?: ProjectSource }) {
   // in sessionStorage only so a mid-session webview reload stays in the active project while
   // a full app restart still opens on the picker. Diagnostic mount logs track unexpected reloads.
   const [opened, setOpenedRaw] = createSignal<number | undefined>(readOpened());
-  const setOpened = (id: number | undefined) => { writeOpened(id); setOpenedRaw(id); };
+  const [openNotice, setOpenNotice] = createSignal<string | undefined>();
+  const setOpened = (id: number | undefined, notice?: string) => {
+    setOpenNotice(notice);
+    writeOpened(id);
+    setOpenedRaw(id);
+  };
   onMount(() => log.info("forge", `ForgeApp MOUNTED (opened restored = ${opened() ?? "undefined"})`));
   onCleanup(() => log.info("forge", "ForgeApp CLEANUP (being torn down / reloaded)"));
   createEffect(() => log.info("forge", `opened := ${opened() ?? "undefined"}`));
   return (
     <Show
       when={opened() != null}
-      fallback={<WorkspacePicker onOpen={(id) => setOpened(id)} />}
+      fallback={<WorkspacePicker onOpen={(id, notice) => setOpened(id, notice)} />}
     >
       <AppFrame
         source={props.source}
+        initialNotice={openNotice()}
+        onDismissInitialNotice={() => setOpenNotice(undefined)}
         onHome={() => { log.warn("forge", "onHome() → setOpened(undefined) [brand clicked?]"); setOpened(undefined); }}
         onOpenProject={(id) => setOpened(id)}
       />

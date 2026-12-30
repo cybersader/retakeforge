@@ -9,6 +9,7 @@ import { stateLabel } from "../../lib/takeStates";
 import { followRange, footageOf } from "../../lib/previewRange";
 import { actionButtonTitle, keepUnchanged, visibleActionDefs } from "../../lib/actions";
 import { countLabel } from "../../lib/countLabel";
+import { captureActionError, NOTE_NOT_SAVED_HINT, sanitizeLogError } from "../../lib/failureMessages";
 import { inspectorEmptyLabel, takeStateBadgeTitle } from "../../lib/creatorUi";
 import { loadRewindSeconds, rewindHint, rewindLabel, rewindSeconds } from "../../lib/rewindSeconds";
 import { ACTION_CATALOG, keysForEntry } from "../../lib/actionCatalog";
@@ -114,6 +115,7 @@ function TakeInspector(props: {
   noteOf: string | undefined;
   note: string;
   onNote: (takeKey: string, text: string) => void;
+  autosaveFailed?: boolean;
   live: boolean;
   segName: string;
   take: TakeTileData | undefined;
@@ -170,6 +172,11 @@ function TakeInspector(props: {
           fallback={<div class="min-h-12 rounded border border-border bg-surface-inset p-2 text-[11px] text-text-secondary">Open a Take to write a note.</div>}
         >
           {(take) => <TakeNote body={props.note} save={(text) => props.onNote(take, text)} />}
+        </Show>
+        <Show when={props.autosaveFailed && props.noteOf}>
+          <p role="alert" data-rf-name="Note save failed" class="mt-1 text-[10px] leading-snug text-warn">
+            {NOTE_NOT_SAVED_HINT}
+          </p>
         </Show>
         {/* Keep publishing toggles (such as YouTube description inclusion) in Export-Prep
             rather than Capture-Edit; capture notes stay curator-only. */}
@@ -765,9 +772,13 @@ export function CaptureEdit(props: { active?: () => boolean }) {
     !previewActive() &&
     capture.status("capture.start", { source: "ui" }).available;
   const startCapture = () => {
-    void capture.run("capture.start", { source: "ui" }).catch((error) =>
-      log.warn("action", `capture.start failed: ${error}`),
-    );
+    void capture.run("capture.start", { source: "ui" }).catch((error) => {
+      log.warn("action", "Recording did not start", {
+        command: "capture.start",
+        error: sanitizeLogError(error),
+      });
+      showActionNotice(captureActionError("capture.start", error));
+    });
   };
   const [hasEverStreamed, setHasEverStreamed] = createSignal(false);
   createEffect(() => {
@@ -869,11 +880,14 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   // A key that can do nothing says why, in the place where the buttons are.
   const [refusal, setRefusal] = createSignal("");
   let refusalTimer: ReturnType<typeof setTimeout> | undefined;
+  const showActionNotice = (message: string) => {
+    clearTimeout(refusalTimer);
+    setRefusal(message);
+    refusalTimer = setTimeout(() => setRefusal(""), 4500);
+  };
   createEffect(on(refusedCommand, (refused) => {
     if (!modeActive() || !refused?.command.startsWith("capture.")) return;
-    clearTimeout(refusalTimer);
-    setRefusal(refused.reason);
-    refusalTimer = setTimeout(() => setRefusal(""), 4500);
+    showActionNotice(refused.reason);
   }, { defer: true }));
   onCleanup(() => clearTimeout(refusalTimer));
   useCapturePreviewContext(() => ({
@@ -942,9 +956,13 @@ export function CaptureEdit(props: { active?: () => boolean }) {
   const fireAction = (actionBarId: string, press: Event) => {
     const commandId = actionCommand(actionBarId);
     if (!commandId) return;
-    void capture.run(commandId, { source: "ui", ageMs: pressAge(press) }).catch((error) =>
-      log.warn("action", `${commandId} failed: ${error}`),
-    );
+    void capture.run(commandId, { source: "ui", ageMs: pressAge(press) }).catch((error) => {
+      log.warn("action", "Capture command not applied", {
+        command: commandId,
+        error: sanitizeLogError(error),
+      });
+      showActionNotice(captureActionError(commandId, error));
+    });
   };
   void loadRewindSeconds();
   const actionItems = createMemo<ActionItem[]>((before) =>
@@ -1516,6 +1534,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
               const segment = proj.project.segments.find((s) => s.takes.some((t) => t.id === id));
               if (segment) proj.actions.setTakeNote(segment.id, id, text);
             }}
+            autosaveFailed={Boolean(stream().autosave_failed)}
             take={previewTake()}
             transcriptSelection={transcriptSelection()}
             transcriptDesktopAvailable={hasTauri()}

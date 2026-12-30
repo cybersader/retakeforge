@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import { log } from "../logger";
+import { sanitizeLogError } from "./failureMessages";
 import { hasTauri } from "./globalKeymap";
 import { stateLabel } from "./takeStates";
 import { fmtChapter } from "../demo/sampleProject";
@@ -75,15 +76,29 @@ export function createProjectExport(totalOutputMs: () => number, quick = false) 
         outputPath: target.path,
         allowOverwrite: !target.changed,
       });
-      log.info("action", `export_project result: ${JSON.stringify(result)}`);
+      if (result.success) {
+        log.info("action", "Export finished", {
+          command: "export_project",
+          gops: result.gops_exported ?? 0,
+          has_warning: Boolean(result.warning),
+        });
+      } else {
+        log.warn("action", "Video not exported", {
+          command: "export_project",
+          error: sanitizeLogError(result.error ?? "unknown"),
+        });
+      }
       const saved = exportedText(result.output_path ?? target.path, lengthMs);
       setStatus(result.success ? saved : "");
-      setWarning(result.success ? result.warning ?? "" : result.error ?? "Could not save the video.");
+      setWarning(result.success ? result.warning ?? "" : result.error ?? "Could not save the video. Choose another folder and try again.");
     } catch (error) {
-      log.error("action", `export failed: ${error}`);
+      log.error("action", "Video not exported", {
+        command: "export_project",
+        error: sanitizeLogError(error),
+      });
       setStatus("");
       // ProjectExport::capture rejects before the backend can return an ExportResult.
-      setWarning(error === projectChanged ? projectChanged : "Could not export the video. Check the log for details.");
+      setWarning(error === projectChanged ? projectChanged : "Could not export the video. Check disk space or folder permissions and try again.");
     }
   };
   const showAction = (message: string) => {

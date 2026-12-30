@@ -1,6 +1,8 @@
 import { createSignal } from "solid-js";
 import { countLabel } from "./countLabel";
+import { sanitizeLogError } from "./failureMessages";
 import { hasTauri } from "./globalKeymap";
+import { log } from "../logger";
 
 /** How far Rewind goes back, in seconds. The backend uses the same setting; this is for the words. */
 const [rewindSeconds, setRewindSeconds] = createSignal(10);
@@ -31,7 +33,10 @@ export async function loadRewindSeconds(): Promise<void> {
     const { invoke } = await import("@tauri-apps/api/core");
     noteRewindSeconds(await invoke<Record<string, unknown>>("get_settings"));
   } catch (error) {
-    console.warn("get_settings failed:", error);
+    log.warn("settings", "Rewind duration not loaded; using default 10 s", {
+      command: "get_settings",
+      error: sanitizeLogError(error),
+    });
   }
 }
 

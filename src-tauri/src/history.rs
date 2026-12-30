@@ -181,7 +181,13 @@ impl Step {
                 .is_ok()
             });
             if !placed {
-                tracing::error!(target: "retakeforge::project", seq, "A saved group found no Take");
+                tracing::error!(
+                    target: "retakeforge::project",
+                    command = "history_restore",
+                    project = target.id,
+                    seq,
+                    "A saved group found no Take"
+                );
             }
         }
         for (place, row) in newer {

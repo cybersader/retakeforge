@@ -100,7 +100,7 @@ impl StitcherError {
                 "The drive is full. Choose another drive."
             }
             Some(ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem) => {
-                "Can't write here. Choose another name or folder."
+                "Could not write to that folder. Choose another folder or check permissions."
             }
             Some(ErrorKind::NotFound) if matches!(self, Self::Publication(_)) => {
                 "The destination is gone. Choose another location."
@@ -111,6 +111,38 @@ impl StitcherError {
             _ => "Could not save the video. Check the log for details.",
         }
         .to_owned()
+    }
+
+    /// Concise system-level summary for logs without filesystem paths or chapter titles.
+    pub fn log_summary(&self) -> String {
+        match self {
+            Self::NoData => "no_data".to_string(),
+            Self::FfmpegNotFound => "ffmpeg_not_found".to_string(),
+            Self::FfmpegError(stderr) => {
+                crate::log_redact::sanitize_ffmpeg_error(stderr).to_string()
+            }
+            Self::Io(error) | Self::Footage(error) => match error.raw_os_error() {
+                Some(code) => format!("kind={:?} os_error={code}", error.kind()),
+                None => format!("kind={:?}", error.kind()),
+            },
+            Self::InvalidPath => "invalid_path".to_string(),
+            Self::Publication(error) => {
+                if error.is::<media_backend::PlaybackFailure>() {
+                    "playback_check_failed".to_string()
+                } else if error.is::<media_backend::DestinationAppeared>() {
+                    "destination_appeared".to_string()
+                } else if error.is::<media_backend::DestinationExists>() {
+                    "destination_exists".to_string()
+                } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
+                    match io.raw_os_error() {
+                        Some(code) => format!("kind={:?} os_error={code}", io.kind()),
+                        None => format!("kind={:?}", io.kind()),
+                    }
+                } else {
+                    "publication_failed".to_string()
+                }
+            }
+        }
     }
 }
 
@@ -171,10 +203,10 @@ pub fn export_to_file(
     // Count total frames
     let total_frames: usize = gops.iter().map(|g| g.frames.len()).sum();
     tracing::info!(
-        "Exporting {} GOPs ({} frames) to {:?}",
+        "Exporting {} GOPs ({} frames) to {}",
         gops.len(),
         total_frames,
-        output_path
+        crate::log_redact::path_hint(&output_path)
     );
 
     // Write all frames to a single FLV file
@@ -207,7 +239,10 @@ pub fn export_to_file(
         |destination| run_ffmpeg_remux(&flv_path, &metadata_path, destination),
     )?;
 
-    tracing::info!("Export complete: {:?}", output_path);
+    tracing::info!(
+        "Export complete: {}",
+        crate::log_redact::path_hint(&output_path)
+    );
     Ok(ExportedFile {
         path: output_path,
         warning,
@@ -266,10 +301,10 @@ pub fn export_gops_with_chapters_and_overwrite<R: GroupReader + ?Sized>(
     let folder = WorkingFolder::new(work_dir)?;
 
     tracing::info!(
-        "Exporting project cut: {} GOPs, {} chapters → {:?}",
+        "Exporting project cut: {} GOPs, {} chapters -> {}",
         groups.count(),
         chapters.len(),
-        output_path
+        crate::log_redact::path_hint(&output_path)
     );
 
     let flv_path = folder.join(work::FLV);
@@ -293,7 +328,10 @@ pub fn export_gops_with_chapters_and_overwrite<R: GroupReader + ?Sized>(
         allow_overwrite,
         |destination| run_ffmpeg_remux(&flv_path, &metadata_path, destination),
     )?;
-    tracing::info!("Project export complete: {:?}", output_path);
+    tracing::info!(
+        "Project export complete: {}",
+        crate::log_redact::path_hint(&output_path)
+    );
     Ok(ExportedFile {
         path: output_path,
         warning,
@@ -381,7 +419,7 @@ fn write_chapters(
         ));
     }
     std::fs::write(path, &content)?;
-    tracing::info!("Wrote {} chapters to {:?}", chapters.len(), path);
+    tracing::info!("Wrote {} chapters to metadata file", chapters.len());
     Ok(chapters)
 }
 
@@ -538,9 +576,9 @@ pub(crate) fn run_ffmpeg_remux(
     output: &Path,
 ) -> Result<(), StitcherError> {
     tracing::info!(
-        "Running FFmpeg remux: {:?} -> {:?} (with chapters)",
-        input,
-        output
+        "Running FFmpeg remux: {} -> {} (with chapters)",
+        crate::log_redact::path_hint(input),
+        crate::log_redact::path_hint(output)
     );
 
     let result = EXPORTS
@@ -573,7 +611,12 @@ pub(crate) fn run_ffmpeg_remux(
     let stderr = String::from_utf8_lossy(&result.stderr);
     // A stream-copy input diagnostic alone must not bypass the fallback playback check.
     if !result.status.success() || ffmpeg_write_error(&stderr).is_some() {
-        tracing::error!("FFmpeg stderr: {}", stderr);
+        tracing::error!(
+            command = "ffmpeg_remux",
+            exit_code = result.status.code(),
+            error = crate::log_redact::sanitize_ffmpeg_error(&stderr),
+            "Video remux not completed"
+        );
         return Err(StitcherError::FfmpegError(stderr.to_string()));
     }
     if !stderr.is_empty() {
@@ -613,7 +656,7 @@ mod tests {
         );
         assert!(StitcherError::FfmpegError("Permission denied".into())
             .user_message()
-            .contains("another name or folder"));
+            .contains("another folder or check permissions"));
         assert!(!StitcherError::FfmpegError("private file path".into())
             .user_message()
             .contains("private"));

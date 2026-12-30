@@ -58,7 +58,7 @@ export function SegmentCard(props: SegmentCardProps): JSX.Element {
 
   function commitRename() {
     const label = editLabel().trim();
-    log.info("segment", `rename segment ${props.segment.id}`, { label });
+    log.info("segment", "rename segment", { segment: props.segment.id });
     renameSegment(props.segment.id, label || null);
     setEditing(false);
   }

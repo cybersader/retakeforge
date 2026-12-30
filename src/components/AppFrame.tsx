@@ -58,14 +58,25 @@ const MODES: Array<{ id: ModeId; label: string; key: string; comp: Component; ex
   { id: "export-prep", label: "Export-Prep", key: "4", comp: ExportPrep },
 ];
 
-export function AppFrame(props: { source?: ProjectSource; onHome?: () => void; onOpenProject?: (id: number) => void }) {
+export function AppFrame(props: {
+  source?: ProjectSource;
+  onHome?: () => void;
+  onOpenProject?: (id: number) => void;
+  initialNotice?: string;
+  onDismissInitialNotice?: () => void;
+}) {
   return (
     <CommandRegistryProvider>
       <ProjectProvider source={props.source}>
         <CaptureCommandProvider>
           <MonitorFollowProvider>
             <ObsControlProvider>
-              <Shell onHome={props.onHome} onOpenProject={props.onOpenProject} />
+              <Shell
+                onHome={props.onHome}
+                onOpenProject={props.onOpenProject}
+                initialNotice={props.initialNotice}
+                onDismissInitialNotice={props.onDismissInitialNotice}
+              />
             </ObsControlProvider>
           </MonitorFollowProvider>
         </CaptureCommandProvider>
@@ -102,7 +113,12 @@ const SRC_BADGE: Record<string, { label: string; short: string; cls: string; ico
   error: { label: "BACKEND ERROR", short: "!", cls: "bg-danger/15 text-danger border border-danger/40", icon: "x" },
 };
 
-function Shell(props: { onHome?: () => void; onOpenProject?: (id: number) => void }) {
+function Shell(props: {
+  onHome?: () => void;
+  onOpenProject?: (id: number) => void;
+  initialNotice?: string;
+  onDismissInitialNotice?: () => void;
+}) {
   const proj = useProject();
   const registry = useCommandRegistry();
   const monitorFollow = useMonitorFollow();
@@ -466,6 +482,28 @@ function Shell(props: { onHome?: () => void; onOpenProject?: (id: number) => voi
           </div>
         )}
       </Show>
+      <Show when={props.initialNotice}>
+        {(notice) => (
+          <div
+            data-fr="studio-banner"
+            data-rf-name="Recovered backup notice"
+            role="status"
+            class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1.5 text-xs"
+          >
+            <Icon name="alert" size={13} class="shrink-0 text-warn" />
+            <span class="min-w-0 flex-1 text-text-primary">{notice()}</span>
+            <button
+              type="button"
+              onClick={() => props.onDismissInitialNotice?.()}
+              title="Dismiss"
+              aria-label="Dismiss"
+              class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+            >
+              <Icon name="x" size={13} />
+            </button>
+          </div>
+        )}
+      </Show>
       <Show when={showPortNag()}>
         <div class="flex shrink-0 items-center gap-2 border-b border-warn/40 bg-warn/15 px-3 py-1 text-xs">
           <Icon name="alert" size={13} class="shrink-0 text-warn" />
@@ -581,6 +619,7 @@ function Shell(props: { onHome?: () => void; onOpenProject?: (id: number) => voi
         open={issueOpen()}
         launcher={hasTauriDiagHost() ? "studio" : "browser_sandbox"}
         onClose={() => setIssueOpen(false)}
+        onUnavailable={(reason) => setNewProjectError(reason)}
       />
     </div>
   );

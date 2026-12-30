@@ -267,8 +267,8 @@ impl SessionMetadata {
     /// Rename a segment. Pass None to clear the custom label (reverts to auto-numbering).
     pub fn rename_segment(&mut self, segment_id: SegmentId, label: Option<String>) -> bool {
         if let Some(segment) = self.segments.iter_mut().find(|s| s.id == segment_id) {
-            segment.label = label.clone();
-            tracing::info!("Renamed segment {} to {:?}", segment_id, label);
+            segment.label = label;
+            tracing::info!(segment = segment_id, "Renamed segment");
             true
         } else {
             false
@@ -426,7 +426,10 @@ impl SessionFile {
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(path, json).map_err(|e| e.to_string())?;
-        tracing::info!("Session saved to {}", path.display());
+        tracing::info!(
+            file = %crate::log_redact::path_hint(path),
+            "Session saved"
+        );
         Ok(())
     }
 
@@ -527,7 +530,11 @@ impl SessionFile {
     pub fn load(path: &Path) -> Result<Self, String> {
         let contents = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let file: SessionFile = serde_json::from_str(&contents).map_err(|e| e.to_string())?;
-        tracing::info!("Session loaded from {} (v{})", path.display(), file.version);
+        tracing::info!(
+            file = %crate::log_redact::path_hint(path),
+            version = file.version,
+            "Session loaded"
+        );
         Ok(file)
     }
 
