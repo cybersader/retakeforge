@@ -22,6 +22,14 @@ on:
         description: "Minutes for the 1080p30 long recording case (default 120 for 2 hours)"
         required: false
         default: "120"
+      random_minutes:
+        description: "Minutes for the seeded random recording case (default 20)"
+        required: false
+        default: "20"
+      random_seed:
+        description: "Optional integer seed for the random case (same seed, same presses)"
+        required: false
+        default: "20261229"
 
 permissions:
   contents: read
@@ -51,6 +59,7 @@ jobs:
     name: Creator ${{ matrix.name }} (${{ matrix.system }})
     needs: build
     strategy:
+      max-parallel: 4
       fail-fast: false
       matrix:
         include:
@@ -61,6 +70,9 @@ jobs:
           - { name: close-fedora, run: "close.py", package: rpm, system: fedora, timeout: 45 }
           - { name: preview-ubuntu, run: "preview.py 6", package: deb, system: ubuntu, timeout: 55 }
           - { name: rewind-ubuntu, run: "rewind.py", package: deb, system: ubuntu, timeout: 45 }
+          - { name: mix-ubuntu, run: "mix.py", package: deb, system: ubuntu, timeout: 45 }
+          - { name: guide-ubuntu, run: "guide.py", package: deb, system: ubuntu, is_guide: true, timeout: 45 }
+          - { name: random-ubuntu, run: "random.py", package: deb, system: ubuntu, is_random: true, timeout: 60 }
           - { name: long-ubuntu, run: "long.py", package: deb, system: ubuntu, is_long: true, timeout: 240 }
           - { name: old-ubuntu, run: "old.py", package: deb, system: ubuntu, old_tag: "v0.1.0-alpha.18", timeout: 45 }
           - { name: old-fedora, run: "old.py", package: rpm, system: fedora, old_tag: "v0.1.0-alpha.18", timeout: 45 }
@@ -81,10 +93,15 @@ jobs:
         env:
           REPEATS: ${{ inputs.repeats || '1' }}
           LONG_MINUTES: ${{ inputs.long_minutes || '120' }}
+          RANDOM_MINUTES: ${{ inputs.random_minutes || '20' }}
+          RANDOM_SEED: ${{ inputs.random_seed || '20261229' }}
+          TARGET_BRANCH: ${{ inputs.branch || 'next/alpha.19' }}
           JOB_TIMEOUT_MIN: ${{ matrix.timeout || 60 }}
           SMALL_MB: ${{ matrix.small_mb || '' }}
           OLD_TAG: ${{ matrix.old_tag || '' }}
           IS_LONG: ${{ matrix.is_long && '1' || '' }}
+          IS_GUIDE: ${{ matrix.is_guide && '1' || '' }}
+          IS_RANDOM: ${{ matrix.is_random && '1' || '' }}
         run: |
           set -euo pipefail
           chmod 755 longrun/creator/setup.sh longrun/creator/*.py
@@ -103,6 +120,12 @@ jobs:
           read -ra cmd <<< "${{ matrix.run }}"
           if [[ -n "${IS_LONG}" ]]; then
             cmd+=("${LONG_MINUTES}")
+          elif [[ -n "${IS_RANDOM}" ]]; then
+            cmd+=("${RANDOM_MINUTES}" "${RANDOM_SEED}")
+          elif [[ -n "${IS_GUIDE}" ]]; then
+            git fetch origin "${TARGET_BRANCH}" --depth=1
+            git show "FETCH_HEAD:docs-site/src/content/docs/getting-started/first-recording.md" > out/first-recording.md
+            cmd+=("out/first-recording.md")
           elif [[ -n "${OLD_TAG}" ]]; then
             cmd+=("${new_pkg[0]}" "${{ matrix.system }}")
           fi

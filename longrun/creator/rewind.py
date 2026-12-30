@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Case 5: Rewind (from feat/rewind-goes-back / PR 69): 5 s, twice in a row, held key, mark then Rewind.
-Skips cleanly with a clear line if the Rewind button has no seconds on the tested build.
+"""Case 5: Rewind (5 s, twice, held key, mark, paused, right after Resume, after Retry, after New Segment,
+while an older Take is open, right before OBS stops, and close/reopen/export).
+Skips cleanly with a clear line if the Rewind button has no seconds (for example on v0.1.0-alpha.18).
 """
 import json
-import os
 import re
 import sys
 import time
@@ -37,7 +37,7 @@ def set_rewind_5s():
 def fresh_recording(label):
     lib.stop_obs()
     lib.stop_app()
-    lib.app_sh("rm -rf /rf/.local/share/com.retakeforge.app/projects /rf/.local/share/com.retakeforge.app/app-state.json 2>/dev/null || true")
+    lib.app_sh("rm -rf /rf/.local/share/com.retakeforge.app/projects /rf/.local/share/com.retakeforge.app/app-state.json /rf/exports/* 2>/dev/null || true")
     set_rewind_5s()
     lib.start_app()
     lib.create_project(label)
@@ -81,7 +81,7 @@ def main():
     time.sleep(6)
     a1 = export_and_analyze("5s")
     lib.say(
-        f"5 s Rewind kept prefix and left out ~5 s (frames={a1['frame_count'] if a1 else 0}, cuts={a1['cuts'] if a1 else None})",
+        f"A (5 s): kept prefix and left out ~5 s (frames={a1['frame_count'] if a1 else 0}, cuts={a1['cuts'] if a1 else None})",
         a1 is not None and a1["frame_count"] >= 330 and len(a1["cuts"]) == 1 and 90 <= a1["cuts"][0]["delta"] <= 240,
     )
 
@@ -94,7 +94,7 @@ def main():
     time.sleep(6)
     a2 = export_and_analyze("twice")
     lib.say(
-        f"twice in a row left out ~10 s and kept earliest prefix (frames={a2['frame_count'] if a2 else 0}, cuts={a2['cuts'] if a2 else None})",
+        f"B (twice): left out ~10 s and kept earliest prefix (frames={a2['frame_count'] if a2 else 0}, cuts={a2['cuts'] if a2 else None})",
         a2 is not None and a2["frame_count"] >= 300 and len(a2["cuts"]) == 1 and 210 <= a2["cuts"][0]["delta"] <= 420,
     )
 
@@ -109,16 +109,16 @@ def main():
     time.sleep(6)
     a3 = export_and_analyze("held")
     lib.say(
-        f"held key fired only one rewind (frames={a3['frame_count'] if a3 else 0}, cuts={a3['cuts'] if a3 else None})",
+        f"C (held key): fired only one rewind (frames={a3['frame_count'] if a3 else 0}, cuts={a3['cuts'] if a3 else None})",
         a3 is not None and a3["frame_count"] >= 330 and len(a3["cuts"]) == 1 and 90 <= a3["cuts"][0]["delta"] <= 240,
     )
 
     # D. Mark then Rewind
     fresh_recording("mark")
     time.sleep(5)
-    lib.key("m", wait=0.5)  # early mark (should survive)
+    lib.key("m", wait=0.5)
     time.sleep(8)
-    lib.key("m", wait=0.5)  # late mark inside last 5 s (should move to abandoned tail)
+    lib.key("m", wait=0.5)
     time.sleep(2)
     lib.key("shift+r", wait=1.0)
     time.sleep(4)
@@ -126,19 +126,136 @@ def main():
     lib.stop_obs()
     time.sleep(2.5)
     proj = lib.read_project()
-    active_marks = []
-    abandoned_marks = []
-    if proj:
-        for s in proj.get("segments", []):
-            for t in s.get("takes", []):
-                if t.get("state") == "active":
-                    active_marks.extend(t.get("markers", []))
-                elif t.get("state") == "abandoned":
-                    abandoned_marks.extend(t.get("markers", []))
+    active_marks = [m for s in (proj or {}).get("segments", []) for t in s.get("takes", []) if t.get("state") == "active" for m in t.get("markers", [])]
+    abandoned_marks = [m for s in (proj or {}).get("segments", []) for t in s.get("takes", []) if t.get("state") == "abandoned" for m in t.get("markers", [])]
     lib.say(
-        f"mark before cut survived and mark in rewound tail moved out (active={len(active_marks)} abandoned={len(abandoned_marks)})",
+        f"D (mark then Rewind): early mark survived and tail mark moved out (active={len(active_marks)} abandoned={len(abandoned_marks)})",
         len(active_marks) == 1 and len(abandoned_marks) == 1,
     )
+
+    # E. Rewind while paused
+    fresh_recording("paused")
+    time.sleep(14)
+    lib.key("space", wait=1.0)
+    lib.key("shift+r", wait=1.2)
+    lib.picture("rewind-while-paused")
+    lib.key("space", wait=1.0)
+    time.sleep(5)
+    a_p = export_and_analyze("paused")
+    proj_p = lib.read_project()
+    ab_p = [t for s in (proj_p or {}).get("segments", []) for t in s.get("takes", []) if t.get("state") == "abandoned"]
+    lib.say(
+        f"E (while paused): kept prefix and left out tail across pause (frames={a_p['frame_count'] if a_p else 0} ab={len(ab_p)} cuts={a_p['cuts'] if a_p else None})",
+        a_p is not None and len(ab_p) >= 1 and a_p["frame_count"] >= 330 and len(a_p["cuts"]) == 1 and a_p["cuts"][0]["delta"] >= 150,
+    )
+
+    # F. Rewind right after Resume (must keep everything before Pause intact)
+    fresh_recording("after-resume")
+    time.sleep(10)
+    lib.key("space", wait=2.5)
+    lib.key("space", wait=0.25)
+    lib.key("shift+r", wait=0.8)
+    lib.picture("rewind-after-resume")
+    time.sleep(5)
+    a_res = export_and_analyze("after-resume")
+    first_span_frames = a_res["spans"][0][2] if a_res and a_res.get("spans") else 0
+    lib.say(
+        f"F (right after Resume): kept entire pre-pause Take intact (first_span={first_span_frames} total={a_res['frame_count'] if a_res else 0})",
+        a_res is not None and first_span_frames >= 240 and a_res["bad_frames"] == 0,
+    )
+
+    # G. Rewind right after Retry (Alternative stays untouched)
+    fresh_recording("after-retry")
+    time.sleep(10)
+    lib.key("r", wait=0.4)
+    lib.key("shift+r", wait=0.8)
+    lib.picture("rewind-after-retry")
+    time.sleep(6)
+    a_ret = export_and_analyze("after-retry")
+    proj_ret = lib.read_project()
+    takes_ret = proj_ret["segments"][0]["takes"] if proj_ret and proj_ret.get("segments") else []
+    alt_ok = len(takes_ret) >= 2 and takes_ret[0].get("state") == "alternative" and takes_ret[0].get("duration_ms", 0) >= 8000
+    lib.say(
+        f"G (after Retry): Alternative untouched and replacement recorded (alt_ok={alt_ok} states={[t.get('state') for t in takes_ret]} frames={a_ret['frame_count'] if a_ret else 0})",
+        alt_ok and a_ret is not None and a_ret["frame_count"] >= 150 and a_ret["bad_frames"] == 0,
+    )
+
+    # H. Rewind right after New Segment (Segment 1 stays untouched)
+    fresh_recording("after-seg")
+    time.sleep(10)
+    lib.key("n", wait=0.4)
+    lib.key("shift+r", wait=0.8)
+    lib.picture("rewind-after-seg")
+    time.sleep(6)
+    a_seg = export_and_analyze("after-seg")
+    proj_seg = lib.read_project()
+    segs = (proj_seg or {}).get("segments", [])
+    seg1_takes = segs[0]["takes"] if len(segs) >= 1 else []
+    seg1_intact = (
+        len(segs) >= 2
+        and len([t for t in seg1_takes if t.get("state") == "abandoned"]) == 0
+        and sum(t.get("duration_ms", 0) for t in seg1_takes if t.get("state") == "active") >= 8000
+    )
+    lib.say(
+        f"H (after New Segment): Segment 1 untouched, OUT only in Segment 2 (seg1_intact={seg1_intact} frames={a_seg['frame_count'] if a_seg else 0})",
+        seg1_intact and a_seg is not None and a_seg["frame_count"] >= 420 and a_seg["bad_frames"] == 0,
+    )
+
+    # I. Rewind while an older Take is open in preview
+    fresh_recording("older-open")
+    time.sleep(11)
+    lib.key("t", wait=0.6)
+    icons = lib.find_play_icons(lib.picture())
+    if icons:
+        lib.click_xy(icons[0][0], icons[0][1], wait=1.5)
+    time.sleep(10)
+    lib.key("shift+r", wait=1.0)
+    lib.picture("rewind-while-older-open")
+    lib.key("Escape", wait=0.8)
+    time.sleep(5)
+    a_old = export_and_analyze("older-open")
+    proj_old = lib.read_project()
+    takes_old = proj_old["segments"][0]["takes"] if proj_old and proj_old.get("segments") else []
+    take1_ok = len(takes_old) >= 3 and takes_old[0].get("state") == "active" and takes_old[0].get("duration_ms", 0) >= 9500
+    has_ab_after = any(t.get("state") == "abandoned" for t in takes_old[1:])
+    lib.say(
+        f"I (older Take open): older Take stayed intact and live Take rewound (take1_ok={take1_ok} ab_after={has_ab_after} frames={a_old['frame_count'] if a_old else 0})",
+        take1_ok and has_ab_after and a_old is not None and a_old["bad_frames"] == 0 and len(a_old["cuts"]) == 1,
+    )
+
+    # J. Rewind right before OBS stops, AND close, reopen, play, export
+    fresh_recording("before-stop")
+    time.sleep(14)
+    lib.key("shift+r", wait=0.6)
+    a_stop = export_and_analyze("before-stop")
+    lib.say(
+        f"J1 (last thing before OBS stops): kept prefix exported cleanly (frames={a_stop['frame_count'] if a_stop else 0} cuts={len(a_stop['cuts']) if a_stop else -1})",
+        a_stop is not None and 180 <= a_stop["frame_count"] <= 360 and len(a_stop["cuts"]) == 0 and a_stop["bad_frames"] == 0,
+    )
+
+    fresh_recording("close-reopen")
+    time.sleep(14)
+    lib.key("shift+r", wait=0.8)
+    time.sleep(5)
+    lib.picture("rewind-before-close")
+    lib.close_window()
+    for _ in range(30):
+        if not lib.app_running():
+            break
+        time.sleep(0.5)
+    lib.stop_obs()
+    time.sleep(1.5)
+    lib.start_app()
+    reopened = lib.open_existing_project("rewind-close-reopen")
+    played, luma, diff, refused = lib.play_take(row=0, label="rewind-reopen-play")
+    dest_cr = "/rf/exports/rewind-close-reopen.mp4"
+    ok_cr = lib.export_mp4(dest_cr, name="rewind-cr-export")
+    a_cr = lib.analyze_app_mp4(dest_cr) if ok_cr else None
+    lib.say(
+        f"J2 (close, reopen, play, export after Rewind): reopened={reopened} played={played} (luma={luma} diff={diff}) frames={a_cr['frame_count'] if a_cr else 0}",
+        reopened and played and a_cr is not None and a_cr["frame_count"] >= 330 and len(a_cr["cuts"]) == 1 and 90 <= a_cr["cuts"][0]["delta"] <= 240 and a_cr["seeks_ok"] == a_cr["seeks_total"],
+    )
+
     lib.finish("rewind")
 
 

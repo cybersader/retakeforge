@@ -1067,6 +1067,16 @@ for t in seek_targets:
     if r.returncode == 0 and not r.stderr:
         seeks_ok += 1
 
+spans = []
+for c in counters:
+    if c < 0:
+        continue
+    if not spans or (c - spans[-1][1]) % WRAP != 1:
+        spans.append([c, c, 1])
+    else:
+        spans[-1][1] = c
+        spans[-1][2] += 1
+
 out = {
     "duration_s": round(dur, 3),
     "frame_count": len(counters),
@@ -1074,6 +1084,7 @@ out = {
     "bad_frames": bad_frames,
     "duplicates": len(dups),
     "cuts": cuts,
+    "spans": spans,
     "chapters": chapter_checks,
     "flash_count": len(flashes),
     "beep_pairs": len(offsets_ms),
@@ -1096,35 +1107,78 @@ print(json.dumps(out))
     return json.loads(r.stdout.decode("utf8"))
 
 
-def proc_metrics():
-    """Return (app_rss_mib, tree_pss_mib, obs_rss_mib, cpu_jiffies_total) from /proc without python in app."""
+def read_player_clock():
+    """Read the Take player clock 'MM:SS / MM:SS' at bottom-right of the preview pane."""
+    raw = tools(
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "x11grab", "-draw_mouse", "0",
+        "-video_size", "130x42", "-i", ":99+1290,498", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-",
+        capture=True,
+    ).stdout
+    if not raw:
+        return None
+    big = tools(
+        "nice", "-n", "19", "convert", "-", "-colorspace", "Gray", "-resize", "300%", "-negate", "png:-",
+        capture=True, input_bytes=raw,
+    ).stdout
+    if not big:
+        return None
+    txt = tools(
+        "nice", "-n", "19", "tesseract", "-", "-", "--psm", "7",
+        capture=True, input_bytes=big, env={"OMP_THREAD_LIMIT": "1"},
+    ).stdout.decode("utf8", "replace")
+    m = re.search(r"(\d{1,2}):(\d{2})\s*/\s*(\d{1,2}):(\d{2})", txt)
+    if not m:
+        return None
+    return int(m.group(1)) * 60 + int(m.group(2)), int(m.group(3)) * 60 + int(m.group(4))
+
+
+def proc_metrics_split():
+    """Return (prog_pss_mib, page_pss_mib, tree_pss_mib, app_rss_mib, obs_rss_mib, cpu_jiffies_total)."""
     sh = r'''
-app_rss=0; tree_pss=0; jiffies=0
+prog_pss=0; page_pss=0; tree_pss=0; app_rss=0; jiffies=0
 for p in /proc/[0-9]*; do
   [ -r "$p/comm" ] || continue
   comm=$(cat "$p/comm" 2>/dev/null) || continue
   cmd=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null || true)
   case "$comm:$cmd" in
-    retakeforge:*|*WebKit*:*|ffmpeg:*|*:*retakeforge*)
+    retakeforge:*|RetakeForge:*|*WebKit*:*|ffmpeg:*|*:*retakeforge*|*:*RetakeForge*)
       j=$(awk '{n=split($0,a,") "); split(a[2],b," "); print b[12]+b[13]}' "$p/stat" 2>/dev/null || echo 0)
       jiffies=$((jiffies + ${j:-0}))
       pss=$(awk '/^Pss:/{print $2}' "$p/smaps_rollup" 2>/dev/null || echo 0)
-      tree_pss=$((tree_pss + ${pss:-0}))
-      if [ "$comm" = retakeforge ]; then
-        rss=$(awk '/^Rss:/{print $2}' "$p/smaps_rollup" 2>/dev/null || echo 0)
-        app_rss=$((app_rss + ${rss:-0}))
-      fi
+      pss=${pss:-0}
+      tree_pss=$((tree_pss + pss))
+      case "$comm" in
+        retakeforge|RetakeForge)
+          prog_pss=$((prog_pss + pss))
+          rss=$(awk '/^Rss:/{print $2}' "$p/smaps_rollup" 2>/dev/null || echo 0)
+          app_rss=$((app_rss + ${rss:-0}))
+          ;;
+        *WebKit*)
+          page_pss=$((page_pss + pss))
+          ;;
+      esac
       ;;
   esac
 done
-awk -v a="$app_rss" -v t="$tree_pss" -v j="$jiffies" 'BEGIN{printf "%.1f %.1f %d\n", a/1024, t/1024, j}'
+awk -v pr="$prog_pss" -v pg="$page_pss" -v t="$tree_pss" -v a="$app_rss" -v j="$jiffies" \
+  'BEGIN{printf "%.1f %.1f %.1f %.1f %d\n", pr/1024, pg/1024, t/1024, a/1024, j}'
 '''
     a_out = app_sh(sh).strip().split()
     obs_out = tools_sh(
         "for p in /proc/[0-9]*; do [ \"$(cat $p/comm 2>/dev/null)\" = obs ] && awk '/VmRSS/{print $2/1024}' $p/status 2>/dev/null; done | head -n 1"
     ).strip()
-    app_rss = float(a_out[0]) if len(a_out) >= 3 else 0.0
-    tree_pss = float(a_out[1]) if len(a_out) >= 3 else 0.0
-    jiffies = int(a_out[2]) if len(a_out) >= 3 else 0
+    if len(a_out) >= 5:
+        prog_pss, page_pss, tree_pss, app_rss, jiffies = (
+            float(a_out[0]), float(a_out[1]), float(a_out[2]), float(a_out[3]), int(a_out[4])
+        )
+    else:
+        prog_pss = page_pss = tree_pss = app_rss = 0.0
+        jiffies = 0
     obs_rss = float(obs_out) if obs_out else 0.0
+    return prog_pss, page_pss, tree_pss, app_rss, obs_rss, jiffies
+
+
+def proc_metrics():
+    """Return (app_rss_mib, tree_pss_mib, obs_rss_mib, cpu_jiffies_total) from /proc without python in app."""
+    _, _, tree_pss, app_rss, obs_rss, jiffies = proc_metrics_split()
     return app_rss, tree_pss, obs_rss, jiffies
