@@ -1822,6 +1822,9 @@ pub fn stamp_press_boundary(before: &Project, after: &mut Project, press_ms: Opt
                 // Shouldn't happen (recording_take_id always points at a real take once set) --
                 // guard by arming the latch anyway rather than silently losing the press.
                 after.pending_press_started_ms = Some(press_ms);
+            } else {
+                // An earlier press that still waited for its Take has been overtaken by this one.
+                after.pending_press_started_ms = None;
             }
         }
         None if before.recording_take_id.is_some() => {

@@ -1044,3 +1044,23 @@ fn undo_of_new_take_leaves_the_end_of_a_discard_out() {
     assert_eq!(rows(&d.undo()), out);
     assert_eq!(rows(&d.redo()), [(Discarded, 0, 2), (Active, 3, 3)]);
 }
+
+/// Discard, New Take and New Segment before the next keyframe, and Undo of New Segment. The person began
+/// that Take, so it is no end of a mistake.
+#[test]
+fn a_new_take_does_not_inherit_the_press_of_the_discard() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(3_400);
+    discard(&d, 1);
+    d.say(100);
+    next(&d);
+    d.say(100);
+    let before = d.project();
+    let done = create_segment_impl(&d.app.project);
+    mutated_stamped(&d.app, before, done).unwrap();
+    d.say(700);
+    let undone = d.undo();
+    let good = [(Discarded, 0, 2), (Active, 3, 3)];
+    assert_eq!(rows(&undone), good);
+    assert_eq!(rows(&opened_again(&undone)), good);
+}
