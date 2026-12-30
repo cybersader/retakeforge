@@ -1,8 +1,10 @@
 # HOW TO START: copy this file to .github/workflows/temp-replay-matrix.yml on a temporary branch
-# (branch test/rehearsal holds the scripts), push, and run workflow_dispatch with:
-#   branch: branch, tag, or commit SHA to build and rehearse (default next/alpha.19)
-#   size: "release" (everything: 5h plain + 5h corner kept, pairs, menu, remote, phone, save, look-back, camera)
-#         or "short" (pairs, menu, remote, phone, save, corner, look-back on Ubuntu and Fedora once each)
+# (branch test/rehearsal holds the scripts), set TARGET_REF below to the commit SHA (or branch)
+# to rehearse, and push to branch test/release-replay (or run workflow_dispatch on the default branch).
+#   TARGET_REF: exact commit SHA or branch to build and rehearse (default next/alpha.19)
+#   MATRIX_SIZE: "release" (everything: 5h plain + 5h corner kept, pairs, menu, remote, phone, save, look-back, camera)
+#                or "short" (pairs, menu, remote, phone, save, corner, look-back on Ubuntu and Fedora once each)
+# Delete the temporary branch when done.
 # HOW TO READ THE RESULT: the final "Summary table" job prints one table of every case and its verdict.
 # Lessons preserved:
 # - Files ending in .mjs start with node also when they carry arguments (check the first token).
@@ -11,7 +13,14 @@
 # - One commit given at the top; at most 3 machines at a time; every script verifies on-screen state.
 name: Replay rehearsal matrix (temporary)
 
+env:
+  TARGET_REF: "next/alpha.19"
+  MATRIX_SIZE: "release"
+
 on:
+  push:
+    branches:
+      - test/release-replay
   workflow_dispatch:
     inputs:
       branch:
@@ -36,20 +45,22 @@ concurrency:
 
 jobs:
   plan:
-    name: Plan Replay matrix (${{ inputs.size || 'release' }})
+    name: Plan Replay matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       bundles: ${{ steps.pick.outputs.bundles }}
       matrix: ${{ steps.pick.outputs.matrix }}
       camera_matrix: ${{ steps.pick.outputs.camera_matrix }}
+      run_camera: ${{ steps.pick.outputs.run_camera }}
     steps:
       - id: pick
         shell: bash
         env:
-          SIZE: ${{ inputs.size || 'release' }}
+          SIZE: ${{ inputs.size || env.MATRIX_SIZE }}
         run: |
           if [[ "${SIZE}" == "release" ]]; then
+            echo "run_camera=true" >> "$GITHUB_OUTPUT"
             echo "bundles=appimage,deb,rpm" >> "$GITHUB_OUTPUT"
             cat <<'JSON' | tr -d '\n' | sed 's/^/matrix=/' >> "$GITHUB_OUTPUT"
           {"include":[
@@ -87,6 +98,7 @@ jobs:
           JSON
             echo "" >> "$GITHUB_OUTPUT"
           else
+            echo "run_camera=false" >> "$GITHUB_OUTPUT"
             echo "bundles=deb,rpm" >> "$GITHUB_OUTPUT"
             cat <<'JSON' | tr -d '\n' | sed 's/^/matrix=/' >> "$GITHUB_OUTPUT"
           {"include":[
@@ -111,7 +123,7 @@ jobs:
           fi
 
   build:
-    name: Build Linux packages (${{ inputs.branch || 'next/alpha.19' }})
+    name: Build Linux packages
     needs: plan
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -120,7 +132,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.branch || 'next/alpha.19' }}
+          ref: ${{ inputs.branch || env.TARGET_REF }}
           persist-credentials: false
       - id: rev
         shell: bash
@@ -207,7 +219,7 @@ jobs:
   camera:
     name: Replay ${{ matrix.name }}
     needs: [plan, build, run]
-    if: ${{ !cancelled() && (inputs.size || 'release') == 'release' }}
+    if: ${{ !cancelled() && needs.plan.outputs.run_camera == 'true' }}
     strategy:
       max-parallel: 2
       fail-fast: false
@@ -256,7 +268,7 @@ jobs:
       - name: Build single table of Replay results
         shell: bash
         env:
-          TESTED_REF: ${{ inputs.branch || 'next/alpha.19' }}
+          TESTED_REF: ${{ inputs.branch || env.TARGET_REF }}
           TESTED_COMMIT: ${{ needs.build.outputs.commit }}
           MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
           CAMERA_JSON: ${{ needs.plan.outputs.camera_matrix }}

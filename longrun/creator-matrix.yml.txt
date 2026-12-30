@@ -1,9 +1,10 @@
 # HOW TO START: copy this file to .github/workflows/temp-creator-matrix.yml on a temporary branch
-# (branch test/rehearsal holds the scripts), push, and run workflow_dispatch with:
-#   branch: branch, tag, or commit SHA to build and rehearse (default next/alpha.19)
-#   size: "release" (everything: 2h long, 5 random seeds, old alpha.18 + alpha.16, playprobe 5x, all OSes)
-#         or "short" (~25 min quick check on Ubuntu)
-#   repeats: 1 to 5 (default 1); delete the temporary branch when done.
+# (branch test/rehearsal holds the scripts), set TARGET_REF below to the commit SHA (or branch)
+# to rehearse, and push to branch test/release-creator (or run workflow_dispatch on the default branch).
+#   TARGET_REF: exact commit SHA or branch to build and rehearse (default next/alpha.19)
+#   MATRIX_SIZE: "release" (everything: 2h long, 5 random seeds, old alpha.18 + alpha.16, playprobe 5x, all OSes)
+#                or "short" (~25 min quick check on Ubuntu)
+# Delete the temporary branch when done.
 # HOW TO READ THE RESULT: the final "Summary table" job prints one table of every case and its verdict.
 #   Each job prints "ok" / "NOTE" / "WRONG" lines and one "RESULT <case>: PASS|FAIL|SKIP" line.
 #   "WRONG" fails the job; "NOTE" marks known advisories.
@@ -12,7 +13,15 @@
 #   at most 3 machines at a time; scripts verify on-screen state.
 name: Creator rehearsal matrix (temporary)
 
+env:
+  TARGET_REF: "next/alpha.19"
+  MATRIX_SIZE: "release"
+  REPEATS_DEFAULT: "1"
+
 on:
+  push:
+    branches:
+      - test/release-creator
   workflow_dispatch:
     inputs:
       branch:
@@ -41,7 +50,7 @@ concurrency:
 
 jobs:
   plan:
-    name: Plan matrix (${{ inputs.size || 'release' }})
+    name: Plan Creator matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -51,7 +60,7 @@ jobs:
       - id: pick
         shell: bash
         env:
-          SIZE: ${{ inputs.size || 'release' }}
+          SIZE: ${{ inputs.size || env.MATRIX_SIZE }}
         run: |
           if [[ "${SIZE}" == "release" ]]; then
             echo "bundles=deb,rpm" >> "$GITHUB_OUTPUT"
@@ -98,7 +107,7 @@ jobs:
           fi
 
   build:
-    name: Build Linux packages (${{ inputs.branch || 'next/alpha.19' }})
+    name: Build Linux packages
     needs: plan
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -107,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.branch || 'next/alpha.19' }}
+          ref: ${{ inputs.branch || env.TARGET_REF }}
           persist-credentials: false
       - id: rev
         shell: bash
@@ -141,7 +150,7 @@ jobs:
       - name: Run Creator rehearsal case
         shell: bash
         env:
-          REPEATS: ${{ inputs.repeats || '1' }}
+          REPEATS: ${{ inputs.repeats || env.REPEATS_DEFAULT }}
           TARGET_COMMIT: ${{ needs.build.outputs.commit }}
           JOB_TIMEOUT_MIN: ${{ matrix.timeout || 60 }}
           SMALL_MB: ${{ matrix.small_mb || '' }}
@@ -219,7 +228,7 @@ jobs:
       - name: Build single table of Creator results
         shell: bash
         env:
-          TESTED_REF: ${{ inputs.branch || 'next/alpha.19' }}
+          TESTED_REF: ${{ inputs.branch || env.TARGET_REF }}
           TESTED_COMMIT: ${{ needs.build.outputs.commit }}
           MATRIX_JSON: ${{ needs.plan.outputs.matrix }}
         run: |
