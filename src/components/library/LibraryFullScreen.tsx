@@ -1,6 +1,7 @@
 import type { Hints } from "../../lib/hint";
 import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { reviewSpeeds, type PrivateReviewController } from "../../lib/privateReview";
+import { clipScreenHint, resolveFullScreenClipButton, type RemoteWay } from "../../lib/remoteWays";
 import { pointerMoved, type RemoteKey } from "./libraryRemote";
 
 /** The controls leave the picture free again after this long without a key. */
@@ -10,6 +11,8 @@ const NOTICE_MS = 1800;
 export interface FullScreenKeys {
   /** Returns true when it used the key. */
   key(key: RemoteKey, repeat: boolean): boolean;
+  /** Returns true when Back was consumed inside full-screen playback (clip menu or -10 s rewind). */
+  back(): boolean;
   focus(): void;
 }
 
@@ -17,6 +20,7 @@ export interface LibraryFullScreenProps {
   hints: Hints;
   covered: boolean;
   controller: PrivateReviewController;
+  remoteWay?: () => RemoteWay;
   title: string;
   /** From 1, or 0 while no clip is chosen. */
   position: number;
@@ -31,6 +35,9 @@ export interface LibraryFullScreenProps {
   /** The first clip in the list is the newest and the last one is the oldest. */
   byAge: boolean;
   onToggle: () => void;
+  onRewind10s?: () => void;
+  onExitFullScreen?: () => void;
+  onClipMenuChange?: (open: boolean) => void;
   onRetry: () => void;
   onShowPage: () => void;
   bind: (keys: FullScreenKeys | undefined) => void;
@@ -42,18 +49,28 @@ export interface LibraryFullScreenProps {
  */
 export function LibraryFullScreen(props: LibraryFullScreenProps) {
   const c = props.controller;
+  const way = () => props.remoteWay?.() ?? "as_now";
   const [shown, setShown] = createSignal(true);
   const [inButtons, setInButtons] = createSignal(false);
+  const [clipMenuOpen, setClipMenuOpen] = createSignal(false);
   const [notice, setNotice] = createSignal("");
   let stage!: HTMLDivElement;
   let row!: HTMLDivElement;
+  let menuList: HTMLDivElement | undefined;
+  let menuLeave: HTMLButtonElement | undefined;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   /** A picture that stands still keeps its controls, because the next step is written there. */
-  const mayHide = () => c.playing() && !props.problem;
+  const mayHide = () => c.playing() && !props.problem && !clipMenuOpen();
   const visible = () => shown() || !mayHide();
   const focusPicture = () => stage.focus({ preventScroll: true });
+  function setMenu(open: boolean) {
+    setClipMenuOpen(open);
+    props.onClipMenuChange?.(open);
+    if (open) queueMicrotask(() => menuLeave?.focus({ preventScroll: true }));
+    else focusPicture();
+  }
   function wake() {
     clearTimeout(hideTimer);
     setShown(true);
@@ -77,6 +94,7 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
   createEffect(on(() => props.ended, () => setNotice(""), { defer: true }));
 
   const buttons = () => [...row.querySelectorAll<HTMLButtonElement>("button")];
+  const menuButtons = () => menuList ? [...menuList.querySelectorAll<HTMLButtonElement>("button")] : [];
   function toButtons() {
     (row.querySelector<HTMLButtonElement>('[data-speed][aria-pressed="true"]') ?? buttons()[0])?.focus();
   }
@@ -88,32 +106,85 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
         : props.byAge ? `This is the ${next ? "oldest" : "newest"} clip.` : `This is the ${next ? "last" : "first"} clip.`);
     }
   }
-  const lesson = props.hints.during(() => props.covered || !visible() || props.problem || props.ended ? undefined : inButtons() ? "buttons" : "clip");
+  function rewindClip() {
+    const before = c.currentTimeMs();
+    const start = c.activeStartMs();
+    props.onRewind10s?.();
+    say(before - 10_000 <= start + 50 ? "Start of clip" : "10 s back");
+  }
+  const currentFocus = (): "clip_menu" | "buttons" | "picture" =>
+    clipMenuOpen() ? "clip_menu" : buttons().includes(document.activeElement as HTMLButtonElement) ? "buttons" : "picture";
+
+  const lesson = props.hints.during(() => props.covered || !visible() || props.problem || props.ended || clipMenuOpen() ? undefined : inButtons() ? "buttons" : "clip");
+  function back(): boolean {
+    const action = resolveFullScreenClipButton(way(), currentFocus(), "back");
+    if (action.kind === "close_clip_menu") {
+      setMenu(false);
+      wake();
+      return true;
+    }
+    if (action.kind === "rewind_clip_10s") {
+      if (inButtons()) focusPicture();
+      rewindClip();
+      wake();
+      return true;
+    }
+    return false;
+  }
   function key(pressed: RemoteKey, repeat: boolean) {
     const shownBefore = lesson();
     wake();
-    const at = buttons().indexOf(document.activeElement as HTMLButtonElement);
-    if (at >= 0) {
-      const next = pressed === "left" ? buttons()[at - 1] : pressed === "right" ? buttons()[at + 1] : undefined;
-      if (pressed === "ok" || pressed === "up" || next) props.hints.learned("buttons");
-      if (pressed === "ok") return false; // The button does it.
-      if (pressed === "up") focusPicture();
-      else next?.focus();
+    const focus = currentFocus();
+    const action = resolveFullScreenClipButton(way(), focus, pressed);
+    if (focus === "clip_menu") {
+      if (action.kind === "press_button") return false;
+      if (action.kind === "move_button") {
+        const all = menuButtons();
+        const at = all.indexOf(document.activeElement as HTMLButtonElement);
+        all[Math.max(0, Math.min(all.length - 1, at + action.direction))]?.focus();
+        return true;
+      }
+      if (action.kind === "close_clip_menu") { setMenu(false); return true; }
+      return true;
+    }
+    if (focus === "buttons") {
+      if (action.kind === "press_button") { props.hints.learned("buttons"); return false; }
+      if (action.kind === "focus_picture") { props.hints.learned("buttons"); focusPicture(); return true; }
+      if (action.kind === "open_clip_menu") { props.hints.learned("buttons"); setMenu(true); return true; }
+      if (action.kind === "move_button") {
+        const all = buttons();
+        const at = all.indexOf(document.activeElement as HTMLButtonElement);
+        const next = all[at + action.direction];
+        if (next) { props.hints.learned("buttons"); next.focus(); }
+        return true;
+      }
       return true;
     }
     if (document.activeElement !== stage) focusPicture();
     // A held key must not race through the clips.
     if (repeat) return true;
     if (shownBefore === "clip") props.hints.learned("clip");
-    if (pressed === "ok") {
-      if (props.problem) props.onRetry();
-      else props.onToggle();
-    } else if (pressed === "left" || pressed === "right") change(pressed === "right");
-    else toButtons();
-    return true;
+    switch (action.kind) {
+      case "toggle_play":
+        if (props.problem) props.onRetry();
+        else props.onToggle();
+        return true;
+      case "prev_clip": change(false); return true;
+      case "next_clip": change(true); return true;
+      case "focus_buttons": toButtons(); return true;
+      case "open_clip_menu": setMenu(true); return true;
+      default: return true;
+    }
   }
   onMount(() => {
-    props.bind({ key, focus: () => { if (!row.contains(document.activeElement)) focusPicture(); } });
+    props.bind({
+      key,
+      back,
+      focus: () => {
+        if (clipMenuOpen()) menuLeave?.focus({ preventScroll: true });
+        else if (!row.contains(document.activeElement)) focusPicture();
+      },
+    });
     focusPicture();
     const life = new AbortController();
     window.addEventListener("pointermove", event => {
@@ -124,6 +195,7 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
       life.abort();
       clearTimeout(hideTimer);
       clearTimeout(noticeTimer);
+      props.onClipMenuChange?.(false);
       props.bind(undefined);
     });
   });
@@ -132,13 +204,14 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
     const length = c.activeEndMs() - c.activeStartMs();
     return length > 0 ? Math.max(0, Math.min(100, (c.currentTimeMs() - c.activeStartMs()) / length * 100)) : 0;
   };
-  const back = () => props.fromPage ? "Back returns to the page." : "Back shows all clips.";
-  const hint = () => {
-    if (inButtons()) return "Left or right moves, OK chooses. Up returns to the picture.";
-    if (props.problem) return `OK tries again. Left or right changes the clip. ${back()}`;
-    if (props.ended) return `OK plays it again. ${back()}`;
-    return `OK ${c.playing() ? "pauses" : "plays"}. Left or right changes the clip. Down goes to the buttons. ${back()}`;
-  };
+  const hint = () => clipScreenHint(way(), {
+    inButtons: inButtons(),
+    inClipMenu: clipMenuOpen(),
+    problem: Boolean(props.problem),
+    ended: props.ended,
+    playing: c.playing(),
+    fromPage: props.fromPage,
+  });
   const message = () => {
     if (props.problem) return props.problem;
     if (notice()) return notice();
@@ -154,10 +227,24 @@ export function LibraryFullScreen(props: LibraryFullScreenProps) {
       </div>
       <div class="rf-full" data-rf-full-screen="true" data-controls={visible() ? "shown" : "hidden"}>
         <div ref={stage} tabindex="-1" class="rf-full-stage" role="group" aria-label={`${props.title} fills the screen`} />
-        <Show when={message()}>
+        <Show when={message() && !clipMenuOpen()}>
           <div class="rf-full-message" role={props.problem ? "alert" : "status"}>{message()}</div>
         </Show>
-        <div class="rf-full-bar" inert={!visible()}>
+        <Show when={clipMenuOpen()}>
+          <div class="rf-live-menu rf-clip-menu" data-rf-clip-menu="true" role="dialog" aria-modal="true" aria-label="Clip menu"
+            onClick={e => { if (e.target === e.currentTarget) setMenu(false); }}>
+            <div ref={menuList} class="rf-live-menu-list">
+              <button ref={menuLeave} type="button" data-rf-clip-menu-list="true" onClick={() => { setMenu(false); props.onExitFullScreen?.(); }}>
+                {props.fromPage ? "Back to the page" : "All clips"}
+              </button>
+              <button type="button" data-rf-clip-menu-keep="true" onClick={() => setMenu(false)}>
+                Keep watching
+              </button>
+              <p class="rf-live-menu-hint">{hint()}</p>
+            </div>
+          </div>
+        </Show>
+        <div class="rf-full-bar" inert={!visible() || clipMenuOpen()}>
           <div class="rf-full-line" aria-hidden="true"><i style={{ width: `${progress()}%` }} /></div>
           <div class="rf-full-words">
             <strong class="rf-num">

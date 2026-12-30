@@ -255,7 +255,7 @@ export function triggerRoomSave(
 }
 
 /** Save in the plain bar. `span` is what it keeps: whole keyframe groups, so in Look-Back it can be a second more. */
-export function SaveControl(props: { room: RoomSave; span?: Span; ready: boolean; press: () => void }) {
+export function SaveControl(props: { room: RoomSave; span?: Span; ready: boolean; press: () => void; remoteSave?: boolean }) {
   const { room } = props;
   const saving = () => room.state().kind === "saving" || room.state().kind === "retry";
   const problem = () => {
@@ -266,7 +266,7 @@ export function SaveControl(props: { room: RoomSave; span?: Span; ready: boolean
     <Show when={problem()}>{reason => <p class="lb-save-off" data-rf-save-off={reason()}>{saveOffLabel[reason()]}</p>}</Show>
   }>
     <div class="lb-save-slot" data-fr="lb-save">
-      <button class="lb-save rf-num" aria-disabled={saving() || !props.ready} onClick={() => props.press()}>
+      <button class="lb-save rf-num" data-range-save={props.remoteSave ? "" : undefined} aria-disabled={saving() || !props.ready} onClick={() => props.press()}>
         {saving() ? "Saving..." : props.span ? saveLabel(props.span) : "Save"}
       </button>
     </div>

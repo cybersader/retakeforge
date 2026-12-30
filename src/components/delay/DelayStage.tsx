@@ -40,6 +40,7 @@ import { createPublicPlayback, type PublicPlayback } from "../../lib/publicPlayb
 import { createMenuPress, LiveMenu } from "./LiveMenu";
 import { createStageKeys } from "./stageKeys";
 import { LookBackOverlay } from "./LookBackOverlay";
+import { remoteWayRules, type RemoteWay } from "../../lib/remoteWays";
 import { RemotePairingSheet } from "./RemotePairingSheet";
 import { createRoomSave, currentSaveRange, receiptMessage, SaveReceipt, saveStepLive } from "./SaveControl";
 import { browserStage, retryNotice, videoFormatRejected, warmMediaSource, type createStage, type GoOn, type StageDelay, type StageIO, type StageReporter, type StageStatus } from "../../lib/delayStage";
@@ -60,6 +61,7 @@ const CORNER_PROVES_MS = 10_000;
 const CORNER_FADES_MS = 400;
 
 type AdjustSetting = SettingValue<"adjustOnTv">;
+type RemoteButtonsSetting = SettingValue<"remoteButtons">;
 
 /** Stands where the person made the choice. */
 function NotStored(props: { when: boolean }) {
@@ -870,7 +872,7 @@ export function DelayStage(props: {
     if (status() === "identify") return { screen: "live" };
     if (!now || !moment) return;
     if (holding() && arriving()) return { screen: "held", moment, latest: lastDelay() ?? MAX_PLAY_MS, ends: latest(), waited: elapsed(), same: sameTime(), picture: heldPicture() };
-    if (status() === "playing" && now.mode() === "live") return { screen: "playing", moment, delay: now.delay, corner: corner() === "on" || corner() === "lost" };
+    if (status() === "playing" && (now.mode() === "live" || wayRules().menuInLookBack)) return { screen: "playing", moment, delay: now.delay, corner: corner() === "on" || corner() === "lost" };
   }
   /** The picture stays on the page, hidden, as long as Undo can need it. WebKit does not draw one again that was away. */
   const still = createMemo(() => {
@@ -1095,18 +1097,34 @@ export function DelayStage(props: {
   });
   createEffect(on(comingBack, (now, before) => { if (before && !now && status() === "warming") pageEvent("held_picture_ended", true); }));
   const onStage = () => status() === "playing" || (status() === "warming" && comingBack() && !camera().reconnecting() && !retryText());
+  const remoteWay = (): RemoteWay => settings.get("remoteButtons");
+  const wayRules = () => remoteWayRules(remoteWay());
   const [menuWanted, setMenuWanted] = createSignal(false);
+  const [confirmStop, setConfirmStop] = createSignal(false);
+  const [menuUndoOffered, setMenuUndoOffered] = createSignal(false);
   const [menuRefused, setMenuRefused] = createSignal(false);
   /** Only an already open menu can stay over the waiting screen during a player restart. */
   const menuFits = (open: boolean) => (status() === "playing" || (open && status() === "warming" &&
-    !camera().reconnecting() && !detail() && player()?.warmup() !== "waiting")) && !reviewing() && player()?.mode() === "live" &&
+    !camera().reconnecting() && !detail() && player()?.warmup() !== "waiting")) && !reviewing() &&
+    (wayRules().menuInLookBack || player()?.mode() === "live") &&
     !issueSheetOpen() && !pairingSheetOpen() && !shareSheetOpen() && !settingsOpen();
   const menuOpen: () => boolean = createMemo<boolean>(before => menuWanted() && menuFits(before), false);
+  function closeMenu() {
+    setConfirmStop(false);
+    setMenuWanted(false);
+    setMenuUndoOffered(false);
+  }
+  function openMenu() {
+    setMenuRefused(false);
+    setConfirmStop(false);
+    setMenuUndoOffered(Boolean(undoable()) && wayRules().undoInMenu);
+    setMenuWanted(true);
+  }
   createEffect(() => {
     if (!menuWanted()) return;
-    if (!menuOpen()) return void setMenuWanted(false);
+    if (!menuOpen()) return void closeMenu();
     if (status() !== "warming") return;
-    const timer = setTimeout(() => setMenuWanted(false), 4000);
+    const timer = setTimeout(() => closeMenu(), 4000);
     onCleanup(() => clearTimeout(timer));
   });
   const clipsButton = createMemo<boolean>(before => onStage() && status() !== "playing" ? before : canReviewPlaying(), false);
@@ -1122,12 +1140,13 @@ export function DelayStage(props: {
   let presses: { wait(run: () => void): void; drop(): boolean; rewindNow(): void; reveal(keys: boolean): void } | undefined, backs = 0;
   const stageKeys = createStageKeys({
     whole: !props.contained,
+    remoteWay,
     screen: createMemo(() => {
       if (reviewing() && idle()) return "clips";
       if (screenEmpty()) return "empty";
       if (moreMenuOpen()) return "more";
       if (sheetOpen()) return "window";
-      if (menuOpen()) return "menu";
+      if (menuOpen()) return confirmStop() ? "confirm" : "menu";
       const now = status();
       if (now === "warming" && onStage()) return "returning";
       return now === "waking" ? "warming" : now === "unsupported" ? "stopped" : now;
@@ -1142,7 +1161,7 @@ export function DelayStage(props: {
     logPress("stop", pressFrom(), screenNow(), player()?.delay);
     const before = current();
     if (before) offerUndo(before); else noUndo();
-    setMenuWanted(false);
+    closeMenu();
     void toStart();
   }
   /** The last picture stays while another one loads, so a press then counts too. */
@@ -1583,36 +1602,66 @@ export function DelayStage(props: {
           }
           const inARow = performance.now() - lastBack < BACKS_IN_A_ROW_MS;
           lastBack = performance.now();
-          if (undoable()) {
-            // A press that still waits is the newest thing somebody did, so Back takes that back first.
-            // Several quick presses out of Look-Back mean Live. Only a press on its own takes the one before back.
-            if (!menuPress.isSecondForm(form)) {
-              menuPress.used(form);
-              const dropped = presses?.drop();
-              if (remoteBridge.waiting()) backs++; // The same for a press from a phone.
-              else if (!dropped && !inARow) undo();
+          if (remoteWay() === "as_now") {
+            if (undoable()) {
+              // A press that still waits is the newest thing somebody did, so Back takes that back first.
+              // Several quick presses out of Look-Back mean Live. Only a press on its own takes the one before back.
+              if (!menuPress.isSecondForm(form)) {
+                menuPress.used(form);
+                const dropped = presses?.drop();
+                if (remoteBridge.waiting()) backs++; // The same for a press from a phone.
+                else if (!dropped && !inARow) undo();
+              }
+              return true;
             }
-            return true;
+            if (menuOpen()) {
+              if (menuPress.isSecondForm(form)) return true;
+              menuPress.used(form);
+              hints.learned("menu");
+              setMenuWanted(false);
+              return true;
+            }
+            if (onStage() && player()) {
+              // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
+              // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
+              const second = menuPress.isSecondForm(form);
+              backs++;
+              const done = lookBackBack?.();
+              if (second) return true;
+              menuPress.used(form);
+              if (!done && stageKeys.settled()) {
+                setMenuRefused(false);
+                setMenuWanted(true);
+              }
+              return true;
+            }
+            // A stray press must never end practice. While Live Delay starts, only Stop can stop it.
+            return false;
           }
           if (menuOpen()) {
             if (menuPress.isSecondForm(form)) return true;
             menuPress.used(form);
             hints.learned("menu");
-            setMenuWanted(false);
+            closeMenu();
+            return true;
+          }
+          // On Start and Held screens, Back always undoes in every remote layout.
+          if (undoable() && !onStage()) {
+            if (!menuPress.isSecondForm(form)) {
+              menuPress.used(form);
+              const dropped = presses?.drop();
+              if (remoteBridge.waiting()) backs++;
+              else if (!dropped && !inARow) undo();
+            }
             return true;
           }
           if (onStage() && player()) {
-            // One press does one thing: leave Look-Back, or hide the controls, or open the menu. Several quick
-            // presses out of Look-Back end at Live, because the first second of the new picture opens nothing.
+            // One press does one thing. Dual-form remotes (e.g. BrowserBack + side button) count once.
             const second = menuPress.isSecondForm(form);
             backs++;
-            const done = lookBackBack?.();
             if (second) return true;
             menuPress.used(form);
-            if (!done && stageKeys.settled()) {
-              setMenuRefused(false);
-              setMenuWanted(true);
-            }
+            lookBackBack?.();
             return true;
           }
           // A stray press must never end practice. While Live Delay starts, only Stop can stop it.
@@ -1679,6 +1728,7 @@ export function DelayStage(props: {
           controller={review}
           source={props.host?.library}
           remoteSharePort={props.host?.remoteShare}
+          remoteWay={remoteWay}
           onBack={backToCamera}
         />
       }
@@ -1706,6 +1756,8 @@ export function DelayStage(props: {
             bindBack={handler => { lookBackBack = handler; }}
             bindPresses={next => { presses = next; }}
             menuOpen={menuOpen}
+            remoteWay={remoteWay}
+            openMenu={openMenu}
             startByKeys={stageKeys.pressed()}
             onChromeHiddenChange={setChromeHidden}
             starting={() => status() !== "playing"}
@@ -1990,6 +2042,9 @@ export function DelayStage(props: {
           <SettingRows<AdjustSetting> label="Saving a clip on the TV" value={settings.get("adjustOnTv")} notStored={settings.notStored("adjustOnTv")}
             change={value => settings.set("adjustOnTv", value)}
             choices={[["on", "People can choose which part to save"], ["off", "Save always keeps the last 6 seconds"]]} />
+          <SettingRows<RemoteButtonsSetting> label="Remote buttons (experimental)" value={settings.get("remoteButtons")} notStored={settings.notStored("remoteButtons")}
+            change={value => settings.set("remoteButtons", value)}
+            choices={[["as_now", "As now"], ["back_replays", "Back replays"], ["left_replays", "Left replays"]]} />
           <Show when={tvClips.available()}><TvClipsRows setting={tvClips} /></Show>
           <Show when={physicalHost}>
             <section aria-label="Remote">
@@ -2052,11 +2107,28 @@ export function DelayStage(props: {
       <Show when={!screenEmpty()}><div class="rf-undo" data-rf-undo-place="true">
         <Show when={undoNote()}><p class="rf-undo-note" role="status" data-rf-undo-note="true">{undoNote()}</p></Show>
         <button type="button" class="rf-cap-btn rf-start-quiet rf-undo-button" data-rf-undo="true" data-on={undoable() ? "true" : undefined}
-          disabled={!undoable()} inert={!undoable()} onClick={undo}>Undo</button>
+          disabled={!undoable()} inert={!undoable()} onClick={undo}>
+          {onStage() && wayRules().undoInMenu ? "Undo (Up, Up, OK)" : "Undo"}
+        </button>
       </div></Show>
       <Show when={keyHint()}><p class="rf-cap-keys" data-rf-key-hint="true">You do not need to press anything. OK stops Live Delay.</p></Show>
       <Show when={menuOpen()}>
-        <LiveMenu hints={hints} reveal={() => presses?.reveal(stageKeys.keys())} clipsNote={clipsNote()} live={putAway()} onLive={() => { toggleLive(); setMenuWanted(false); }} onKeep={() => setMenuWanted(false)} onClips={() => void clipsFromMenu()} onStop={stopFromMenu} />
+        <LiveMenu
+          hints={hints}
+          remoteWay={remoteWay()}
+          confirmStop={confirmStop()}
+          onAskStop={() => setConfirmStop(true)}
+          undoOffered={menuUndoOffered()}
+          undoActive={() => Boolean(undoable())}
+          onUndo={() => { closeMenu(); undo(); }}
+          reveal={() => presses?.reveal(stageKeys.keys())}
+          clipsNote={clipsNote()}
+          live={putAway()}
+          onLive={() => { toggleLive(); closeMenu(); }}
+          onKeep={closeMenu}
+          onClips={() => void clipsFromMenu()}
+          onStop={stopFromMenu}
+        />
       </Show>
       <Show when={camera().obsWaited() && (status() === "warming" || status() === "playing")}>
         <p role="status" class="rf-obs-waited" data-rf-obs-waited="true">OBS wants to send its video. To use it, stop Live Delay, then press Start Streaming in OBS again.</p>

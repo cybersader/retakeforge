@@ -521,6 +521,9 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
               host={delayHost}
               fixed={stored ? undefined : { liveBeforeStart: props.params.get("preview") === "off" ? "off" : "on",
                 liveCorner: props.params.get("corner") === "stay" ? "stay_up" : "hide_10s",
+                remoteButtons: (props.params.get("remoteButtons") === "back_replays" || props.params.get("remoteButtons") === "left_replays")
+                  ? props.params.get("remoteButtons") as "back_replays" | "left_replays"
+                  : "as_now",
                 delaySeconds: props.params.get("last") ?? DEMO_DELAY.delaySeconds }}
               adjustClips={props.params.get("adjust") === "off" ? false : undefined}
               undoMs={props.params.get("undo") === "1" || (!props.params.get("undo") && (initialPreset === "setup" || initialPreset === "obs")) ? undefined : Number(props.params.get("undo") ?? 0)}

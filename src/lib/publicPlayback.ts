@@ -375,12 +375,17 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     }
     activity(); shortcut = undefined; setPaused(pause); setRate(rate); decoder?.transport(pause, rate);
   }
-  function rewind10s() {
+  function rewind10s(keepSpeed = false) {
     if (mode() === "live") return enter("shortcut");
     if (join() || stopped) return;
     const entry = shortcut ?? bounds()?.wall_ms ?? handoff!.wallMs;
-    transport(false, 1); shortcut = entry; repeat = undefined; decoder?.keep(undefined);
+    transport(false, keepSpeed ? speed() : 1); shortcut = entry; repeat = undefined; decoder?.keep(undefined);
     setFrames(true); seek(cursor() - 10000);
+  }
+  function clearPart() {
+    if (!repeat) return;
+    repeat = undefined; decoder?.keep(undefined);
+    if (mode() === "replay" && !join() && !stopped) transport(false, speed());
   }
   function togglePause() {
     if (mode() === "live") return enter("pause");
@@ -437,7 +442,7 @@ export function createPublicPlayback(port: DelayPort, expected: Target, delay: S
     else if (lost) { returnLive(); show("warming"); }
   }
   return { tick, stop, setSignalLost, resume: () => stage.resume(), mode, paused, speed, frames, bounds, cursor,
-    shield, jumping, notice, warmup, choosing, choose, playPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames,
+    shield, jumping, notice, warmup, choosing, choose, playPart, clearPart, passed: expired, get delay() { return configuredDelay(); }, playNow: () => stage.playNow(), rewind10s, togglePause, setSpeed, scrubBy, scrubTo, returnLive, toggleFrames,
     lookBackAt,
     /** Someone asked for Look-Back, and it opens as soon as it can. */
     leaving: () => mode() !== "live" && join(),

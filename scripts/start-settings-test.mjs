@@ -13,6 +13,7 @@ const CHOICES = [
   ["liveBeforeStart", "off", "Show the camera before the start"],
   ["liveCorner", "stay_up", "Keep the live picture in the corner"],
   ["adjustOnTv", "off", "Save always keeps the last 6 seconds"],
+  ["remoteButtons", "back_replays", "Back replays"],
 ];
 
 export async function startSettingsTest(page, base) {
@@ -135,8 +136,8 @@ export async function startSettingsTest(page, base) {
     const lengths = {};
     for (const value of ["12", "45", "7.321"]) { reset(stored({ delaySeconds: value, liveBeforeStart: "off" })); lengths[value] = (await start()).pictures.join(";"); }
     return { PASS: JSON.stringify(untouched) === JSON.stringify(usualChoices()) && [connecting, "no reason"].some(text => first.pictures[0] === `no length, ${text}`) &&
-      before.join() === "Show the camera before the start,People can choose which part to save,Off, the clips stay closed" &&
-      after.join() === "Keep the live picture in the corner,Save always keeps the last 6 seconds,Off, the clips stay closed" && inPage.length === 0 &&
+      before.join() === "Show the camera before the start,People can choose which part to save,As now,Off, the clips stay closed" &&
+      after.join() === "Keep the live picture in the corner,Save always keeps the last 6 seconds,Back replays,Off, the clips stay closed" && inPage.length === 0 &&
       again.pictures.join() === "no length, no reason" && lengths["12"] === "Same as before, 12 seconds late, no reason" &&
       lengths["45"] === "Same as before, 45 seconds late, no reason" && lengths["7.321"] === "Same as before, 7 seconds late, no reason",
       untouched, before, after, first, again, lengths, inPage };
@@ -236,7 +237,8 @@ export async function startSettingsTest(page, base) {
     await start(); await openSettings();
     const next = await chosen();
     return { PASS: said.liveBeforeStart.includes("Live picture") && said.liveCorner.length === 2 &&
-      said.adjustOnTv.includes("Saving a clip on the TV") && next.includes("Keep the live picture in the corner"), said, next };
+      said.adjustOnTv.includes("Saving a clip on the TV") && said.remoteButtons.includes("Remote buttons (experimental)") &&
+      next.includes("Keep the live picture in the corner"), said, next };
   });
 
   await run("theRemoteSaysExactlyWhatTheNextStartWouldUse", async () => {
