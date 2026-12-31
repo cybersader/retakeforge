@@ -34,6 +34,15 @@ fn dshow_distinguishes_uvc_alternates_without_exposing_native_selectors() {
     assert!(list.iter().any(|c| c.dto.name == "Insta360 Link 2"));
     assert!(list.iter().any(|c| c.dto.name == "Cam Link 4K (2)"));
     assert!(list == parse_dshow_devices(&DSHOW.replace("001", "999")));
+    // FFmpeg 9+ logs DirectShow device and option lines under `[in#0 @ ...]`.
+    assert!(list == parse_dshow_devices(&DSHOW.replace("[dshow @ ", "[in#0 @ ")));
+    assert!(list == parse_dshow_devices(&DSHOW.replace("[dshow @ ", "[in#0/dshow @ ")));
+    let in0_opts = parse_dshow_options(
+        "[in#0 @ 123]   vcodec=mjpeg min s=1920x1080 fps=30 max s=1920x1080 fps=30\n\
+         [in#0 @ 123] Error opening input: I/O error",
+    );
+    assert_eq!(in0_opts.len(), 1);
+    assert!(in0_opts[0].supported);
     for camera in list {
         assert_eq!(camera.dto.device_id.len(), 64);
         assert!(camera.dto.device_id.bytes().all(|b| b.is_ascii_hexdigit()));

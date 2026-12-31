@@ -13,6 +13,8 @@ pub(super) fn parse_avfoundation_devices(text: &str) -> Vec<Camera> {
     for line in text.lines() {
         let Some((_, msg)) = line
             .strip_prefix("[AVFoundation indev @ ")
+            .or_else(|| line.strip_prefix("[in#0 @ "))
+            .or_else(|| line.strip_prefix("[in#0/avfoundation @ "))
             .and_then(|s| s.split_once(']'))
         else {
             continue;
