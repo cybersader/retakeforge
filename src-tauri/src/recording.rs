@@ -2865,7 +2865,7 @@ mod tests {
 
         // Pause -> Rewind -> Resume, all during the drain.
         let e1 = begin_pause(&app, true).unwrap().unwrap();
-        let cmd_app = Arc::clone(&app);
+        let cmd_app = app.clone();
         let cmd =
             tokio::spawn(async move { crate::rewind::rewind_after_barrier(&cmd_app, 0).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2956,7 +2956,7 @@ mod tests {
         // Mistake is in the open group after Resume while Pause 1 still drains.
         let bad_seq = app.buffer.next_seq();
         app.stats.last_timestamp_ms.store(5500, SeqCst);
-        let cmd_app = Arc::clone(&app);
+        let cmd_app = app.clone();
         let cmd =
             tokio::spawn(async move { crate::rewind::rewind_after_barrier(&cmd_app, 0).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
