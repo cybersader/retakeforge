@@ -5702,11 +5702,12 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let source = crate::buffer::SourceId::from_u128(0x3333).unwrap();
-        let epoch = crate::buffer::CodecEpoch {
-            epoch_id: 0,
-            avc_sequence_header: Some(vec![0x17, 0x00, 0x00, 0x00, 0x00, 0x01, 0x64]),
-            aac_sequence_header: Some(vec![0xaf, 0x00, 0x12, 0x10]),
-        };
+        let headers = [
+            vec![0x17, 0x00, 0x00, 0x00, 0x00, 0x01, 0x64],
+            vec![0xaf, 0x00, 0x12, 0x10],
+        ];
+        let epoch =
+            crate::buffer::CodecEpoch::from_headers(0, Some(&headers[0]), Some(&headers[1]));
         let mut spool = GopSpool::create_session(dir.path(), source).unwrap();
 
         let takes_count = 12u64;

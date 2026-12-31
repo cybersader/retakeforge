@@ -2057,7 +2057,7 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
 }
 
 /// Same fixed lock order as `undo_impl` (see its doc comment): `undo_stack`, then `redo_stack`,
-/// then `project`. Must NOT be reordered independently of `undo_impl` — see the invariant above.
+/// then `project`. Must NOT be reordered independently of `undo_impl` (see the invariant above).
 pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     let (snap, changed) = redo_restore_impl(app)?;
     finish_history_restore(app, changed);
@@ -3485,7 +3485,6 @@ pub async fn project_undo(
         undo_when_idle_restore(app.inner())
     };
     drop(barrier);
-    drop(mutation);
     let (snap, changed) = restored?;
     finish_history_restore(app.inner(), changed);
     Ok(snap)
@@ -3509,7 +3508,6 @@ pub async fn project_redo(
         redo_when_idle_restore(app.inner())
     };
     drop(barrier);
-    drop(mutation);
     let (snap, changed) = restored?;
     finish_history_restore(app.inner(), changed);
     Ok(snap)
