@@ -141,6 +141,21 @@ pub(super) fn mount(file: &File) -> io::Result<u64> {
     Ok(file.metadata()?.dev())
 }
 
+/// Returns the volume ID of the nearest existing parent without creating any folder.
+pub(super) fn nearest_existing_mount(path: &Path) -> io::Result<u64> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(invalid());
+    }
+    for ancestor in path.ancestors() {
+        match open_folder(ancestor) {
+            Ok(dir) => return mount(&dir),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(invalid())
+}
+
 // An access list can let others in even when the mode is 0700. libc does not declare these.
 extern "C" {
     fn acl_get_fd_np(fd: c_int, kind: c_uint) -> *mut c_void;

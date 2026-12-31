@@ -283,6 +283,19 @@ pub(super) fn mount(file: &File) -> io::Result<u64> {
     Ok(identity(file)?.0)
 }
 
+/// Returns the volume serial of the nearest existing parent without creating any folder.
+pub(super) fn nearest_existing_mount(path: &Path) -> io::Result<u64> {
+    let full = exact(path)?;
+    for ancestor in full.ancestors() {
+        match open_folder(ancestor) {
+            Ok(dir) => return mount(&dir),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(invalid())
+}
+
 /// Memory that Windows allocated for us with LocalAlloc.
 struct Local(*mut c_void);
 impl Drop for Local {

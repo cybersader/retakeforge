@@ -188,52 +188,79 @@ pub(crate) fn export_stem(title: Option<&str>, created: &str, id: &str) -> io::R
     stem(created, id)
 }
 
-pub(crate) fn short_export_folder(path: &Path) -> String {
-    #[cfg(windows)]
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from);
-    #[cfg(not(windows))]
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
-        let rel = path.strip_prefix(&home).ok().or_else(|| {
-            #[cfg(windows)]
-            {
-                let canonical = home.canonicalize().ok()?;
-                let plain_home = canonical
-                    .to_str()
-                    .and_then(|s| s.strip_prefix(r"\\?\"))
-                    .filter(|s| s.as_bytes().get(1) == Some(&b':'))
-                    .map(PathBuf::from)
-                    .unwrap_or(canonical);
-                path.strip_prefix(&plain_home).ok()
-            }
-            #[cfg(not(windows))]
-            {
-                None
-            }
-        });
-        if let Some(rel) = rel {
-            if rel.as_os_str().is_empty() {
-                return "~".to_owned();
-            }
-            return format!("~/{}", rel.to_string_lossy().replace('\\', "/"));
+#[cfg(windows)]
+fn strip_prefix_case_insensitive(path: &Path, base: &Path) -> Option<PathBuf> {
+    let mut p_iter = path.components();
+    for base_comp in base.components() {
+        let path_comp = p_iter.next()?;
+        if !path_comp
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&base_comp.as_os_str().to_string_lossy())
+        {
+            return None;
         }
     }
-    let parts: Vec<String> = path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect();
-    if parts.is_empty() {
-        return "Local exports folder".to_owned();
+    Some(p_iter.as_path().to_owned())
+}
+
+pub(crate) fn short_export_folder(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let display = crate::clip_library::plain(path.to_owned());
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            let mut bases = vec![crate::clip_library::plain(local.clone())];
+            if let Ok(canon) = local.canonicalize() {
+                bases.push(crate::clip_library::plain(canon));
+            }
+            for base in bases {
+                if let Some(rel) = strip_prefix_case_insensitive(&display, &base) {
+                    if rel.as_os_str().is_empty() {
+                        return "%LOCALAPPDATA%".to_owned();
+                    }
+                    return format!(
+                        "%LOCALAPPDATA%\\{}",
+                        rel.to_string_lossy().replace('/', "\\")
+                    );
+                }
+            }
+        }
+        let text = display.to_string_lossy().replace('/', "\\");
+        return if text.is_empty() {
+            "Local exports folder".to_owned()
+        } else {
+            text
+        };
     }
-    let keep = parts.len().saturating_sub(2);
-    parts[keep..].join("/")
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
+            if let Ok(rel) = path.strip_prefix(&home) {
+                if rel.as_os_str().is_empty() {
+                    return "~".to_owned();
+                }
+                return format!("~/{}", rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        let parts: Vec<String> = path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        if parts.is_empty() {
+            return "Local exports folder".to_owned();
+        }
+        let keep = parts.len().saturating_sub(2);
+        parts[keep..].join("/")
+    }
 }
 
 pub(crate) fn valid_export_filename(name: &str) -> bool {
@@ -487,10 +514,30 @@ impl Store {
         });
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    fn export_on_different_drive(&self, path: &Path) -> bool {
+        let Some(lib_mount) = self._dirs.first().and_then(|d| host::mount(d).ok()) else {
+            return false;
+        };
+        matches!(host::nearest_existing_mount(path), Ok(exp_mount) if exp_mount != lib_mount)
+    }
+
     /// Why no export folder is available, for a message the user can act on.
     pub(in crate::delay) fn export_problem(&self) -> Option<String> {
-        let reason = self.export_path.as_ref().err()?;
-        Some(crate::clip_library::explain(*reason, "export"))
+        let path = match &self.export_path {
+            Ok(path) => path,
+            Err(reason) => return Some(crate::clip_library::explain(*reason, "export")),
+        };
+        #[cfg(any(target_os = "macos", windows))]
+        if self.export_on_different_drive(path) {
+            return Some(
+                "The export folder is on another drive than your saved clips. Set \
+                 RETAKEFORGE_DVR_EXPORT_DIR to a folder on the same drive, then start Replay again."
+                    .into(),
+            );
+        }
+        let _ = path;
+        None
     }
 
     pub(super) fn release_index(&self) -> io::Result<Arc<Releases>> {
@@ -547,6 +594,9 @@ impl Store {
         self.still_in_place().map_err(|_| err)?;
         let mut pin = self.export_dir.lock().map_err(|_| err)?;
         let path = self.export_path.as_deref().map_err(|_| err)?;
+        if self.export_on_different_drive(path) {
+            return Err(err);
+        }
         let dir = self
             .backing
             .open_dir(path, true, create && pin.is_none())
@@ -592,6 +642,9 @@ impl Store {
         let err = Reject::ExportUnavailable;
         let mut pin = self.export_dir.lock().map_err(|_| err)?;
         let path = self.export_path.as_deref().map_err(|_| err)?;
+        if self.export_on_different_drive(path) {
+            return Err(err);
+        }
         let dir = self
             .backing
             .open_dir(path, true, create && pin.is_none())
@@ -682,6 +735,42 @@ impl Store {
         Ok((take, filename, base, location, hash))
     }
 
+    /// Verifies that the export folder pinned by a completed export is still at `expected`
+    /// and returns the ordinary OS path to pass to the file manager.
+    pub(in crate::delay) fn verify_pinned_export_folder(
+        &self,
+        expected: &Path,
+    ) -> Result<PathBuf, Reject> {
+        let dir = self.destination(false)?;
+        let actual = crate::clip_library::plain(dir.identity.export_dir_path);
+        if actual != expected {
+            return Err(Reject::ExportUnavailable);
+        }
+        let pin = self
+            .export_dir
+            .lock()
+            .map_err(|_| Reject::ExportUnavailable)?;
+        let Some(pinned) = pin.as_ref() else {
+            return Err(Reject::ExportUnavailable);
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let orig = pinned.metadata().map_err(|_| Reject::ExportUnavailable)?;
+            if (orig.dev(), orig.ino()) != (dir.identity.dev, dir.identity.ino) {
+                return Err(Reject::ExportUnavailable);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let orig = host::identity(pinned).map_err(|_| Reject::ExportUnavailable)?;
+            if orig != (dir.identity.volume_serial, dir.identity.file_id) {
+                return Err(Reject::ExportUnavailable);
+            }
+        }
+        Ok(actual)
+    }
+
     pub(in crate::delay) fn stage_export(
         &self,
         approved: &ReviewTake,
@@ -738,6 +827,7 @@ impl Store {
                     Reject::ExportUnavailable
                 }
             })?;
+        crash_point();
         let base = approved_stem.to_owned();
         if base.is_empty() || !valid_export_filename(&format!("{base}.mp4")) {
             return Err(Reject::StorageError);
@@ -1003,6 +1093,7 @@ impl PendingExport<'_> {
                 Reject::StorageError
             });
         }
+        crash_point();
         Ok(())
     }
 
@@ -1042,36 +1133,43 @@ impl PendingExport<'_> {
         }
     }
 
-    pub(in crate::delay) fn finish(mut self) -> Result<ReviewReply, Reject> {
+    pub(in crate::delay) fn finish(mut self) -> Result<(ReviewReply, PathBuf), Reject> {
         // Once linked, even a directory-sync or receipt failure must leave
         // recovery evidence for the next gallery read and for a cold restart.
         let intent = self.intent();
         self.journal.pending.push(intent);
         let r = self.receipt;
+        crash_point();
         #[cfg(test)]
         if let Some(hook) = self.store.after_export_link.lock().unwrap().take() {
-            hook().map_err(|_| Reject::StorageError)?;
+            hook().map_err(|_| Reject::ExportUncertain)?;
         }
-        flush_new_name(self.tmp.file()).map_err(|_| Reject::ExportUnavailable)?;
-        host::sync_pin(&self.dir.file).map_err(|_| Reject::ExportUnavailable)?;
+        flush_new_name(self.tmp.file()).map_err(|_| Reject::ExportUncertain)?;
+        host::sync_pin(&self.dir.file).map_err(|_| Reject::ExportUncertain)?;
+        crash_point();
         self.take.release_count = self
             .store
             .commit_receipt(&mut self.journal.counts, &r)
-            .map_err(|_| Reject::StorageError)?;
+            .map_err(|_| Reject::ExportUncertain)?;
+        crash_point();
         self.journal.pending.pop();
         self.store
             .retire_intent(&mut self.journal.reserved_filenames, &r);
         self.take.release_authorized = true;
-        Ok(ReviewReply::Exported {
-            release_id: r.release_id,
-            take: self.take,
-            filename: r.filename,
-            exported_bytes: r.exported_bytes,
-            exported_duration_ms: r.exported_duration_ms,
-            trim_start_ms: r.trim_start_ms,
-            trim_end_ms: r.trim_end_ms,
-            confirmed_at_utc: r.confirmed_at_utc,
-        })
+        let folder = crate::clip_library::plain(self.dir.identity.export_dir_path);
+        Ok((
+            ReviewReply::Exported {
+                release_id: r.release_id,
+                take: self.take,
+                filename: r.filename,
+                exported_bytes: r.exported_bytes,
+                exported_duration_ms: r.exported_duration_ms,
+                trim_start_ms: r.trim_start_ms,
+                trim_end_ms: r.trim_end_ms,
+                confirmed_at_utc: r.confirmed_at_utc,
+            },
+            folder,
+        ))
     }
 }
 
@@ -1342,5 +1440,25 @@ mod tests {
             fs::read(exports.join("dive-2.mp4")).unwrap(),
             b"replacement-bytes"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_short_export_folder_is_pasteable() {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let default_exports = local.join("retakeforge").join("exports");
+        assert_eq!(
+            short_export_folder(&default_exports),
+            r"%LOCALAPPDATA%\retakeforge\exports"
+        );
+        assert_eq!(
+            short_export_folder(Path::new(r"\\?\D:\Exports")),
+            r"D:\Exports"
+        );
+        assert_eq!(
+            short_export_folder(Path::new(r"D:\Coach\Exports")),
+            r"D:\Coach\Exports"
+        );
+        assert!(!short_export_folder(&default_exports).starts_with("~/"));
     }
 }

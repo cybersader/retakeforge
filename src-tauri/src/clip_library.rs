@@ -193,7 +193,7 @@ pub(crate) fn paths_overlap(a: &Path, b: &Path) -> bool {
 }
 
 /// Windows answers with `\\?\C:\...`. Give people and comparisons the ordinary form.
-fn plain(path: PathBuf) -> PathBuf {
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     if let Some(short) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
         if short.as_bytes().get(1) == Some(&b':') {
