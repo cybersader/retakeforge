@@ -1241,7 +1241,7 @@ fn export_copy_names_collisions_and_failure_cleanup() {
     *store.fail_next_sync.lock().unwrap() = Some("intent");
     assert_eq!(
         confirm_export(&r, &take_id, 0, &release_token, true),
-        review_wire::Code::ExportUncertain.reject()
+        review_wire::Code::StorageError.reject()
     );
     assert_eq!(entries(&clean_out, ""), 0);
     assert_eq!(entries(&clean_root, "staging"), 0);
