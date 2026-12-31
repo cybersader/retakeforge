@@ -161,7 +161,15 @@ fn changes_to_native_binding_or_capabilities_invalidate_the_listed_epoch() {
 }
 
 fn args(cmd: Command) -> Vec<String> {
-    assert_eq!(cmd.get_program(), "ffmpeg");
+    let program = std::path::Path::new(cmd.get_program());
+    assert!(
+        program == std::ffi::OsStr::new("ffmpeg")
+            || program
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("ffmpeg.exe")),
+        "unexpected ffmpeg program: {:?}",
+        cmd.get_program()
+    );
     cmd.get_args()
         .map(|a| a.to_str().unwrap().to_owned())
         .collect()

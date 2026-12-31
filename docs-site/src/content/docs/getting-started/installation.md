@@ -28,7 +28,7 @@ One installed app provides two separate launchers. They open in their own window
 | **RetakeForge** | Recording with OBS, retakes, and export | `--launcher studio` (the default) |
 | **RetakeForge Replay** | Live Delay, temporary Look-Back, and local Save | `--launcher replay` |
 
-The `studio` option keeps its original slug so existing shortcuts continue to work. The Linux `.rpm` and `.deb` add both to your app menu. If your system shows only one RetakeForge shortcut after installation, start Replay by adding `--launcher replay` to the command.
+The `studio` option keeps its original slug so existing shortcuts continue to work. The Linux `.rpm` and `.deb` packages and the Windows installer add both **RetakeForge** and **RetakeForge Replay** to your app menu (and on Windows, to your desktop when desktop shortcuts are enabled). On macOS, open **RetakeForge** and choose **File > Open RetakeForge Replay** in the top menu bar to launch Replay in its own window without using Terminal. With the Linux AppImage, start Replay by adding `--launcher replay` to the command.
 
 ### Where Replay keeps saved clips
 
@@ -151,7 +151,7 @@ See [Signed alpha updates](../early-access.md#signed-alpha-updates) for updates 
 Prebuilt installers do not bundle FFmpeg or OBS Studio. Install both before recording or exporting:
 
 - **FFmpeg:** Required on your system `PATH` for default MP4 export, thumbnails, and a camera in Replay without OBS. A camera needs FFmpeg 5.1 or later. Ubuntu 22.04 only has version 4.4, so use OBS there or install a newer FFmpeg. If FFmpeg is missing or too old, Replay says so on the start screen (or in the **Camera** window while video arrives from OBS), and the video from OBS still works.
-  - **Windows:** `winget install Gyan.FFmpeg` (open RetakeForge again afterward, or download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add it to `PATH`).
+  - **Windows:** `winget install Gyan.FFmpeg` (then choose **Look for cameras again** in Replay, or download from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and add it to `PATH`).
   - **macOS:** `brew install ffmpeg`
   - **Debian/Ubuntu:** `sudo apt install ffmpeg`
   - **Fedora:** `sudo dnf install ffmpeg-free`, or `ffmpeg` if you use RPM Fusion
