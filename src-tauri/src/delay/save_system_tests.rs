@@ -152,6 +152,19 @@ fn in_a_second_process() {
     if mode == "save" {
         let (_, reply) = save(&rig(store));
         assert!(matches!(reply, Reply::Saved { .. }), "{reply:?}");
+    } else if mode == "export" {
+        let r = rig(store);
+        let take_id = listed(&r).pop().unwrap().take_id;
+        let review_wire::Reply::ExportPrepared { release_token, .. } =
+            prepare_export(&r, &take_id, 0)
+        else {
+            panic!("child PrepareExport failed")
+        };
+        let reply = confirm_export(&r, &take_id, 0, &release_token, true);
+        assert!(
+            matches!(reply, review_wire::Reply::Exported { .. }),
+            "{reply:?}"
+        );
     } else {
         println!("\nholding the library");
         std::thread::sleep(Duration::from_secs(120));
@@ -1228,7 +1241,7 @@ fn export_copy_names_collisions_and_failure_cleanup() {
     *store.fail_next_sync.lock().unwrap() = Some("intent");
     assert_eq!(
         confirm_export(&r, &take_id, 0, &release_token, true),
-        review_wire::Code::StorageError.reject()
+        review_wire::Code::ExportUncertain.reject()
     );
     assert_eq!(entries(&clean_out, ""), 0);
     assert_eq!(entries(&clean_root, "staging"), 0);
@@ -1245,7 +1258,7 @@ fn export_copy_names_collisions_and_failure_cleanup() {
     }));
     assert_eq!(
         confirm_export(&r, &take_id, 0, &release_token, true),
-        review_wire::Code::StorageError.reject()
+        review_wire::Code::ExportUncertain.reject()
     );
     assert_eq!(entries(&clean_out, ""), 1);
     assert_eq!(entries(&clean_root, "staging"), 0);
@@ -1532,4 +1545,233 @@ fn export_copy_macos_decomposed_case_insensitive_tcc_and_moved_dir() {
         review_wire::Code::ExportUnavailable.reject()
     );
     assert_eq!(entries(&public, ""), 0);
+}
+
+/// Kills a real child process at every step of Export a copy, proving that the next startup
+/// cleans leftover staging files and reconciles either zero or one complete copy.
+#[test]
+fn an_export_crash_at_any_step_cleans_staging_and_leaves_nothing_or_a_whole_copy() {
+    let mut outcomes = Vec::new();
+    for crash in 1.. {
+        assert!(crash < 40, "the export child never finished");
+        let dir = data_folder();
+        let root = library(dir.path());
+        let out = exports(dir.path());
+        let r = rig(open(dir.path()).unwrap());
+        let (take_id, _, hash) = save_exportable(&r);
+        let saved_bytes = fs::read(root.join(format!("objects/{hash}.mp4"))).unwrap();
+        drop(r);
+
+        let output = child("export", dir.path())
+            .env(CRASH_AT, crash.to_string())
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr).into_owned();
+        let crashed = log.contains(&format!("crash point {crash}\n"));
+        assert_ne!(output.status.success(), crashed, "{log}");
+        #[cfg(not(target_os = "linux"))]
+        if crashed && crash == 1 {
+            assert_eq!(
+                entries(&root, "staging"),
+                1,
+                "crash after staging must leave a real .part file before restart cleans it"
+            );
+        }
+
+        // Reopening in this process must remove every leftover .export-*.part staging file.
+        let r = rig(open(dir.path()).unwrap_or_else(|e| panic!("step {crash}: {e:?}")));
+        assert_eq!(entries(&root, "staging"), 0, "step {crash}");
+        let stray_releases = fs::read_dir(root.join("releases"))
+            .unwrap()
+            .filter(|e| unfinished(&e.as_ref().unwrap().file_name()))
+            .count();
+        assert_eq!(stray_releases, 0, "step {crash}");
+
+        let exported_files: Vec<PathBuf> = if out.exists() {
+            fs::read_dir(&out)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        assert!(exported_files.len() <= 1, "step {crash}: {exported_files:?}");
+        let clip = listed(&r).pop().unwrap();
+        assert_eq!(clip.take_id, take_id);
+        assert_eq!(
+            clip.release_count as usize,
+            exported_files.len(),
+            "step {crash}"
+        );
+        if let Some(copy) = exported_files.first() {
+            assert_eq!(fs::read(copy).unwrap(), saved_bytes, "step {crash}");
+            assert_eq!(entries(&root, "releases"), 1, "step {crash}");
+        } else {
+            assert_eq!(entries(&root, "releases"), 0, "step {crash}");
+        }
+        assert_eq!(
+            fs::read(root.join(format!("objects/{hash}.mp4"))).unwrap(),
+            saved_bytes,
+            "step {crash}"
+        );
+        if !crashed {
+            assert_eq!(exported_files.len(), 1);
+            break;
+        }
+        outcomes.push(exported_files.len());
+    }
+    assert!(outcomes.len() >= 5, "{outcomes:?}");
+    assert!(outcomes.is_sorted(), "{outcomes:?}");
+    assert_eq!((outcomes[0], *outcomes.last().unwrap()), (0, 1));
+    println!("exported copies found after a child crash at each step: {outcomes:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn export_copy_macos_second_volume_refused_without_creating_folder() {
+    struct DetachOnDrop(PathBuf);
+    impl Drop for DetachOnDrop {
+        fn drop(&mut self) {
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-force"])
+                .arg(&self.0)
+                .status();
+        }
+    }
+
+    let dir = data_folder();
+    let dmg = dir.path().join("second-vol.dmg");
+    let mountpoint = dir.path().join("second-vol-mnt");
+    fs::create_dir(&mountpoint).unwrap();
+    let created = Command::new("hdiutil")
+        .args([
+            "create",
+            "-size",
+            "20m",
+            "-fs",
+            "APFS",
+            "-volname",
+            "RFExportVol",
+            "-ov",
+        ])
+        .arg(&dmg)
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let attached = Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-mountpoint"])
+        .arg(&mountpoint)
+        .arg(&dmg)
+        .output()
+        .unwrap();
+    assert!(
+        attached.status.success(),
+        "{}",
+        String::from_utf8_lossy(&attached.stderr)
+    );
+    let _detach = DetachOnDrop(mountpoint.clone());
+
+    let other_exports = mountpoint.join("retakeforge-exports");
+    let r = rig(at_with_exports(&library(dir.path()), &other_exports).unwrap());
+    let (take_id, ..) = save_exportable(&r);
+    let review_wire::Reply::Rejected { code, message } = prepare_export(&r, &take_id, 0) else {
+        panic!("second-volume export should be refused")
+    };
+    assert_eq!(code, review_wire::Code::ExportUnavailable);
+    assert!(message.contains("another drive"), "{message}");
+    assert!(message.contains("RETAKEFORGE_DVR_EXPORT_DIR"), "{message}");
+    assert!(!other_exports.exists(), "must not create folder on other volume");
+}
+
+#[cfg(windows)]
+#[test]
+fn export_copy_windows_second_drive_refused_without_creating_folder() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+    let dir = data_folder();
+    let primary = dir
+        .path()
+        .to_string_lossy()
+        .chars()
+        .next()
+        .unwrap()
+        .to_ascii_uppercase();
+    let mut second_drive = None;
+    for letter in 'A'..='Z' {
+        if letter == primary {
+            continue;
+        }
+        let root_str = format!(r"{letter}:\");
+        let wide: Vec<u16> = std::ffi::OsStr::new(&root_str)
+            .encode_wide()
+            .chain([0])
+            .collect();
+        // SAFETY: wide is NUL-terminated.
+        if unsafe { GetDriveTypeW(wide.as_ptr()) } == DRIVE_FIXED {
+            let probe = PathBuf::from(&root_str);
+            if fs::read_dir(&probe).is_ok() {
+                second_drive = Some(probe);
+                break;
+            }
+        }
+    }
+    let Some(second_root) = second_drive else {
+        println!("Windows runner has no second fixed drive besides {primary}:");
+        return;
+    };
+    println!(
+        "Testing cross-drive refusal between {primary}: and {}",
+        second_root.display()
+    );
+
+    // Direction 1: clips on primary drive, export folder on second drive.
+    let other_exports = second_root.join("RetakeForge-cross-drive-exports");
+    let _ = fs::remove_dir_all(&other_exports);
+    let r = rig(at_with_exports(&library(dir.path()), &other_exports).unwrap());
+    let (take_id, ..) = save_exportable(&r);
+    let review_wire::Reply::Rejected { code, message } = prepare_export(&r, &take_id, 0) else {
+        panic!("second-drive export should be refused")
+    };
+    assert_eq!(code, review_wire::Code::ExportUnavailable);
+    assert!(message.contains("another drive"), "{message}");
+    assert!(message.contains("RETAKEFORGE_DVR_EXPORT_DIR"), "{message}");
+    assert!(!other_exports.exists(), "must not create folder on second drive");
+    drop(r);
+
+    // Direction 2: clips moved to second drive, export folder left at default on primary drive.
+    let second_temp = tempfile::Builder::new()
+        .prefix("RetakeForge-cross-drive-lib-")
+        .tempdir_in(&second_root);
+    let Ok(second_temp) = second_temp else {
+        println!("Second fixed drive {} is not writable for Direction 2", second_root.display());
+        return;
+    };
+    let default_exports = exports(dir.path());
+    assert!(!default_exports.exists());
+    let second_lib = second_temp.path().join("dvr-library");
+    let Ok(store) = at_with_exports(&second_lib, &default_exports) else {
+        println!(
+            "Second fixed drive {} does not support private library ACLs/hard links",
+            second_root.display()
+        );
+        return;
+    };
+    let r = rig(store);
+    let (take_id, ..) = save_exportable(&r);
+    let review_wire::Reply::Rejected { code, message } = prepare_export(&r, &take_id, 0) else {
+        panic!("moved-library cross-drive export should be refused")
+    };
+    assert_eq!(code, review_wire::Code::ExportUnavailable);
+    assert!(message.contains("another drive"), "{message}");
+    assert!(message.contains("RETAKEFORGE_DVR_EXPORT_DIR"), "{message}");
+    assert!(
+        !default_exports.exists(),
+        "must not create empty default exports folder on primary drive"
+    );
 }
