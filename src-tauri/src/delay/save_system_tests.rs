@@ -1046,13 +1046,6 @@ fn export_copy_matches_saved_clip_packets_and_survives_restart() {
     #[cfg(windows)]
     play_in_edge(&cut_data, 4000);
 
-    if let Some(artifact_dir) = std::env::var_os("RETAKEFORGE_TEST_EXPORT_ARTIFACT_DIR") {
-        let artifact_dir = PathBuf::from(artifact_dir);
-        fs::create_dir_all(&artifact_dir).unwrap();
-        fs::copy(&full_path, artifact_dir.join("untrimmed.mp4")).unwrap();
-        fs::copy(&cut_path, artifact_dir.join("trimmed.mp4")).unwrap();
-    }
-
     // Survives a restart with both release receipts intact.
     drop(r);
     let reopened = rig(open(dir.path()).unwrap());

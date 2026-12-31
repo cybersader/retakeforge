@@ -29,7 +29,7 @@ mod release;
 mod slice;
 pub(super) use meta::MetaStoreError;
 use release::Releases;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(in crate::delay) use release::{
     export_stem, sanitize_title_stem, short_export_folder, valid_export_filename,
 };

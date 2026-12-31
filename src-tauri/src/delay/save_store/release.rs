@@ -834,7 +834,10 @@ impl Stage {
             #[cfg(target_os = "linux")]
             Self::Private(tmp) => tmp.as_file_mut(),
             #[cfg(not(target_os = "linux"))]
-            Self::Staged(tmp) => tmp.file.as_mut().expect("staged file stays open until drop"),
+            Self::Staged(tmp) => tmp
+                .file
+                .as_mut()
+                .expect("staged file stays open until drop"),
         }
     }
 
