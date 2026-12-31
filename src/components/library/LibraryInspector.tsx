@@ -515,9 +515,25 @@ export function LibraryInspector(props: LibraryInspectorProps) {
             </Show>
             <Show when={c.exportReceipt()}>
               {receipt => (
-                <p role="status" class="break-all rounded-lg border border-hairline bg-surface-subtle p-2.5 text-take-good">
-                  {receiptText(receipt())}
-                </p>
+                <div class="space-y-2 rounded-lg border border-hairline bg-surface-subtle p-2.5">
+                  <p role="status" class="break-all text-take-good">
+                    {receiptText(receipt())}
+                  </p>
+                  <button
+                    type="button"
+                    data-rf-open-export-folder="true"
+                    disabled={c.openingExportFolder()}
+                    onClick={() => void c.openExportFolder()}
+                    class="inline-flex h-7 items-center gap-1.5 rounded-md border border-hairline-strong bg-surface-raised px-2.5 text-[11px] font-medium text-text-primary hover:bg-surface-hover disabled:opacity-40"
+                  >
+                    <span>{c.openingExportFolder() ? "Opening…" : "Open folder"}</span>
+                  </button>
+                  <Show when={c.openFolderError()}>
+                    <p role="alert" class="text-danger">
+                      {c.openFolderError()}
+                    </p>
+                  </Show>
+                </div>
               )}
             </Show>
 

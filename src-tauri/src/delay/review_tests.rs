@@ -1473,7 +1473,7 @@ fn late_prepare_and_superseded_confirm_cannot_replace_or_consume_new_consent() {
     let store = r.pilot.saves.library().unwrap().as_ref().unwrap();
     *store.fail_next_sync.lock().unwrap() = Some("releases");
     let request = confirm(&id, 0, &current);
-    assert_eq!(step(&r, request.clone()), Code::StorageError.reject());
+    assert_eq!(step(&r, request.clone()), Code::ExportUncertain.reject());
     assert_eq!(step(&r, request), Code::StaleRelease.reject());
     // A later successful receipt-directory sync recovers the already released
     // file. It must never cause a second publication or an earlier overwrite.
@@ -1579,7 +1579,7 @@ fn restart_reconciles_only_matching_published_copies_once() {
         *store.after_export_link.lock().unwrap() =
             Some(Box::new(|| Err(std::io::Error::other("crash after link"))));
         let reply = step(&r, confirm(&id, 0, &token(&r, &id, 0)));
-        assert_eq!(reply, Code::StorageError.reject());
+        assert_eq!(reply, Code::ExportUncertain.reject());
         drop(r);
         let pending = fs::read_dir(&releases)
             .unwrap()
@@ -1777,7 +1777,7 @@ fn unsynced_receipt_survives_a_moved_export_without_double_counting() {
     *store.fail_next_sync.lock().unwrap() = Some("releases");
     assert_eq!(
         step(&r, confirm(&id, 0, &token(&r, &id, 0))),
-        Code::StorageError.reject()
+        Code::ExportUncertain.reject()
     );
     let root = tmp.path().join("library");
     let releases = root.join("releases");
@@ -2650,7 +2650,7 @@ fn export_filename_uses_safe_clip_title_and_never_replaces_existing_files() {
         Some("2026-12-28-Dive 103B-Finals")
     );
     assert_eq!(sanitize_title_stem("CON").as_deref(), Some("CON-clip"));
-    assert_eq!(sanitize_title_stem("nul.txt").as_deref(), Some("nul.txt-clip"));
+    assert_eq!(sanitize_title_stem("nul.txt").as_deref(), Some("nul-clip.txt"));
     assert_eq!(sanitize_title_stem("com1").as_deref(), Some("com1-clip"));
     assert_eq!(sanitize_title_stem("LPT9").as_deref(), Some("LPT9-clip"));
     assert_eq!(sanitize_title_stem("///...---"), None);
@@ -3078,4 +3078,160 @@ fn clip_title_never_reaches_logs_or_issue_report_through_export_filename() {
         );
     }
     diag.shutdown();
+}
+
+#[test]
+fn open_export_folder_launches_file_manager_with_pinned_folder_and_restored_env() {
+    use std::ffi::OsString;
+    use std::time::{Duration, Instant};
+
+    struct RestoreEnv(Vec<(&'static str, Option<OsString>)>);
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                // SAFETY: cargo test runs with --test-threads=1 in CI and locally for this module.
+                unsafe {
+                    match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    }
+                }
+            }
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let exports = tmp.path().join("exports");
+    let (r, id, ..) = export_source(&tmp);
+
+    // Before any export completes, OpenExportFolder is refused.
+    assert_eq!(
+        step(&r, Request::OpenExportFolder {}),
+        Code::ExportUnavailable.reject()
+    );
+
+    // Export a copy on a private screen.
+    assert!(matches!(
+        step(&r, confirm(&id, 0, &token(&r, &id, 0))),
+        Reply::Exported { .. }
+    ));
+
+    // A mirrored screen cannot open the folder and revokes the session's folder grant.
+    assert_eq!(
+        r.pilot.review_step(Request::OpenExportFolder {}, mirror),
+        Code::MirroredDisplay.reject()
+    );
+    assert_eq!(
+        step(&r, Request::OpenExportFolder {}),
+        Code::ExportUnavailable.reject()
+    );
+
+    // Export again so a fresh pinned folder grant is active.
+    assert!(matches!(
+        step(&r, confirm(&id, 0, &token(&r, &id, 0))),
+        Reply::Exported { .. }
+    ));
+
+    // Configure a real desktop handler for inode/directory so system xdg-open launches it.
+    let xdg_config = tmp.path().join("xdg-config");
+    let xdg_data = tmp.path().join("xdg-data");
+    let apps = xdg_data.join("applications");
+    let record = tmp.path().join("fm-invoked.txt");
+    let stub = tmp.path().join("rf-test-fm.sh");
+    fs::create_dir_all(&xdg_config).unwrap();
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf 'ARG=%s\\nAPPIMAGE=%s\\nGTK_PATH=%s\\n' \"$1\" \"$APPIMAGE\" \"$GTK_PATH\" > \"{}\"\n",
+            record.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        apps.join("rf-test-fm.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=RF Test FM\nExec={} %f\nMimeType=inode/directory;\n",
+            stub.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        xdg_config.join("mimeapps.list"),
+        "[Default Applications]\ninode/directory=rf-test-fm.desktop\n",
+    )
+    .unwrap();
+
+    let keys = [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_DATA_DIRS",
+        "XDG_CURRENT_DESKTOP",
+        "DESKTOP_SESSION",
+        "KDE_FULL_SESSION",
+        "GNOME_DESKTOP_SESSION_ID",
+        "DISPLAY",
+        "RETAKEFORGE_HOST_ENV",
+        "RETAKEFORGE_HOST_XDG_DATA_DIRS",
+        "GTK_PATH",
+        "APPIMAGE",
+        "PATH",
+    ];
+    let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var_os(k))).collect();
+    let _restore = RestoreEnv(saved);
+
+    // Simulate AppImage environment overrides to verify host_command strips them.
+    unsafe {
+        std::env::set_var("XDG_CONFIG_HOME", &xdg_config);
+        std::env::set_var("XDG_DATA_HOME", &xdg_data);
+        std::env::set_var("XDG_CURRENT_DESKTOP", "");
+        std::env::remove_var("DESKTOP_SESSION");
+        std::env::remove_var("KDE_FULL_SESSION");
+        std::env::remove_var("GNOME_DESKTOP_SESSION_ID");
+        std::env::set_var("DISPLAY", ":99");
+        std::env::set_var("RETAKEFORGE_HOST_ENV", "GTK_PATH XDG_DATA_DIRS");
+        std::env::set_var("GTK_PATH", "/tmp/.mount_fake/usr/lib/gtk-3.0");
+        std::env::set_var("XDG_DATA_DIRS", "/tmp/.mount_fake/usr/share");
+        std::env::set_var("RETAKEFORGE_HOST_XDG_DATA_DIRS", &xdg_data);
+        std::env::set_var("APPIMAGE", "/tmp/RetakeForge.AppImage");
+    }
+
+    assert_eq!(
+        step(&r, Request::OpenExportFolder {}),
+        Reply::ExportFolderOpened {}
+    );
+
+    let started = Instant::now();
+    while !record.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "xdg-open did not invoke the configured file manager handler"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let observed = fs::read_to_string(&record).unwrap();
+    let expected_arg = format!("ARG={}", exports.display());
+    assert!(
+        observed.lines().any(|line| line == expected_arg),
+        "expected {expected_arg:?}, got {observed:?}"
+    );
+    assert!(
+        observed.lines().any(|line| line == "APPIMAGE="),
+        "APPIMAGE must be cleared: {observed:?}"
+    );
+    assert!(
+        observed.lines().any(|line| line == "GTK_PATH="),
+        "GTK_PATH must be cleared: {observed:?}"
+    );
+
+    // Missing file manager command returns a plain explanation.
+    unsafe {
+        std::env::set_var("PATH", "");
+    }
+    let Reply::Rejected { code, message } = step(&r, Request::OpenExportFolder {}) else {
+        panic!("expected Rejected when xdg-open is missing")
+    };
+    assert_eq!(code, Code::ExportUnavailable);
+    assert!(message.contains("no file manager command"), "{message}");
 }

@@ -160,7 +160,7 @@ pub(in crate::delay) fn is_disk_full(err: &io::Error) -> bool {
         return true;
     }
     #[cfg(windows)]
-    if matches!(err.raw_os_error(), Some(39 | 112)) {
+    if matches!(err.raw_os_error(), Some(39 | 112 | 1295)) {
         return true;
     }
     false
@@ -555,6 +555,7 @@ pub(crate) struct Store {
     export_dir: Mutex<Option<Arc<File>>>,
     release_writer: Mutex<release::Journal>,
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub force_private_staging: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     pub fail_next_unlink: std::sync::atomic::AtomicBool,
@@ -627,9 +628,23 @@ impl Store {
         )
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub(super) fn export_fixture(root: &Path, exports: &Path) -> io::Result<Self> {
-        Self::open(root, Ok(exports.to_owned()), Backing::TemporaryFixture)
+        #[cfg(not(target_os = "linux"))]
+        let canonical = |p: &Path| {
+            p.ancestors()
+                .skip(1)
+                .find_map(|parent| {
+                    let rest = p.strip_prefix(parent).ok()?;
+                    Some(parent.canonicalize().ok()?.join(rest))
+                })
+                .ok_or_else(invalid)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (root, exports) = (canonical(root)?, canonical(exports)?);
+        #[cfg(target_os = "linux")]
+        let (root, exports) = (root.to_owned(), exports.to_owned());
+        Self::open(&root, Ok(exports), Backing::TemporaryFixture)
     }
 
     // Mount IDs distinguish bind mounts even when st_dev is identical.
@@ -768,16 +783,12 @@ impl Store {
         host::sync_pin(&dirs[0])?;
         // No destination I/O here: the optional mount is only needed for an
         // explicit export or an outstanding publication intent.
-        #[cfg(target_os = "linux")]
         let export_path = exports.and_then(|p| {
-            if p.starts_with(root) || root.starts_with(&p) {
+            if crate::clip_library::paths_overlap(&p, root) {
                 return Err(Disabled::LibraryInvalid);
             }
             Ok(p)
         });
-        // Exported copies still rely on Linux-only calls.
-        #[cfg(not(target_os = "linux"))]
-        let export_path = exports.and(Err(Disabled::PlatformUnsupported));
         for entry in fs::read_dir(&staging)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -785,9 +796,11 @@ impl Store {
             if entry.file_type()?.is_file()
                 && name.starts_with(".export-")
                 && name.ends_with(".part")
-                && mount(&regular(&entry.path())?)? == mount_id
             {
-                fs::remove_file(entry.path())?;
+                let same_mount = mount(&regular(&entry.path())?)? == mount_id;
+                if same_mount {
+                    remove(&entry.path())?;
+                }
             }
         }
         for entry in fs::read_dir(&tmp)? {

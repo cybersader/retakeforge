@@ -52,6 +52,7 @@ pub enum Request {
         consent_confirmed: bool,
     },
     CancelExport {},
+    OpenExportFolder {},
 }
 wire::object_only!(Request);
 
@@ -80,6 +81,7 @@ pub enum Code {
     ConsentRequired,
     StaleRelease,
     ExportUnavailable,
+    ExportUncertain,
 }
 
 impl Code {
@@ -104,6 +106,9 @@ impl Code {
                 "This export confirmation expired or changed. Start export again."
             }
             Self::ExportUnavailable => "The local export folder is unavailable on this computer.",
+            Self::ExportUncertain => {
+                "A copy may already exist in the exports folder. Check there before exporting again."
+            }
             Self::Denied => "Private review is not available in this window.",
         }
         .into()
@@ -252,6 +257,7 @@ pub enum Reply {
         confirmed_at_utc: String,
     },
     ExportCancelled {},
+    ExportFolderOpened {},
     Rejected {
         code: Code,
         message: String,

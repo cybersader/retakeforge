@@ -580,6 +580,9 @@ export function createReviewSim(kind: LibrarySourceKind = "dvr", options: Review
           preparedExport = undefined;
           reply = { kind: "export_cancelled" };
           break;
+        case "open_export_folder":
+          reply = { kind: "export_folder_opened" };
+          break;
       }
       return parseReviewReply(reply);
     },

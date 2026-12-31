@@ -295,6 +295,8 @@ export async function libraryShellTest(page, base) {
     });
     await clickButtonByText(page, "Confirm export");
     await waitFor(page, () => document.body.innerText.includes("Exported copy:"));
+    await page.waitForSelector('button[data-rf-open-export-folder="true"]');
+    await page.click('button[data-rf-open-export-folder="true"]');
 
     // Return to Library: verify Moments strip, filters, Diving Forge pack toggle, Escape focus, and viewport matrix
     await clickButtonByText(page, "Library");
