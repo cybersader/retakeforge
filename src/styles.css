@@ -1317,7 +1317,7 @@ label[for] {
   background: rgb(5 5 9 / 0.74);
 }
 /* The message about a Save stays readable over the menu, and never covers the buttons in the corner. */
-.rf-capture-slate ~ .rf-save-receipt { top: calc(var(--edge) + 48px); }
+:is(.rf-capture-slate, .rf-start, .rf-cap-top-actions) ~ .rf-save-receipt { top: calc(var(--edge) + 48px); }
 .rf-live-menu-list {
   width: min(62.5vw, 1200px);
   display: grid;
