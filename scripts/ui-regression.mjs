@@ -35,6 +35,7 @@ import { undoPressesTest, undoScreensTest } from "./undo-test.mjs";
 import { startSettingsTest } from "./start-settings-test.mjs";
 import { remoteShareUiTest } from "./remote-share-ui-test.mjs";
 import { remoteWaysBrowserTest } from "./remote-ways-test.mjs";
+import { cameraComesBackTest } from "./camera-comes-back-test.mjs";
 
 const scenarios = [
   { name: "sim-capture-test", run: simCapture, heavy: false },
@@ -86,6 +87,7 @@ const scenarios = [
   { name: "start-settings-test", run: startSettingsTest, heavy: false },
   { name: "remote-share-ui-test", run: remoteShareUiTest, heavy: false },
   { name: "remote-ways", file: "remote-ways-test", run: remoteWaysBrowserTest, heavy: false },
+  { name: "camera-comes-back", file: "camera-comes-back-test", run: cameraComesBackTest, heavy: false },
 ];
 
 function parseConcurrency() {

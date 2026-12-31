@@ -109,8 +109,26 @@ function ffmpegHelp(state: Exclude<FfmpegState, "ready">, system: CaptureSystem)
   return state === "missing" ? `To use a camera, install the FFmpeg program${getFfmpeg[system]}, then ${then}.`
     : `To use a camera, update the FFmpeg program on this computer to version 5.1 or later, then ${then}.`;
 }
+/**
+ * Linux identifies a camera by its physical USB port, vendor, product, serial, and name (the same
+ * `device_id` that "Same as before" uses on the start screen). That is enough when a person presses
+ * "Start again", including for budget capture sticks that carry no unique serial and are the most
+ * likely to drop out. Automatic reconnection without a person still stays gated by `can_reconnect`
+ * in Rust (which requires a unique serial). Windows DirectShow and macOS AVFoundation cannot prove
+ * the same device by port or index, so Start again leads to the start screen there.
+ */
+export function knowsCameraByPort(system?: CaptureSystem) {
+  return system === "debian" || system === "fedora" || system === "arch" || system === "linux";
+}
+export type RestoreResult =
+  | { kind: "started" }
+  | { kind: "unprovable" }
+  | { kind: "missing" }
+  | { kind: "list_slow" }
+  | { kind: "list_failed"; reason?: Rejection["reason"] }
+  | { kind: "start_failed"; reason?: Rejection["reason"] };
 /** Windows and macOS can refuse a camera. FFmpeg does not say that this was the reason, so neither does this. */
-function permissionHelp(system?: CaptureSystem) {
+export function permissionHelp(system?: CaptureSystem) {
   return system === "macos" ? "Check that RetakeForge may use the camera under System Settings, Privacy & Security, Camera."
     : system === "windows" ? "Check that desktop apps may use the camera under Settings, Privacy & security, Camera." : "";
 }
@@ -177,6 +195,8 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
   let owned: U64 | undefined;
   let releasing: Promise<boolean> | undefined;
   let closed = false, checking = false;
+  let lastListReject: Rejection["reason"] | undefined;
+  let lastStartReject: Rejection["reason"] | undefined;
   /** False until the first search has ended. Then there is nothing to choose from yet. */
   const [searched, setSearched] = createSignal(false);
   /** One line of work for the camera. Everything in it runs one after the other and reads the state when it runs. */
@@ -321,9 +341,11 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
       if (closed) return;
       if (reply?.kind === "disabled") return void setLegacy(true);
       if (reply?.kind === "devices") {
+        lastListReject = undefined;
         batch(() => { setLate(false); setCatalog(reply); settle(reply); });
         return;
       }
+      lastListReject = reply?.kind === "rejected" ? reply.reason : undefined;
       if (reply?.kind === "rejected" && reply.reason !== "unavailable") problem = reply.reason === "busy" ? "The cameras do not answer. Unplug the camera, plug it in again and open Replay again." : rejection[reply.reason];
       batch(() => {
         setLate(false);
@@ -410,7 +432,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
   async function restore(wanted: Extract<CameraIdentity, { source: "direct" }>) {
     // Wait for the list as long as it takes. OBS and what a person chose before do not matter here.
     setBusy(true);
-    try { await load(); } finally { setBusy(false); }
+    try { await load(); } finally { batch(() => { setSearched(true); setBusy(false); }); }
     if (closed || legacy()) return false;
     const same = catalog()?.devices.filter(d => d.device_id === wanted.device_id && d.name === wanted.name) ?? [];
     const setting = same[0]?.modes.find(m => m.mode_id === wanted.mode_id && m.supported);
@@ -425,6 +447,55 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
       }
     });
     return start();
+  }
+  /** Like `restore`, with a bounded list wait and an exact outcome so the UI only states what actually happened. */
+  async function restoreForRestart(
+    wanted: Extract<CameraIdentity, { source: "direct" }>,
+    timer: (ms: number, fire: () => void) => () => void,
+    timeoutMs: number,
+  ): Promise<RestoreResult> {
+    setBusy(true);
+    lastListReject = undefined;
+    lastStartReject = undefined;
+    let timedOut = false;
+    try {
+      const listedOk = await new Promise<boolean>(resolve => {
+        let settled = false;
+        const cancel = timer(timeoutMs, () => {
+          if (settled) return;
+          settled = true;
+          timedOut = true;
+          resolve(false);
+        });
+        void load().finally(() => {
+          if (settled) return;
+          settled = true;
+          cancel();
+          resolve(true);
+        });
+      });
+      if (!listedOk || timedOut) return { kind: "list_slow" };
+    } finally {
+      batch(() => { setSearched(true); setBusy(false); });
+    }
+    if (closed || legacy()) return { kind: "list_failed" };
+    const list = catalog();
+    if (!list) return { kind: "list_failed", reason: lastListReject };
+    if (!knowsCameraByPort(list.system)) return { kind: "unprovable" };
+    if (list.ffmpeg !== "ready") return { kind: "start_failed", reason: "unavailable" };
+    const same = list.devices.filter(d => d.device_id === wanted.device_id && d.name === wanted.name);
+    const setting = same[0]?.modes.find(m => m.mode_id === wanted.mode_id && m.supported);
+    if (locked() || same.length !== 1 || !setting) return { kind: "missing" };
+    batch(() => {
+      chooseBackup(false);
+      setMissing("");
+      setDevice(same[0]);
+      chooseMode(setting);
+      if (wanted.deinterlace !== undefined) {
+        setDeinterlaceOverrides(old => ({ ...old, [same[0].device_id]: !!wanted.deinterlace }));
+      }
+    });
+    return (await start()) ? { kind: "started" } : { kind: "start_failed", reason: lastStartReject };
   }
   const canStart = () => !closed && !busy() && !probing() && !stopFailed() && (previewing() || (owned === undefined && !status())) && (fromObs() || !!choice());
   const showProbe = () => !!choice();
@@ -672,6 +743,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
     if (fromObs()) return begun = true;
     let request = choice()!;
     setBusy(true);
+    lastStartReject = undefined;
     if (!preview) clearFeedback();
     try {
       if (listing) {
@@ -681,16 +753,19 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
       }
       const reply = await port.step(request);
       if (reply.kind === "rejected") {
+        lastStartReject = reply.reason;
         setMessage(rejection[reply.reason]);
         // Refresh the choices, never replay the user's click against a new catalog.
         if (!closed && reply.reason === "stale_catalog") await load();
         return false;
       }
       if (reply.kind !== "status" || !isU64(reply.run_id) || reply.source_kind !== request.source_kind) {
+        lastStartReject = "unavailable";
         setMessage(rejection.unavailable);
         return false;
       }
       if (!active(reply)) {
+        lastStartReject = "device_unavailable";
         setMessage(rejection.device_unavailable);
         return false;
       }
@@ -760,7 +835,7 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
   return { catalog, legacy, device, selectDevice, mode, setMode, automatic, deinterlace, setDeinterlace, showDeinterlace, deinterlaceAvailable, deinterlaceNotStored,
     line: cameraLine, searchHelps, searched, searching, unset, stopAgain, backup, setBackup, fromObs, missing, look, moves, busy, message,
     canStart, help, audioLabel, refresh, searchAll, listForWindow, obsWaited, start, check, stop, reconnecting, stopFailed, running,
-    showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, startPreview, takePreview, keepOpen, releasePreview, previewing };
+    everOpened: () => opened, showProbe, probe, probing, startProbe, cancelProbe, stopTest, choice, identity, restore, restoreForRestart, startPreview, takePreview, keepOpen, releasePreview, previewing };
 }
 
 const failure: Record<ProbeIssue, readonly [label: string, fix: string]> = {

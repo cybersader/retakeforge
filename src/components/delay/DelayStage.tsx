@@ -27,8 +27,8 @@ import { tvClipsPortLive, type TvClipsPort } from "../../ipc/tvClips";
 import { browserStartSettings, delayFrom, rememberDelay, rememberVideo, type SettingValue, type StartSettings } from "../../ipc/startSettings";
 import { createTvClips, TvClipsNote, TvClipsRows } from "./TvClipsSetting";
 import { createStageReport } from "../../lib/keepAwake";
-import { browserIO, createWakeRestart, gaveUp, waitingFor, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
-import { AudioMutedGlyph, CameraButton, CameraChoices, CameraNeeds, createCameraSetup, type CameraMemory } from "./CameraSetup";
+import { browserIO, createWakeRestart, gaveUp, waitingFor, type CameraIdentity, type Kept, type WakeIO, type WakeProblem } from "../../lib/wakeRestart";
+import { AudioMutedGlyph, CameraButton, CameraChoices, CameraNeeds, createCameraSetup, knowsCameraByPort, permissionHelp, type CameraMemory, type RestoreResult } from "./CameraSetup";
 import { createLiveVideo, type LiveState } from "../../lib/liveVideo";
 import { onScreensChanged } from "../../ipc/screens";
 import { logBegan, logLive, logPress, logScreen, logUndo, logUndoFailed, sourceOf, type LiveOff, type PressSource, type StartScreen } from "../../lib/startLog";
@@ -125,8 +125,19 @@ export interface DelayHost {
 
 type Playback = Pick<ReturnType<typeof createStage>, "tick" | "stop" | "setSignalLost" | "resume"> & { readonly delay?: number };
 const screenNotReady = "This screen is not ready yet. Check the TV or monitor, then try again.";
+/** Limit how long Start again waits for a prior teardown or camera listing so buttons never stay locked. */
+export const TEARDOWN_WAIT_MS = 5000;
 /** `waking` waits for the screen and the camera after the computer slept. Nothing runs or plays meanwhile. */
 type SessionStatus = StageStatus | "identify" | "parked" | "waking";
+type StopReason = "camera" | "screen" | "sleep" | "user" | "other";
+interface StoppedRun {
+  camera: CameraIdentity;
+  delay: StageDelay;
+  knownByPort: boolean;
+  reason: StopReason;
+  neverStarted: boolean;
+  permissionDenied: boolean;
+}
 
 export function handlePilotFullscreen(event: KeyboardEvent, reviewing: boolean, toggle: () => void) {
   if (event.key !== "F11") return;
@@ -141,7 +152,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   hidden = () => document.hidden, reviewHost: ReviewPort = reviewPortLive,
   sleep: { port?: SleepPort; io?: WakeIO } = {}, memory: CameraMemory = {}, menuShowing = () => false, settings?: StartSettings) {
   const [reviewing, setReviewing] = createSignal(false);
-  const [reviewRefused, setReviewRefused] = createSignal(false);
+  const [reviewRefusedKind, setReviewRefusedKind] = createSignal<"closed" | "blocked" | false>(false);
+  const reviewRefused = () => Boolean(reviewRefusedKind());
   const [deskReviewEligible, setDeskReviewEligible] = createSignal(false);
   const [deskPrivate, setDeskPrivate] = createSignal(false);
   /** The first question about the screen was answered. Until then nobody knows which choices apply here. */
@@ -154,7 +166,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const review = createPrivateReview(reviewPort, released => {
     if (!reviewing()) return;
     batch(() => {
-      setReviewRefused(true);
+      setReviewRefusedKind("closed");
       setDeskReviewEligible(false);
       setDeskPrivate(review.displayPrivate()); // A lone TV keeps the settings. Everything else keeps nothing.
     });
@@ -168,8 +180,9 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   let cameraPoll: ReturnType<typeof setInterval> | undefined;
   const [camera, setCamera] = createSignal(createCameraSetup(capture, memory, settings));
   const [status, showStatus] = createSignal<SessionStatus>("identify");
+  const io = sleep.io ?? browserIO;
   const [awakeRefused, setAwakeRefused] = createSignal(false);
-  const reportRunning = createStageReport(sleep.port, (sleep.io ?? browserIO).timer, setAwakeRefused);
+  const reportRunning = createStageReport(sleep.port, io.timer, setAwakeRefused);
   function setStatus(next: SessionStatus) {
     if (untrack(status) !== next) pageEvent(`playback_${next}`, next === "unsupported");
     showStatus(next);
@@ -179,11 +192,34 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const [detail, setDetail] = createSignal<string>();
   const [switching, setSwitching] = createSignal(false);
   const [lastDelay, setLastDelay] = createSignal<StageDelay>();
+  const [stoppedRun, setStoppedRun] = createSignal<StoppedRun>();
+  const [retryNote, setRetryNote] = createSignal("");
   let lifecycle = 0;
   let parking = false;
   /** Names the newest player. A report from an older one is ignored. */
   let launches = 0;
   let tornDown: Promise<unknown> = Promise.resolve();
+  function chainTeardown(...promises: (Promise<unknown> | undefined)[]) {
+    const prev = tornDown;
+    tornDown = Promise.allSettled([prev, ...promises]);
+    return tornDown;
+  }
+  function waitForTeardown(work: Promise<unknown>): Promise<boolean> {
+    return new Promise<boolean>(resolve => {
+      let done = false;
+      const cancel = io.timer(TEARDOWN_WAIT_MS, () => {
+        if (done) return;
+        done = true;
+        resolve(false);
+      });
+      void work.finally(() => {
+        if (done) return;
+        done = true;
+        cancel();
+        resolve(true);
+      });
+    });
+  }
   const [wakes, setWakes] = createSignal(0);
   /** Started again after a sleep, and no delayed video has played since. */
   const [afterWake, setAfterWake] = createSignal(false);
@@ -196,7 +232,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       stage = undefined;
       // OBS may only come back if its connection stays open. A camera is always opened again.
       const release = lens.fromObs() ? undefined : lens.stop();
-      tornDown = Promise.allSettled([old?.stop(), release]);
+      chainTeardown(old?.stop(), release);
       batch(() => {
         setWakes(n => n + 1);
         setAfterWake(true);
@@ -210,7 +246,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     waiting: problem => { setDetail(waitingFor[problem]); },
     giveUp(problem) {
       pageEvent(`wake_${problem}`, true);
-      stopRun();
+      stopRun("sleep");
       setDetail(gaveUp(problem));
     },
   }, sleep.io);
@@ -224,6 +260,23 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   const ended = () => status() === "stopped" || status() === "unsupported";
   const canSwitch = () => !reviewing() && (ended() ||
     (!camera().fromObs() && status() === "warming" && (camera().reconnecting() || !!retryNotice(detail()))));
+  const canDirectRestart = () => {
+    const run = stoppedRun();
+    return status() === "stopped" && !reviewing() && !camera().stopFailed()
+      && !!run && run.reason === "camera" && run.camera.source === "direct" && run.knownByPort;
+  };
+  function captureStopped(reason: StopReason, fallbackDelay?: StageDelay): StoppedRun | undefined {
+    const current = camera();
+    const id = current.identity();
+    const delay = stage?.delay ?? lastDelay() ?? fallbackDelay;
+    if (!id || delay === undefined) return undefined;
+    const knownByPort = id.source === "direct" && knowsCameraByPort(current.catalog()?.system);
+    const neverStarted = id.source === "direct" && !current.everOpened();
+    const msg = current.message();
+    const permissionDenied = id.source === "direct" &&
+      (msg.startsWith("The camera did not open.") || msg.includes("Camera access was denied"));
+    return { camera: id, delay, knownByPort, reason, neverStarted, permissionDenied };
+  }
 
   function stopStagePoll() {
     clearInterval(poll);
@@ -254,7 +307,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       lens = createCameraSetup(capture, memory, settings);
       setCamera(lens);
       const started = await lens.restore(kept.camera);
-      if (!current()) { void lens.stop(); return; }
+      if (!current()) { chainTeardown(lens.stop()); return; }
       if (!started) return "camera";
     }
     const seen = await port.step({ op: "describe" }).catch(() => undefined);
@@ -262,7 +315,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     const ready = seen?.kind === "described" && seen.target.reader === null && !hidden() ? seen.target : undefined;
     problem = !current() ? undefined : ready ? await display() : "screen";
     if (problem || !ready || !current()) {
-      if (!connected) void lens.stop();
+      if (!connected) chainTeardown(lens.stop());
       return problem;
     }
     target = ready;
@@ -278,6 +331,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   function launchStage(current: ReturnType<typeof createCameraSetup>, delay: StageDelay, freshStart = false, playNowAt?: number, from?: GoOn) {
     const launch = ++launches;
     keepRunning(current, delay);
+    setStoppedRun(undefined);
+    setRetryNote("");
     setLastDelay(delay);
     setDetail(undefined);
     setStatus("warming");
@@ -296,8 +351,14 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         if (next === "stopped") wake.interrupted();
         else wake.forget();
       }
+      if (next === "unsupported" || next === "stopped") {
+        if (status() !== "stopped" && status() !== "unsupported") {
+          setStoppedRun(captureStopped(next === "stopped" ? "screen" : "other"));
+          setRetryNote("");
+        }
+        chainTeardown(releaseCamera());
+      }
       setDetail(message);
-      if (next === "unsupported" || next === "stopped") void releaseCamera();
       setStatus(next);
     }, freshStart, playNowAt, from);
     stage.setSignalLost(current.reconnecting());
@@ -330,22 +391,22 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
     const current = camera();
     try {
       if (!current.fromObs() && !current.running()) {
-        setStatus("stopped");
+        stopRun("camera", delay);
         return;
       }
       const display = await port.step({ op: "describe" }).catch(() => undefined);
       if (before !== lifecycle || hidden() || current !== camera()) return;
       if (display?.kind !== "described" || display.target.reader !== null) {
-        await releaseCamera();
-        setStatus("stopped");
+        stopRun("screen", delay);
+        setDetail(screenNotReady);
         return;
       }
       if (!current.fromObs() && !current.running()) {
-        setStatus("stopped");
+        stopRun("camera", delay);
         return;
       }
       target = display.target;
-      setReviewRefused(false);
+      setReviewRefusedKind(false);
       if (!current.fromObs() && cameraPoll === undefined) {
         cameraPoll = setInterval(checkCamera, 1000);
       }
@@ -382,18 +443,22 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
   /** A person stopped it, or the window is going away. */
   function stop() {
     wake.forget();
-    stopRun();
+    stopRun("user");
   }
   /** It cannot go on, but nobody asked it to stop. It stays stopped unless the computer slept. */
   function interrupt(problem: WakeProblem = "screen") {
     if (wake.lost(problem)) return;
-    stopRun();
+    stopRun(problem === "camera" ? "camera" : "screen");
     wake.interrupted();
   }
-  function stopRun() {
+  function stopRun(reason: StopReason = "other", fallbackDelay?: StageDelay) {
     launches++;
     // Keep the reason of an earlier stop, but not a promise that it comes back by itself.
-    if (status() !== "stopped" && status() !== "unsupported") setDetail(undefined);
+    if (status() !== "stopped" && status() !== "unsupported") {
+      setDetail(undefined);
+      setStoppedRun(reason === "user" ? undefined : captureStopped(reason, fallbackDelay));
+      setRetryNote("");
+    }
     setAfterWake(false);
     lifecycle++;
     parking = false;
@@ -402,8 +467,9 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       void review.close();
       setReviewing(false);
     }
-    void releaseCamera();
-    void stage?.stop();
+    const old = stage;
+    stage = undefined;
+    chainTeardown(old?.stop(), releaseCamera());
     setStatus("stopped");
   }
   /** `quietly` is the regular check. What is on screen stays usable until the answer says otherwise. */
@@ -421,6 +487,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       // The stopped report precedes reader release. Wait for that same stop before describing.
       const previous = stage, check = deskCheck;
       if (previous) await Promise.resolve().then(() => previous.stop());
+      else await tornDown;
       if (idle() && !reviewing()) {
         const ready = await review.checkAvailability();
         // Live Delay can have started meanwhile. Then the answer is only about that, and `ensureDeskPrivate` reads it.
@@ -430,7 +497,7 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
           setDeskReviewEligible(ready);
           setDeskPrivate(review.displayPrivate());
           deskChecked = review.displayPrivate() || avail !== "initializing";
-          if (ready) setReviewRefused(false);
+          if (ready) setReviewRefusedKind(false);
         });
       }
     } finally {
@@ -554,14 +621,14 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         setDeskReviewEligible(ready);
         if (ready) {
           batch(() => {
-            setReviewRefused(false);
+            setReviewRefusedKind(false);
             setStatus("parked");
             setReviewing(true);
           });
           void review.list();
         } else {
           batch(() => {
-            if (review.availability() === "blocked") setReviewRefused(true);
+            if (review.availability() === "blocked") setReviewRefusedKind("blocked");
             setStatus("parked");
           });
         }
@@ -579,11 +646,11 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
         if (before !== lifecycle || hidden() || !idle()) return;
         setDeskReviewEligible(ready);
         if (ready) {
-          setReviewRefused(false);
+          setReviewRefusedKind(false);
           setReviewing(true);
           void review.list();
         } else if (review.availability() === "blocked") {
-          setReviewRefused(true);
+          setReviewRefusedKind("blocked");
         }
         return;
       }
@@ -644,6 +711,8 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       batch(() => {
         if (!revoked) forgetDesk();
         setCamera(next);
+        setStoppedRun(undefined);
+        setRetryNote("");
         setDetail(undefined);
         setStatus("identify");
         setReviewing(false);
@@ -708,12 +777,122 @@ export function createDelaySession(port: DelayPort, initial: Target, capture: Ca
       return true;
     } finally { batch(() => { setSwitching(false); setGoingOn(false); }); }
   }
+  function restartNoteFor(result: Exclude<RestoreResult, { kind: "started" | "unprovable" }>): string {
+    if (result.kind === "list_slow") return "The cameras are taking too long to answer. Wait a moment, then press Start again.";
+    if (result.kind === "list_failed") {
+      if (result.reason === "denied") return "Camera access was denied. Check your permissions, then press Start again.";
+      if (result.reason === "busy") return "The cameras do not answer right now. Wait a moment, then press Start again.";
+      return "Could not check the cameras right now. Press Start again.";
+    }
+    if (result.kind === "missing") return "That camera is not connected. Plug it in, then press Start again.";
+    switch (result.reason) {
+      case "busy": return "The camera is in use. Close the other app, then press Start again.";
+      case "denied": return "Camera access was denied. Check your permissions, then press Start again.";
+      case "stale_catalog": return "The camera list changed. Press Start again.";
+      case "unsupported_mode": return "Live Delay cannot use this camera setting. Choose another camera.";
+      case "device_unavailable": return "The camera did not answer. Check its cable, then press Start again.";
+      default: return "The camera could not start. Press Start again, or choose another camera.";
+    }
+  }
+  function abandonOpened(lens: ReturnType<typeof createCameraSetup>) {
+    const stopping = lens.stop().then(ok => {
+      if (!ok && lens.stopFailed() && (status() === "stopped" || status() === "unsupported" || status() === "waking")) {
+        setCamera(lens);
+      }
+      return ok;
+    }, () => false);
+    chainTeardown(stopping);
+    return waitForTeardown(stopping);
+  }
+  async function startAgain(onPrepared?: () => void) {
+    if (switching() || hidden() || reviewing() || !ended()) return;
+    if (!canDirectRestart()) return switchCamera();
+    const run = stoppedRun();
+    if (!run || run.camera.source !== "direct" || !run.knownByPort) return switchCamera();
+    setSwitching(true);
+    const before = lifecycle;
+    forgetDesk();
+    let screenMoved = false;
+    const stopWatchingScreens = onScreensChanged(() => {
+      screenMoved = true;
+      forgetDesk();
+    });
+    let switchedToStart = false;
+    try {
+      const cleaned = await waitForTeardown(tornDown);
+      if (before !== lifecycle || hidden()) return;
+      if (!cleaned) {
+        setRetryNote("The old camera is still closing. Wait a moment, then press Start again.");
+        if (!screenMoved) void refreshReview(true);
+        return;
+      }
+      const readyBefore = await port.step({ op: "describe" }).catch(() => undefined);
+      if (before !== lifecycle || hidden()) return;
+      if (readyBefore?.kind !== "described" || readyBefore.target.reader !== null) {
+        setDetail(screenNotReady);
+        if (!screenMoved) void refreshReview(true);
+        return;
+      }
+      const next = createCameraSetup(capture, memory, settings);
+      const outcome = await next.restoreForRestart(run.camera, io.timer, TEARDOWN_WAIT_MS);
+      if (before !== lifecycle || hidden()) {
+        if (outcome.kind === "started") await abandonOpened(next);
+        else chainTeardown(next.stop());
+        return;
+      }
+      if (outcome.kind === "unprovable") {
+        chainTeardown(next.stop());
+        switchedToStart = true;
+        return;
+      }
+      if (outcome.kind !== "started") {
+        chainTeardown(next.stop());
+        setRetryNote(restartNoteFor(outcome));
+        if (!screenMoved) void refreshReview(true);
+        return;
+      }
+      // Re-check both the stage display and privacy right before starting video.
+      forgetDesk();
+      const checkBefore = deskCheck;
+      const [seen, screen] = await Promise.all([
+        port.step({ op: "describe" }).catch(() => undefined),
+        reviewPort.step({ op: "describe" }).catch(() => undefined),
+      ]);
+      if (before !== lifecycle || hidden()) {
+        await abandonOpened(next);
+        return;
+      }
+      if (seen?.kind !== "described" || seen.target.reader !== null) {
+        setDetail(screenNotReady);
+        await abandonOpened(next);
+        return;
+      }
+      const isPrivate = !screenMoved && checkBefore === deskCheck && !!screen && confirmsPrivateDisplay(screen);
+      target = seen.target;
+      batch(() => {
+        setDeskPrivate(isPrivate);
+        setDeskReviewEligible(isPrivate && offers(screen!));
+        deskChecked = true;
+        setReviewRefusedKind(false);
+        setCamera(next);
+        setStoppedRun(undefined);
+        setRetryNote("");
+        onPrepared?.();
+        cameraPoll = setInterval(checkCamera, 1000);
+        launchStage(next, run.delay, true);
+      });
+    } finally {
+      stopWatchingScreens();
+      setSwitching(false);
+    }
+    if (switchedToStart) return switchCamera();
+  }
   async function switchCamera() { if (canSwitch()) await transition("camera"); }
   async function openReview() { if (canReview() && !camera().busy()) await transition("review"); }
   async function openReviewPlaying() { if (canReviewPlaying()) await transition("review"); }
   async function backToCamera() { if (reviewing()) await transition("camera"); }
-  return { screenAsked, onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
-    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
+  return { screenAsked, onlyTv: reviewPort.onlyTv, screenChanged: reviewPort.forget, camera, status, detail, awakeRefused, lastDelay, stoppedRun, retryNote, canDirectRestart, startAgain, start, stop, interrupt, wakes, afterWake, shown: wake.hurry, checkCamera, switchCamera, canSwitch, ended, switching, resume: () => stage?.resume(),
+    review, reviewing, reviewRefused, reviewRefusedKind, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, toStart, goOn, goingOn, offersClips };
 }
 
@@ -784,8 +963,8 @@ export function DelayStage(props: {
   const hints = createHints(settings, () => visible() && !sheetOpen() && !moreMenuOpen());
   const room = createRoomSave(props.port, () => status() === "playing" && !player()?.shield(), saveStep,
     () => status() === "stopped" || status() === "unsupported" || status() === "identify", () => status() === "parked", hints);
-  const { screenAsked, onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
-    review, reviewing, reviewRefused, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
+  const { screenAsked, onlyTv, screenChanged, camera, status, detail, awakeRefused, lastDelay, stoppedRun, retryNote, canDirectRestart, startAgain, start, stop, interrupt, wakes, afterWake, shown, checkCamera, switchCamera, canSwitch, ended, switching, resume,
+    review, reviewing, reviewRefused, reviewRefusedKind, idle, canReview, canReviewPlaying, deskPrivate, ensureDeskPrivate, lookAgain, revokeDeskPrivate,
     refreshReview, watchReview, saveStateChanged, openReview, openReviewPlaying, backToCamera, toStart, goOn, goingOn, offersClips } = createDelaySession(
     props.port, props.expected, capturePort,
     (target, delay, show, freshStart, playNowAt, from) => {
@@ -1699,12 +1878,61 @@ export function DelayStage(props: {
       stop();
     });
   });
+  function handleStartAgain() {
+    void startAgain(() => {
+      noUndo();
+      pressedPlay = false;
+      heldClosed = !deskPrivate();
+      setHeldPicture(undefined);
+      setPressedEarly(false);
+      setSameTime(true);
+      setCorner("on");
+    });
+  }
+  const reviewClosedMessage = () => reviewRefusedKind() === "blocked"
+    ? "The clips could not open. Clips open only on a private screen."
+    : "The screen changed, so the clips were closed. Clips open only on a private screen.";
+  const stoppedHeadline = () => {
+    if (status() === "unsupported") return detail() ?? "Live Delay is unavailable on this setup.";
+    if (detail()) return detail()!;
+    const run = stoppedRun();
+    if (run?.reason === "camera") {
+      return run.neverStarted ? "The camera did not start." : "The camera stopped sending video.";
+    }
+    return "Live Delay stopped.";
+  };
+  const stoppedAction = (): { text: string; awake?: boolean } | undefined => {
+    if (retryNote()) return { text: retryNote() };
+    if (status() === "unsupported" && formatHelp()) return { text: formatHelp() };
+    const run = stoppedRun();
+    if (run?.reason === "camera" && run.camera.source === "direct" && !run.knownByPort) {
+      const perm = run.permissionDenied ? permissionHelp(camera().catalog()?.system) : "";
+      return {
+        text: perm
+          ? `${perm} Start again opens the start screen.`
+          : "Start again opens the start screen so you can choose a camera.",
+      };
+    }
+    if (awakeRefused() && (run?.reason === "screen" || run?.reason === "sleep")) {
+      return {
+        text: "Replay could not keep this screen on. Turn off screen blanking and sleep in the computer's settings.",
+        awake: true,
+      };
+    }
+    if (camera().stopFailed()) {
+      return { text: "Could not confirm that the camera stopped. Try stopping it again." };
+    }
+    if (reviewRefused() && !review.closedOnTv()) {
+      return { text: reviewClosedMessage() };
+    }
+    return undefined;
+  };
   /** What somebody has to know while nothing runs. */
   const idleNotes = () => <>
     <Show when={idle() && reviewRefused() && !review.closedOnTv()}>
       <p class="rf-cap-alert" role="alert">
         <span class="rf-cap-alert-dot" aria-hidden="true" />
-        <span>Review closed. A private, idle display is required.</span>
+        <span>{reviewClosedMessage()}</span>
       </p>
     </Show>
     <Show when={deskPrivate() && idle() && review.closedOnTv()}><TvClipsNote open={openTvClipsSetting} /></Show>
@@ -1713,7 +1941,7 @@ export function DelayStage(props: {
         {libraryProblemMessage[problem()]}
       </p>
     }</Show>
-    <Show when={awakeRefused() && (status() === "identify" || status() === "stopped")}>
+    <Show when={awakeRefused() && status() === "identify"}>
       <p class="max-w-prose text-sm text-media-text-secondary" data-rf-awake-refused="true">
         Replay could not keep this screen on. Turn off screen blanking and sleep in the computer's settings.
       </p>
@@ -1787,7 +2015,7 @@ export function DelayStage(props: {
         (deskPrivate() && (status() === "identify" || status() === "stopped" || status() === "unsupported" || !!camera().message())))
       }>
         <div class="rf-cap-top-actions">
-          <Show when={status() === "identify" && canReview()}>
+          <Show when={(status() === "identify" || ended()) && canReview()}>
             <button type="button" class="rf-cap-fullscreen rf-num" data-rf-review-clips="true" disabled={camera().busy()} onClick={openReview}>
               Saved clips ({review.savedCount()})
             </button>
@@ -1918,7 +2146,31 @@ export function DelayStage(props: {
             {idleNotes()}
           </Show>} />
       </Show>
-      <Show when={!onStage() && status() !== "identify" && !holding()}>
+      <Show when={ended()}>
+        <div class="rf-start" data-fr="rf-capture-slate" data-rf-stopped="true" role="status">
+          <div class="rf-start-foot">
+            <div class="rf-start-notes">
+              <p class="rf-start-stopped-title" data-rf-stopped-title="true">{stoppedHeadline()}</p>
+              <Show when={stoppedAction()}>{line =>
+                <p class="rf-start-stopped-note" role={retryNote() ? "alert" : undefined}
+                  data-rf-awake-refused={line().awake ? "true" : undefined}>{line().text}</p>
+              }</Show>
+            </div>
+            <div class="rf-start-bar" data-rf-row="true">
+              <button type="button" class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-again="true" data-rf-first="true"
+                disabled={switching()} onClick={handleStartAgain}>Start again</button>
+              <Show when={canDirectRestart()}>
+                <button type="button" class="rf-cap-btn rf-start-quiet" data-rf-choose-camera="true"
+                  disabled={switching()} onClick={switchCamera}>Choose another camera</button>
+              </Show>
+              <Show when={camera().stopFailed()}>
+                <button type="button" class="rf-cap-btn rf-start-quiet" onClick={camera().stop}>Retry stop</button>
+              </Show>
+            </div>
+          </div>
+        </div>
+      </Show>
+      <Show when={!onStage() && status() !== "identify" && !holding() && !ended()}>
         <div class="rf-capture-slate absolute inset-0 grid content-center-safe justify-items-center overflow-auto px-5 py-6 text-center sm:px-6 sm:py-8"
           data-fr="rf-capture-slate" inert={menuOpen()}
           data-frame={hadFrame() && status() === "warming" && !camera().reconnecting() ? "true" : undefined}
@@ -1959,14 +2211,6 @@ export function DelayStage(props: {
             <Match when={status() === "gesture"}>
               <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-first="true" onClick={resume}>{camera().audioLabel() ? "Play video" : "Play with sound"}</button>
             </Match>
-            <Match when={status() === "unsupported"}>
-              <div class="grid justify-items-center gap-3">
-                <p class="text-2xl font-medium text-media-text">{detail() ?? "Live Delay is unavailable on this setup."}</p>
-                <Show when={formatHelp()}>
-                  <p class="text-base text-media-text-secondary">{formatHelp()}</p>
-                </Show>
-              </div>
-            </Match>
             <Match when={status() === "parked"}>
               <div class="grid justify-items-center gap-3">
                 <p class="text-2xl font-medium text-media-text">Camera is still live.</p>
@@ -1980,17 +2224,6 @@ export function DelayStage(props: {
                 </button>
               </div>
             </Match>
-            <Match when={status() === "stopped" && detail()}>
-              <div class="grid justify-items-center gap-2">
-                <p class="rf-cap-alert text-xl font-medium" role="alert">
-                  <span class="rf-cap-alert-dot" aria-hidden="true" />
-                  <span>{detail()}</span>
-                </p>
-              </div>
-            </Match>
-            <Match when={status() === "stopped"}>
-              <p class="text-2xl font-medium text-media-text">Live Delay stopped.</p>
-            </Match>
           </Switch>
           {idleNotes()}
           <Show when={canReview()}>
@@ -1999,14 +2232,7 @@ export function DelayStage(props: {
             </button>
           </Show>
           <Show when={canSwitch()}>
-            <Show when={ended()} fallback={
-              <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Change camera</button>
-            }>
-              <div class="grid justify-items-center gap-3">
-                <button class="rf-cap-btn rf-cap-btn--emphasis" data-rf-start-again="true" data-rf-first="true" disabled={switching()} onClick={switchCamera}>Start again</button>
-                <p class="text-base text-media-text-secondary">You can check the screen again before it starts.</p>
-              </div>
-            </Show>
+            <button class="rf-cap-btn" disabled={switching()} onClick={switchCamera}>Change camera</button>
           </Show>
           <Show when={status() === "warming" || status() === "gesture"}>
             <Show when={camera().audioLabel()}><p class="rf-cap-audio-chip"><AudioMutedGlyph /><span>{camera().audioLabel()}</span></p></Show>

@@ -678,7 +678,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     // Flip to Room TV mid-Library -> live privacy revocation
     const requestsBeforeRevoke = await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.getState().liveStillRequests ?? 0);
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__?.setSurface("room_tv", { remount: false }));
-    await waitFor(page, () => document.body.innerText.includes("Review closed. A private, idle display is required."), 10_000);
+    await waitFor(page, () => document.body.innerText.includes("The screen changed, so the clips were closed. Clips open only on a private screen."), 10_000);
     const revokedPrivacy = await assertRoomTvPrivacyIsolation(page, { maxLiveStillRequests: requestsBeforeRevoke });
 
     return {
@@ -913,7 +913,7 @@ export async function captureStageTest(page, base, title = "capture-stage-test",
     await waitFor(
       page,
       () =>
-        document.body.innerText.includes("Review closed. A private, idle display is required.") &&
+        document.body.innerText.includes("The screen changed, so the clips were closed. Clips open only on a private screen.") &&
         [...document.querySelectorAll("button")].some(b => b.textContent?.trim() === "Go on, 12 seconds late"),
       10_000,
     );
@@ -1519,7 +1519,7 @@ export async function backAndStartAgainTest(page, base) {
     await page.click('button[aria-label^="Move In later by"]');
     // A TV starts to mirror the private screen. It has to close at once, without a question.
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSurface("room_tv", { remount: false }));
-    await waitFor(page, () => document.body.innerText.includes("Review closed."));
+    await waitFor(page, () => document.body.innerText.includes("The screen changed, so the clips were closed."));
     const shared = await page.evaluate(() => ({ dialog: !!document.querySelector("dialog"), title: document.body.innerText.includes("Good entry") }));
     await page.evaluate(() => window.__RF_CAPTURE_FIXTURE__.setSurface("desk", { remount: false }));
     await waitFor(page, () => [...document.querySelectorAll("button")].some(b => !b.disabled && /^Saved clips \(/.test(b.textContent?.trim() ?? "")));

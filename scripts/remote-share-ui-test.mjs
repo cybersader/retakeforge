@@ -706,7 +706,7 @@ export async function remoteShareUiTest(page, base) {
       page,
       () =>
         !document.querySelector('[data-rf-remote-share-sheet="true"]') &&
-        document.body.innerText.includes("Review closed. A private, idle display is required."),
+        document.body.innerText.includes("The screen changed, so the clips were closed. Clips open only on a private screen."),
       10_000,
     );
 

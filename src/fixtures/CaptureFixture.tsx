@@ -1,4 +1,4 @@
-import type { FfmpegState, ObsVideo } from "../types/capture";
+import type { CaptureSystem, FfmpegState, ObsVideo } from "../types/capture";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { DelayStage, type DelayHost } from "../components/delay/DelayStage";
 import { DEMO_DELAY, sameButton, startSame } from "./startSame";
@@ -107,6 +107,9 @@ export interface CaptureFixtureHandle {
   refuseLookBack(times: number): void;
   refusePlay(times: number): void;
   setSignalLost(lost: boolean): void;
+  dropCamera(): void;
+  replaceCamera(replacement: { device_id: string; name?: string } | null): void;
+  setSystem(system: CaptureSystem): void;
   newRun(): void;
   failPlayer(): void;
   /** What the desktop side says when a screen was added, removed or moved. */
@@ -467,6 +470,9 @@ export function CaptureFixture(props: { params: URLSearchParams }) {
       refuseLookBack: world.refuseLookBack,
       refusePlay: world.refusePlay,
       setSignalLost,
+      dropCamera: world.dropCamera,
+      replaceCamera: world.replaceCamera,
+      setSystem: world.setSystem,
       failPlayer: () => world.failPlayer(),
       changeScreens: screensChanged,
       newRun: world.newRun,
