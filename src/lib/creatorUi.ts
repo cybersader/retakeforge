@@ -252,10 +252,12 @@ export async function runCreateProject(deps: {
   onOpenProject?: (id: number) => void;
   onRefresh: () => void;
   onError: (message: string | undefined) => void;
+  onBusy?: (busy: boolean) => void;
   onLogWarn?: (message: string) => void;
 }): Promise<boolean> {
   if (!deps.hasTauri || deps.recording) return false;
   deps.onError(undefined);
+  deps.onBusy?.(true);
   try {
     const created = await deps.invokeCreate("New project");
     deps.onOpenProject?.(created.id);
@@ -266,5 +268,7 @@ export async function runCreateProject(deps: {
     deps.onLogWarn?.(`Project not created | command=project_create error=${reason}`);
     deps.onError(workspaceActionError("create", error));
     return false;
+  } finally {
+    deps.onBusy?.(false);
   }
 }

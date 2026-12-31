@@ -169,6 +169,12 @@ export type WorkspaceAction =
   | "restore"
   | "delete-archived";
 
+/** True when a project switch was refused because the current project could not be saved first. */
+export function isSaveBeforeSwitchFailure(error: unknown): boolean {
+  const msg = typeof error === "string" ? error : sanitizeLogError(error);
+  return msg.toLowerCase().includes("could not save the current project before switching");
+}
+
 /** One short sentence for every project-list failure: preserves known backend sentences; never guesses causes. */
 export function workspaceActionError(action: WorkspaceAction, error: unknown): string {
   const known = backendUserMessage(error);
