@@ -2824,7 +2824,7 @@ pub fn project_real_take_durations(
             {
                 continue;
             }
-            let mut readers: HashMap<usize, crate::spool::SpoolReader> = HashMap::new();
+            let mut readers = HashMap::new();
             let mut seqs = Vec::with_capacity(got.len());
             let mut sources = Vec::with_capacity(got.len());
             let mut times = Vec::with_capacity(got.len());
