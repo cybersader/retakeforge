@@ -5773,10 +5773,11 @@ mod tests {
             single_elapsed.as_secs_f64() * 1000.0,
         );
         assert_eq!(all.len(), 12);
+        // 899 consecutive 1000ms GOPs + final GOP (966ms + 33ms usual_step = 999ms) = 899_999ms.
         for id in 1..=12u64 {
-            assert_eq!(all.get(&id).map(|d| d.duration_ms), Some(900_000));
+            assert_eq!(all.get(&id).map(|d| d.duration_ms), Some(899_999));
         }
         assert_eq!(single.len(), 1);
-        assert_eq!(single.get(&12).map(|d| d.duration_ms), Some(900_000));
+        assert_eq!(single.get(&12).map(|d| d.duration_ms), Some(899_999));
     }
 }
