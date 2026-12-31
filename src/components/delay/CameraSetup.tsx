@@ -104,10 +104,8 @@ const getFfmpeg: Record<CaptureSystem, string> = {
   windows: " with “winget install Gyan.FFmpeg”",
 };
 function ffmpegHelp(state: Exclude<FfmpegState, "ready">, system: CaptureSystem) {
-  // A running program on Windows does not learn about new folders on the search path.
-  const then = system === "windows" ? "open Replay again" : "choose “Look for cameras again”";
-  return state === "missing" ? `To use a camera, install the FFmpeg program${getFfmpeg[system]}, then ${then}.`
-    : `To use a camera, update the FFmpeg program on this computer to version 5.1 or later, then ${then}.`;
+  return state === "missing" ? `To use a camera, install the FFmpeg program${getFfmpeg[system]}, then choose “Look for cameras again”.`
+    : `To use a camera, update the FFmpeg program on this computer to version 5.1 or later, then choose “Look for cameras again”.`;
 }
 /**
  * Linux identifies a camera by its physical USB port, vendor, product, serial, and name (the same

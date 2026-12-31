@@ -34,6 +34,15 @@ fn dshow_distinguishes_uvc_alternates_without_exposing_native_selectors() {
     assert!(list.iter().any(|c| c.dto.name == "Insta360 Link 2"));
     assert!(list.iter().any(|c| c.dto.name == "Cam Link 4K (2)"));
     assert!(list == parse_dshow_devices(&DSHOW.replace("001", "999")));
+    // FFmpeg 9+ logs DirectShow device and option lines under `[in#0 @ ...]`.
+    assert!(list == parse_dshow_devices(&DSHOW.replace("[dshow @ ", "[in#0 @ ")));
+    assert!(list == parse_dshow_devices(&DSHOW.replace("[dshow @ ", "[in#0/dshow @ ")));
+    let in0_opts = parse_dshow_options(
+        "[in#0 @ 123]   vcodec=mjpeg min s=1920x1080 fps=30 max s=1920x1080 fps=30\n\
+         [in#0 @ 123] Error opening input: I/O error",
+    );
+    assert_eq!(in0_opts.len(), 1);
+    assert!(in0_opts[0].supported);
     for camera in list {
         assert_eq!(camera.dto.device_id.len(), 64);
         assert!(camera.dto.device_id.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -161,7 +170,15 @@ fn changes_to_native_binding_or_capabilities_invalidate_the_listed_epoch() {
 }
 
 fn args(cmd: Command) -> Vec<String> {
-    assert_eq!(cmd.get_program(), "ffmpeg");
+    let program = std::path::Path::new(cmd.get_program());
+    assert!(
+        program == std::ffi::OsStr::new("ffmpeg")
+            || program
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("ffmpeg.exe")),
+        "unexpected ffmpeg program: {:?}",
+        cmd.get_program()
+    );
     cmd.get_args()
         .map(|a| a.to_str().unwrap().to_owned())
         .collect()

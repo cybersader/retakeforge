@@ -1124,6 +1124,8 @@ fn main() {
     // Before GTK starts, which sends this name with every window.
     #[cfg(target_os = "linux")]
     webkit2gtk::glib::set_prgname(Some(profile.desktop_entry()));
+    #[cfg(target_os = "windows")]
+    launcher::set_windows_app_user_model_id(profile);
     #[cfg(target_os = "linux")]
     for (name, value) in webview_memory_settings(|name| std::env::var_os(name).is_some()) {
         // SAFETY: no other thread has started yet.
@@ -1179,7 +1181,18 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(launcher::single_instance_plugin(profile))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    #[cfg(target_os = "macos")]
+    let app = app
+        .menu(launcher::build_macos_studio_menu)
+        .on_menu_event(|_app, event| {
+            if event.id().as_ref() == launcher::OPEN_REPLAY_MENU_ID {
+                if let Err(error) = launcher::launch_replay_process() {
+                    tracing::warn!(error = %error, "Could not open RetakeForge Replay");
+                }
+            }
+        });
+    let app = app
         // rfcache custom protocol (P1): raw-byte transport for fMP4 fragments / inits /
         // thumbnails — http://rfcache.localhost/… on Windows. Registered on the Builder
         // (before webview creation, a wry requirement); AppState is managed in setup below,

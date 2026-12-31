@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+#[cfg(any(test, target_os = "macos"))]
+use std::path::{Path, PathBuf};
 use tauri::{Manager, State};
 
 use crate::log_paths::APP_IDENTIFIER;
@@ -12,6 +14,8 @@ pub const STUDIO_TITLE: &str = "RetakeForge";
 pub const REPLAY_TITLE: &str = "RetakeForge Replay";
 pub const STUDIO_LOCK_ID: &str = "com.retakeforge.studio";
 pub const REPLAY_LOCK_ID: &str = "com.retakeforge.replay";
+#[cfg(any(test, target_os = "macos"))]
+pub const OPEN_REPLAY_MENU_ID: &str = "open-retakeforge-replay";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,6 +53,14 @@ impl LauncherProfile {
     pub const fn single_instance_id(self) -> &'static str {
         match self {
             Self::Studio => STUDIO_LOCK_ID,
+            Self::Replay => REPLAY_LOCK_ID,
+        }
+    }
+
+    #[cfg(any(test, target_os = "windows"))]
+    pub const fn windows_app_user_model_id(self) -> &'static str {
+        match self {
+            Self::Studio => APP_IDENTIFIER,
             Self::Replay => REPLAY_LOCK_ID,
         }
     }
@@ -301,6 +313,101 @@ pub fn single_instance_plugin(profile: LauncherProfile) -> tauri::plugin::TauriP
         .build()
 }
 
+#[cfg(target_os = "windows")]
+pub fn set_windows_app_user_model_id(profile: LauncherProfile) {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    }
+
+    let wide: Vec<u16> = OsStr::new(profile.windows_app_user_model_id())
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a valid null-terminated UTF-16 string and this runs once at startup.
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(wide.as_ptr()) };
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub fn macos_app_bundle_path(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name() != Some(OsStr::new("MacOS")) {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name() != Some(OsStr::new("Contents")) {
+        return None;
+    }
+    let bundle = contents_dir.parent()?;
+    if bundle.extension() == Some(OsStr::new("app")) {
+        Some(bundle.to_path_buf())
+    } else {
+        None
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+pub fn replay_launch_spec(exe: &Path, use_macos_open: bool) -> (OsString, Vec<OsString>) {
+    if use_macos_open {
+        if let Some(bundle) = macos_app_bundle_path(exe) {
+            return (
+                OsString::from("/usr/bin/open"),
+                vec![
+                    OsString::from("-n"),
+                    OsString::from("-a"),
+                    bundle.into_os_string(),
+                    OsString::from("--args"),
+                    OsString::from("--launcher"),
+                    OsString::from("replay"),
+                ],
+            );
+        }
+    }
+    (
+        exe.as_os_str().to_os_string(),
+        vec![OsString::from("--launcher"), OsString::from("replay")],
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub fn build_macos_studio_menu(
+    handle: &tauri::AppHandle<tauri::Wry>,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+
+    let menu = Menu::default(handle)?;
+    let open_replay = MenuItem::with_id(
+        handle,
+        OPEN_REPLAY_MENU_ID,
+        "Open RetakeForge Replay",
+        true,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(handle)?;
+    for item in menu.items()? {
+        if let MenuItemKind::Submenu(submenu) = item {
+            if submenu.text().ok().as_deref() == Some("File") {
+                submenu.insert(&open_replay, 0)?;
+                submenu.insert(&separator, 1)?;
+                break;
+            }
+        }
+    }
+    Ok(menu)
+}
+
+#[cfg(target_os = "macos")]
+pub fn launch_replay_process() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    let (program, args) = replay_launch_spec(&exe, true);
+    retakeforge::host_command::host_command(program)
+        .args(args)
+        .spawn()?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn launcher_info(state: State<'_, AppState>) -> LauncherInfo {
     let profile = if state.pilot.is_some() {
@@ -515,5 +622,52 @@ mod tests {
         configure_tauri_config(&mut replay, LauncherProfile::Replay).unwrap();
         assert_eq!(replay.identifier, "com.retakeforge.replay");
         assert_eq!(replay.app.windows[0].title, "RetakeForge Replay");
+    }
+
+    #[test]
+    fn windows_app_user_model_ids_match_shortcuts_and_stay_distinct() {
+        assert_eq!(
+            LauncherProfile::Studio.windows_app_user_model_id(),
+            "com.retakeforge.app"
+        );
+        assert_eq!(
+            LauncherProfile::Replay.windows_app_user_model_id(),
+            "com.retakeforge.replay"
+        );
+        assert_ne!(
+            LauncherProfile::Studio.windows_app_user_model_id(),
+            LauncherProfile::Replay.windows_app_user_model_id()
+        );
+    }
+
+    #[test]
+    fn macos_replay_launch_uses_open_for_app_bundle_and_falls_back_to_binary() {
+        let bundled = Path::new("/Applications/RetakeForge.app/Contents/MacOS/retakeforge");
+        assert_eq!(
+            macos_app_bundle_path(bundled),
+            Some(PathBuf::from("/Applications/RetakeForge.app"))
+        );
+        let (program, args) = replay_launch_spec(bundled, true);
+        assert_eq!(program, OsStr::new("/usr/bin/open"));
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("-n"),
+                OsString::from("-a"),
+                OsString::from("/Applications/RetakeForge.app"),
+                OsString::from("--args"),
+                OsString::from("--launcher"),
+                OsString::from("replay"),
+            ]
+        );
+
+        let dev_bin = Path::new("/tmp/target/debug/retakeforge");
+        assert_eq!(macos_app_bundle_path(dev_bin), None);
+        let (program, args) = replay_launch_spec(dev_bin, true);
+        assert_eq!(program, OsStr::new("/tmp/target/debug/retakeforge"));
+        assert_eq!(
+            args,
+            vec![OsString::from("--launcher"), OsString::from("replay")]
+        );
     }
 }

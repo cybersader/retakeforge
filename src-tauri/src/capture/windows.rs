@@ -8,7 +8,11 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn message(line: &str) -> Option<&str> {
-    Some(line.strip_prefix("[dshow @ ")?.split_once(']')?.1.trim())
+    let rest = line
+        .strip_prefix("[dshow @ ")
+        .or_else(|| line.strip_prefix("[in#0 @ "))
+        .or_else(|| line.strip_prefix("[in#0/dshow @ "))?;
+    Some(rest.split_once(']')?.1.trim())
 }
 
 fn selector_ok(s: &str) -> bool {

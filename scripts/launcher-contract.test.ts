@@ -75,6 +75,20 @@ describe("Dual desktop launcher contract (RetakeForge and Replay)", () => {
     const names = /fn desktop_entry[\s\S]*?Self::Studio => "([^"]+)",\s*Self::Replay => "([^"]+)"/
       .exec(readFileSync(join(repoRoot, "src-tauri", "src", "launcher.rs"), "utf8"));
     expect(names?.slice(1)).toEqual([conf.productName, "com.retakeforge.replay"]);
+
+    // Windows NSIS hooks create, preserve on update, and uninstall the Replay shortcut.
+    expect(conf?.bundle?.windows?.nsis?.installerHooks).toBe("windows/hooks.nsh");
+    const hooksPath = join(repoRoot, "src-tauri", conf.bundle.windows.nsis.installerHooks);
+    expect(existsSync(hooksPath)).toBe(true);
+    const hooks = readFileSync(hooksPath, "utf8");
+    expect(hooks).not.toMatch(forbiddenSeparators);
+    expect(hooks.toLowerCase()).not.toMatch(/\b(dive|diving|pool|springboard)\b/);
+    expect(hooks).toContain("!macro NSIS_HOOK_PREFINISHPAGE");
+    expect(hooks).toContain("!macro NSIS_HOOK_POSTINSTALL");
+    expect(hooks).toContain("!macro NSIS_HOOK_POSTUNINSTALL");
+    expect(hooks).toContain('--launcher replay');
+    expect(hooks).toContain('com.retakeforge.replay');
+    expect(hooks).toContain("MUI_FINISHPAGE_RUN_NOTCHECKED");
   });
 
   test("Linux packages require the decoders Live Delay needs", () => {
