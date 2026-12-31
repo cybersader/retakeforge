@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering::SeqCst;
 /// A mark whose group is not saved yet.
 pub struct OpenMark {
     at_ms: u64,
+    pause_epoch: u64,
     marker: Marker,
     /// It is in the running Take already. If it is gone from there later, the person removed it.
     shown: bool,
@@ -25,9 +26,25 @@ fn takes(project: &mut Project) -> impl Iterator<Item = &mut Take> {
 /// Set a mark at this moment of the recording. Returns the project from before if it changed, for Undo.
 /// Before the first group there is no Take to change, and `settle` returns it.
 pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Project>, String> {
+    set_at(
+        app,
+        behavior,
+        project_commands::press_stream_ms(app),
+        app.stats.pauses.load(SeqCst),
+    )
+}
+
+/// Set a mark at a previously captured press moment (`pressed_at_ms`, `pressed_pause_epoch`) so a
+/// mark that waited on `PauseBarrier` still lands on the picture from when the key was pressed.
+pub fn set_at(
+    app: &AppState,
+    behavior: Option<MarkerBehavior>,
+    pressed_at_ms: Option<u64>,
+    pressed_pause_epoch: u64,
+) -> Result<Option<Project>, String> {
     let mut project = app.project.write().map_err(|e| e.to_string())?;
     let mut open = app.open_marks.lock().map_err(|e| e.to_string())?;
-    let Some(at_ms) = project_commands::press_stream_ms(app) else {
+    let Some(at_ms) = pressed_at_ms else {
         return Ok(None);
     };
     if !app.assignment_started.load(SeqCst) {
@@ -50,7 +67,7 @@ pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Pr
     // While it is paused nothing arrives for the Take, so the mark is at its end and stays there.
     let paused = app.is_paused.load(SeqCst);
     // After a pause the Take goes on at its end, whatever the clock says.
-    let since = if paused || app.resume_pending.load(SeqCst) {
+    let since = if paused || app.resume_pending.load(SeqCst) != 0 {
         0
     } else {
         at_ms.saturating_sub(app.last_group_end_ms.load(SeqCst))
@@ -67,6 +84,7 @@ pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Pr
     if !(paused && shown) {
         open.push(OpenMark {
             at_ms,
+            pause_epoch: pressed_pause_epoch,
             marker,
             shown,
         });
@@ -122,25 +140,35 @@ pub fn settle(
     steps
 }
 
-/// Pause throws the open group away. The marks in it stay in their Take, at its end.
-pub fn hold(app: &AppState, project: &mut Project) {
+/// Pause throws the open group away. Marks placed before Pause `epoch` stay in their Take at its
+/// end; marks placed after a later Resume (`pause_epoch >= epoch`) wait for their own group.
+/// Returns true if any shown marker's position was adjusted.
+pub fn hold(app: &AppState, project: &mut Project, epoch: u64) -> bool {
+    let mut changed = false;
     if let Ok(mut open) = app.open_marks.lock() {
-        let (shown, waiting): (Vec<_>, Vec<_>) = open.drain(..).partition(|mark| mark.shown);
+        let (shown, waiting): (Vec<_>, Vec<_>) = open
+            .drain(..)
+            .partition(|mark| mark.shown && mark.pause_epoch < epoch);
         *open = waiting;
         for mark in shown {
             for take in takes(project) {
                 let end = take.duration_ms;
                 for marker in take.markers.iter_mut().filter(|m| m.id == mark.marker.id) {
-                    marker.position_ms = marker.position_ms.min(end);
+                    let clamped = marker.position_ms.min(end);
+                    if clamped != marker.position_ms {
+                        marker.position_ms = clamped;
+                        changed = true;
+                    }
                 }
             }
         }
     }
+    changed
 }
 
 /// The recording is over. Footage that was not saved can hold no mark.
 pub fn end(app: &AppState, project: &mut Project) {
-    hold(app, project);
+    let _ = hold(app, project, u64::MAX);
     if let Ok(mut open) = app.open_marks.lock() {
         open.clear();
     }

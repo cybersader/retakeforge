@@ -1390,6 +1390,11 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                     <Icon name="pause" size={16} /> Capture paused
                   </span>
                   <span class="text-[11px] text-gray-300">{pauseHint()}</span>
+                  <Show when={(stream().pause_finishing_ms ?? 0) >= 1000}>
+                    <span data-rf-name="Pause saving" class="rounded bg-media-chip px-2 py-0.5 text-[11px] text-media-text">
+                      Saving the last seconds...
+                    </span>
+                  </Show>
                 </div>
               </Show>
               {/* The picture underneath is the last one that arrived. */}

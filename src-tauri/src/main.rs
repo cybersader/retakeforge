@@ -67,6 +67,8 @@ pub struct AppState {
     pub mirror: std::sync::Mutex<Option<mirror::MirrorHandle>>,
     /// Whether buffer ingestion is paused (OBS keeps streaming, we stop buffering)
     pub is_paused: Arc<AtomicBool>,
+    /// Tracks queued pre-pause groups draining to disk after Pause is pressed.
+    pub pause_barrier: recording::PauseBarrier,
     /// Whether assignment (buffer to takes) has been explicitly started. Streaming alone is
     /// ingest-only; the user presses "Start Recording" to begin growing takes. Defaults to false,
     /// set true by `start_recording`, and cleared on stream stop or project load.
@@ -91,10 +93,10 @@ pub struct AppState {
     /// Counts the streams since launch. Group numbers go on across a reconnect, so this is what
     /// tells the page that a new stream began.
     pub stream_session: AtomicU64,
-    /// One-shot latch: pause-to-resume (continue mode) arms this before un-pausing, and the
-    /// first assigned GOP after resume consumes it via atomic swap so the recording take
-    /// continues across the pause instead of auto-splitting on the resume PTS jump. Runtime only.
-    pub resume_pending: Arc<AtomicBool>,
+    /// Pause-epoch latch (`0` = idle, `> 0` = pause epoch of the pending continue-mode resume).
+    /// Cleared only by the first assigned GOP of the matching pause epoch so an earlier Resume's
+    /// queued GOP cannot clear a later Resume's latch. Runtime only.
+    pub resume_pending: Arc<AtomicU64>,
     /// Markers placed by the user during recording
     pub markers: std::sync::RwLock<Vec<Marker>>,
     /// Counter for generating unique marker IDs
@@ -460,6 +462,7 @@ impl AppState {
             rtmp_server,
             stats,
             is_paused,
+            pause_barrier: Default::default(),
             assignment_started,
             recording_integrity_error: AtomicBool::new(false),
             recording_stop: std::sync::Mutex::new(None),
@@ -470,7 +473,7 @@ impl AppState {
             open_marks: std::sync::Mutex::new(Vec::new()),
             last_group_end_ms: AtomicU64::new(0),
             stream_session: AtomicU64::new(0),
-            resume_pending: Arc::new(AtomicBool::new(false)),
+            resume_pending: Arc::new(AtomicU64::new(0)),
             markers: std::sync::RwLock::new(Vec::new()),
             next_marker_id: AtomicU64::new(1),
             edit_state: std::sync::RwLock::new(edit::EditState::new()),
@@ -1287,6 +1290,7 @@ fn main() {
                             generation,
                             epoch_id,
                             pts_ms,
+                            after_pause_epoch,
                             gop,
                             source_id,
                         }) => {
@@ -1310,9 +1314,8 @@ fn main() {
                                 }
                                 session.on_gop_pushed(pts_ms);
                             }
-                            // Assign a GOP to a take only when recording is armed and not paused.
-                            // Streaming without recording is ingest-only; pausing halts assignment.
-                            // `seq` is assigned atomically at the push site to avoid event-queue races.
+                            // Every GOP in the queue was built while unpaused; commit by armed state
+                            // so pre-pause groups still waiting on a slow disk stay in the Take.
                             let armed = st.assignment_started.load(SeqCst);
                             let paused = st.is_paused.load(SeqCst);
                             st.diag.record(
@@ -1336,6 +1339,8 @@ fn main() {
                                     epoch_id,
                                     source_id,
                                     pts_ms,
+                                    from_queue: true,
+                                    after_pause_epoch,
                                     gop: &gop,
                                 },
                             );
@@ -1347,6 +1352,47 @@ fn main() {
                             }
                             if let Some(p) = committed.project {
                                 // A crash mid-recording keeps the project up to about the last second.
+                                st.saver.ask();
+                                let _ = app_handle.emit("project-updated", &p);
+                            }
+                        }
+                        Ok(rtmp::RtmpEvent::PauseReached { epoch, ticket }) => {
+                            let st = app_handle.state::<AppState>();
+                            let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
+                            let snap = recording::pause_reached(&st, epoch, ticket);
+                            drop(event_apply);
+                            let _ = tokio::time::timeout(
+                                project_commands::PAUSE_WAIT_LIMIT,
+                                st.pause_barrier.yield_to_commands(),
+                            )
+                            .await;
+                            if let Some(p) = snap {
+                                st.saver.ask();
+                                let _ = app_handle.emit("project-updated", &p);
+                            }
+                        }
+                        Ok(rtmp::RtmpEvent::ResumeReached {
+                            new_segment,
+                            press_ms,
+                            ticket,
+                            recording_run,
+                        }) => {
+                            let st = app_handle.state::<AppState>();
+                            let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
+                            let snap = recording::resume_reached(
+                                &st,
+                                new_segment,
+                                press_ms,
+                                ticket,
+                                recording_run,
+                            );
+                            drop(event_apply);
+                            let _ = tokio::time::timeout(
+                                project_commands::PAUSE_WAIT_LIMIT,
+                                st.pause_barrier.yield_to_commands(),
+                            )
+                            .await;
+                            if let Some(p) = snap {
                                 st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
                             }
@@ -1777,10 +1823,15 @@ fn main() {
                     tauri::async_runtime::spawn(async move {
                         // First of all, a recording ends as it does when OBS stops, and the newest
                         // project is written. Nothing below may come before that.
+                        let deadline = std::time::Instant::now() + recording::EXIT_LIMIT;
                         let recorder = app_handle.clone();
-                        let _no_new_stream = recording::end_the_stream(&recorder.state()).await;
+                        let _no_new_stream =
+                            recording::end_the_stream(&recorder.state(), deadline).await;
+                        let left = deadline
+                            .saturating_duration_since(std::time::Instant::now())
+                            .max(std::time::Duration::from_secs(2));
                         let last = app_handle.clone();
-                        let saved = recording::in_time(recording::EXIT_LIMIT, move || {
+                        let saved = recording::in_time(left, move || {
                             recording::finish(&last.state())
                         });
                         if !saved.await {

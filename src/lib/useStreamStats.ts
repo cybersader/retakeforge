@@ -46,6 +46,8 @@ export interface StreamStats {
   streaming_duration_ms: number;
   /** Wall-clock epoch (ms) of the last successful project autosave; 0 if never saved. */
   last_autosave_epoch_ms?: number;
+  /** Milliseconds spent draining pre-pause groups after Pause was pressed (0 once done). */
+  pause_finishing_ms?: number;
   // Per-stage pipeline timings measured by the backend.
   /** Duration of the last completed GOP (us) — the GOP-granularity floor (~keyframe interval). */
   last_gop_assembly_us?: number;

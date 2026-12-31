@@ -6,6 +6,7 @@ import { BrandMark } from "./shared/BrandMark";
 import { hasTauri } from "../lib/globalKeymap";
 import { log } from "../logger";
 import {
+  isSaveBeforeSwitchFailure,
   openedBackupNotice,
   sanitizeLogError,
   unreadableProjectCardCopy,
@@ -140,6 +141,13 @@ export function WorkspacePicker(props: { onOpen: (projectId: number, initialNoti
   const [showWelcome, setShowWelcome] = createSignal(hasTauri() && firstRunPending());
   // Action failure banner (open, create, rename, delete, restore, list) and unreadable project list.
   const [pickerError, setPickerError] = createSignal<string>();
+  const [switchingNotice, setSwitchingNotice] = createSignal<string>();
+  const [pendingForce, setPendingForce] = createSignal<
+    | { kind: "open"; id: number }
+    | { kind: "create" }
+    | { kind: "open-backup"; item: UnreadableProjectSummary }
+    | undefined
+  >();
   const [unreadableNotice, setUnreadableNotice] = createSignal<string>();
   const [unreadableProjects, setUnreadableProjects] = createSignal<UnreadableProjectSummary[]>([]);
   const [recoveringId, setRecoveringId] = createSignal<number | undefined>();
@@ -236,12 +244,17 @@ export function WorkspacePicker(props: { onOpen: (projectId: number, initialNoti
   };
   onMount(() => { void refresh(); void refreshArchived(); });
 
-  const openBackup = async (item: UnreadableProjectSummary) => {
-    if (!hasTauri() || recoveringId() != null) return;
+  const openBackup = async (item: UnreadableProjectSummary, discardUnsaved = false) => {
+    if (!hasTauri() || recoveringId() != null || switchingNotice()) return;
     setRecoveringId(item.id);
+    setPendingForce(undefined);
+    setSwitchingNotice("Saving current project before opening...");
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<{ backupModifiedAt: string }>("project_open_backup", { id: item.id });
+      const res = await invoke<{ backupModifiedAt: string }>("project_open_backup", {
+        id: item.id,
+        discardUnsaved,
+      });
       setPickerError(undefined);
       props.onOpen(item.id, openedBackupNotice(res.backupModifiedAt || item.backupModifiedAt || ""));
     } catch (e) {
@@ -250,18 +263,26 @@ export function WorkspacePicker(props: { onOpen: (projectId: number, initialNoti
         project: item.id,
         error: sanitizeLogError(e),
       });
-      setPickerError(workspaceActionError("open-backup", e));
+      const msg = workspaceActionError("open-backup", e);
+      setPickerError(msg);
+      if (!discardUnsaved && isSaveBeforeSwitchFailure(msg)) {
+        setPendingForce({ kind: "open-backup", item });
+      }
       void refresh();
     } finally {
+      setSwitchingNotice(undefined);
       setRecoveringId(undefined);
     }
   };
 
-  const open = async (id: number) => {
+  const open = async (id: number, discardUnsaved = false) => {
+    if (switchingNotice()) return;
+    setPendingForce(undefined);
     if (hasTauri()) {
+      setSwitchingNotice("Saving current project before opening...");
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("project_open", { id }); // loads the file + retargets autosave
+        await invoke("project_open", { id, discardUnsaved }); // loads the file + retargets autosave
         setPickerError(undefined);
       } catch (e) {
         log.warn("project", "Project not opened", {
@@ -269,8 +290,14 @@ export function WorkspacePicker(props: { onOpen: (projectId: number, initialNoti
           project: id,
           error: sanitizeLogError(e),
         });
-        setPickerError(workspaceActionError("open", e));
+        const msg = workspaceActionError("open", e);
+        setPickerError(msg);
+        if (!discardUnsaved && isSaveBeforeSwitchFailure(msg)) {
+          setPendingForce({ kind: "open", id });
+        }
         return; // don't enter the shell on a project that didn't open
+      } finally {
+        setSwitchingNotice(undefined);
       }
     }
     props.onOpen(id);
@@ -327,12 +354,18 @@ export function WorkspacePicker(props: { onOpen: (projectId: number, initialNoti
     setConfirmDel(undefined);
     void refreshArchived(); // the just-archived project now appears under Archived
   };
-  const newProject = async () => {
+  const newProject = async (discardUnsaved = false) => {
+    if (switchingNotice()) return;
+    setPendingForce(undefined);
     if (hasTauri()) {
+      setSwitchingNotice("Saving current project before opening...");
       // Backend creates the project file and opens it immediately.
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        const p = await invoke<{ id: number }>("project_create", { name: "New project" });
+        const p = await invoke<{ id: number }>("project_create", {
+          name: "New project",
+          discardUnsaved,
+        });
         setPickerError(undefined);
         props.onOpen(p.id);
       } catch (e) {
@@ -340,7 +373,13 @@ export function WorkspacePicker(props: { onOpen: (projectId: number, initialNoti
           command: "project_create",
           error: sanitizeLogError(e),
         });
-        setPickerError(workspaceActionError("create", e));
+        const msg = workspaceActionError("create", e);
+        setPickerError(msg);
+        if (!discardUnsaved && isSaveBeforeSwitchFailure(msg)) {
+          setPendingForce({ kind: "create" });
+        }
+      } finally {
+        setSwitchingNotice(undefined);
       }
       return;
     }
@@ -453,14 +492,44 @@ export function WorkspacePicker(props: { onOpen: (projectId: number, initialNoti
             <span class="px-2 text-[10px] text-text-secondary">{showArchived() ? "deleted projects · recoverable" : ws().name}</span>
           </div>
 
+          {/* Slow-save status while switching projects. */}
+          <Show when={switchingNotice()}>
+            {(msg) => (
+              <div role="status" data-rf-name="Project switching status" class="flex items-center gap-2 border-b border-border bg-surface-inset px-3 py-1.5 text-xs text-text-secondary">
+                <span>{msg()}</span>
+              </div>
+            )}
+          </Show>
+
           {/* Action failure or damaged project file banner. */}
           <Show when={pickerError()}>
             {(reason) => (
-              <div role="alert" data-rf-name="Project list error" class="flex items-center justify-between gap-2 border-b border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger">
-                <span>{reason()}</span>
-                <button onClick={() => setPickerError(undefined)} class="flex items-center rounded p-1 text-danger/80 hover:bg-danger/20 hover:text-danger" aria-label="Dismiss">
-                  <Icon name="x" size={12} />
-                </button>
+              <div role="alert" data-rf-name="Project list error" class="flex flex-col gap-1.5 border-b border-danger/40 bg-danger/10 px-3 py-1.5 text-xs text-danger">
+                <div class="flex items-center justify-between gap-2">
+                  <span>{reason()}</span>
+                  <button onClick={() => { setPickerError(undefined); setPendingForce(undefined); }} class="flex items-center rounded p-1 text-danger/80 hover:bg-danger/20 hover:text-danger" aria-label="Dismiss">
+                    <Icon name="x" size={12} />
+                  </button>
+                </div>
+                <Show when={pendingForce()}>
+                  {(force) => (
+                    <div class="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-rf-name="Open anyway button"
+                        onClick={() => {
+                          const target = force();
+                          if (target.kind === "open") void open(target.id, true);
+                          else if (target.kind === "create") void newProject(true);
+                          else void openBackup(target.item, true);
+                        }}
+                        class="rounded border border-danger/50 bg-danger/15 px-2 py-0.5 text-[11px] font-medium text-danger hover:bg-danger/25"
+                      >
+                        Open anyway and lose the unsaved changes
+                      </button>
+                    </div>
+                  )}
+                </Show>
               </div>
             )}
           </Show>

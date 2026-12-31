@@ -468,6 +468,34 @@ const LONGEST_WAIT_MS: u64 = 30_000;
 
 /// Rewind the recording by the seconds of the setting. The press was `age_ms` before `wall_ms`.
 pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, String> {
+    let paused = app.is_paused.load(SeqCst);
+    let just_resumed = app.resume_pending.load(SeqCst) != 0;
+    let at_ms = app.stats.last_timestamp_ms.load(SeqCst);
+    let open = app.buffer.next_seq();
+    let (snap, before) = press_in_memory(app, wall_ms, age_ms, at_ms, open, paused, just_resumed)?;
+    finish_press(app, snap, before)
+}
+
+fn finish_press(app: &AppState, snap: Project, before: Option<Project>) -> Result<Project, String> {
+    if let Some(before) = before {
+        commands::log_verb(app, "rewind", None, before.recording_take_id);
+        commands::push_undo(app, before);
+    }
+    commands::autosaved(app, Ok(snap))
+}
+
+/// Apply the in-memory Rewind cut without writing to disk so a `PauseBarrier` turn can be released
+/// before autosave. `press_wall_ms`, `at_ms`, and `open` are captured at the press before waiting
+/// on the barrier so Rewind never cuts late or claims footage from after a later Pause/Resume.
+pub fn press_in_memory(
+    app: &AppState,
+    press_wall_ms: u64,
+    age_ms: u64,
+    at_ms: u64,
+    open: u64,
+    paused_at_press: bool,
+    just_resumed_at_press: bool,
+) -> Result<(Project, Option<Project>), String> {
     let age_ms = age_ms.min(LONGEST_WAIT_MS);
     let seconds = app
         .settings
@@ -482,79 +510,112 @@ pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, Strin
             error.to_string()
         })?
         .default_rewind_seconds;
-    // The open group is named before the project is locked. If it is saved meanwhile, the Take knows it.
-    let open = app.buffer.next_seq();
-    let at_ms = app.stats.last_timestamp_ms.load(SeqCst);
-    let before = {
-        let mut project = app.project.write().map_err(|error| {
-            tracing::warn!(
-                target: "retakeforge::project",
-                command = "project_rewind",
-                error = "project lock poisoned",
-                "Rewind not applied"
-            );
-            error.to_string()
-        })?;
-        if !app.assignment_started.load(SeqCst) {
-            return Ok(project.clone());
+    let mut project = app.project.write().map_err(|error| {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_rewind",
+            error = "project lock poisoned",
+            "Rewind not applied"
+        );
+        error.to_string()
+    })?;
+    if !app.assignment_started.load(SeqCst) {
+        return Ok((project.clone(), None));
+    }
+    let press = Press {
+        back_ms: (seconds_of(seconds) * 1000.0) as u64,
+        // The seconds count from the press. What came while it waited is left out as well.
+        waited_ms: age_ms,
+        at_ms,
+        wall_ms: press_wall_ms.saturating_sub(age_ms),
+        open: (!paused_at_press).then_some(open),
+        just_resumed: just_resumed_at_press,
+    };
+    let groups = app.saved_groups.lock().map_err(|error| {
+        tracing::warn!(
+            target: "retakeforge::project",
+            command = "project_rewind",
+            project = project.id,
+            take = project.recording_take_id.unwrap_or(0),
+            at_ms = press.at_ms,
+            error = "saved groups lock poisoned",
+            "Rewind not applied"
+        );
+        error.to_string()
+    })?;
+    let before = project.clone();
+    let now = chrono::Utc::now().to_rfc3339();
+    if !rewind(&mut project, &groups, &press, &now) {
+        // A half-made change must not stay.
+        *project = before;
+        tracing::info!(
+            target: "retakeforge::project",
+            command = "project_rewind",
+            project = project.id,
+            take = project.recording_take_id.unwrap_or(0),
+            at_ms = press.at_ms,
+            "Rewind had no effect"
+        );
+        return Ok((project.clone(), None));
+    }
+    stamp(&mut project, at_ms);
+    // A press that only moves the end of the open part shows nothing, so Undo has nothing to do.
+    let shown = |project: &Project| -> Vec<(u64, u64, TakeState)> {
+        let takes = project.segments.iter().flat_map(|s| &s.takes);
+        takes.map(|t| (t.id, t.duration_ms, t.state)).collect()
+    };
+    let undo_before = if shown(&before) == shown(&project) {
+        if let (Some(now), Some(made)) = (&mut project.rewound, &before.rewound) {
+            now.made = made.made;
         }
-        let press = Press {
-            back_ms: (seconds_of(seconds) * 1000.0) as u64,
-            // The seconds count from the press. What came while it waited is left out as well.
-            waited_ms: age_ms,
-            at_ms,
-            wall_ms: wall_ms.saturating_sub(age_ms),
-            open: (!app.is_paused.load(SeqCst)).then_some(open),
-            just_resumed: app.resume_pending.load(SeqCst),
-        };
-        let groups = app.saved_groups.lock().map_err(|error| {
-            tracing::warn!(
-                target: "retakeforge::project",
-                command = "project_rewind",
-                project = project.id,
-                take = project.recording_take_id.unwrap_or(0),
-                at_ms = press.at_ms,
-                error = "saved groups lock poisoned",
-                "Rewind not applied"
-            );
-            error.to_string()
-        })?;
-        let before = project.clone();
-        let now = chrono::Utc::now().to_rfc3339();
-        if !rewind(&mut project, &groups, &press, &now) {
-            // A half-made change must not stay.
-            *project = before;
-            tracing::info!(
-                target: "retakeforge::project",
-                command = "project_rewind",
-                project = project.id,
-                take = project.recording_take_id.unwrap_or(0),
-                at_ms = press.at_ms,
-                "Rewind had no effect"
-            );
-            return Ok(project.clone());
-        }
-        stamp(&mut project, at_ms);
-        // A press that only moves the end of the open part shows nothing, so Undo has nothing to do.
-        let shown = |project: &Project| -> Vec<(u64, u64, TakeState)> {
-            let takes = project.segments.iter().flat_map(|s| &s.takes);
-            takes.map(|t| (t.id, t.duration_ms, t.state)).collect()
-        };
-        if shown(&before) == shown(&project) {
-            if let (Some(now), Some(made)) = (&mut project.rewound, &before.rewound) {
-                now.made = made.made;
-            }
-            None
+        None
+    } else {
+        Some(before)
+    };
+    Ok((project.clone(), undo_before))
+}
+
+/// Apply Rewind while waiting in order behind any pending PauseBarrier ticket, capturing the
+/// press clock, stream time, and open group before the wait so Rewind after Resume during a drain
+/// never cuts late or claims footage from a later pause epoch.
+pub async fn rewind_after_barrier(app: &AppState, age_ms: u64) -> Result<Project, String> {
+    let paused_at_press = app.is_paused.load(SeqCst);
+    let just_resumed_at_press = app.resume_pending.load(SeqCst) != 0;
+    let pressed_wall = wall_ms();
+    let pressed_at_ms = app.stats.last_timestamp_ms.load(SeqCst);
+    let pressed_open = app.buffer.next_seq();
+    let (snap, before) = {
+        let _turn = app
+            .pause_barrier
+            .enter(app, crate::project_commands::PAUSE_WAIT_LIMIT)
+            .await?;
+        let (clock, at_ms, open) = if paused_at_press {
+            (
+                wall_ms(),
+                app.stats.last_timestamp_ms.load(SeqCst),
+                app.buffer.next_seq(),
+            )
         } else {
-            Some(before)
+            (pressed_wall, pressed_at_ms, pressed_open)
+        };
+        let res = press_in_memory(
+            app,
+            clock,
+            age_ms,
+            at_ms,
+            open,
+            paused_at_press,
+            just_resumed_at_press,
+        )?;
+        if let Some(ref before) = res.1 {
+            commands::push_undo(app, before.clone());
         }
+        res
     };
-    let Some(before) = before else {
-        return commands::autosaved(app, commands::get_impl(&app.project));
-    };
-    commands::log_verb(app, "rewind", None, before.recording_take_id);
-    commands::push_undo(app, before);
-    commands::autosaved(app, commands::get_impl(&app.project))
+    if let Some(before) = before {
+        commands::log_verb(app, "rewind", None, before.recording_take_id);
+    }
+    commands::autosaved(app, Ok(snap))
 }
 
 /// Capture verb: leave out the last seconds and go on recording.
@@ -563,7 +624,7 @@ pub async fn project_rewind(
     age_ms: Option<u64>,
     app: tauri::State<'_, AppState>,
 ) -> Result<Project, String> {
-    press(app.inner(), wall_ms(), age_ms.unwrap_or(0))
+    rewind_after_barrier(app.inner(), age_ms.unwrap_or(0)).await
 }
 
 #[cfg(test)]

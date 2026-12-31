@@ -56,6 +56,8 @@ export const KNOWN_BACKEND_USER_MESSAGES: readonly string[] = [
   "Stop recording before deleting a project",
   "Stop recording before restoring a project",
   "Stop recording before starting a new project",
+  "Could not save the current project before switching",
+  "Still saving the last seconds before pausing. Wait a moment and try again.",
   "the take being recorded can't be moved",
   "the take being recorded can't be deleted",
   "only a segment with no takes can be deleted",
@@ -166,6 +168,12 @@ export type WorkspaceAction =
   | "delete"
   | "restore"
   | "delete-archived";
+
+/** True when a project switch was refused because the current project could not be saved first. */
+export function isSaveBeforeSwitchFailure(error: unknown): boolean {
+  const msg = typeof error === "string" ? error : sanitizeLogError(error);
+  return msg.toLowerCase().includes("could not save the current project before switching");
+}
 
 /** One short sentence for every project-list failure: preserves known backend sentences; never guesses causes. */
 export function workspaceActionError(action: WorkspaceAction, error: unknown): string {

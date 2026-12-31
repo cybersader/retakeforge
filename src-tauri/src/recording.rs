@@ -223,12 +223,230 @@ fn free_now(app: &AppState) -> Option<u64> {
     app.disk.last()
 }
 
+/// Tracks pre-pause groups and deferred resume boundaries draining through the RTMP event queue
+/// so Pause returns to the UI at once while capture commands wait (in FIFO order, with a bounded
+/// timeout, only for the ticket newest at press time) and run before the next post-pause group.
+#[derive(Default)]
+pub struct PauseBarrier {
+    state: std::sync::Mutex<BarrierState>,
+    notify: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct BarrierState {
+    requested: u64,
+    settled: u64,
+    started_ms: u64,
+    next_id: u64,
+    /// FIFO queue of waiting commands: `(target_ticket, waiter_id)`. Because `requested` only
+    /// grows under this mutex, entries are always non-decreasing in `target_ticket`.
+    waiters: std::collections::VecDeque<(u64, u64)>,
+    /// True while a command holds the turn to apply its in-memory mutation after settling.
+    active: bool,
+}
+
+fn epoch_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PauseStart {
+    pub epoch: u64,
+    pub ticket: u64,
+}
+
+/// Held by a capture command from the moment its barrier ticket settles until its in-memory
+/// project mutation finishes (released before slow disk I/O).
+pub struct BarrierGuard<'a> {
+    barrier: Option<&'a PauseBarrier>,
+}
+
+impl Drop for BarrierGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(barrier) = self.barrier.take() {
+            let mut st = barrier.state();
+            st.active = false;
+            drop(st);
+            barrier.notify.notify_waiters();
+        }
+    }
+}
+
+/// Removes a queued waiter entry if the awaiting future times out or is cancelled.
+struct WaiterRegistration<'a> {
+    barrier: &'a PauseBarrier,
+    id: u64,
+    armed: bool,
+}
+
+impl Drop for WaiterRegistration<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut st = self.barrier.state();
+            st.waiters.retain(|&(_, wid)| wid != self.id);
+            drop(st);
+            self.barrier.notify.notify_waiters();
+        }
+    }
+}
+
+impl PauseBarrier {
+    fn state(&self) -> std::sync::MutexGuard<'_, BarrierState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn request_next(&self) -> u64 {
+        let mut st = self.state();
+        st.requested += 1;
+        let ticket = st.requested;
+        if st.started_ms == 0 {
+            st.started_ms = epoch_now_ms();
+        }
+        ticket
+    }
+
+    pub fn settle(&self, ticket: u64) {
+        let mut st = self.state();
+        st.settled = st.settled.max(ticket);
+        if st.settled >= st.requested {
+            st.started_ms = 0;
+        }
+        drop(st);
+        self.notify.notify_waiters();
+    }
+
+    pub fn cancel_all(&self) {
+        let mut st = self.state();
+        st.settled = st.requested;
+        st.started_ms = 0;
+        drop(st);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_pending(&self) -> bool {
+        let st = self.state();
+        st.settled < st.requested
+    }
+
+    pub fn pending_elapsed_ms(&self) -> u64 {
+        let st = self.state();
+        if st.settled >= st.requested || st.started_ms == 0 {
+            0
+        } else {
+            epoch_now_ms().saturating_sub(st.started_ms)
+        }
+    }
+
+    /// Enter the FIFO command turn for the ticket that was newest when this command was pressed.
+    /// Waits without holding any lock until all earlier commands finish and that ticket settles,
+    /// or recording ends, or `limit` elapses. Hold the returned guard only for the in-memory
+    /// project change, never across disk I/O.
+    pub async fn enter<'a>(
+        &'a self,
+        app: &AppState,
+        limit: Duration,
+    ) -> Result<BarrierGuard<'a>, String> {
+        let (target, id) = {
+            let mut st = self.state();
+            if !app.assignment_started.load(SeqCst) && !st.active && st.waiters.is_empty() {
+                return Ok(BarrierGuard { barrier: None });
+            }
+            let target = st.requested;
+            let id = st.next_id;
+            st.next_id += 1;
+            st.waiters.push_back((target, id));
+            (target, id)
+        };
+        let mut reg = WaiterRegistration {
+            barrier: self,
+            id,
+            armed: true,
+        };
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let notified = self.notify.notified();
+            {
+                let mut st = self.state();
+                if !app.assignment_started.load(SeqCst) {
+                    st.waiters.retain(|&(_, wid)| wid != id);
+                    reg.armed = false;
+                    drop(st);
+                    self.notify.notify_waiters();
+                    return Ok(BarrierGuard { barrier: None });
+                }
+                if !st.active && st.waiters.front() == Some(&(target, id)) && st.settled >= target {
+                    st.waiters.pop_front();
+                    st.active = true;
+                    reg.armed = false;
+                    return Ok(BarrierGuard {
+                        barrier: Some(self),
+                    });
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                let mut st = self.state();
+                if !app.assignment_started.load(SeqCst) {
+                    st.waiters.retain(|&(_, wid)| wid != id);
+                    reg.armed = false;
+                    drop(st);
+                    self.notify.notify_waiters();
+                    return Ok(BarrierGuard { barrier: None });
+                }
+                if !st.active && st.waiters.front() == Some(&(target, id)) && st.settled >= target {
+                    st.waiters.pop_front();
+                    st.active = true;
+                    reg.armed = false;
+                    return Ok(BarrierGuard {
+                        barrier: Some(self),
+                    });
+                }
+                return Err(crate::project_commands::PAUSE_FINISHING_REASON.into());
+            }
+        }
+    }
+
+    /// Wait without holding any lock until every command whose target ticket is already settled
+    /// has finished its in-memory mutation, so the next post-pause group sees their changes.
+    /// Never waits for commands targeting a later ticket that only this receiver can reach.
+    pub async fn yield_to_commands(&self) {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let st = self.state();
+                let ready = st.active
+                    || st
+                        .waiters
+                        .front()
+                        .is_some_and(|&(target, _)| target <= st.settled);
+                if !ready {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+
+    #[cfg(test)]
+    pub async fn wait(&self, app: &AppState, limit: Duration) -> Result<(), String> {
+        let _guard = self.enter(app, limit).await?;
+        Ok(())
+    }
+}
+
 /// One finished group, as the receiver published it.
 pub struct IncomingGop<'a> {
     pub seq: u64,
     pub epoch_id: u32,
     pub source_id: SourceId,
     pub pts_ms: u64,
+    /// True when delivered from the RTMP capture queue (where paused packets never build a group,
+    /// so every queued group belongs to the unpaused recording even if Pause was pressed since).
+    pub from_queue: bool,
+    /// Pause epoch on the first complete group built after a pause/resume transition (`None` otherwise).
+    pub after_pause_epoch: Option<u64>,
     pub gop: &'a Gop,
 }
 
@@ -243,7 +461,9 @@ pub struct Committed {
 /// Save one group and let the Take grow by it, or end the recording.
 pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
     let armed = app.assignment_started.load(SeqCst);
-    let paused = app.is_paused.load(SeqCst);
+    // Groups already built before Pause and delivered via the capture queue still belong to the
+    // Take. Direct sync callers without the queue keep legacy `is_paused` gating.
+    let paused = !incoming.from_queue && app.is_paused.load(SeqCst);
     let saved = if armed && !paused {
         save(app, &incoming)
     } else {
@@ -263,9 +483,21 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
                     .store(incoming.pts_ms + length_ms, SeqCst);
                 return Ok(None);
             }
-            // The first group after Resume continues the Take. The latch is used up only now,
-            // after the group is on the disk.
-            let resume_continue = app.resume_pending.swap(false, SeqCst);
+            // The first group after Resume continues the Take. Queued events carry the pause epoch
+            // they resumed from, so pre-pause groups cannot steal `resume_pending` and an earlier
+            // Resume's first group cannot clear a later Resume's `resume_pending`.
+            let resume_continue = if incoming.from_queue {
+                if let Some(epoch) = incoming.after_pause_epoch {
+                    let _ = app
+                        .resume_pending
+                        .compare_exchange(epoch, 0, SeqCst, SeqCst);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                incoming.after_pause_epoch.is_some() || app.resume_pending.swap(0, SeqCst) != 0
+            };
             let mut project = app
                 .project
                 .write()
@@ -404,17 +636,15 @@ pub fn stream_stopped(app: &AppState, last_pts_ms: u64) -> Option<Project> {
     project
 }
 
-/// How long quitting waits for the last footage of a stream, and then for the disk.
-const STREAM_LIMIT: Duration = Duration::from_secs(2);
-pub const EXIT_LIMIT: Duration = Duration::from_secs(8);
+/// How long quitting waits in total for queued footage to drain and the final project save.
+pub const EXIT_LIMIT: Duration = Duration::from_secs(10);
 
 /// Quitting ends the connection to OBS, so that the pictures since the last keyframe become a group too
-/// and the recording ends like any other. No new stream comes in while the result is held.
-pub async fn end_the_stream(app: &AppState) -> CameraTurn {
-    let receiving = app.rtmp_server.obs_is_here();
+/// and the recording ends like any other. No new stream comes in while the result is held. Waits
+/// while recording is still armed (including when OBS already stopped while groups drain in the queue).
+pub async fn end_the_stream(app: &AppState, deadline: Instant) -> CameraTurn {
     let held = app.rtmp_server.camera_turn();
-    let until = Instant::now() + STREAM_LIMIT;
-    while receiving && app.assignment_started.load(SeqCst) && Instant::now() < until {
+    while app.assignment_started.load(SeqCst) && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     held
@@ -464,8 +694,9 @@ fn end(
     // same moment is either before or after this, never half.
     let project = app.project.write();
     app.assignment_started.store(false, SeqCst);
-    app.resume_pending.store(false, SeqCst);
+    app.resume_pending.store(0, SeqCst);
     app.is_paused.store(false, SeqCst);
+    app.pause_barrier.cancel_all();
     app.recording_space_left_s.store(SPACE_UNKNOWN, SeqCst);
     let Ok(mut project) = project else {
         return (None, None);
@@ -563,7 +794,7 @@ pub fn arm(app: &AppState, new_segment: bool) -> Result<bool, String> {
     }
     // Nothing of an earlier pause may hold back the first group.
     app.is_paused.store(false, SeqCst);
-    app.resume_pending.store(false, SeqCst);
+    app.resume_pending.store(0, SeqCst);
     project_commands::live_start_segment(&mut project, new_segment, &now());
     // The Take comes with its first group and is stamped with this press then.
     if let Some(press) = project_commands::press_stream_ms(app) {
@@ -573,20 +804,69 @@ pub fn arm(app: &AppState, new_segment: bool) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Hold the groups back. A press that arrives after the recording has ended changes nothing.
-pub fn pause(app: &AppState, only_a_recording: bool) -> Result<bool, String> {
-    let mut project = app.project.write().map_err(|error| error.to_string())?;
+/// Begin a pause immediately without waiting on disk writes: sets `is_paused`, bumps the pause
+/// epoch, and arms `pause_barrier`. The caller sends `PauseReached { epoch, ticket }` through the
+/// event queue so already-built pre-pause groups commit before `pause_reached` clamps open marks.
+pub fn begin_pause(app: &AppState, only_a_recording: bool) -> Result<Option<PauseStart>, String> {
     if only_a_recording && !app.assignment_started.load(SeqCst) {
-        return Ok(false);
+        return Ok(None);
     }
-    app.resume_pending.store(false, SeqCst);
+    app.resume_pending.store(0, SeqCst);
     let paused_now = !app.is_paused.swap(true, SeqCst);
-    if paused_now {
-        // The receiver compares this, so it also notices a pause during which nothing arrived.
-        app.stats.pauses.fetch_add(1, SeqCst);
-        crate::marks::hold(app, &mut project);
+    if !paused_now {
+        return Ok(None);
     }
-    Ok(paused_now)
+    // The receiver compares this, so it also notices a pause during which nothing arrived.
+    let epoch = app.stats.pauses.fetch_add(1, SeqCst) + 1;
+    let ticket = app.pause_barrier.request_next();
+    Ok(Some(PauseStart { epoch, ticket }))
+}
+
+/// Called once every complete group built before Pause `epoch` has committed from the queue.
+/// Holds marks from the discarded partial open group and wakes commands waiting on the barrier.
+pub fn pause_reached(app: &AppState, epoch: u64, ticket: u64) -> Option<Project> {
+    let mut changed = None;
+    if let Ok(mut project) = app.project.write() {
+        if crate::marks::hold(app, &mut project, epoch) {
+            changed = Some(project.clone());
+        }
+    }
+    app.pause_barrier.settle(ticket);
+    changed
+}
+
+/// Apply a deferred "Pause creates a Segment" boundary once queued pre-pause groups have landed in
+/// the Segment before the pause, and settle its barrier ticket. Skips opening a segment if a newer
+/// recording run has already started.
+pub fn resume_reached(
+    app: &AppState,
+    new_segment: bool,
+    press_ms: Option<u64>,
+    ticket: u64,
+    recording_run: u64,
+) -> Option<Project> {
+    let mut changed = None;
+    if new_segment && app.assignment_started.load(SeqCst) {
+        if let Ok(mut project) = app.project.write() {
+            if project.recording_run == recording_run {
+                let before = project.clone();
+                project_commands::live_resume(&mut project, true, &now());
+                project_commands::stamp_press_boundary(&before, &mut project, press_ms);
+                changed = Some(project.clone());
+            }
+        }
+    }
+    app.pause_barrier.settle(ticket);
+    changed
+}
+
+/// Hold the groups back synchronously (for callers without an async event queue).
+pub fn pause(app: &AppState, only_a_recording: bool) -> Result<bool, String> {
+    let Some(started) = begin_pause(app, only_a_recording)? else {
+        return Ok(false);
+    };
+    let _ = pause_reached(app, started.epoch, started.ticket);
+    Ok(true)
 }
 
 pub struct Resumed {
@@ -600,10 +880,16 @@ pub fn resume(app: &AppState, new_segment: bool) -> Result<Resumed, String> {
     let press = project_commands::press_stream_ms(app);
     let mut project = app.project.write().map_err(|error| error.to_string())?;
     let armed = app.assignment_started.load(SeqCst);
-    // The latch comes first, so that the first group already sees it.
-    app.resume_pending.store(armed && !new_segment, SeqCst);
+    // The latch comes first, stamped with this pause epoch so an earlier Resume's first group
+    // cannot clear it.
+    let epoch = if armed && !new_segment {
+        app.stats.pauses.load(SeqCst).max(1)
+    } else {
+        0
+    };
+    app.resume_pending.store(epoch, SeqCst);
     if !app.is_paused.swap(false, SeqCst) {
-        app.resume_pending.store(false, SeqCst);
+        app.resume_pending.store(0, SeqCst);
         return Ok(Resumed {
             was_paused: false,
             project: None,
@@ -803,6 +1089,8 @@ mod tests {
                     epoch_id: pushed.epoch_id,
                     source_id: pushed.source_id,
                     pts_ms: self.pts_ms,
+                    from_queue: false,
+                    after_pause_epoch: None,
                     gop: &gop,
                 },
             );
@@ -1260,7 +1548,7 @@ mod tests {
             assert!(resumed.was_paused && resumed.project.is_none());
             assert_eq!(r.project().status, ProjectStatus::Draft);
             assert_eq!(r.project().segments.len(), 1);
-            assert!(!r.app.resume_pending.load(SeqCst));
+            assert_eq!(r.app.resume_pending.load(SeqCst), 0);
         }
     }
 
@@ -1702,5 +1990,1037 @@ mod tests {
         assert_eq!(Failure::io("write", &denied).cause, StopCause::WriteFailed);
         let refused = io::Error::other("refused");
         assert_eq!(Failure::io("write", &refused).cause, StopCause::Unknown);
+    }
+
+    fn queued_gop(pts_ms: u64, mark: u8) -> Gop {
+        Gop {
+            frames: vec![
+                MediaFrame {
+                    data: vec![mark; 900],
+                    timestamp_ms: pts_ms as u32,
+                    is_video: true,
+                },
+                MediaFrame {
+                    data: vec![mark; 90],
+                    timestamp_ms: pts_ms as u32,
+                    is_video: false,
+                },
+            ],
+            pts: Duration::from_millis(pts_ms),
+            dts: Duration::from_millis(pts_ms),
+            duration: Duration::from_millis(1000),
+            video_codec: Default::default(),
+            audio_codec: Default::default(),
+            arrival_time_us: 0,
+        }
+    }
+
+    #[test]
+    fn queued_pre_pause_groups_are_saved_while_pause_returns_at_once() {
+        let r = Recorder::new();
+        r.press_start().unwrap();
+
+        // Three complete groups built before Pause; g0 commits immediately, g1 and g2 wait in the queue.
+        let mut queued = Vec::new();
+        for i in 0..3u64 {
+            let gop = queued_gop(i * 1000, i as u8);
+            let pushed = r.app.buffer.push_next(gop.clone());
+            queued.push((pushed, i * 1000, gop));
+        }
+        let (p0, pts0, g0) = &queued[0];
+        assert!(
+            !commit(
+                &r.app,
+                IncomingGop {
+                    seq: p0.seq,
+                    epoch_id: p0.epoch_id,
+                    source_id: p0.source_id,
+                    pts_ms: *pts0,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: g0,
+                },
+            )
+            .stopped
+        );
+
+        // Pause returns immediately without waiting for g1 and g2 to write to disk.
+        let began = Instant::now();
+        let p = begin_pause(&r.app, true).unwrap().expect("paused now");
+        assert!(began.elapsed() < Duration::from_millis(50));
+        assert!(r.app.is_paused.load(SeqCst));
+        assert!(r.app.pause_barrier.is_pending());
+
+        // Consumer drains g1 and g2 while is_paused is already true, then reaches PauseReached.
+        for (p, pts, g) in &queued[1..] {
+            let c = commit(
+                &r.app,
+                IncomingGop {
+                    seq: p.seq,
+                    epoch_id: p.epoch_id,
+                    source_id: p.source_id,
+                    pts_ms: *pts,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: g,
+                },
+            );
+            assert!(!c.stopped);
+            assert!(c.project.is_some());
+        }
+        let _ = pause_reached(&r.app, p.epoch, p.ticket);
+        assert!(!r.app.pause_barrier.is_pending());
+        assert_eq!(r.app.pause_barrier.pending_elapsed_ms(), 0);
+
+        let proj = stream_stopped(&r.app, 3000).unwrap();
+        assert_eq!(proj.segments[0].takes.len(), 1);
+        assert_eq!(proj.segments[0].takes[0].duration_ms, 3000);
+        assert_eq!(takes_on_disk(r.dir.path(), &proj), [vec![0, 1, 2]]);
+    }
+
+    #[test]
+    fn rapid_pause_resume_pause_while_queue_full_keeps_every_group_on_right_side() {
+        for pause_creates_segment in [false, true] {
+            let r = Recorder::new();
+            r.app.settings.write().unwrap().pause_creates_segment = pause_creates_segment;
+            r.press_start().unwrap();
+
+            // Span 1 (before Pause 1): g0 (0s), g1 (1s) sit in the queue.
+            let g0 = queued_gop(0, 10);
+            let p0 = r.app.buffer.push_next(g0.clone());
+            let g1 = queued_gop(1000, 11);
+            let p1 = r.app.buffer.push_next(g1.clone());
+
+            // Pause 1, then Resume 1 after a 10s wall/PTS gap, then g2 (11s, after_pause=true)
+            // and g3 (12s), then Pause 2, all while g0 and g1 are still waiting in the queue.
+            let e1 = begin_pause(&r.app, true).unwrap().unwrap();
+            let run_id = r.project().recording_run;
+            assert!(r.app.pause_barrier.is_pending());
+            let defer_ticket = if pause_creates_segment && r.app.pause_barrier.is_pending() {
+                assert!(r.app.is_paused.swap(false, SeqCst));
+                r.app.resume_pending.store(0, SeqCst);
+                Some(r.app.pause_barrier.request_next())
+            } else {
+                assert!(resume(&r.app, false).unwrap().was_paused);
+                None
+            };
+
+            let g2 = queued_gop(11_000, 20);
+            let p2 = r.app.buffer.push_next(g2.clone());
+            let g3 = queued_gop(12_000, 21);
+            let p3 = r.app.buffer.push_next(g3.clone());
+            let e2 = begin_pause(&r.app, true).unwrap().unwrap();
+
+            // Consumer drains in exact queue order: g0, g1, PauseReached(e1), ResumeReached, g2, g3, PauseReached(e2).
+            for (p, pts, g, ap) in [(&p0, 0, &g0, None), (&p1, 1000, &g1, None)] {
+                assert!(
+                    !commit(
+                        &r.app,
+                        IncomingGop {
+                            seq: p.seq,
+                            epoch_id: p.epoch_id,
+                            source_id: p.source_id,
+                            pts_ms: pts,
+                            from_queue: true,
+                            after_pause_epoch: ap,
+                            gop: g,
+                        },
+                    )
+                    .stopped
+                );
+            }
+            let _ = pause_reached(&r.app, e1.epoch, e1.ticket);
+            if let Some(ticket) = defer_ticket {
+                assert!(resume_reached(&r.app, true, Some(11_000), ticket, run_id).is_some());
+            }
+            for (p, pts, g, ap) in [(&p2, 11_000, &g2, Some(e1.epoch)), (&p3, 12_000, &g3, None)] {
+                assert!(
+                    !commit(
+                        &r.app,
+                        IncomingGop {
+                            seq: p.seq,
+                            epoch_id: p.epoch_id,
+                            source_id: p.source_id,
+                            pts_ms: pts,
+                            from_queue: true,
+                            after_pause_epoch: ap,
+                            gop: g,
+                        },
+                    )
+                    .stopped
+                );
+            }
+            let _ = pause_reached(&r.app, e2.epoch, e2.ticket);
+            assert!(!r.app.pause_barrier.is_pending());
+
+            let proj = stream_stopped(&r.app, 13_000).unwrap();
+            if pause_creates_segment {
+                assert_eq!(proj.segments.len(), 2);
+                assert_eq!(proj.segments[0].takes.len(), 1);
+                assert_eq!(proj.segments[1].takes.len(), 1);
+                assert_eq!(
+                    takes_on_disk(r.dir.path(), &proj),
+                    [vec![10, 11], vec![20, 21]]
+                );
+            } else {
+                // Continue mode: one single continuous Take, never wrongly split across the 10s PTS gap.
+                assert_eq!(proj.segments.len(), 1);
+                assert_eq!(proj.segments[0].takes.len(), 1);
+                assert_eq!(proj.segments[0].takes[0].duration_ms, 4000);
+                assert_eq!(takes_on_disk(r.dir.path(), &proj), [vec![10, 11, 20, 21]]);
+                // Rewind pause border must sit strictly on g2 (seq 2), never stolen by g0 or g1.
+                let saved = r.app.saved_groups.lock().unwrap();
+                assert!(!saved.get(p0.seq).unwrap().after_pause);
+                assert!(!saved.get(p1.seq).unwrap().after_pause);
+                assert!(saved.get(p2.seq).unwrap().after_pause);
+                assert!(!saved.get(p3.seq).unwrap().after_pause);
+            }
+        }
+    }
+
+    #[test]
+    fn marks_set_just_before_pause_land_on_real_picture_after_queued_groups_drain() {
+        let r = Recorder::new();
+        r.press_start().unwrap();
+
+        // g0 (0..1000ms) commits; g1 (1000..2000ms) and g2 (2000..3000ms) wait in the queue.
+        let g0 = queued_gop(0, 1);
+        let p0 = r.app.buffer.push_next(g0.clone());
+        commit(
+            &r.app,
+            IncomingGop {
+                seq: p0.seq,
+                epoch_id: p0.epoch_id,
+                source_id: p0.source_id,
+                pts_ms: 0,
+                from_queue: true,
+                after_pause_epoch: None,
+                gop: &g0,
+            },
+        );
+        let g1 = queued_gop(1000, 2);
+        let p1 = r.app.buffer.push_next(g1.clone());
+        let g2 = queued_gop(2000, 3);
+        let p2 = r.app.buffer.push_next(g2.clone());
+
+        // Mark 1 at 2400ms (inside queued g2) and Mark 2 at 3150ms (inside discarded open g3).
+        r.app.stats.last_timestamp_ms.store(2400, SeqCst);
+        assert!(crate::marks::set(&r.app, None).unwrap().is_some());
+        r.app.stats.last_timestamp_ms.store(3150, SeqCst);
+        assert!(crate::marks::set(&r.app, None).unwrap().is_some());
+
+        // Pause 1, then Resume 1 + Mark 3 at 10_300ms (inside post-resume g4) before Pause 1 drains.
+        let e1 = begin_pause(&r.app, true).unwrap().unwrap();
+        assert!(resume(&r.app, false).unwrap().was_paused);
+        r.app.stats.last_timestamp_ms.store(10_300, SeqCst);
+        assert!(crate::marks::set(&r.app, None).unwrap().is_some());
+        let g4 = queued_gop(10_000, 4);
+        let p4 = r.app.buffer.push_next(g4.clone());
+        let e2 = begin_pause(&r.app, true).unwrap().unwrap();
+
+        // Drain g1, g2, PauseReached(e1), g4, PauseReached(e2).
+        for (p, pts, g, ap) in [(&p1, 1000, &g1, None), (&p2, 2000, &g2, None)] {
+            commit(
+                &r.app,
+                IncomingGop {
+                    seq: p.seq,
+                    epoch_id: p.epoch_id,
+                    source_id: p.source_id,
+                    pts_ms: pts,
+                    from_queue: true,
+                    after_pause_epoch: ap,
+                    gop: g,
+                },
+            );
+        }
+        let _ = pause_reached(&r.app, e1.epoch, e1.ticket);
+        commit(
+            &r.app,
+            IncomingGop {
+                seq: p4.seq,
+                epoch_id: p4.epoch_id,
+                source_id: p4.source_id,
+                pts_ms: 10_000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g4,
+            },
+        );
+        let _ = pause_reached(&r.app, e2.epoch, e2.ticket);
+
+        let proj = stream_stopped(&r.app, 11_000).unwrap();
+        let positions: Vec<u64> = proj.segments[0].takes[0]
+            .markers
+            .iter()
+            .map(|m| m.position_ms)
+            .collect();
+        // Mark 1 settled at 2400ms (real picture in g2), Mark 2 clamped to 3000ms (end of pre-pause),
+        // Mark 3 settled at 3300ms (300ms into post-resume g4, not prematurely clamped by Pause 1).
+        assert_eq!(positions, [2400, 3000, 3300]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pause_barrier_unblocks_on_drain_stop_failures_and_timeout_without_deadlock() {
+        use std::sync::Arc;
+
+        // 1. Hung disk: wait times out cleanly with PAUSE_FINISHING_REASON (no deadlock / endless wait).
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(dir.path().to_path_buf());
+        state.free_space = |_| Some(PLENTY);
+        state.buffer.set_avc_sequence_header(vec![1, 2, 3]);
+        state.buffer.set_aac_sequence_header(vec![4, 5]);
+        let app = Arc::new(state);
+        prepare(&app).unwrap();
+        arm(&app, false).unwrap();
+        let _e1 = begin_pause(&app, true).unwrap().unwrap();
+        let err = app
+            .pause_barrier
+            .wait(&app, Duration::from_millis(60))
+            .await
+            .unwrap_err();
+        assert_eq!(err, project_commands::PAUSE_FINISHING_REASON);
+
+        // 2. Drain wakes a waiting command immediately once PauseReached arrives.
+        let waiter = {
+            let app = Arc::clone(&app);
+            tokio::spawn(async move { app.pause_barrier.wait(&app, Duration::from_secs(5)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = pause_reached(&app, _e1.epoch, _e1.ticket);
+        assert!(waiter.await.unwrap().is_ok());
+
+        // 3. Disk full / queue full / stream stop / finish each unblock a waiter immediately.
+        for kind in ["disk_full", "queue_full", "stream_stop", "finish"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = AppState::new(dir.path().to_path_buf());
+            state.free_space = |_| Some(PLENTY);
+            state.buffer.set_avc_sequence_header(vec![1, 2, 3]);
+            state.buffer.set_aac_sequence_header(vec![4, 5]);
+            let app = Arc::new(state);
+            prepare(&app).unwrap();
+            arm(&app, false).unwrap();
+            let _e = begin_pause(&app, true).unwrap().unwrap();
+            let began = Instant::now();
+            let waiter = {
+                let app = Arc::clone(&app);
+                tokio::spawn(
+                    async move { app.pause_barrier.wait(&app, Duration::from_secs(5)).await },
+                )
+            };
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            match kind {
+                "disk_full" => {
+                    let _ = fail(&app, &Failure::new(StopCause::DiskFull, "write"));
+                }
+                "queue_full" => {
+                    let _ = events_lost(&app);
+                }
+                "stream_stop" => {
+                    let _ = stream_stopped(&app, 1000);
+                }
+                "finish" => {
+                    finish(&app);
+                }
+                _ => unreachable!(),
+            }
+            assert!(waiter.await.unwrap().is_ok(), "{kind}");
+            assert!(
+                began.elapsed() < Duration::from_secs(1),
+                "{kind} waited too long"
+            );
+        }
+    }
+
+    fn make_async_app() -> (tempfile::TempDir, std::sync::Arc<AppState>) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(dir.path().to_path_buf());
+        state.free_space = |_| Some(PLENTY);
+        state.buffer.set_avc_sequence_header(vec![1, 2, 3]);
+        state.buffer.set_aac_sequence_header(vec![4, 5]);
+        let app = std::sync::Arc::new(state);
+        prepare(&app).unwrap();
+        arm(&app, false).unwrap();
+        (dir, app)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn marker_execute_waits_for_pause_barrier_so_pre_pause_groups_stay_in_old_take() {
+        use crate::types::MarkerBehavior;
+        for behavior in [
+            MarkerBehavior::RetryTake {
+                rewind_to_marker: 0,
+            },
+            MarkerBehavior::NewTake,
+        ] {
+            let (dir, app) = make_async_app();
+            let g0 = queued_gop(0, 1);
+            let p0 = app.buffer.push_next(g0.clone());
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p0.seq,
+                    epoch_id: p0.epoch_id,
+                    source_id: p0.source_id,
+                    pts_ms: 0,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: &g0,
+                },
+            );
+            let g1 = queued_gop(1000, 2);
+            let p1 = app.buffer.push_next(g1.clone());
+            let e1 = begin_pause(&app, true).unwrap().unwrap();
+
+            // Run marker during the drain: must wait for PauseReached before creating the new Take.
+            let run_app = std::sync::Arc::clone(&app);
+            let b = behavior.clone();
+            let cmd = tokio::spawn(async move {
+                project_commands::execute_marker_after_barrier(&run_app, 1, 1, None, &b).await
+            });
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            assert!(
+                !cmd.is_finished(),
+                "marker Run must wait for queued pre-pause groups"
+            );
+
+            // Drain g1 and settle PauseReached, then yield so marker Run applies before any next group.
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p1.seq,
+                    epoch_id: p1.epoch_id,
+                    source_id: p1.source_id,
+                    pts_ms: 1000,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: &g1,
+                },
+            );
+            let _ = pause_reached(&app, e1.epoch, e1.ticket);
+            app.pause_barrier.yield_to_commands().await;
+            cmd.await.unwrap().unwrap();
+
+            // Resume and commit g2: g0 and g1 stay in Take 1, g2 lands in Take 2.
+            assert!(resume(&app, false).unwrap().was_paused);
+            let g2 = queued_gop(5000, 3);
+            let p2 = app.buffer.push_next(g2.clone());
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p2.seq,
+                    epoch_id: p2.epoch_id,
+                    source_id: p2.source_id,
+                    pts_ms: 5000,
+                    from_queue: true,
+                    after_pause_epoch: Some(e1.epoch),
+                    gop: &g2,
+                },
+            );
+            let proj = stream_stopped(&app, 6000).unwrap();
+            assert_eq!(proj.segments[0].takes.len(), 2);
+            assert_eq!(takes_on_disk(dir.path(), &proj), [vec![1, 2], vec![3]]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pause_new_segment_resume_with_next_group_and_second_pause_lands_speech_in_new_segment()
+    {
+        let (dir, app) = make_async_app();
+        let g0 = queued_gop(0, 10);
+        let p0 = app.buffer.push_next(g0.clone());
+        let g1 = queued_gop(1000, 11);
+        let p1 = app.buffer.push_next(g1.clone());
+
+        // Pause 1 (ticket 1), then New Segment pressed during drain -> captures target ticket 1.
+        let e1 = begin_pause(&app, true).unwrap().unwrap();
+        let seg_app = std::sync::Arc::clone(&app);
+        let seg_cmd =
+            tokio::spawn(
+                async move { project_commands::create_segment_after_barrier(&seg_app).await },
+            );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(!seg_cmd.is_finished());
+
+        // While New Segment is still waiting, Resume, speak g2, and Pause 2 (ticket 2)!
+        assert!(resume(&app, false).unwrap().was_paused);
+        let g2 = queued_gop(5000, 20);
+        let p2 = app.buffer.push_next(g2.clone());
+        let e2 = begin_pause(&app, true).unwrap().unwrap();
+        assert_eq!(e2.ticket, e1.ticket + 1);
+
+        // Receiver drains g0, g1, settles Pause 1 (ticket 1), and yields before committing g2.
+        for (p, pts, g) in [(&p0, 0, &g0), (&p1, 1000, &g1)] {
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p.seq,
+                    epoch_id: p.epoch_id,
+                    source_id: p.source_id,
+                    pts_ms: pts,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: g,
+                },
+            );
+        }
+        let _ = pause_reached(&app, e1.epoch, e1.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        // New Segment must have woken for ticket 1 (NOT waited for ticket 2) and run BEFORE g2!
+        seg_cmd.await.unwrap().unwrap();
+
+        commit(
+            &app,
+            IncomingGop {
+                seq: p2.seq,
+                epoch_id: p2.epoch_id,
+                source_id: p2.source_id,
+                pts_ms: 5000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g2,
+            },
+        );
+        let _ = pause_reached(&app, e2.epoch, e2.ticket);
+
+        let proj = stream_stopped(&app, 6000).unwrap();
+        assert_eq!(proj.segments.len(), 2);
+        assert_eq!(proj.segments[0].takes.len(), 1);
+        assert_eq!(proj.segments[1].takes.len(), 1);
+        assert_eq!(
+            takes_on_disk(dir.path(), &proj),
+            [vec![10, 11], vec![20]],
+            "speech after Resume must land in the new Segment 2"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_waiting_commands_run_in_press_order_and_retry_uses_active_segment() {
+        let (dir, app) = make_async_app();
+        let g0 = queued_gop(0, 1);
+        let p0 = app.buffer.push_next(g0.clone());
+        let e1 = begin_pause(&app, true).unwrap().unwrap();
+
+        // Press New Segment first, then Retry (with stale segment_id=1 from the page) second.
+        let app1 = std::sync::Arc::clone(&app);
+        let cmd1 =
+            tokio::spawn(
+                async move { project_commands::create_segment_after_barrier(&app1).await },
+            );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let app2 = std::sync::Arc::clone(&app);
+        let cmd2 =
+            tokio::spawn(async move { project_commands::retry_after_barrier(&app2, 1).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        assert!(resume(&app, false).unwrap().was_paused);
+        let g1 = queued_gop(5000, 2);
+        let p1 = app.buffer.push_next(g1.clone());
+
+        commit(
+            &app,
+            IncomingGop {
+                seq: p0.seq,
+                epoch_id: p0.epoch_id,
+                source_id: p0.source_id,
+                pts_ms: 0,
+                from_queue: true,
+                after_pause_epoch: None,
+                gop: &g0,
+            },
+        );
+        let _ = pause_reached(&app, e1.epoch, e1.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        cmd1.await.unwrap().unwrap();
+        cmd2.await.unwrap().unwrap();
+
+        commit(
+            &app,
+            IncomingGop {
+                seq: p1.seq,
+                epoch_id: p1.epoch_id,
+                source_id: p1.source_id,
+                pts_ms: 5000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g1,
+            },
+        );
+        let proj = stream_stopped(&app, 6000).unwrap();
+        assert_eq!(proj.segments.len(), 2);
+        assert_eq!(proj.segments[0].takes.len(), 1);
+        assert_eq!(proj.segments[1].takes.len(), 1);
+        assert_eq!(takes_on_disk(dir.path(), &proj), [vec![1], vec![2]]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pause_creates_segment_new_take_and_retry_during_drain_target_new_segment() {
+        for is_retry in [false, true] {
+            let (dir, app) = make_async_app();
+            app.settings.write().unwrap().pause_creates_segment = true;
+            let g0 = queued_gop(0, 1);
+            let p0 = app.buffer.push_next(g0.clone());
+            let run_id = app.project.read().unwrap().recording_run;
+            let e1 = begin_pause(&app, true).unwrap().unwrap();
+
+            // Resume defers ResumeReached (creates Segment 2) behind PauseReached(1).
+            assert!(app.is_paused.swap(false, SeqCst));
+            app.resume_pending.store(0, SeqCst);
+            let resume_ticket = app.pause_barrier.request_next();
+
+            // Press Retry or +Take during drain while page still sends stale segment_id = 1.
+            let cmd_app = std::sync::Arc::clone(&app);
+            let cmd = tokio::spawn(async move {
+                if is_retry {
+                    project_commands::retry_after_barrier(&cmd_app, 1).await
+                } else {
+                    project_commands::new_take_after_barrier(&cmd_app, 1).await
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(!cmd.is_finished());
+
+            // Drain g0, PauseReached, ResumeReached, yield, then commit g1.
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p0.seq,
+                    epoch_id: p0.epoch_id,
+                    source_id: p0.source_id,
+                    pts_ms: 0,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: &g0,
+                },
+            );
+            let _ = pause_reached(&app, e1.epoch, e1.ticket);
+            app.pause_barrier.yield_to_commands().await;
+            let _ = resume_reached(&app, true, Some(5000), resume_ticket, run_id);
+            app.pause_barrier.yield_to_commands().await;
+            cmd.await.unwrap().unwrap();
+
+            let g1 = queued_gop(5000, 2);
+            let p1 = app.buffer.push_next(g1.clone());
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p1.seq,
+                    epoch_id: p1.epoch_id,
+                    source_id: p1.source_id,
+                    pts_ms: 5000,
+                    from_queue: true,
+                    after_pause_epoch: Some(e1.epoch),
+                    gop: &g1,
+                },
+            );
+            let proj = stream_stopped(&app, 6000).unwrap();
+            assert_eq!(proj.segments.len(), 2);
+            assert_eq!(proj.segments[0].takes.len(), 1);
+            assert_eq!(proj.segments[1].takes.len(), 1);
+            assert_eq!(takes_on_disk(dir.path(), &proj), [vec![1], vec![2]]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rewind_and_mark_after_barrier_wait_count_from_press_time() {
+        // 1. Mark pressed after Resume during drain lands at pressed stream time, not post-wait time.
+        let (_dir1, app) = make_async_app();
+        let g0 = queued_gop(0, 1);
+        let p0 = app.buffer.push_next(g0.clone());
+        commit(
+            &app,
+            IncomingGop {
+                seq: p0.seq,
+                epoch_id: p0.epoch_id,
+                source_id: p0.source_id,
+                pts_ms: 0,
+                from_queue: true,
+                after_pause_epoch: None,
+                gop: &g0,
+            },
+        );
+        let e1 = begin_pause(&app, true).unwrap().unwrap();
+        assert!(resume(&app, false).unwrap().was_paused);
+        app.stats.last_timestamp_ms.store(10_300, SeqCst);
+        let mark_app = std::sync::Arc::clone(&app);
+        let mark_cmd = tokio::spawn(async move {
+            project_commands::mark_recording_after_barrier(&mark_app, None).await
+        });
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        // Stream advances 2.5s while Mark waits on PauseBarrier.
+        app.stats.last_timestamp_ms.store(12_800, SeqCst);
+        let _ = pause_reached(&app, e1.epoch, e1.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        mark_cmd.await.unwrap().unwrap();
+
+        let g1 = queued_gop(10_000, 2);
+        let p1 = app.buffer.push_next(g1.clone());
+        commit(
+            &app,
+            IncomingGop {
+                seq: p1.seq,
+                epoch_id: p1.epoch_id,
+                source_id: p1.source_id,
+                pts_ms: 10_000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g1,
+            },
+        );
+        let proj = stream_stopped(&app, 11_000).unwrap();
+        assert_eq!(proj.segments[0].takes[0].markers.len(), 1);
+        assert_eq!(
+            proj.segments[0].takes[0].markers[0].position_ms, 1300,
+            "mark must land at 1000ms (g0) + 300ms (10_300 - 10_000), not after the 2.5s wait"
+        );
+
+        // 2. Rewind pressed after Resume during drain cuts from press time, not 2.5s late.
+        let (_dir2, app) = make_async_app();
+        app.settings.write().unwrap().default_rewind_seconds = 3.0;
+        for sec in 0..8u64 {
+            let g = queued_gop(sec * 1000, sec as u8);
+            let p = app.buffer.push_next(g.clone());
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p.seq,
+                    epoch_id: p.epoch_id,
+                    source_id: p.source_id,
+                    pts_ms: sec * 1000,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: &g,
+                },
+            );
+        }
+        // Hold a pending barrier ticket while unpaused (simulating drain right after Resume).
+        let ticket = app.pause_barrier.request_next();
+        app.stats.last_timestamp_ms.store(8_000, SeqCst);
+        let rw_app = std::sync::Arc::clone(&app);
+        let rw_cmd =
+            tokio::spawn(async move { crate::rewind::rewind_after_barrier(&rw_app, 0).await });
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        // Stream advances 2.5s (to 10_500ms) while Rewind waits on the barrier.
+        app.stats.last_timestamp_ms.store(10_500, SeqCst);
+        app.pause_barrier.settle(ticket);
+        app.pause_barrier.yield_to_commands().await;
+        let rewound = rw_cmd.await.unwrap().unwrap();
+        let kept = &rewound.segments[0].takes[0];
+        assert_eq!(
+            kept.duration_ms, 5000,
+            "Rewind of 3s pressed at 8s must keep 5s even after waiting 2.5s on the barrier"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_waits_over_two_seconds_for_queued_groups_with_and_without_obs() {
+        let (_dir, app) = make_async_app();
+        // OBS is NOT connected (obs_is_here() == false), yet recording is still armed while
+        // queued groups take >2s (2.3s) to finish draining before StreamStopped arrives.
+        assert!(!app.rtmp_server.obs_is_here());
+        let g0 = queued_gop(0, 1);
+        let p0 = app.buffer.push_next(g0.clone());
+        let drain_app = std::sync::Arc::clone(&app);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(2300)).await;
+            commit(
+                &drain_app,
+                IncomingGop {
+                    seq: p0.seq,
+                    epoch_id: p0.epoch_id,
+                    source_id: p0.source_id,
+                    pts_ms: 0,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: &g0,
+                },
+            );
+            let _ = stream_stopped(&drain_app, 1000);
+        });
+        let started = Instant::now();
+        let deadline = started + EXIT_LIMIT;
+        let _turn = end_the_stream(&app, deadline).await;
+        assert!(
+            started.elapsed() >= Duration::from_millis(2200),
+            "closing must wait past 2s for queued groups even without OBS"
+        );
+        assert!(!app.assignment_started.load(SeqCst));
+        assert_eq!(
+            app.project.read().unwrap().segments[0].takes[0].duration_ms,
+            1000
+        );
+    }
+
+    #[test]
+    fn pause_resume_pause_resume_keeps_second_resume_pending_when_first_group_commits() {
+        let r = Recorder::new();
+        r.press_start().unwrap();
+        let g0 = queued_gop(0, 1);
+        let p0 = r.app.buffer.push_next(g0.clone());
+        commit(
+            &r.app,
+            IncomingGop {
+                seq: p0.seq,
+                epoch_id: p0.epoch_id,
+                source_id: p0.source_id,
+                pts_ms: 0,
+                from_queue: true,
+                after_pause_epoch: None,
+                gop: &g0,
+            },
+        );
+        // Pause 1 -> Resume 1 -> g1 (built in pause epoch 1, waiting in queue) -> Pause 2 -> Resume 2.
+        let e1 = begin_pause(&r.app, true).unwrap().unwrap();
+        assert!(resume(&r.app, false).unwrap().was_paused);
+        assert_eq!(r.app.resume_pending.load(SeqCst), e1.epoch);
+        let g1 = queued_gop(5000, 2);
+        let p1 = r.app.buffer.push_next(g1.clone());
+
+        let e2 = begin_pause(&r.app, true).unwrap().unwrap();
+        assert!(resume(&r.app, false).unwrap().was_paused);
+        assert_eq!(r.app.resume_pending.load(SeqCst), e2.epoch);
+
+        // g1 from Resume 1 commits: must NOT clear resume_pending for Resume 2!
+        commit(
+            &r.app,
+            IncomingGop {
+                seq: p1.seq,
+                epoch_id: p1.epoch_id,
+                source_id: p1.source_id,
+                pts_ms: 5000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g1,
+            },
+        );
+        assert_eq!(
+            r.app.resume_pending.load(SeqCst),
+            e2.epoch,
+            "first group of Resume 1 must not clear Resume 2's resume_pending"
+        );
+
+        // g2 from Resume 2 commits: clears resume_pending to 0.
+        let g2 = queued_gop(12_000, 3);
+        let p2 = r.app.buffer.push_next(g2.clone());
+        commit(
+            &r.app,
+            IncomingGop {
+                seq: p2.seq,
+                epoch_id: p2.epoch_id,
+                source_id: p2.source_id,
+                pts_ms: 12_000,
+                from_queue: true,
+                after_pause_epoch: Some(e2.epoch),
+                gop: &g2,
+            },
+        );
+        assert_eq!(r.app.resume_pending.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn late_resume_reached_from_prior_recording_does_not_open_segment_in_new_recording() {
+        let r = Recorder::new();
+        r.app.settings.write().unwrap().pause_creates_segment = true;
+        r.press_start().unwrap();
+        let old_run = r.project().recording_run;
+        let _e1 = begin_pause(&r.app, true).unwrap().unwrap();
+        let stale_ticket = r.app.pause_barrier.request_next();
+
+        // Recording 1 stops, then Recording 2 starts (with a new recording_run).
+        let _ = stream_stopped(&r.app, 1000);
+        r.press_start().unwrap();
+        let segs_before = r.project().segments.len();
+
+        // Late ResumeReached from old_run arrives: must settle without opening an extra Segment.
+        assert!(resume_reached(&r.app, true, Some(1000), stale_ticket, old_run).is_none());
+        assert_eq!(r.project().segments.len(), segs_before);
+        assert!(!r.app.pause_barrier.is_pending());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rewind_pause_rewind_resume_during_drain_cuts_pre_pause_mistake() {
+        let (dir, app) = make_async_app();
+        app.settings.write().unwrap().default_rewind_seconds = 2.0;
+
+        let mut queued = Vec::new();
+        for i in 0..4u64 {
+            let g = queued_gop(i * 1000, (i + 1) as u8);
+            let p = app.buffer.push_next(g.clone());
+            queued.push((i * 1000, p, g));
+        }
+        // First 3 GOPs are already on disk; the 4th still waits in the queue when Pause is pressed.
+        for (pts_ms, p, g) in &queued[..3] {
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p.seq,
+                    epoch_id: p.epoch_id,
+                    source_id: p.source_id,
+                    pts_ms: *pts_ms,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: g,
+                },
+            );
+        }
+
+        // Pause -> Rewind -> Resume, all during the drain.
+        let e1 = begin_pause(&app, true).unwrap().unwrap();
+        let cmd_app = app.clone();
+        let cmd =
+            tokio::spawn(async move { crate::rewind::rewind_after_barrier(&cmd_app, 0).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!cmd.is_finished(), "Rewind must wait for Pause drain");
+
+        // Resume is pressed before PauseReached settles, setting resume_pending != 0.
+        app.is_paused.store(false, SeqCst);
+        app.resume_pending.store(e1.epoch, SeqCst);
+
+        // Drain the final pre-pause GOP and settle PauseReached, then yield to Rewind.
+        let (pts_ms, p3, g3) = &queued[3];
+        commit(
+            &app,
+            IncomingGop {
+                seq: p3.seq,
+                epoch_id: p3.epoch_id,
+                source_id: p3.source_id,
+                pts_ms: *pts_ms,
+                from_queue: true,
+                after_pause_epoch: None,
+                gop: g3,
+            },
+        );
+        let _ = pause_reached(&app, e1.epoch, e1.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        cmd.await.unwrap().unwrap();
+
+        // Post-resume speech arrives and stream stops.
+        let g4 = queued_gop(5000, 5);
+        let p4 = app.buffer.push_next(g4.clone());
+        commit(
+            &app,
+            IncomingGop {
+                seq: p4.seq,
+                epoch_id: p4.epoch_id,
+                source_id: p4.source_id,
+                pts_ms: 5000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g4,
+            },
+        );
+        let proj = stream_stopped(&app, 6000).unwrap();
+        let takes = &proj.segments[0].takes;
+        assert_eq!(takes.len(), 3, "expected Good + Abandoned(OUT) + Good");
+        assert_eq!(takes[0].state, TakeState::Active);
+        assert_eq!(takes[1].state, TakeState::Abandoned);
+        assert_eq!(takes[2].state, TakeState::Active);
+        assert_eq!(
+            takes_on_disk(dir.path(), &proj),
+            vec![vec![1, 2], vec![3, 4], vec![5]],
+            "Rewind during Pause must cut the pre-pause mistake even if Resume happened during the drain"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rewind_pause_resume_speak_rewind_pause_during_drain_keeps_pre_pause_good_and_cuts_mistake(
+    ) {
+        let (dir, app) = make_async_app();
+        app.settings.write().unwrap().default_rewind_seconds = 2.0;
+
+        let mut queued = Vec::new();
+        for i in 0..4u64 {
+            let g = queued_gop(i * 1000, (i + 1) as u8);
+            let p = app.buffer.push_next(g.clone());
+            queued.push((i * 1000, p, g));
+        }
+        for (pts_ms, p, g) in &queued[..3] {
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p.seq,
+                    epoch_id: p.epoch_id,
+                    source_id: p.source_id,
+                    pts_ms: *pts_ms,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: g,
+                },
+            );
+        }
+
+        // Pause 1 -> Resume -> say something wrong -> Rewind -> Pause 2, all during Pause 1's drain.
+        let e1 = begin_pause(&app, true).unwrap().unwrap();
+        app.is_paused.store(false, SeqCst);
+        app.resume_pending.store(e1.epoch, SeqCst);
+
+        // Mistake is in the open group after Resume while Pause 1 still drains.
+        let bad_seq = app.buffer.next_seq();
+        app.stats.last_timestamp_ms.store(5500, SeqCst);
+        let cmd_app = app.clone();
+        let cmd =
+            tokio::spawn(async move { crate::rewind::rewind_after_barrier(&cmd_app, 0).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!cmd.is_finished(), "Rewind must wait for Pause 1 drain");
+
+        // The mistake finishes its GOP, then Pause 2 is pressed before Pause 1 finishes draining.
+        let g_bad = queued_gop(5000, 5);
+        let p_bad = app.buffer.push_next(g_bad.clone());
+        assert_eq!(p_bad.seq, bad_seq);
+        let e2 = begin_pause(&app, true).unwrap().unwrap();
+        assert!(app.is_paused.load(SeqCst));
+        assert_eq!(app.resume_pending.load(SeqCst), 0);
+
+        // Drain g3, settle Pause 1, yield so Rewind runs using its press-time state.
+        let (pts_ms, p3, g3) = &queued[3];
+        commit(
+            &app,
+            IncomingGop {
+                seq: p3.seq,
+                epoch_id: p3.epoch_id,
+                source_id: p3.source_id,
+                pts_ms: *pts_ms,
+                from_queue: true,
+                after_pause_epoch: None,
+                gop: g3,
+            },
+        );
+        let _ = pause_reached(&app, e1.epoch, e1.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        cmd.await.unwrap().unwrap();
+
+        // Now the post-resume mistake commits from the queue, then Pause 2 settles and stream stops.
+        commit(
+            &app,
+            IncomingGop {
+                seq: p_bad.seq,
+                epoch_id: p_bad.epoch_id,
+                source_id: p_bad.source_id,
+                pts_ms: 5000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g_bad,
+            },
+        );
+        let _ = pause_reached(&app, e2.epoch, e2.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        let proj = stream_stopped(&app, 6000).unwrap();
+
+        let takes: Vec<_> = proj.segments[0]
+            .takes
+            .iter()
+            .filter(|t| t.duration_ms > 0)
+            .collect();
+        assert_eq!(
+            takes.len(),
+            2,
+            "expected Good pre-pause + Abandoned mistake"
+        );
+        assert_eq!(takes[0].state, TakeState::Active);
+        assert_eq!(takes[1].state, TakeState::Abandoned);
+        assert_eq!(
+            takes_on_disk(dir.path(), &proj),
+            vec![vec![1, 2, 3, 4], vec![5]],
+            "good pre-pause footage must stay intact and the post-resume mistake must be left out"
+        );
     }
 }

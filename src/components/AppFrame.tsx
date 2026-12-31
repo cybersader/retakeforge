@@ -14,6 +14,7 @@ import { obsLocalTargetCopy } from "../lib/obsPresentation";
 import { useStreamStats } from "../lib/useStreamStats";
 import { effectivePaused, reconcilePauseOverride, waitForPauseSettled } from "../lib/capturePause";
 import { runCreateProject } from "../lib/creatorUi";
+import { isSaveBeforeSwitchFailure } from "../lib/failureMessages";
 import { saveFailed } from "../lib/recordingState";
 import { createKeyframeResolveTracker, keyframeIntervalAdvice } from "../lib/keyframeAdvice";
 import { Icon } from "./shared/Icon";
@@ -91,17 +92,31 @@ export function AppFrame(props: {
  *  Also hidden after a failed save: footage or changes are missing then. */
 function AutosaveChip() {
   const stats = useStreamStats(1000);
+  const finishingPause = () => (stats().pause_finishing_ms ?? 0) >= 1000;
   const ts = () =>
     stats().autosave_failed || saveFailed(stats().recording_stop) ? 0 : stats().last_autosave_epoch_ms ?? 0;
   return (
-    <Show when={ts() > 0}>
-      <span
-        data-rf-name="Autosave indicator"
-        class="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface-inset px-2 py-0.5 text-[10px] text-text-secondary standard:inline-flex"
-        title={`Auto-saved ${new Date(ts()).toLocaleTimeString()}, every change is written to disk and restored on next launch`}
-      >
-        <Icon name="check" size={10} /> saved
-      </span>
+    <Show
+      when={!finishingPause()}
+      fallback={
+        <span
+          data-rf-name="Pause saving indicator"
+          class="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-warn/50 bg-warn/15 px-2 py-0.5 text-[10px] text-warn standard:inline-flex"
+          title="Finishing writing the last complete seconds recorded before Pause"
+        >
+          Saving the last seconds...
+        </span>
+      }
+    >
+      <Show when={ts() > 0}>
+        <span
+          data-rf-name="Autosave indicator"
+          class="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface-inset px-2 py-0.5 text-[10px] text-text-secondary standard:inline-flex"
+          title={`Auto-saved ${new Date(ts()).toLocaleTimeString()}, every change is written to disk and restored on next launch`}
+        >
+          <Icon name="check" size={10} /> saved
+        </span>
+      </Show>
     </Show>
   );
 }
@@ -241,17 +256,26 @@ function Shell(props: {
   const attemptRedo = attempt((onBlocked) => proj.actions.redo(onBlocked));
 
   const [newProjectError, setNewProjectError] = createSignal<string>();
-  const createNewProject = async () => {
+  const [creatingProject, setCreatingProject] = createSignal(false);
+  const [canForceNewProject, setCanForceNewProject] = createSignal(false);
+  const createNewProject = async (discardUnsaved = false) => {
+    setCanForceNewProject(false);
     await runCreateProject({
       hasTauri: hasTauri(),
       recording: recording(),
       invokeCreate: async (name) => {
         const { invoke } = await import("@tauri-apps/api/core");
-        return invoke<{ id: number }>("project_create", { name });
+        return invoke<{ id: number }>("project_create", { name, discardUnsaved });
       },
       onOpenProject: props.onOpenProject,
       onRefresh: () => proj.actions.refresh(),
-      onError: setNewProjectError,
+      onBusy: setCreatingProject,
+      onError: (msg) => {
+        setNewProjectError(msg);
+        if (!discardUnsaved && msg && isSaveBeforeSwitchFailure(msg)) {
+          setCanForceNewProject(true);
+        }
+      },
       onLogWarn: (msg) => log.warn("action", msg),
     });
   };
@@ -476,25 +500,49 @@ function Shell(props: {
           </button>
         </div>
       </Show>
+      <Show when={creatingProject()}>
+        <div
+          data-fr="studio-banner"
+          data-rf-name="New project busy"
+          role="status"
+          class="flex shrink-0 items-center gap-2 border-b border-border bg-surface-inset px-3 py-1.5 text-xs text-text-secondary"
+        >
+          <span>Saving current project before opening...</span>
+        </div>
+      </Show>
       <Show when={newProjectError()}>
         {(reason) => (
           <div
             data-fr="studio-banner"
             data-rf-name="New project error"
             role="alert"
-            class="flex shrink-0 items-center gap-2 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs"
+            class="flex shrink-0 flex-col gap-1.5 border-b border-danger/40 bg-danger/15 px-3 py-1.5 text-xs"
           >
-            <Icon name="alert" size={13} class="shrink-0 text-danger" />
-            <span class="min-w-0 flex-1 text-text-primary">{reason()}</span>
-            <button
-              type="button"
-              onClick={() => setNewProjectError(undefined)}
-              title="Dismiss"
-              aria-label="Dismiss"
-              class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
-            >
-              <Icon name="x" size={13} />
-            </button>
+            <div class="flex items-center gap-2">
+              <Icon name="alert" size={13} class="shrink-0 text-danger" />
+              <span class="min-w-0 flex-1 text-text-primary">{reason()}</span>
+              <button
+                type="button"
+                onClick={() => { setNewProjectError(undefined); setCanForceNewProject(false); }}
+                title="Dismiss"
+                aria-label="Dismiss"
+                class="flex shrink-0 items-center justify-center rounded p-1 text-text-secondary hover:bg-surface-inset hover:text-text-primary"
+              >
+                <Icon name="x" size={13} />
+              </button>
+            </div>
+            <Show when={canForceNewProject()}>
+              <div class="flex items-center gap-2 pl-5">
+                <button
+                  type="button"
+                  data-rf-name="Open anyway button"
+                  onClick={() => void createNewProject(true)}
+                  class="rounded border border-danger/50 bg-danger/15 px-2 py-0.5 text-[11px] font-medium text-danger hover:bg-danger/25"
+                >
+                  Open anyway and lose the unsaved changes
+                </button>
+              </div>
+            </Show>
           </div>
         )}
       </Show>
