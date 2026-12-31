@@ -109,8 +109,12 @@ function ffmpegHelp(state: Exclude<FfmpegState, "ready">, system: CaptureSystem)
   return state === "missing" ? `To use a camera, install the FFmpeg program${getFfmpeg[system]}, then ${then}.`
     : `To use a camera, update the FFmpeg program on this computer to version 5.1 or later, then ${then}.`;
 }
+/** DirectShow and AVFoundation selectors cannot prove that the same physical camera returned after a loss. */
+export function canProveSameCamera(system?: CaptureSystem) {
+  return system === "debian" || system === "fedora" || system === "arch" || system === "linux";
+}
 /** Windows and macOS can refuse a camera. FFmpeg does not say that this was the reason, so neither does this. */
-function permissionHelp(system?: CaptureSystem) {
+export function permissionHelp(system?: CaptureSystem) {
   return system === "macos" ? "Check that RetakeForge may use the camera under System Settings, Privacy & Security, Camera."
     : system === "windows" ? "Check that desktop apps may use the camera under Settings, Privacy & security, Camera." : "";
 }
@@ -407,11 +411,12 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
       ...(chosen.deinterlace ? { deinterlace: true } : {}) };
   }
   /** Start exactly this camera with exactly this setting. Never fall back to another one. */
-  async function restore(wanted: Extract<CameraIdentity, { source: "direct" }>) {
+  async function restore(wanted: Extract<CameraIdentity, { source: "direct" }>, options?: { requireProvable?: boolean }) {
     // Wait for the list as long as it takes. OBS and what a person chose before do not matter here.
     setBusy(true);
-    try { await load(); } finally { setBusy(false); }
+    try { await load(); } finally { batch(() => { setSearched(true); setBusy(false); }); }
     if (closed || legacy()) return false;
+    if (options?.requireProvable && !canProveSameCamera(catalog()?.system)) return false;
     const same = catalog()?.devices.filter(d => d.device_id === wanted.device_id && d.name === wanted.name) ?? [];
     const setting = same[0]?.modes.find(m => m.mode_id === wanted.mode_id && m.supported);
     if (locked() || same.length !== 1 || !setting) return false;
