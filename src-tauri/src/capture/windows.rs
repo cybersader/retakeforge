@@ -26,6 +26,13 @@ fn selector_ok(s: &str) -> bool {
         && (s.starts_with("@device_") || portable::safe_label(s))
 }
 
+fn is_video_kind(kind: &str) -> bool {
+    kind.trim()
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .is_some_and(|inner| inner.split(',').any(|part| part.trim() == "video"))
+}
+
 pub(super) fn parse_dshow_devices(text: &str) -> Vec<Camera> {
     let mut video_section = false;
     let mut rows = Vec::new();
@@ -42,7 +49,7 @@ pub(super) fn parse_dshow_devices(text: &str) -> Vec<Camera> {
         let Some((name, kind)) = line.strip_prefix('"').and_then(|s| s.split_once('"')) else {
             continue;
         };
-        if !(kind.trim() == "(video)" || (video_section && kind.trim().is_empty()))
+        if !(is_video_kind(kind) || (video_section && kind.trim().is_empty()))
             || !portable::safe_label(name)
         {
             continue;
@@ -99,6 +106,7 @@ fn endpoint(size: &str, rate: &str) -> Option<(u32, u32, u32, u32)> {
     let (w, h) = size.strip_prefix("s=")?.split_once('x')?;
     let (w, h) = (w.parse().ok()?, h.parse().ok()?);
     let rate = rate.strip_prefix("fps=")?;
+    let rate = rate.split('(').next().unwrap_or(rate);
     // DirectShow prints the NTSC rate as a rounded decimal. Request the exact
     // rational from FFmpeg and still require measured timing before admission.
     let (num, den) = if rate.len() <= 9 && rate.trim_end_matches('0') == "29.97" {

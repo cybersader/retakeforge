@@ -39,10 +39,29 @@ fn dshow_distinguishes_uvc_alternates_without_exposing_native_selectors() {
     assert!(list == parse_dshow_devices(&DSHOW.replace("[dshow @ ", "[in#0/dshow @ ")));
     let in0_opts = parse_dshow_options(
         "[in#0 @ 123]   vcodec=mjpeg min s=1920x1080 fps=30 max s=1920x1080 fps=30\n\
+         [in#0 @ 123]   pixel_format=yuyv422 min s=1280x720 fps=30 max s=1280x720 fps=30(left)\n\
+         [in#0 @ 123]   pixel_format=nv12 min s=1280x720 fps=29.97 max s=1280x720 fps=29.97(center)\n\
          [in#0 @ 123] Error opening input: I/O error",
     );
-    assert_eq!(in0_opts.len(), 1);
-    assert!(in0_opts[0].supported);
+    assert_eq!(in0_opts.len(), 3);
+    assert!(in0_opts.iter().all(|m| m.supported));
+    assert!(in0_opts
+        .iter()
+        .any(|m| m.mode_id == "yuyv422-1280x720-30-1"));
+    assert!(in0_opts
+        .iter()
+        .any(|m| m.mode_id == "nv12-1280x720-30000-1001"));
+    let multi_pin = parse_dshow_devices(
+        "[in#0 @ 123] \"HDMI Capture\" (video, audio)\n\
+         [in#0 @ 123]   Alternative name \"@device_pnp_hdmi_1\"\n\
+         [in#0 @ 123] \"Webcam Combo\" (audio, video)\n\
+         [in#0 @ 123]   Alternative name \"@device_pnp_cam_2\"\n\
+         [in#0 @ 123] \"Blocked Camera\" (none)\n\
+         [in#0 @ 123]   Alternative name \"@device_pnp_cam_3\"",
+    );
+    assert_eq!(multi_pin.len(), 2);
+    assert!(multi_pin.iter().any(|c| c.dto.name == "HDMI Capture"));
+    assert!(multi_pin.iter().any(|c| c.dto.name == "Webcam Combo"));
     for camera in list {
         assert_eq!(camera.dto.device_id.len(), 64);
         assert!(camera.dto.device_id.bytes().all(|b| b.is_ascii_hexdigit()));

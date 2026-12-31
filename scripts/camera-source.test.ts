@@ -433,5 +433,22 @@ describe("a camera that does not open", () => {
       expect(b.camera.message()).toContain("The camera did not open.");
       expect(b.camera.message()).toContain(place);
     });
+
+    test(`on ${system}, preview failure before opening keeps the permission hint`, async () => {
+      const b = bench({ system, refused: true });
+      await b.camera.refresh();
+      expect(await b.camera.startPreview()).toBe(true);
+      expect(await b.camera.check()).toBe(false);
+      await b.camera.releasePreview(true);
+      expect(b.camera.message()).toContain("The camera did not open.");
+      expect(b.camera.message()).toContain(place);
+    });
+
+    test(`on ${system}, when no camera is listed, the help also names camera privacy settings`, async () => {
+      const b = bench({ system, noDevices: true });
+      await b.camera.refresh();
+      expect(said(b)).toContain("No camera was found.");
+      expect(said(b)).toContain(place);
+    });
   }
 });
