@@ -234,9 +234,9 @@ describe("remoteWays single source of truth", () => {
     expect(clipScreenHint("back_replays", { inButtons: false, inClipMenu: false, problem: false, ended: false, playing: true, fromPage: false }))
       .toContain("Back rewinds 10 s");
     expect(clipScreenHint("back_replays", { inButtons: false, inClipMenu: false, problem: false, ended: false, playing: true, fromPage: false }))
-      .toContain("Up opens the clip menu");
+      .toContain("Up, then OK, shows all clips.");
     expect(clipScreenHint("back_replays", { inButtons: false, inClipMenu: false, problem: false, ended: false, playing: true, fromPage: true }))
-      .toContain("Up opens the clip menu");
+      .toContain("Up, then OK, returns to the page.");
     expect(clipScreenHint("back_replays", { inButtons: false, inClipMenu: false, problem: false, ended: false, playing: true, fromPage: true }))
       .not.toContain("Up returns to the page");
 

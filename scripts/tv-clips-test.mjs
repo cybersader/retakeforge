@@ -91,7 +91,7 @@ export async function tvClipsTest(page, base) {
     await gone(LIBRARY, 2_000);
     await shown(NOTE);
     const after = await leaks();
-    const alerts = await page.evaluate(() => document.body.innerText.includes("Review closed."));
+    const alerts = await page.evaluate(() => document.body.innerText.includes("Saved clips closed."));
     // It stays closed.
     await new Promise(done => setTimeout(done, 1_500));
     const later = await leaks();
@@ -108,7 +108,7 @@ export async function tvClipsTest(page, base) {
     await snap("06-second-screen");
     // Now it is an ordinary computer with two screens, and nobody has to press anything to go on.
     await reviewShown();
-    return { PASS: text.includes("Review closed.") && !text.includes("a TV is the only screen") };
+    return { PASS: text.includes("The screen changed, so Saved clips closed.") && !text.includes("a TV is the only screen") };
   });
 
   await run("aMirroredTvIgnoresTheSetting", async () => {

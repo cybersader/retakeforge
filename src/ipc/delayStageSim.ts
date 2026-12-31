@@ -27,7 +27,7 @@ import { createCaptureSim, type CaptureSim, type CaptureSurface } from "./captur
 import type { DelayPort } from "./delayLoop";
 import type { ReviewPort } from "./review";
 import type { TvClipsPort } from "./tvClips";
-import type { FfmpegState, ObsVideo } from "../types/capture";
+import type { CaptureSystem, FfmpegState, ObsVideo } from "../types/capture";
 import { createReviewSim, type ReviewSim } from "./reviewSim";
 
 /** `busy` and `unconfirmed` last until the mode changes. `lost` writes the clip, but its first answer never arrives. */
@@ -371,6 +371,9 @@ export interface CaptureWorld {
   /** Start now is answered with "busy" this many times. */
   refusePlay(times: number): void;
   setSignalLost(lost: boolean): void;
+  dropCamera(): void;
+  replaceCamera(replacement: { device_id: string; name?: string } | null): void;
+  setSystem(system: CaptureSystem): void;
   newRun(): void;
   /** Break the current video player, as a decoder error would. */
   failPlayer(): void;
@@ -1782,6 +1785,18 @@ export function createCaptureWorld(options: CaptureWorldOptions = {}): CaptureWo
         syncRing();
         log("world.signal", "reconnected");
       }
+    },
+    dropCamera() {
+      captureSim.dropCamera();
+      log("world.drop_camera", "dropped");
+    },
+    replaceCamera(next) {
+      captureSim.replaceCamera(next);
+      log("world.replace_camera", next ? `${next.device_id}:${next.name ?? ""}` : "default");
+    },
+    setSystem(next) {
+      captureSim.setSystem(next);
+      log("world.system", next);
     },
     sleepPort: {
       read: async () => ({ awake_ms: nodeNowMs(), slept_ms: sleptMs, minimized: false, display: displayEvidence() }),
