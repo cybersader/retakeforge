@@ -1361,7 +1361,11 @@ fn main() {
                             let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
                             let snap = recording::pause_reached(&st, epoch, ticket);
                             drop(event_apply);
-                            st.pause_barrier.yield_to_commands().await;
+                            let _ = tokio::time::timeout(
+                                project_commands::PAUSE_WAIT_LIMIT,
+                                st.pause_barrier.yield_to_commands(),
+                            )
+                            .await;
                             if let Some(p) = snap {
                                 st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
@@ -1383,7 +1387,11 @@ fn main() {
                                 recording_run,
                             );
                             drop(event_apply);
-                            st.pause_barrier.yield_to_commands().await;
+                            let _ = tokio::time::timeout(
+                                project_commands::PAUSE_WAIT_LIMIT,
+                                st.pause_barrier.yield_to_commands(),
+                            )
+                            .await;
                             if let Some(p) = snap {
                                 st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
@@ -1819,7 +1827,9 @@ fn main() {
                         let recorder = app_handle.clone();
                         let _no_new_stream =
                             recording::end_the_stream(&recorder.state(), deadline).await;
-                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        let left = deadline
+                            .saturating_duration_since(std::time::Instant::now())
+                            .max(std::time::Duration::from_secs(2));
                         let last = app_handle.clone();
                         let saved = recording::in_time(left, move || {
                             recording::finish(&last.state())
