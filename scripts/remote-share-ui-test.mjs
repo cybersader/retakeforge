@@ -706,7 +706,7 @@ export async function remoteShareUiTest(page, base) {
       page,
       () =>
         !document.querySelector('[data-rf-remote-share-sheet="true"]') &&
-        document.body.innerText.includes("The screen changed, so Saved clips closed. Clips open only on a private screen."),
+        document.body.innerText.includes("The screen changed, so the clips were closed. Clips open only on a private screen."),
       10_000,
     );
 

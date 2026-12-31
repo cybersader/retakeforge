@@ -1816,8 +1816,8 @@ export function DelayStage(props: {
     });
   }
   const reviewClosedMessage = () => reviewRefusedKind() === "blocked"
-    ? "Saved clips could not open. Clips open only on a private screen."
-    : "The screen changed, so Saved clips closed. Clips open only on a private screen.";
+    ? "The clips could not open. Clips open only on a private screen."
+    : "The screen changed, so the clips were closed. Clips open only on a private screen.";
   const stoppedHeadline = () => {
     if (status() === "unsupported") return detail() ?? "Live Delay is unavailable on this setup.";
     if (detail()) return detail()!;
