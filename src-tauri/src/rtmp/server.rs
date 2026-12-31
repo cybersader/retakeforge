@@ -1606,7 +1606,7 @@ mod tests {
                 is_video: true,
             });
             let (pushed, item) = buffer.push_shared(gop);
-            queue.send_group(pushed, item);
+            queue.send_group(pushed, item, false);
         };
         for second in 0..3 {
             group(second, 1_000);
@@ -2148,7 +2148,7 @@ mod tests {
         let (pushed, item) = buffer.push_shared(gop);
         let queue = EventQueue::new();
         let mut events = queue.events.subscribe();
-        queue.send_group(pushed, item);
+        queue.send_group(pushed, item, false);
         let event = events.try_recv().unwrap();
         assert!(gop_generation_is_current(
             pushed.generation,
