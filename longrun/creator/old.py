@@ -62,6 +62,23 @@ def main():
     reopened = lib.open_existing_project(proj_name)
     lib.say(f"new package reopened the {old_tag} project", reopened)
 
+    # Verify the reopened Segment/Take list shows real non-zero Take lengths (never 00:00).
+    import re as _re
+    time.sleep(1.5)
+    raw_list = lib.picture(f"reopened-lengths-{proj_name}")
+    list_ws = [
+        tok[0] for tok in lib.words(raw_list, fast=True)
+        if tok[0] != "|" and 520 <= tok[1] <= 1030 and 100 <= tok[2] <= 620
+    ]
+    list_txt = " ".join(list_ws)
+    durs = _re.findall(r"\b\d{1,2}:\d{2}\b", list_txt)
+    nonzero_durs = [d for d in durs if d not in ("0:00", "00:00")]
+    zero_durs = [d for d in durs if d in ("0:00", "00:00")]
+    lib.say(
+        f"{old_tag} reopened Take list shows real non-zero lengths (durs={durs}, text={list_txt[:140]!r})",
+        len(nonzero_durs) >= 2 and len(zero_durs) == 0,
+    )
+
     # Click Play on the second Take row (first Good Take after Retry) in Segment 1 and verify playback works
     played, luma, diff, refused = lib.play_take(row=1, label=f"new-{proj_name}-take")
     lib.say(f"old Take plays in new package (luma={luma} diff={diff} refused={refused})", played)
