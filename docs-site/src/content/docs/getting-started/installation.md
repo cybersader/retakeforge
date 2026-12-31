@@ -40,7 +40,7 @@ Replay creates a private folder for clips when it first needs it:
 | Windows | `%LOCALAPPDATA%\retakeforge\dvr-library` | `%LOCALAPPDATA%\retakeforge\exports` |
 | macOS | `~/Library/Application Support/retakeforge/dvr-library` | `~/Library/Application Support/retakeforge/exports` |
 
-To keep clips or exported copies somewhere else, set `RETAKEFORGE_DVR_LIBRARY_DIR` or `RETAKEFORGE_DVR_EXPORT_DIR` to a full path on a permanent drive. Replay refuses temporary folders and paths that contain links, and says why on screen. On Windows and macOS, a custom export folder must be on the same drive or volume as the clip library so Replay can publish the copy without leaving temporary files in the export folder. If `XDG_DATA_HOME` is set on Linux, both default folders are inside it instead.
+To keep clips or exported copies somewhere else, set `RETAKEFORGE_DVR_LIBRARY_DIR` or `RETAKEFORGE_DVR_EXPORT_DIR` to a full path on a permanent drive. Replay refuses temporary folders and paths that contain links, and says why on screen. On Windows and macOS, your saved clips and your export folder must be on the same drive or volume so Replay can publish exported copies without leaving temporary files in the export folder: if you move saved clips to another drive with `RETAKEFORGE_DVR_LIBRARY_DIR`, also set `RETAKEFORGE_DVR_EXPORT_DIR` to a folder on that same drive, and if you move the export folder, keep it on the same drive as your saved clips. If `XDG_DATA_HOME` is set on Linux, both default folders are inside it instead.
 
 On Windows and macOS there are a few more rules:
 
