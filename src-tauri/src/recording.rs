@@ -2835,4 +2835,192 @@ mod tests {
         assert_eq!(r.project().segments.len(), segs_before);
         assert!(!r.app.pause_barrier.is_pending());
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rewind_pause_rewind_resume_during_drain_cuts_pre_pause_mistake() {
+        let (dir, app) = make_async_app();
+        app.settings.write().unwrap().default_rewind_seconds = 2.0;
+
+        let mut queued = Vec::new();
+        for i in 0..4u64 {
+            let g = queued_gop(i * 1000, (i + 1) as u8);
+            let p = app.buffer.push_next(g.clone());
+            queued.push((i * 1000, p, g));
+        }
+        // First 3 GOPs are already on disk; the 4th still waits in the queue when Pause is pressed.
+        for (pts_ms, p, g) in &queued[..3] {
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p.seq,
+                    epoch_id: p.epoch_id,
+                    source_id: p.source_id,
+                    pts_ms: *pts_ms,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: g,
+                },
+            );
+        }
+
+        // Pause -> Rewind -> Resume, all during the drain.
+        let e1 = begin_pause(&app, true).unwrap().unwrap();
+        let cmd_app = Arc::clone(&app);
+        let cmd =
+            tokio::spawn(async move { crate::rewind::rewind_after_barrier(&cmd_app, 0).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!cmd.is_finished(), "Rewind must wait for Pause drain");
+
+        // Resume is pressed before PauseReached settles, setting resume_pending != 0.
+        app.is_paused.store(false, SeqCst);
+        app.resume_pending.store(e1.epoch, SeqCst);
+
+        // Drain the final pre-pause GOP and settle PauseReached, then yield to Rewind.
+        let (pts_ms, p3, g3) = &queued[3];
+        commit(
+            &app,
+            IncomingGop {
+                seq: p3.seq,
+                epoch_id: p3.epoch_id,
+                source_id: p3.source_id,
+                pts_ms: *pts_ms,
+                from_queue: true,
+                after_pause_epoch: None,
+                gop: g3,
+            },
+        );
+        let _ = pause_reached(&app, e1.epoch, e1.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        cmd.await.unwrap().unwrap();
+
+        // Post-resume speech arrives and stream stops.
+        let g4 = queued_gop(5000, 5);
+        let p4 = app.buffer.push_next(g4.clone());
+        commit(
+            &app,
+            IncomingGop {
+                seq: p4.seq,
+                epoch_id: p4.epoch_id,
+                source_id: p4.source_id,
+                pts_ms: 5000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g4,
+            },
+        );
+        let proj = stream_stopped(&app, 6000).unwrap();
+        let takes = &proj.segments[0].takes;
+        assert_eq!(takes.len(), 3, "expected Good + Abandoned(OUT) + Good");
+        assert_eq!(takes[0].state, TakeState::Active);
+        assert_eq!(takes[1].state, TakeState::Abandoned);
+        assert_eq!(takes[2].state, TakeState::Active);
+        assert_eq!(
+            takes_on_disk(dir.path(), &proj),
+            vec![vec![1, 2], vec![3, 4], vec![5]],
+            "Rewind during Pause must cut the pre-pause mistake even if Resume happened during the drain"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rewind_pause_resume_speak_rewind_pause_during_drain_keeps_pre_pause_good_and_cuts_mistake(
+    ) {
+        let (dir, app) = make_async_app();
+        app.settings.write().unwrap().default_rewind_seconds = 2.0;
+
+        let mut queued = Vec::new();
+        for i in 0..4u64 {
+            let g = queued_gop(i * 1000, (i + 1) as u8);
+            let p = app.buffer.push_next(g.clone());
+            queued.push((i * 1000, p, g));
+        }
+        for (pts_ms, p, g) in &queued[..3] {
+            commit(
+                &app,
+                IncomingGop {
+                    seq: p.seq,
+                    epoch_id: p.epoch_id,
+                    source_id: p.source_id,
+                    pts_ms: *pts_ms,
+                    from_queue: true,
+                    after_pause_epoch: None,
+                    gop: g,
+                },
+            );
+        }
+
+        // Pause 1 -> Resume -> say something wrong -> Rewind -> Pause 2, all during Pause 1's drain.
+        let e1 = begin_pause(&app, true).unwrap().unwrap();
+        app.is_paused.store(false, SeqCst);
+        app.resume_pending.store(e1.epoch, SeqCst);
+
+        // Mistake is in the open group after Resume while Pause 1 still drains.
+        let bad_seq = app.buffer.next_seq();
+        app.stats.last_timestamp_ms.store(5500, SeqCst);
+        let cmd_app = Arc::clone(&app);
+        let cmd =
+            tokio::spawn(async move { crate::rewind::rewind_after_barrier(&cmd_app, 0).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!cmd.is_finished(), "Rewind must wait for Pause 1 drain");
+
+        // The mistake finishes its GOP, then Pause 2 is pressed before Pause 1 finishes draining.
+        let g_bad = queued_gop(5000, 5);
+        let p_bad = app.buffer.push_next(g_bad.clone());
+        assert_eq!(p_bad.seq, bad_seq);
+        let e2 = begin_pause(&app, true).unwrap().unwrap();
+        assert!(app.is_paused.load(SeqCst));
+        assert_eq!(app.resume_pending.load(SeqCst), 0);
+
+        // Drain g3, settle Pause 1, yield so Rewind runs using its press-time state.
+        let (pts_ms, p3, g3) = &queued[3];
+        commit(
+            &app,
+            IncomingGop {
+                seq: p3.seq,
+                epoch_id: p3.epoch_id,
+                source_id: p3.source_id,
+                pts_ms: *pts_ms,
+                from_queue: true,
+                after_pause_epoch: None,
+                gop: g3,
+            },
+        );
+        let _ = pause_reached(&app, e1.epoch, e1.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        cmd.await.unwrap().unwrap();
+
+        // Now the post-resume mistake commits from the queue, then Pause 2 settles and stream stops.
+        commit(
+            &app,
+            IncomingGop {
+                seq: p_bad.seq,
+                epoch_id: p_bad.epoch_id,
+                source_id: p_bad.source_id,
+                pts_ms: 5000,
+                from_queue: true,
+                after_pause_epoch: Some(e1.epoch),
+                gop: &g_bad,
+            },
+        );
+        let _ = pause_reached(&app, e2.epoch, e2.ticket);
+        app.pause_barrier.yield_to_commands().await;
+        let proj = stream_stopped(&app, 6000).unwrap();
+
+        let takes: Vec<_> = proj.segments[0]
+            .takes
+            .iter()
+            .filter(|t| t.duration_ms > 0)
+            .collect();
+        assert_eq!(
+            takes.len(),
+            2,
+            "expected Good pre-pause + Abandoned mistake"
+        );
+        assert_eq!(takes[0].state, TakeState::Active);
+        assert_eq!(takes[1].state, TakeState::Abandoned);
+        assert_eq!(
+            takes_on_disk(dir.path(), &proj),
+            vec![vec![1, 2, 3, 4], vec![5]],
+            "good pre-pause footage must stay intact and the post-resume mistake must be left out"
+        );
+    }
 }

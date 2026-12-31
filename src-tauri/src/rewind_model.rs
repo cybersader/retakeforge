@@ -979,6 +979,7 @@ enum WaitingCmd {
     },
     Rewind {
         paused_at_press: bool,
+        just_resumed_at_press: bool,
         pressed_at_ms: u64,
         pressed_open: u64,
     },
@@ -1111,6 +1112,7 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
         }
         WaitingCmd::Rewind {
             paused_at_press,
+            just_resumed_at_press,
             pressed_at_ms,
             pressed_open,
         } => {
@@ -1126,6 +1128,7 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
                 at_ms,
                 open,
                 paused_at_press,
+                just_resumed_at_press,
             ) {
                 push_undo(&d.app, before);
             }
@@ -1354,10 +1357,12 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
             13 => {
                 let at = d.now_ms;
                 let open = d.app.buffer.next_seq();
+                let just_resumed = d.app.resume_pending.load(SeqCst) != 0;
                 enqueue_or_run(
                     &mut d,
                     WaitingCmd::Rewind {
                         paused_at_press: paused,
+                        just_resumed_at_press: just_resumed,
                         pressed_at_ms: at,
                         pressed_open: open,
                     },

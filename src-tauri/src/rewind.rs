@@ -469,9 +469,10 @@ const LONGEST_WAIT_MS: u64 = 30_000;
 /// Rewind the recording by the seconds of the setting. The press was `age_ms` before `wall_ms`.
 pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, String> {
     let paused = app.is_paused.load(SeqCst);
+    let just_resumed = app.resume_pending.load(SeqCst) != 0;
     let at_ms = app.stats.last_timestamp_ms.load(SeqCst);
     let open = app.buffer.next_seq();
-    let (snap, before) = press_in_memory(app, wall_ms, age_ms, at_ms, open, paused)?;
+    let (snap, before) = press_in_memory(app, wall_ms, age_ms, at_ms, open, paused, just_resumed)?;
     finish_press(app, snap, before)
 }
 
@@ -493,6 +494,7 @@ pub fn press_in_memory(
     at_ms: u64,
     open: u64,
     paused_at_press: bool,
+    just_resumed_at_press: bool,
 ) -> Result<(Project, Option<Project>), String> {
     let age_ms = age_ms.min(LONGEST_WAIT_MS);
     let seconds = app
@@ -520,15 +522,14 @@ pub fn press_in_memory(
     if !app.assignment_started.load(SeqCst) {
         return Ok((project.clone(), None));
     }
-    let paused = paused_at_press || app.is_paused.load(SeqCst);
     let press = Press {
         back_ms: (seconds_of(seconds) * 1000.0) as u64,
         // The seconds count from the press. What came while it waited is left out as well.
         waited_ms: age_ms,
         at_ms,
         wall_ms: press_wall_ms.saturating_sub(age_ms),
-        open: (!paused).then_some(open),
-        just_resumed: app.resume_pending.load(SeqCst) != 0,
+        open: (!paused_at_press).then_some(open),
+        just_resumed: just_resumed_at_press,
     };
     let groups = app.saved_groups.lock().map_err(|error| {
         tracing::warn!(
@@ -579,6 +580,7 @@ pub fn press_in_memory(
 /// never cuts late or claims footage from a later pause epoch.
 pub async fn rewind_after_barrier(app: &AppState, age_ms: u64) -> Result<Project, String> {
     let paused_at_press = app.is_paused.load(SeqCst);
+    let just_resumed_at_press = app.resume_pending.load(SeqCst) != 0;
     let pressed_wall = wall_ms();
     let pressed_at_ms = app.stats.last_timestamp_ms.load(SeqCst);
     let pressed_open = app.buffer.next_seq();
@@ -596,7 +598,15 @@ pub async fn rewind_after_barrier(app: &AppState, age_ms: u64) -> Result<Project
         } else {
             (pressed_wall, pressed_at_ms, pressed_open)
         };
-        let res = press_in_memory(app, clock, age_ms, at_ms, open, paused_at_press)?;
+        let res = press_in_memory(
+            app,
+            clock,
+            age_ms,
+            at_ms,
+            open,
+            paused_at_press,
+            just_resumed_at_press,
+        )?;
         if let Some(ref before) = res.1 {
             commands::push_undo(app, before.clone());
         }
