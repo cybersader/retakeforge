@@ -63,6 +63,14 @@ describe("backend user-facing sentences vs unknown technical errors", () => {
     expect(workspaceActionError("open", "Stop recording before switching projects")).toBe(
       "Stop recording before switching projects.",
     );
+    expect(
+      workspaceActionError(
+        "open",
+        "Could not save the current project before switching: The drive is full. Free disk space and try again.",
+      ),
+    ).toBe(
+      "Could not save the current project before switching: The drive is full. Free disk space and try again.",
+    );
     expect(workspaceActionError("create", "The project folder is not writable. Check folder permissions and try again.")).toBe(
       "The project folder is not writable. Check folder permissions and try again.",
     );

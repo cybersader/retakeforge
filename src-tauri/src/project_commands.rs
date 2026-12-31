@@ -1689,7 +1689,9 @@ pub fn execute_marker_behavior_impl(
 static AUTOSAVE_REPEATS: crate::local_log::RepeatCounter = crate::local_log::RepeatCounter::new();
 static VERB_LOG_REPEATS: crate::local_log::RepeatCounter = crate::local_log::RepeatCounter::new();
 
-pub fn autosave_project(app: &crate::AppState) {
+pub const SAVE_BEFORE_SWITCH_PREFIX: &str = "Could not save the current project before switching";
+
+fn save_current_project(app: &crate::AppState) -> Result<(), String> {
     use std::sync::atomic::Ordering::SeqCst;
     // The project and its folder are read together when it is this save's turn, so a save that
     // waited never puts an older project over a newer one, or into another folder.
@@ -1708,6 +1710,7 @@ pub fn autosave_project(app: &crate::AppState) {
         let dir = dir.unwrap_or_else(|| app.data_dir.join("autosave"));
         Some((dir, project.clone()))
     };
+    let mut failure: Option<String> = None;
     let _ = crate::storage::save_newest(read, |saved| match saved {
         Ok(()) => {
             let now_ms = std::time::SystemTime::now()
@@ -1729,6 +1732,7 @@ pub fn autosave_project(app: &crate::AppState) {
         }
         Err(e) => {
             app.autosave_failed.store(true, SeqCst);
+            failure = Some(e.user_message());
             if AUTOSAVE_REPEATS.record_failure() {
                 tracing::warn!(
                     target: "retakeforge::project",
@@ -1740,6 +1744,27 @@ pub fn autosave_project(app: &crate::AppState) {
             }
         }
     });
+    match failure {
+        Some(reason) => Err(reason),
+        None => {
+            app.saver.clear();
+            Ok(())
+        }
+    }
+}
+
+/// If the open project has a queued or failed save, persist it before switching projects.
+/// Leaves an already-saved project untouched on disk. Refuses the switch if saving fails.
+fn flush_current_project_before_switch(app: &crate::AppState) -> Result<(), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if !app.saver.is_wanted() && !app.autosave_failed.load(SeqCst) {
+        return Ok(());
+    }
+    save_current_project(app).map_err(|reason| format!("{SAVE_BEFORE_SWITCH_PREFIX}: {reason}"))
+}
+
+pub fn autosave_project(app: &crate::AppState) {
+    let _ = save_current_project(app);
 }
 
 /// Verb press log: record the exact press time of every structural verb (wall clock, stream time
@@ -2924,6 +2949,7 @@ pub fn create_project_impl(app: &crate::AppState, name: &str) -> Result<Project,
     if app.assignment_started.load(SeqCst) {
         return Err("Stop recording before creating a project".into());
     }
+    flush_current_project_before_switch(app)?;
     let next_id = list_project_dirs(&app.data_dir)
         .last()
         .map(|(id, _)| id + 1)
@@ -2969,6 +2995,7 @@ pub fn open_project_impl(app: &crate::AppState, id: u64) -> Result<Project, Stri
     if app.assignment_started.load(SeqCst) {
         return Err("Stop recording before switching projects".into());
     }
+    flush_current_project_before_switch(app)?;
     let dir = project_dir_for(&app.data_dir, id);
     let mut p = crate::storage::load_project(&dir).map_err(|e| {
         tracing::warn!(
@@ -3297,6 +3324,9 @@ pub fn open_project_backup_impl(app: &crate::AppState, id: u64) -> Result<Opened
     use std::sync::atomic::Ordering::SeqCst;
     if app.assignment_started.load(SeqCst) {
         return Err("Stop recording before switching projects".into());
+    }
+    if app.project.read().ok().is_some_and(|cur| cur.id != id) {
+        flush_current_project_before_switch(app)?;
     }
     let dir = project_dir_for(&app.data_dir, id);
     let opened = crate::storage::open_project_backup(&dir).map_err(|e| {
