@@ -59,7 +59,18 @@ pub enum RtmpEvent {
         /// Persistent source identity stamped at the ring insertion site.
         source_id: crate::buffer::SourceId,
         pts_ms: u64,
+        /// True on the first complete group built after a pause/resume transition.
+        after_pause: bool,
         gop: QueuedGop,
+    },
+    /// Every complete group built before Pause `epoch` is already ahead of this in the queue.
+    PauseReached {
+        epoch: u64,
+    },
+    /// Resume arrived while pre-pause groups were still draining in the queue.
+    ResumeReached {
+        new_segment: bool,
+        press_ms: Option<u64>,
     },
     /// The recording is so far behind that a group no longer fits into the queue. It is lost.
     GroupLost,
@@ -116,12 +127,12 @@ impl EventQueue {
         }
     }
 
-    fn send(&self, event: RtmpEvent) {
-        let _ = self.events.send(event);
+    fn send(&self, event: RtmpEvent) -> usize {
+        self.events.send(event).unwrap_or(0)
     }
 
     /// One group always fits, however large it is.
-    fn send_group(&self, pushed: PushedGop, item: Arc<SequencedGop>) {
+    fn send_group(&self, pushed: PushedGop, item: Arc<SequencedGop>, after_pause: bool) {
         let bytes = item.gop.total_size();
         let before = self.waiting.fetch_add(bytes, Ordering::SeqCst);
         let waiting = Arc::new(QueuedBytes {
@@ -131,14 +142,16 @@ impl EventQueue {
         if before > 0 && before + bytes > self.max_bytes {
             drop(waiting);
             tracing::error!(name: "rf.queue_full", waiting_bytes = before, group = pushed.seq, "The recording is too far behind");
-            return self.send(RtmpEvent::GroupLost);
+            let _ = self.send(RtmpEvent::GroupLost);
+            return;
         }
-        self.send(RtmpEvent::GopPushed {
+        let _ = self.send(RtmpEvent::GopPushed {
             seq: pushed.seq,
             generation: pushed.generation,
             epoch_id: pushed.epoch_id,
             source_id: pushed.source_id,
             pts_ms: item.gop.pts.as_millis() as u64,
+            after_pause,
             gop: QueuedGop {
                 item,
                 _waiting: waiting,
@@ -285,6 +298,43 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
 
     pub async fn lock_event_apply_transaction(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.event_apply_transaction).lock_owned().await
+    }
+
+    /// Run `begin` under `ingest_transaction` (pure RAM, microseconds) and enqueue a
+    /// `PauseReached` barrier strictly behind every complete group built before Pause.
+    /// Returns the number of live receivers that received the barrier (`0` if none).
+    pub async fn pause_and_fence<F>(&self, begin: F) -> Result<usize, String>
+    where
+        F: FnOnce() -> Result<Option<u64>, String>,
+    {
+        let _ingest = self.ingest_transaction.lock().await;
+        match begin()? {
+            Some(epoch) => Ok(self.event_tx.send(RtmpEvent::PauseReached { epoch })),
+            None => Ok(0),
+        }
+    }
+
+    /// Run `begin` under `ingest_transaction` (pure RAM, microseconds). If `begin` asks to defer
+    /// creating a new Segment until queued pre-pause groups drain, enqueue `ResumeReached` strictly
+    /// behind `PauseReached` and ahead of any post-resume group.
+    pub async fn resume_and_fence<F>(
+        &self,
+        new_segment: bool,
+        press_ms: Option<u64>,
+        begin: F,
+    ) -> Result<usize, String>
+    where
+        F: FnOnce() -> Result<bool, String>,
+    {
+        let _ingest = self.ingest_transaction.lock().await;
+        if begin()? {
+            Ok(self.event_tx.send(RtmpEvent::ResumeReached {
+                new_segment,
+                press_ms,
+            }))
+        } else {
+            Ok(0)
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RtmpEvent> {
@@ -499,6 +549,7 @@ impl Drop for PublisherLease {
 struct CompletedClientGop {
     gop: Gop,
     builder_generation: u64,
+    after_pause: bool,
 }
 
 #[derive(Debug)]
@@ -510,17 +561,28 @@ struct GenerationTrackedGopBuilder {
     next_aac_header: Option<Vec<u8>>,
     /// `StreamStats::pauses` when the last packet arrived.
     pauses: u64,
+    /// True once the builder was reset after a pause, until the next completed GOP consumes it.
+    after_pause: bool,
 }
 
 impl GenerationTrackedGopBuilder {
     fn new() -> Self {
+        Self::new_with_pauses(0)
+    }
+
+    fn new_with_pauses(pauses: u64) -> Self {
         Self {
             builder: GopBuilder::new(),
             partial_generation: None,
             next_avc_header: None,
             next_aac_header: None,
-            pauses: 0,
+            pauses,
+            after_pause: false,
         }
+    }
+
+    fn mark_after_pause(&mut self) {
+        self.after_pause = true;
     }
 
     fn is_empty(&self) -> bool {
@@ -590,6 +652,7 @@ impl GenerationTrackedGopBuilder {
             gop,
             builder_generation: completed_generation
                 .expect("a completed GOP always had a sampled partial generation"),
+            after_pause: std::mem::take(&mut self.after_pause),
         })
     }
 
@@ -609,6 +672,7 @@ impl GenerationTrackedGopBuilder {
         Some(CompletedClientGop {
             gop,
             builder_generation: generation,
+            after_pause: std::mem::take(&mut self.after_pause),
         })
     }
 }
@@ -643,16 +707,16 @@ fn push_completed_if_current<B: GopBuffer + Send + Sync>(
     Some((pushed, item))
 }
 
-async fn publish_completed_gop<B: GopBuffer + Send + Sync>(
+/// Caller must hold `ingest_transaction`.
+fn publish_completed_gop_locked<B: GopBuffer + Send + Sync>(
     completed: CompletedClientGop,
     buffer: &Arc<B>,
     stats: &Arc<StreamStats>,
     event_tx: &EventQueue,
-    ingest_transaction: &Arc<Mutex<()>>,
 ) {
     let gop_pts_ms = completed.gop.pts.as_millis() as u64;
     let gop_duration_us = completed.gop.duration.as_micros() as u64;
-    let _ingest = ingest_transaction.lock().await;
+    let after_pause = completed.after_pause;
     let push_start = std::time::Instant::now();
     let Some((pushed, item)) = push_completed_if_current(buffer.as_ref(), completed) else {
         return;
@@ -682,7 +746,18 @@ async fn publish_completed_gop<B: GopBuffer + Send + Sync>(
         );
     }
 
-    event_tx.send_group(pushed, item);
+    event_tx.send_group(pushed, item, after_pause);
+}
+
+async fn publish_completed_gop<B: GopBuffer + Send + Sync>(
+    completed: CompletedClientGop,
+    buffer: &Arc<B>,
+    stats: &Arc<StreamStats>,
+    event_tx: &EventQueue,
+    ingest_transaction: &Arc<Mutex<()>>,
+) {
+    let _ingest = ingest_transaction.lock().await;
+    publish_completed_gop_locked(completed, buffer, stats, event_tx);
 }
 
 /// Wall-clock microseconds since the epoch, matching the existing inline computation in
@@ -716,6 +791,7 @@ async fn finish_publisher<B: GopBuffer + Send + Sync>(
     gop_builder: &Arc<Mutex<GenerationTrackedGopBuilder>>,
     buffer: &Arc<B>,
     stats: &Arc<StreamStats>,
+    is_paused: &Arc<std::sync::atomic::AtomicBool>,
     event_tx: &EventQueue,
     ingest_transaction: &Arc<Mutex<()>>,
 ) {
@@ -727,12 +803,25 @@ async fn finish_publisher<B: GopBuffer + Send + Sync>(
         return;
     }
     stats.is_streaming.store(false, Ordering::SeqCst);
-    let completed = gop_builder.lock().await.flush();
-    if let Some(completed) = completed {
-        publish_completed_gop(completed, buffer, stats, event_tx, ingest_transaction).await;
+    {
+        let _ingest = ingest_transaction.lock().await;
+        let paused = is_paused.load(Ordering::SeqCst);
+        let completed = {
+            let mut builder = gop_builder.lock().await;
+            let crossed = builder.crossed_pause(stats.pauses.load(Ordering::SeqCst));
+            if paused || crossed {
+                builder.reset();
+                None
+            } else {
+                builder.flush()
+            }
+        };
+        if let Some(completed) = completed {
+            publish_completed_gop_locked(completed, buffer, stats, event_tx);
+        }
+        let last_pts_ms = stats.last_timestamp_ms.load(Ordering::SeqCst);
+        event_tx.send(RtmpEvent::StreamStopped { last_pts_ms });
     }
-    let last_pts_ms = stats.last_timestamp_ms.load(Ordering::SeqCst);
-    event_tx.send(RtmpEvent::StreamStopped { last_pts_ms });
     lease.release();
 }
 
@@ -803,7 +892,9 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
     }
 
     // GOP builder for assembling video frames, paired with the generation sampled at its first frame.
-    let gop_builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new()));
+    let gop_builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new_with_pauses(
+        stats.pauses.load(Ordering::SeqCst),
+    )));
     let mut publisher_lease = PublisherLease::new(active_publisher);
     publisher_lease.feed = dvr;
     let mut session_buf = vec![0u8; 65536];
@@ -878,6 +969,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
                     &gop_builder,
                     &buffer,
                     &stats,
+                    &is_paused,
                     &event_tx,
                     &ingest_transaction,
                 )
@@ -940,6 +1032,7 @@ async fn handle_client<B: GopBuffer + Send + Sync>(
         &gop_builder,
         &buffer,
         &stats,
+        &is_paused,
         &event_tx,
         &ingest_transaction,
     )
@@ -1119,6 +1212,16 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 );
             }
 
+            // Keyframes are the only packets that can complete and publish a GOP. Acquiring
+            // `ingest_transaction` before checking `is_paused` linearizes GOP completion with
+            // `pause_and_fence` / `resume_and_fence` so every pre-pause group precedes PauseReached
+            // and no post-pause group can slip ahead of it.
+            let _keyframe_ingest = if is_keyframe_packet(data) {
+                Some(ingest_transaction.lock().await)
+            } else {
+                None
+            };
+
             // Only feed data to GOP builder when NOT paused.
             let currently_paused = is_paused.load(Ordering::SeqCst);
             if gop_builder
@@ -1137,6 +1240,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                     let mut builder = gop_builder.lock().await;
                     let had_data = !builder.is_empty();
                     builder.reset();
+                    builder.mark_after_pause();
                     *was_paused = false;
                     if had_data {
                         info!("Discarded partial pre-pause GOP (prevents boundary artifacts)");
@@ -1171,10 +1275,21 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                         completed.gop.total_size(),
                         completed.gop.duration
                     );
-                    publish_completed_gop(completed, buffer, stats, event_tx, ingest_transaction)
+                    if _keyframe_ingest.is_some() {
+                        publish_completed_gop_locked(completed, buffer, stats, event_tx);
+                    } else {
+                        publish_completed_gop(
+                            completed,
+                            buffer,
+                            stats,
+                            event_tx,
+                            ingest_transaction,
+                        )
                         .await;
+                    }
                 }
             }
+            drop(_keyframe_ingest);
 
             // Boundary ordering invariant: complete and publish the pre-packet GOP first. Only then
             // can this header alter the codec registry used by the next GOP.
@@ -1272,6 +1387,7 @@ async fn handle_session_event<B: GopBuffer + Send + Sync>(
                 gop_builder,
                 buffer,
                 stats,
+                is_paused,
                 event_tx,
                 ingest_transaction,
             )
@@ -1716,6 +1832,7 @@ mod tests {
                     &builder,
                     &buffer,
                     &stats,
+                    &server.is_paused,
                     &server.event_tx,
                     &server.ingest_transaction,
                 )

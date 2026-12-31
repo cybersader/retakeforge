@@ -91,17 +91,31 @@ export function AppFrame(props: {
  *  Also hidden after a failed save: footage or changes are missing then. */
 function AutosaveChip() {
   const stats = useStreamStats(1000);
+  const finishingPause = () => (stats().pause_finishing_ms ?? 0) >= 1000;
   const ts = () =>
     stats().autosave_failed || saveFailed(stats().recording_stop) ? 0 : stats().last_autosave_epoch_ms ?? 0;
   return (
-    <Show when={ts() > 0}>
-      <span
-        data-rf-name="Autosave indicator"
-        class="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface-inset px-2 py-0.5 text-[10px] text-text-secondary standard:inline-flex"
-        title={`Auto-saved ${new Date(ts()).toLocaleTimeString()}, every change is written to disk and restored on next launch`}
-      >
-        <Icon name="check" size={10} /> saved
-      </span>
+    <Show
+      when={!finishingPause()}
+      fallback={
+        <span
+          data-rf-name="Pause saving indicator"
+          class="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-warn/50 bg-warn/15 px-2 py-0.5 text-[10px] text-warn standard:inline-flex"
+          title="Finishing writing the last complete seconds recorded before Pause"
+        >
+          Saving the last seconds...
+        </span>
+      }
+    >
+      <Show when={ts() > 0}>
+        <span
+          data-rf-name="Autosave indicator"
+          class="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-border bg-surface-inset px-2 py-0.5 text-[10px] text-text-secondary standard:inline-flex"
+          title={`Auto-saved ${new Date(ts()).toLocaleTimeString()}, every change is written to disk and restored on next launch`}
+        >
+          <Icon name="check" size={10} /> saved
+        </span>
+      </Show>
     </Show>
   );
 }

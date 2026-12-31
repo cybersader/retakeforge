@@ -2119,9 +2119,15 @@ pub fn redo_when_idle_impl(app: &crate::AppState) -> Result<Project, String> {
     Ok(snap)
 }
 
+pub const PAUSE_FINISHING_REASON: &str =
+    "Still saving the last seconds before pausing. Wait a moment and try again.";
+
+pub const PAUSE_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// Hold the RTMP event-apply lock only for the in-memory restore, releasing it before disk checks
 /// and autosave so a slow disk never delays incoming groups across Resume and a later Pause.
 pub async fn undo_when_idle_locked(app: &crate::AppState) -> Result<Project, String> {
+    app.pause_barrier.wait(app, PAUSE_WAIT_LIMIT).await?;
     let (snap, changed) = {
         let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
         undo_when_idle_restore(app)?
@@ -2131,6 +2137,7 @@ pub async fn undo_when_idle_locked(app: &crate::AppState) -> Result<Project, Str
 }
 
 pub async fn redo_when_idle_locked(app: &crate::AppState) -> Result<Project, String> {
+    app.pause_barrier.wait(app, PAUSE_WAIT_LIMIT).await?;
     let (snap, changed) = {
         let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
         redo_when_idle_restore(app)?
@@ -2323,6 +2330,9 @@ pub async fn project_set_take_state(
     state: TakeState,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     set_take_state(app.inner(), segment_id, take_id, state)
 }
 
@@ -2397,6 +2407,9 @@ pub async fn project_rename_segment(
 /// Capture verb: append a new (empty, unlabeled) segment.
 #[tauri::command]
 pub async fn project_create_segment(app: State<'_, crate::AppState>) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     log_verb(app.inner(), "new-segment", None, None);
     let before = app.project.read().map_err(|e| e.to_string())?.clone();
     mutated_stamped(app.inner(), before, create_segment_impl(&app.project))
@@ -2415,6 +2428,9 @@ pub async fn project_retry(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     if !is_recording(app.inner()) {
         return get_impl(&app.project);
     }
@@ -2431,6 +2447,9 @@ pub async fn project_new_take(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     if !is_recording(app.inner()) {
         return get_impl(&app.project);
     }
@@ -2484,6 +2503,9 @@ pub async fn project_record_after_take(
     take_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     if !is_recording(app.inner()) {
         return get_impl(&app.project);
     }
@@ -2506,6 +2528,9 @@ pub async fn project_record_into_segment(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     if !is_recording(app.inner()) {
         return get_impl(&app.project);
     }
@@ -2549,6 +2574,9 @@ pub async fn project_mark_recording(
     behavior: Option<MarkerBehavior>,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     if let Some(before) = crate::marks::set(app.inner(), behavior)? {
         push_undo(app.inner(), before);
     }
@@ -3503,6 +3531,9 @@ pub async fn project_undo(
     app_handle: tauri::AppHandle,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     let mutation = app.project_lifecycle.lock_exclusive().await;
     let barrier = crate::transcription::commands::fence_lifecycle(
         &app_handle,
@@ -3526,6 +3557,9 @@ pub async fn project_redo(
     app_handle: tauri::AppHandle,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), PAUSE_WAIT_LIMIT)
+        .await?;
     let mutation = app.project_lifecycle.lock_exclusive().await;
     let barrier = crate::transcription::commands::fence_lifecycle(
         &app_handle,
@@ -6520,6 +6554,8 @@ mod tests {
                     epoch_id: pushed.epoch_id,
                     source_id: pushed.source_id,
                     pts_ms,
+                    from_queue: false,
+                    after_pause: false,
                     gop: &gop,
                 },
             );
@@ -6561,6 +6597,8 @@ mod tests {
                 epoch_id: pushed.epoch_id,
                 source_id: pushed.source_id,
                 pts_ms: 5000,
+                from_queue: false,
+                after_pause: false,
                 gop: &gop,
             },
         );

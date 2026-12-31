@@ -223,12 +223,104 @@ fn free_now(app: &AppState) -> Option<u64> {
     app.disk.last()
 }
 
+/// Tracks pre-pause groups draining through the RTMP event queue so Pause returns to the UI at
+/// once while capture verbs wait (with a bounded timeout) for queued pre-pause groups to land.
+#[derive(Default)]
+pub struct PauseBarrier {
+    requested: AtomicU64,
+    settled: AtomicU64,
+    started_ms: AtomicU64,
+    notify: tokio::sync::Notify,
+}
+
+fn epoch_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl PauseBarrier {
+    pub fn request(&self, epoch: u64) {
+        self.requested.fetch_max(epoch, SeqCst);
+        let _ = self
+            .started_ms
+            .compare_exchange(0, epoch_now_ms(), SeqCst, SeqCst);
+    }
+
+    pub fn settle(&self, epoch: u64) {
+        let settled = self.settled.fetch_max(epoch, SeqCst).max(epoch);
+        if settled >= self.requested.load(SeqCst) {
+            self.started_ms.store(0, SeqCst);
+        }
+        self.notify.notify_waiters();
+    }
+
+    pub fn cancel_all(&self) {
+        let target = self.requested.load(SeqCst);
+        self.settled.fetch_max(target, SeqCst);
+        self.started_ms.store(0, SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn wake(&self) {
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.settled.load(SeqCst) < self.requested.load(SeqCst)
+    }
+
+    pub fn pending_elapsed_ms(&self) -> u64 {
+        if !self.is_pending() {
+            return 0;
+        }
+        let started = self.started_ms.load(SeqCst);
+        if started == 0 {
+            0
+        } else {
+            epoch_now_ms().saturating_sub(started)
+        }
+    }
+
+    /// Wait without holding any lock until queued pre-pause groups reach `PauseReached`, or until
+    /// recording resumes or ends, or `limit` elapses (never deadlocks or waits forever).
+    pub async fn wait(&self, app: &AppState, limit: Duration) -> Result<(), String> {
+        let done = || {
+            !app.is_paused.load(SeqCst)
+                || !app.assignment_started.load(SeqCst)
+                || !self.is_pending()
+        };
+        if done() {
+            return Ok(());
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let notified = self.notify.notified();
+            if done() {
+                return Ok(());
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                if done() {
+                    return Ok(());
+                }
+                return Err(crate::project_commands::PAUSE_FINISHING_REASON.into());
+            }
+        }
+    }
+}
+
 /// One finished group, as the receiver published it.
 pub struct IncomingGop<'a> {
     pub seq: u64,
     pub epoch_id: u32,
     pub source_id: SourceId,
     pub pts_ms: u64,
+    /// True when delivered from the RTMP capture queue (where paused packets never build a group,
+    /// so every queued group belongs to the unpaused recording even if Pause was pressed since).
+    pub from_queue: bool,
+    /// First complete group built after a pause/resume transition (skips discontinuity auto-split).
+    pub after_pause: bool,
     pub gop: &'a Gop,
 }
 
@@ -243,7 +335,9 @@ pub struct Committed {
 /// Save one group and let the Take grow by it, or end the recording.
 pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
     let armed = app.assignment_started.load(SeqCst);
-    let paused = app.is_paused.load(SeqCst);
+    // Groups already built before Pause and delivered via the capture queue still belong to the
+    // Take. Direct sync callers without the queue keep legacy `is_paused` gating.
+    let paused = !incoming.from_queue && app.is_paused.load(SeqCst);
     let saved = if armed && !paused {
         save(app, &incoming)
     } else {
@@ -263,9 +357,16 @@ pub fn commit(app: &AppState, incoming: IncomingGop<'_>) -> Committed {
                     .store(incoming.pts_ms + length_ms, SeqCst);
                 return Ok(None);
             }
-            // The first group after Resume continues the Take. The latch is used up only now,
-            // after the group is on the disk.
-            let resume_continue = app.resume_pending.swap(false, SeqCst);
+            // The first group after Resume continues the Take. Queued events carry their own
+            // `after_pause` stamp so pre-pause groups still draining cannot steal `resume_pending`.
+            let resume_continue = if incoming.from_queue {
+                if incoming.after_pause {
+                    app.resume_pending.store(false, SeqCst);
+                }
+                incoming.after_pause
+            } else {
+                incoming.after_pause || app.resume_pending.swap(false, SeqCst)
+            };
             let mut project = app
                 .project
                 .write()
@@ -466,6 +567,7 @@ fn end(
     app.assignment_started.store(false, SeqCst);
     app.resume_pending.store(false, SeqCst);
     app.is_paused.store(false, SeqCst);
+    app.pause_barrier.cancel_all();
     app.recording_space_left_s.store(SPACE_UNKNOWN, SeqCst);
     let Ok(mut project) = project else {
         return (None, None);
@@ -573,20 +675,57 @@ pub fn arm(app: &AppState, new_segment: bool) -> Result<bool, String> {
     Ok(false)
 }
 
-/// Hold the groups back. A press that arrives after the recording has ended changes nothing.
-pub fn pause(app: &AppState, only_a_recording: bool) -> Result<bool, String> {
-    let mut project = app.project.write().map_err(|error| error.to_string())?;
+/// Begin a pause immediately without waiting on disk writes: sets `is_paused`, bumps the pause
+/// epoch, and arms `pause_barrier`. The caller sends `PauseReached { epoch }` through the event
+/// queue so already-built pre-pause groups commit before `pause_reached` clamps open marks.
+pub fn begin_pause(app: &AppState, only_a_recording: bool) -> Result<Option<u64>, String> {
     if only_a_recording && !app.assignment_started.load(SeqCst) {
-        return Ok(false);
+        return Ok(None);
     }
     app.resume_pending.store(false, SeqCst);
     let paused_now = !app.is_paused.swap(true, SeqCst);
-    if paused_now {
-        // The receiver compares this, so it also notices a pause during which nothing arrived.
-        app.stats.pauses.fetch_add(1, SeqCst);
-        crate::marks::hold(app, &mut project);
+    if !paused_now {
+        return Ok(None);
     }
-    Ok(paused_now)
+    // The receiver compares this, so it also notices a pause during which nothing arrived.
+    let epoch = app.stats.pauses.fetch_add(1, SeqCst) + 1;
+    app.pause_barrier.request(epoch);
+    Ok(Some(epoch))
+}
+
+/// Called once every complete group built before Pause `epoch` has committed from the queue.
+/// Holds marks from the discarded partial open group and wakes commands waiting on the barrier.
+pub fn pause_reached(app: &AppState, epoch: u64) -> Option<Project> {
+    let mut changed = None;
+    if let Ok(mut project) = app.project.write() {
+        if crate::marks::hold(app, &mut project, epoch) {
+            changed = Some(project.clone());
+        }
+    }
+    app.pause_barrier.settle(epoch);
+    changed
+}
+
+/// Apply a deferred "Pause creates a Segment" boundary once queued pre-pause groups have landed in
+/// the Segment before the pause.
+pub fn resume_reached(app: &AppState, new_segment: bool, press_ms: Option<u64>) -> Option<Project> {
+    if !new_segment || !app.assignment_started.load(SeqCst) {
+        return None;
+    }
+    let mut project = app.project.write().ok()?;
+    let before = project.clone();
+    project_commands::live_resume(&mut project, true, &now());
+    project_commands::stamp_press_boundary(&before, &mut project, press_ms);
+    Some(project.clone())
+}
+
+/// Hold the groups back synchronously (for callers without an async event queue).
+pub fn pause(app: &AppState, only_a_recording: bool) -> Result<bool, String> {
+    let Some(epoch) = begin_pause(app, only_a_recording)? else {
+        return Ok(false);
+    };
+    let _ = pause_reached(app, epoch);
+    Ok(true)
 }
 
 pub struct Resumed {
@@ -609,6 +748,7 @@ pub fn resume(app: &AppState, new_segment: bool) -> Result<Resumed, String> {
             project: None,
         });
     }
+    app.pause_barrier.wake();
     let mut changed = None;
     if armed && new_segment {
         let before = project.clone();
@@ -803,6 +943,8 @@ mod tests {
                     epoch_id: pushed.epoch_id,
                     source_id: pushed.source_id,
                     pts_ms: self.pts_ms,
+                    from_queue: false,
+                    after_pause: false,
                     gop: &gop,
                 },
             );

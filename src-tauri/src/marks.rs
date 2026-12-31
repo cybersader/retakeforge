@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering::SeqCst;
 /// A mark whose group is not saved yet.
 pub struct OpenMark {
     at_ms: u64,
+    pause_epoch: u64,
     marker: Marker,
     /// It is in the running Take already. If it is gone from there later, the person removed it.
     shown: bool,
@@ -67,6 +68,7 @@ pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Pr
     if !(paused && shown) {
         open.push(OpenMark {
             at_ms,
+            pause_epoch: app.stats.pauses.load(SeqCst),
             marker,
             shown,
         });
@@ -122,25 +124,35 @@ pub fn settle(
     steps
 }
 
-/// Pause throws the open group away. The marks in it stay in their Take, at its end.
-pub fn hold(app: &AppState, project: &mut Project) {
+/// Pause throws the open group away. Marks placed before Pause `epoch` stay in their Take at its
+/// end; marks placed after a later Resume (`pause_epoch >= epoch`) wait for their own group.
+/// Returns true if any shown marker's position was adjusted.
+pub fn hold(app: &AppState, project: &mut Project, epoch: u64) -> bool {
+    let mut changed = false;
     if let Ok(mut open) = app.open_marks.lock() {
-        let (shown, waiting): (Vec<_>, Vec<_>) = open.drain(..).partition(|mark| mark.shown);
+        let (shown, waiting): (Vec<_>, Vec<_>) = open
+            .drain(..)
+            .partition(|mark| mark.shown && mark.pause_epoch < epoch);
         *open = waiting;
         for mark in shown {
             for take in takes(project) {
                 let end = take.duration_ms;
                 for marker in take.markers.iter_mut().filter(|m| m.id == mark.marker.id) {
-                    marker.position_ms = marker.position_ms.min(end);
+                    let clamped = marker.position_ms.min(end);
+                    if clamped != marker.position_ms {
+                        marker.position_ms = clamped;
+                        changed = true;
+                    }
                 }
             }
         }
     }
+    changed
 }
 
 /// The recording is over. Footage that was not saved can hold no mark.
 pub fn end(app: &AppState, project: &mut Project) {
-    hold(app, project);
+    let _ = hold(app, project, u64::MAX);
     if let Ok(mut open) = app.open_marks.lock() {
         open.clear();
     }

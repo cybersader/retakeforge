@@ -57,6 +57,7 @@ export const KNOWN_BACKEND_USER_MESSAGES: readonly string[] = [
   "Stop recording before restoring a project",
   "Stop recording before starting a new project",
   "Could not save the current project before switching",
+  "Still saving the last seconds before pausing. Wait a moment and try again.",
   "the take being recorded can't be moved",
   "the take being recorded can't be deleted",
   "only a segment with no takes can be deleted",

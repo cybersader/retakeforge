@@ -67,6 +67,8 @@ pub struct AppState {
     pub mirror: std::sync::Mutex<Option<mirror::MirrorHandle>>,
     /// Whether buffer ingestion is paused (OBS keeps streaming, we stop buffering)
     pub is_paused: Arc<AtomicBool>,
+    /// Tracks queued pre-pause groups draining to disk after Pause is pressed.
+    pub pause_barrier: recording::PauseBarrier,
     /// Whether assignment (buffer to takes) has been explicitly started. Streaming alone is
     /// ingest-only; the user presses "Start Recording" to begin growing takes. Defaults to false,
     /// set true by `start_recording`, and cleared on stream stop or project load.
@@ -460,6 +462,7 @@ impl AppState {
             rtmp_server,
             stats,
             is_paused,
+            pause_barrier: Default::default(),
             assignment_started,
             recording_integrity_error: AtomicBool::new(false),
             recording_stop: std::sync::Mutex::new(None),
@@ -1287,6 +1290,7 @@ fn main() {
                             generation,
                             epoch_id,
                             pts_ms,
+                            after_pause,
                             gop,
                             source_id,
                         }) => {
@@ -1310,9 +1314,8 @@ fn main() {
                                 }
                                 session.on_gop_pushed(pts_ms);
                             }
-                            // Assign a GOP to a take only when recording is armed and not paused.
-                            // Streaming without recording is ingest-only; pausing halts assignment.
-                            // `seq` is assigned atomically at the push site to avoid event-queue races.
+                            // Every GOP in the queue was built while unpaused; commit by armed state
+                            // so pre-pause groups still waiting on a slow disk stay in the Take.
                             let armed = st.assignment_started.load(SeqCst);
                             let paused = st.is_paused.load(SeqCst);
                             st.diag.record(
@@ -1336,6 +1339,8 @@ fn main() {
                                     epoch_id,
                                     source_id,
                                     pts_ms,
+                                    from_queue: true,
+                                    after_pause,
                                     gop: &gop,
                                 },
                             );
@@ -1347,6 +1352,29 @@ fn main() {
                             }
                             if let Some(p) = committed.project {
                                 // A crash mid-recording keeps the project up to about the last second.
+                                st.saver.ask();
+                                let _ = app_handle.emit("project-updated", &p);
+                            }
+                        }
+                        Ok(rtmp::RtmpEvent::PauseReached { epoch }) => {
+                            let st = app_handle.state::<AppState>();
+                            let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
+                            let snap = recording::pause_reached(&st, epoch);
+                            drop(event_apply);
+                            if let Some(p) = snap {
+                                st.saver.ask();
+                                let _ = app_handle.emit("project-updated", &p);
+                            }
+                        }
+                        Ok(rtmp::RtmpEvent::ResumeReached {
+                            new_segment,
+                            press_ms,
+                        }) => {
+                            let st = app_handle.state::<AppState>();
+                            let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
+                            let snap = recording::resume_reached(&st, new_segment, press_ms);
+                            drop(event_apply);
+                            if let Some(p) = snap {
                                 st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
                             }

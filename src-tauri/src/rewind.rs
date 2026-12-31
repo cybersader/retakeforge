@@ -563,6 +563,9 @@ pub async fn project_rewind(
     age_ms: Option<u64>,
     app: tauri::State<'_, AppState>,
 ) -> Result<Project, String> {
+    app.pause_barrier
+        .wait(app.inner(), crate::project_commands::PAUSE_WAIT_LIMIT)
+        .await?;
     press(app.inner(), wall_ms(), age_ms.unwrap_or(0))
 }
 

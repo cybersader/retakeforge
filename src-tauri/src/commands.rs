@@ -1275,6 +1275,9 @@ pub struct StreamStatsInfo {
     /// used by Delay Loop drift measurement (`measured_delay_ms = newest_ingest_pts_ms - displayed_pts_ms`).
     #[serde(default)]
     pub latest_gop_pts_ms: u64,
+    /// Milliseconds spent draining pre-pause groups to disk after Pause was pressed (`0` once done).
+    #[serde(default)]
+    pub pause_finishing_ms: u64,
 }
 
 /// Get real-time streaming statistics
@@ -1352,6 +1355,7 @@ pub async fn get_stream_stats(state: State<'_, AppState>) -> Result<StreamStatsI
         fmp4_cache_hits: cache_hits,
         fmp4_cache_misses: cache_misses,
         latest_gop_pts_ms: stats.latest_gop_pts_ms.load(Ordering::SeqCst),
+        pause_finishing_ms: state.pause_barrier.pending_elapsed_ms(),
     })
 }
 
@@ -1422,16 +1426,30 @@ pub async fn rewind_to_position(
     })
 }
 
-/// Pause buffer ingestion (OBS keeps streaming, we stop buffering)
-/// Auto-segments: ends the current take in the current segment.
+/// Pause buffer ingestion (OBS keeps streaming, we stop buffering).
+/// Returns immediately so Pause is visible at once even on a slow disk; already-built complete
+/// groups ahead of the `PauseReached` barrier finish writing into the Take in the background.
 #[tauri::command]
 pub async fn pause_buffer(
     recording_only: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    if !crate::recording::pause(&state, recording_only.unwrap_or(false))? {
+    let only_a_recording = recording_only.unwrap_or(false);
+    let mut requested_epoch: Option<u64> = None;
+    let sent = state
+        .rtmp_server
+        .pause_and_fence(|| {
+            let epoch = crate::recording::begin_pause(&state, only_a_recording)?;
+            requested_epoch = epoch;
+            Ok(epoch)
+        })
+        .await?;
+    let Some(epoch) = requested_epoch else {
         tracing::info!("pause_buffer: already paused, or nothing is recorded");
         return Ok(state.is_paused.load(Ordering::SeqCst));
+    };
+    if sent == 0 {
+        let _ = crate::recording::pause_reached(&state, epoch);
     }
     // End the current take (set end_pts_ms)
     let last_pts_ms = {
@@ -1453,7 +1471,8 @@ pub async fn pause_buffer(
 
 /// Resume buffer ingestion.
 /// Behavior depends on `pause_creates_segment` setting:
-/// - true: a recording goes on in a new segment (pause = segment boundary)
+/// - true: a recording goes on in a new segment (pause = segment boundary); if pre-pause groups
+///   are still draining in the queue, the new segment opens strictly behind them via `ResumeReached`
 /// - false (default): it goes on in the same take
 #[tauri::command]
 pub async fn resume_buffer(
@@ -1464,10 +1483,37 @@ pub async fn resume_buffer(
         let settings = state.settings.read().map_err(|e| e.to_string())?;
         settings.pause_creates_segment
     };
-    let resumed = crate::recording::resume(&state, creates_segment)?;
-    if !resumed.was_paused {
+    let press_ms = crate::project_commands::press_stream_ms(&state);
+    let mut was_paused = false;
+    let mut immediate_project = None;
+    let mut deferred_segment = false;
+    let sent = state
+        .rtmp_server
+        .resume_and_fence(creates_segment, press_ms, || {
+            if creates_segment && state.pause_barrier.is_pending() {
+                let armed = state.assignment_started.load(Ordering::SeqCst);
+                if !state.is_paused.swap(false, Ordering::SeqCst) {
+                    return Ok(false);
+                }
+                state.resume_pending.store(false, Ordering::SeqCst);
+                state.pause_barrier.wake();
+                was_paused = true;
+                deferred_segment = armed;
+                Ok(armed)
+            } else {
+                let resumed = crate::recording::resume(&state, creates_segment)?;
+                was_paused = resumed.was_paused;
+                immediate_project = resumed.project;
+                Ok(false)
+            }
+        })
+        .await?;
+    if !was_paused {
         tracing::warn!("resume_buffer called but was not paused — no-op");
         return Ok(false);
+    }
+    if deferred_segment && sent == 0 {
+        immediate_project = crate::recording::resume_reached(&state, true, press_ms);
     }
 
     // Legacy session model (unchanged).
@@ -1491,7 +1537,7 @@ pub async fn resume_buffer(
         }
     }
 
-    if let Some(project) = resumed.project {
+    if let Some(project) = immediate_project {
         crate::project_commands::autosave_project(&state);
         let _ = app.emit("project-updated", &project);
     }

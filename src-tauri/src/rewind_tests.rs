@@ -82,6 +82,8 @@ impl Desk {
                 epoch_id: pushed.epoch_id,
                 source_id: pushed.source_id,
                 pts_ms: self.open_ms,
+                from_queue: false,
+                after_pause: false,
                 gop: &gop,
             },
         );
