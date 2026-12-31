@@ -1075,6 +1075,7 @@ fn paused_rewind_undo_and_redo_after_new_footage_keep_every_group() {
     assert_eq!(rows(&d.project()), [(Active, 0, 6), (Abandoned, 7, 11)]);
     // Pause while OBS keeps streaming; Undo puts the rewound seconds back without stopping OBS.
     d.pause();
+    d.say(2_000);
     let undone = undo_when_idle_impl(&d.app).unwrap();
     assert_eq!(rows(&undone), [(Active, 0, 11)]);
     assert_eq!(undone.recording_take_id, Some(1));
@@ -1086,6 +1087,7 @@ fn paused_rewind_undo_and_redo_after_new_footage_keep_every_group() {
 
     // Pause again and Redo: the rewound 5s return to Abandoned and the new 4s live in the new Take.
     d.pause();
+    d.say(2_000);
     let redone = redo_when_idle_impl(&d.app).unwrap();
     assert_eq!(
         rows(&redone),
