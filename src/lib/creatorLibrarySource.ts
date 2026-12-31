@@ -666,6 +666,7 @@ export function createCreatorLibrarySource(
         }
         case "prepare_export":
         case "confirm_export":
+        case "open_export_folder":
           reply = {
             kind: "rejected",
             code: "export_unavailable",

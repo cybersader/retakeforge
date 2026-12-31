@@ -48,11 +48,12 @@ export type ReviewRequest =
   | { op: "reset_trim"; take_id: Hex; expected_revision: U64 }
   | { op: "prepare_export"; take_id: Hex; expected_revision: U64 }
   | { op: "confirm_export"; release_token: Hex; take_id: Hex; expected_revision: U64; consent_confirmed: boolean }
-  | { op: "cancel_export" };
+  | { op: "cancel_export" }
+  | { op: "open_export_folder" };
 
 const blocks = ["mirrored_display", "tv_only_screen", "playback_active"] as const;
 const codes = [...blocks, "not_ready", "not_found", "invalid_range", "stale_revision", "busy", "disk_full", "storage_error", "denied",
-  "consent_required", "stale_release", "export_unavailable"] as const;
+  "consent_required", "stale_release", "export_unavailable", "export_uncertain"] as const;
 export type ReviewCode = typeof codes[number];
 /** Rust checks the display before it looks at the clip library. A library problem therefore still
  * confirms a private display, but a host without Replay ("not_pilot") confirms nothing.
@@ -81,6 +82,7 @@ export type ReviewReply =
   | { kind: "exported"; release_id: Hex; take: ReviewTakeDto; filename: string; exported_bytes: U64;
       exported_duration_ms: Ms; trim_start_ms: Ms; trim_end_ms: Ms; confirmed_at_utc: string }
   | { kind: "export_cancelled" }
+  | { kind: "export_folder_opened" }
   | { kind: "rejected"; code: ReviewCode; message: string };
 
 type Check = (value: unknown) => boolean;
@@ -108,6 +110,7 @@ const requests = [
   exact<Op<"confirm_export">>({ op: oneOf("confirm_export"), release_token: isHex, take_id: isHex,
     expected_revision: isU64, consent_confirmed: bool }),
   exact<Op<"cancel_export">>({ op: oneOf("cancel_export") }),
+  exact<Op<"open_export_folder">>({ op: oneOf("open_export_folder") }),
 ];
 const setTrim = exact<Op<"set_trim">>({ op: oneOf("set_trim"), take_id: isHex, expected_revision: isU64,
   trim_start_ms: count, trim_end_ms: count });
@@ -146,6 +149,7 @@ const replies = [
   exact<Variant<"closed">>({ kind: oneOf("closed") }),
   exact<Variant<"trimmed">>({ kind: oneOf("trimmed"), take }),
   exact<Variant<"export_cancelled">>({ kind: oneOf("export_cancelled") }),
+  exact<Variant<"export_folder_opened">>({ kind: oneOf("export_folder_opened") }),
   exact<Variant<"rejected">>({ kind: oneOf("rejected"), code: oneOf(...codes), message: text }),
 ];
 

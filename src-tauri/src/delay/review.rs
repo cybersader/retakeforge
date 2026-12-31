@@ -3,6 +3,9 @@ use super::playhead::{Pilot, VerifiedBinding};
 use super::review_wire::{Code, Reply, Request, ReviewTakeDto, MIN_TRIM_MS};
 use super::save_store::ReviewStoreError;
 use crate::buffer::SourceId;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -60,6 +63,7 @@ struct Access {
     grant: Option<MediaGrant>,
     release_serial: u64,
     release: Option<PendingRelease>,
+    exported_dir: Option<PathBuf>,
     finalizing: usize,
     thumb_epoch: u64,
     thumbs: super::take_thumb::Cache,
@@ -70,6 +74,7 @@ impl Access {
         self.revocation_generation = self.revocation_generation.wrapping_add(1);
         self.close_media();
         self.cancel_export();
+        self.exported_dir = None;
         self.close_thumbs();
     }
 
@@ -562,13 +567,30 @@ impl Pilot {
                         Ok(Some(Finalizing(&self.review)))
                     });
                     if let Ok(Some(_finalizing)) = linked {
-                        let reply = export.finish()?;
-                        return self.review_access(caller(), Some(ticket), |_| Ok(reply));
+                        let (reply, folder) = export.finish()?;
+                        return self.review_access(caller(), Some(ticket), |access| {
+                            access.exported_dir = Some(folder);
+                            Ok(reply)
+                        });
                     }
                     export.abort_link()?;
                     linked?;
                     export.advance()?;
                 }
+            }
+            Request::OpenExportFolder {} => {
+                let store = ready()?;
+                let expected = self.review_access(caller(), Some(ticket), |access| {
+                    access.exported_dir.clone().ok_or(Code::ExportUnavailable)
+                })?;
+                let folder = store.verify_pinned_export_folder(&expected)?;
+                self.review_access(caller(), Some(ticket), |access| {
+                    if access.exported_dir.as_deref() != Some(expected.as_path()) {
+                        return Err(Code::ExportUnavailable);
+                    }
+                    Ok(())
+                })?;
+                return Ok(open_folder_in_file_manager(&folder));
             }
             Request::List {} => {
                 let (takes, broken) = ready()?.list_takes_with_problems(|| {
@@ -667,6 +689,52 @@ impl Pilot {
         match result {
             Ok((total, data)) if total == bytes => Ok((total, data)),
             _ => Err(MediaError::Denied),
+        }
+    }
+}
+
+fn open_folder_in_file_manager(folder: &Path) -> Reply {
+    #[cfg(windows)]
+    let program = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "linux")]
+    let program = "xdg-open";
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = folder;
+        return Reply::Rejected {
+            code: Code::ExportUnavailable,
+            message: "Opening the export folder is not supported on this system.".into(),
+        };
+    }
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    {
+        let mut command = retakeforge::host_command::host_command(program);
+        command
+            .arg(folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match command.spawn() {
+            Ok(mut child) => {
+                let _ = std::thread::Builder::new()
+                    .name("rf-open-folder".into())
+                    .spawn(move || {
+                        let _ = child.wait();
+                    });
+                Reply::ExportFolderOpened {}
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Reply::Rejected {
+                code: Code::ExportUnavailable,
+                message: "Could not open the export folder because this computer has no file \
+                          manager command for it."
+                    .into(),
+            },
+            Err(_) => Reply::Rejected {
+                code: Code::ExportUnavailable,
+                message: "Could not open the export folder on this computer.".into(),
+            },
         }
     }
 }
