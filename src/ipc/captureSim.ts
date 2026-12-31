@@ -147,6 +147,9 @@ export interface CaptureSim {
   setNoDevices(noDevices: boolean): void;
   setLegacyDisabled(disabled: boolean): void;
   setSignalLost(lost: boolean): void;
+  dropCamera(): void;
+  replaceCamera(replacement: { device_id: string; name?: string } | null): void;
+  setSystem(system: CaptureSystem): void;
   setObs(obs: ObsVideo): void;
   setFfmpeg(ffmpeg: FfmpegState): void;
   getActiveRun(): CaptureSimRun | undefined;
@@ -169,18 +172,25 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
   let signalLost = options.signalLost ?? false;
   let obs = options.obs ?? "none";
   let ffmpeg = options.ffmpeg ?? "ready";
-  const system = options.system ?? "debian";
-  const deinterlaceAvailable = system === "macos" ? false : (options.deinterlaceAvailable ?? true);
+  let system: CaptureSystem = options.system ?? "debian";
+  const deinterlaceAvailable = () => system === "macos" ? false : (options.deinterlaceAvailable ?? true);
   const probeStepSecs = Math.max(5, Math.min(60, Math.round(options.probeStepSecs ?? 20)));
 
   let catalogEpoch = 1n;
   let runSeq = 100n;
   let probeSeq = 500n;
   let activeRun: CaptureSimRun | undefined;
+  let droppedRun: CaptureSimRun | undefined;
+  let replacement: { device_id: string; name?: string } | null = null;
   let probe: ProbeReply | undefined;
 
-  const currentDevices = () => (noDevices ? [] : !options.names ? defaultSyntheticDevices()
-    : options.names.map((name, i) => ({ ...defaultSyntheticDevices()[i], name })));
+  const currentDevices = () => {
+    if (noDevices) return [];
+    const base = !options.names ? defaultSyntheticDevices()
+      : options.names.map((name, i) => ({ ...defaultSyntheticDevices()[i], name }));
+    if (!replacement || !base.length) return base;
+    return [{ ...base[0], device_id: replacement.device_id, name: replacement.name ?? base[0].name }, ...base.slice(1)];
+  };
 
   function buildStatus(run: CaptureSimRun, stateOverride?: "streaming" | "lost" | "stopped"): Extract<CaptureReply, { kind: "status" }> {
     const state = stateOverride ?? (signalLost ? "lost" : "streaming");
@@ -267,11 +277,11 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
           devices,
           ffmpeg,
           system,
-          deinterlace_available: ffmpeg === "ready" && deinterlaceAvailable,
+          deinterlace_available: ffmpeg === "ready" && deinterlaceAvailable(),
         };
       }
       case "look":
-        return { kind: "seen", obs, cameras: options.system === "windows" || options.system === "macos" ? null : String(catalogEpoch) };
+        return { kind: "seen", obs, cameras: system === "windows" || system === "macos" ? null : String(catalogEpoch) };
       case "start": {
         if (request.catalog_epoch !== String(catalogEpoch)) {
           return { kind: "rejected", reason: "stale_catalog", detail: null };
@@ -284,7 +294,7 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
         if (!mode || !mode.supported) {
           return { kind: "rejected", reason: "unsupported_mode", detail: mode?.unsupported_reason ?? null };
         }
-        const deinterlace = !!request.deinterlace && deinterlaceAvailable;
+        const deinterlace = !!request.deinterlace && deinterlaceAvailable();
         const run: CaptureSimRun = {
           runId: String(++runSeq),
           sourceKind: "direct",
@@ -295,17 +305,25 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
           deinterlace,
         };
         activeRun = run;
+        droppedRun = undefined;
         probe = undefined;
         options.onStart?.(run);
         options.onLog?.("capture.start", `${device.name} (${mode.mode_id}) run=${run.runId}`);
         return options.refused ? { ...buildStatus(run), state: "opening" } : buildStatus(run);
       }
       case "status": {
-        if (!activeRun) return idleStatusReply();
+        if (!activeRun) return droppedRun ? buildStatus(droppedRun, "stopped") : idleStatusReply();
         return buildStatus(activeRun, options.refused ? "stopped" : undefined);
       }
       case "stop": {
-        if (!activeRun) return idleStatusReply();
+        if (!activeRun) {
+          if (droppedRun && request.run_id === droppedRun.runId) {
+            const stopped = droppedRun;
+            droppedRun = undefined;
+            return buildStatus(stopped, "stopped");
+          }
+          return idleStatusReply();
+        }
         if (request.run_id !== activeRun.runId) {
           return { kind: "rejected", reason: "stale_run", detail: null };
         }
@@ -407,6 +425,20 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
     setSignalLost(next) {
       signalLost = next;
     },
+    dropCamera() {
+      if (!activeRun) return;
+      droppedRun = activeRun;
+      activeRun = undefined;
+      options.onLog?.("capture.drop", `run=${droppedRun.runId}`);
+    },
+    replaceCamera(next) {
+      replacement = next;
+      catalogEpoch++;
+    },
+    setSystem(next) {
+      system = next;
+      catalogEpoch++;
+    },
     setObs(next) {
       obs = next;
     },
@@ -425,6 +457,7 @@ export function createCaptureSim(options: CaptureSimOptions = {}): CaptureSim {
     }),
     resetRun() {
       activeRun = undefined;
+      droppedRun = undefined;
       probe = undefined;
     },
   };

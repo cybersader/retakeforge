@@ -315,7 +315,7 @@ export function clipScreenHint(
 ): string {
   if (opts.inClipMenu) return "Up or down moves, OK chooses. Back closes this menu.";
   if (way === "back_replays") {
-    const leave = "Up opens the clip menu.";
+    const leave = opts.fromPage ? "Up, then OK, returns to the page." : "Up, then OK, shows all clips.";
     if (opts.inButtons) return `Left or right moves, OK chooses. Back rewinds 10 s. ${leave}`;
     if (opts.problem) return `OK tries again. Left or right changes the clip. ${leave}`;
     if (opts.ended) return `OK plays it again. Back rewinds 10 s. ${leave}`;

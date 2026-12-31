@@ -278,13 +278,16 @@ def first():
         os.remove(path)
     step("The camera is unplugged while Live Delay runs")
     end("camera")
-    reads("Live Delay stopped", 40)
+    reads("The camera stopped sending video", 40)
     shot("camera-unplugged")
 
 
 def gone():
-    step("The camera is still gone, so Replay offers the video from OBS and says what to do")
+    step("The camera is still gone: Start again asks to plug it in, and Choose another camera opens the start screen")
     click("Start again")
+    reads("Plug it in")
+    shot("still-gone")
+    click("Choose another camera")
     reads("Video from OBS")
     reads("No camera was found")
     shot("no-camera")

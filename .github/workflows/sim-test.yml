@@ -48,6 +48,7 @@ on:
       - "scripts/undo-test.mjs"
       - "scripts/start-settings-test.mjs"
       - "scripts/remote-ways-test.mjs"
+      - "scripts/camera-comes-back-test.mjs"
       - "scripts/diving-forge-smoke.mjs"
       - "scripts/audio-mse-test.mjs"
       - "scripts/hdmi-delay-proof.mjs"

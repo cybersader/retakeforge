@@ -474,7 +474,7 @@ export async function remoteWaysBrowserTest(page, base) {
     await page.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === "Full screen").click());
     await waitFor(page, () => !!document.querySelector("[data-rf-full-screen]"), 5000);
     const clipHint = await page.$eval(".rf-full-words span", el => el.textContent?.trim() ?? "");
-    assert.match(clipHint, /Up opens the clip menu\./, `Expected clip menu hint for fromPage, got: ${clipHint}`);
+    assert.match(clipHint, /Up, then OK, returns to the page\./, `Expected clip exit hint for fromPage, got: ${clipHint}`);
     assert.doesNotMatch(clipHint, /Up returns to the page\./, `Stale fromPage hint found: ${clipHint}`);
     return { PASS: true };
   });
