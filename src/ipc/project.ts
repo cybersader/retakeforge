@@ -7,12 +7,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { MarkerBehavior, Project, TakeState } from "../types/primitives";
-import type { ProjectSource } from "../state/projectStore";
+import type { ProjectSource, TakeDurationWire } from "../state/projectStore";
 
 export const projectIpc = {
   load: () => invoke<Project>("project_get"),
-  takeDurations: () =>
-    invoke<{ projectId: number; durations: Record<string, number> }>("project_take_durations"),
+  takeDurations: (takeIds?: number[]) =>
+    invoke<{ projectId: number; durations: Record<string, TakeDurationWire> }>(
+      "project_take_durations",
+      takeIds ? { takeIds } : {},
+    ),
   setTakeState: (segmentId: number, takeId: number, state: TakeState) =>
     invoke<Project>("project_set_take_state", { segmentId, takeId, state }),
   rewind: (ageMs = 0) => invoke<Project>("project_rewind", { ageMs: Math.round(ageMs) }),

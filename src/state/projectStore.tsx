@@ -6,8 +6,9 @@ import type { MarkerBehavior, Project, TakeState } from "../types/primitives";
 import {
   demoProject, segmentRows, takeTiles, cullGroups, exportLanes,
   chapterCount, totalOutputMs, takeDisplayDurationMs,
-  type CullGroupView, type LaneView, type TakeDurations,
+  type CullGroupView, type LaneView, type TakeDurationInfo, type TakeDurations,
 } from "../demo/sampleProject";
+import type { PlaybackItem } from "../lib/playbackBuffer";
 import { rewindTake } from "../lib/rewindTake";
 import { rewindSeconds } from "../lib/rewindSeconds";
 import type { SegmentRowData } from "../components/shared/SegmentBrowser";
@@ -82,10 +83,20 @@ export interface ProjectActions {
  * Project; the store reconciles to it. `projectIpc` (src/ipc/project.ts) implements
  * this over Tauri. Omit the source → pure in-memory demo (current default).
  */
+export interface TakeDurationWire {
+  durationMs: number;
+  firstGopIndex: number;
+  lastGopIndex: number;
+  storedDurationMs: number;
+  gops?: [number, number][];
+}
+
 export interface ProjectSource {
   load: () => Promise<Project>;
   /** Read-only real Take lengths from recorded GOP headers (matches playback and export). */
-  takeDurations?: () => Promise<{ projectId: number; durations: Record<string, number> }>;
+  takeDurations?: (
+    takeIds?: number[],
+  ) => Promise<{ projectId: number; durations: Record<string, TakeDurationWire> }>;
   setTakeState: (segmentId: number, takeId: number, state: TakeState) => Promise<Project>;
   rewind: (ageMs?: number) => Promise<Project>;
   togglePromote: (segmentId: number, takeId: number, markerId: number) => Promise<Project>;
@@ -145,7 +156,7 @@ export interface ProjectApi {
   // reactive view-model accessors (read `project` → recompute on change)
   segmentRows: () => SegmentRowData[];
   takeTiles: (segmentId: number) => TakeTileData[];
-  takeDurationMs: (take: { id: number; durationMs: number }) => number;
+  takeDurationMs: (take: { id: number; durationMs: number; bufferRange?: { firstGopIndex: number; lastGopIndex: number } }) => number;
   cullGroups: () => CullGroupView[];
   exportLanes: () => LaneView[];
   chapterCount: () => number;
@@ -156,46 +167,92 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
   const [project, setProject] = createStore<Project>(structuredClone(seed));
   const [sourceStatus, setSourceStatus] = createSignal<SourceStatus>(source ? "loading" : "demo");
   const [sourceError, setSourceError] = createSignal<string>();
-  const [realDurations, setRealDurations] = createSignal<{ projectId: number; map: Record<number, number> }>({
+  const [realDurations, setRealDurations] = createSignal<{
+    projectId: number;
+    map: Record<number, TakeDurationInfo>;
+  }>({
     projectId: -1,
     map: {},
   });
-  let durReq = 0;
-  let lastDurSig = "";
+  let resolvedSigs = new Map<number, string>();
+  let inFlightSigs = new Map<number, string>();
+
+  const takeSig = (t: Project["segments"][number]["takes"][number]) =>
+    `${t.bufferRange.firstGopIndex}:${t.bufferRange.lastGopIndex}:${t.durationMs}:${t.mediaGeneration ?? 0}:${t.markers.length > 0 ? 1 : 0}`;
+
+  const toItems = (gops?: [number, number][]): PlaybackItem[] | undefined => {
+    if (!gops?.length) return undefined;
+    let baseMs = 0;
+    return gops.map(([durationMs, storedDurationMs], seq) => {
+      const item: PlaybackItem = { seq, baseMs, durationMs, storedDurationMs };
+      baseMs += durationMs;
+      return item;
+    });
+  };
 
   const refreshDurations = (p: Project) => {
     if (!source?.takeDurations) return;
     if (realDurations().projectId !== p.id) {
+      resolvedSigs = new Map();
+      inFlightSigs = new Map();
       setRealDurations({ projectId: p.id, map: {} });
     }
-    const sig = [
-      p.id,
-      ...p.segments.flatMap((s) =>
-        s.takes
-          .filter((t) => t.durationMs > 0 && t.id !== p.recordingTakeId)
-          .map(
-            (t) =>
-              `${t.id}:${t.bufferRange.firstGopIndex}:${t.bufferRange.lastGopIndex}:${t.durationMs}:${t.mediaGeneration ?? 0}`,
-          ),
-      ),
-    ].join("|");
-    if (sig === lastDurSig) return;
-    lastDurSig = sig;
-    const mine = ++durReq;
+    const requested = new Map<number, string>();
+    for (const s of p.segments) {
+      for (const t of s.takes) {
+        if (t.durationMs <= 0 || t.id === p.recordingTakeId) continue;
+        const sig = takeSig(t);
+        if (resolvedSigs.get(t.id) === sig || inFlightSigs.get(t.id) === sig) continue;
+        requested.set(t.id, sig);
+      }
+    }
+    if (requested.size === 0) return;
     const targetId = p.id;
+    for (const [id, sig] of requested) inFlightSigs.set(id, sig);
+    const takeIds = Array.from(requested.keys());
     void source
-      .takeDurations()
+      .takeDurations(takeIds)
       .then((res) => {
-        if (mine !== durReq || project.id !== targetId || res.projectId !== targetId) return;
-        const map: Record<number, number> = {};
-        for (const [k, v] of Object.entries(res.durations)) {
-          const id = Number(k);
-          if (Number.isFinite(id) && typeof v === "number" && v > 0) map[id] = v;
+        for (const [id, sig] of requested) {
+          if (inFlightSigs.get(id) === sig) inFlightSigs.delete(id);
         }
-        setRealDurations({ projectId: targetId, map });
+        if (project.id !== targetId || res.projectId !== targetId) return;
+        const liveTakes = new Map<number, Project["segments"][number]["takes"][number]>();
+        for (const s of project.segments) {
+          for (const t of s.takes) liveTakes.set(t.id, t);
+        }
+        const nextMap: Record<number, TakeDurationInfo> = { ...realDurations().map };
+        let changed = false;
+        for (const [id, sig] of requested) {
+          const live = liveTakes.get(id);
+          if (!live || live.id === project.recordingTakeId || takeSig(live) !== sig) continue;
+          const wire = res.durations[String(id)];
+          if (
+            wire &&
+            wire.durationMs > 0 &&
+            wire.firstGopIndex === live.bufferRange.firstGopIndex &&
+            wire.lastGopIndex === live.bufferRange.lastGopIndex &&
+            wire.storedDurationMs === live.durationMs
+          ) {
+            nextMap[id] = {
+              durationMs: wire.durationMs,
+              firstGopIndex: wire.firstGopIndex,
+              lastGopIndex: wire.lastGopIndex,
+              storedDurationMs: wire.storedDurationMs,
+              items: toItems(wire.gops),
+            };
+            resolvedSigs.set(id, sig);
+            changed = true;
+          } else if (!wire) {
+            resolvedSigs.set(id, sig);
+          }
+        }
+        if (changed) setRealDurations({ projectId: targetId, map: nextMap });
       })
       .catch(() => {
-        // Keep stored durations if the read fails.
+        for (const [id, sig] of requested) {
+          if (inFlightSigs.get(id) === sig) inFlightSigs.delete(id);
+        }
       });
   };
 
@@ -597,7 +654,7 @@ export function makeProjectStore(seed: Project, source?: ProjectSource): Project
     actions: { setTakeState, rewind, togglePromote, moveSegment, setMarkerLabel, setTakeNote, executeMarker, renameProject, renameSegment, moveTakeTo, deleteTake, deleteSegment, newSegment, startRecording, retry, newTake, addMarker, markRecording, setAnchor, recordHere, setAnchorTake, recordAfterTake, undo, redo, refresh, moveSegmentTo },
     segmentRows: () => segmentRows(project),
     takeTiles: (segmentId) => takeTiles(project, segmentId, currentDurations()),
-    takeDurationMs: (take) => takeDisplayDurationMs(take, currentDurations()),
+    takeDurationMs: (take) => takeDisplayDurationMs(take, currentDurations(), project.recordingTakeId),
     cullGroups: () => cullGroups(project, currentDurations()),
     exportLanes: () => exportLanes(project, currentDurations()),
     chapterCount: () => chapterCount(project),

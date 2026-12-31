@@ -2800,23 +2800,48 @@ pub async fn get_gop_durations(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProjectTakeDurations {
-    pub project_id: u64,
-    pub durations: HashMap<u64, u64>,
+pub struct TakeDurationEntry {
+    pub duration_ms: u64,
+    pub first_gop_index: u64,
+    pub last_gop_index: u64,
+    pub stored_duration_ms: u64,
+    /// Per-GOP `(real_ms, stored_ms)` pairs, included only when the Take has markers and at least
+    /// one group's real length differs from its stored length (for `storedToPlaybackMs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gops: Vec<(u64, u64)>,
 }
 
-/// Real playback/export length of each finished Take in `project` whose footage is on disk or in
-/// memory, using the same `real_lengths_ms` clock truth as playback and export. Read-only: never
-/// mutates `project` or any file on disk.
-pub fn project_real_take_durations(
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectTakeDurations {
+    pub project_id: u64,
+    pub durations: HashMap<u64, TakeDurationEntry>,
+}
+
+struct TakeDurationTask {
+    take_id: u64,
+    first_gop_index: u64,
+    last_gop_index: u64,
+    stored_duration_ms: u64,
+    has_markers: bool,
+    groups: std::collections::BTreeMap<u64, (RecordedIn, Place)>,
+}
+
+fn prepare_take_duration_tasks(
     state: &AppState,
     project: &crate::types::Project,
-) -> HashMap<u64, u64> {
-    let mut out = HashMap::new();
+    take_ids: Option<&std::collections::HashSet<u64>>,
+) -> Vec<TakeDurationTask> {
+    let mut tasks = Vec::new();
     for segment in &project.segments {
         for take in &segment.takes {
             if take.duration_ms == 0 || Some(take.id) == project.recording_take_id {
                 continue;
+            }
+            if let Some(wanted) = take_ids {
+                if !wanted.contains(&take.id) {
+                    continue;
+                }
             }
             let range = &take.buffer_range;
             let got = groups_of_take(state, take, range);
@@ -2824,69 +2849,130 @@ pub fn project_real_take_durations(
             {
                 continue;
             }
-            let mut readers = HashMap::new();
-            let mut seqs = Vec::with_capacity(got.len());
-            let mut sources = Vec::with_capacity(got.len());
-            let mut times = Vec::with_capacity(got.len());
-            let mut ok = true;
-            for (&seq, &(source, ref place)) in &got {
-                let gop_times = match place {
-                    Place::Memory(item) => Ok(GopTimes::of(&item.gop)),
-                    Place::File(snapshot) => {
-                        let key = Arc::as_ptr(snapshot) as usize;
-                        crate::take_media::spool_read(|| {
-                            let reader = match readers.entry(key) {
-                                std::collections::hash_map::Entry::Occupied(entry) => {
-                                    entry.into_mut()
-                                }
-                                std::collections::hash_map::Entry::Vacant(entry) => {
-                                    entry.insert(snapshot.open_reader()?)
-                                }
-                            };
-                            reader
-                                .read_heads(seq)?
-                                .as_ref()
-                                .map(GopTimes::of)
-                                .ok_or_else(Place::missing)
-                        })
-                    }
-                };
-                let gop_times = match gop_times {
-                    Ok(t) => Some(t),
-                    Err(_) => group_in_memory(&state.buffer, seq, source)
-                        .map(|item| GopTimes::of(&item.gop)),
-                };
-                let Some(gop_times) = gop_times else {
-                    ok = false;
-                    break;
-                };
-                seqs.push(seq);
-                sources.push(source);
-                times.push(gop_times);
-            }
-            if !ok || times.is_empty() {
-                continue;
-            }
-            let lengths = crate::stitcher::clock::real_lengths_ms(&times, |a, b| {
-                sources[a] == sources[b] && seqs[a].checked_add(1) == Some(seqs[b])
+            tasks.push(TakeDurationTask {
+                take_id: take.id,
+                first_gop_index: range.first_gop_index,
+                last_gop_index: range.last_gop_index,
+                stored_duration_ms: take.duration_ms,
+                has_markers: !take.markers.is_empty(),
+                groups: got,
             });
-            let total: u64 = lengths.into_iter().sum();
-            if total > 0 {
-                out.insert(take.id, total);
-            }
+        }
+    }
+    tasks
+}
+
+fn compute_take_durations(
+    tasks: Vec<TakeDurationTask>,
+    buffer: Arc<crate::buffer::RingBuffer>,
+) -> HashMap<u64, TakeDurationEntry> {
+    let mut out = HashMap::with_capacity(tasks.len());
+    for task in tasks {
+        let mut readers = HashMap::new();
+        let mut seqs = Vec::with_capacity(task.groups.len());
+        let mut sources = Vec::with_capacity(task.groups.len());
+        let mut times = Vec::with_capacity(task.groups.len());
+        let mut ok = true;
+        for (&seq, &(source, ref place)) in &task.groups {
+            let gop_times = match place {
+                Place::Memory(item) => Ok(GopTimes::of(&item.gop)),
+                Place::File(snapshot) => {
+                    let key = Arc::as_ptr(snapshot) as usize;
+                    crate::take_media::spool_read(|| {
+                        let reader = match readers.entry(key) {
+                            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                entry.insert(snapshot.open_reader()?)
+                            }
+                        };
+                        reader
+                            .read_heads(seq)?
+                            .as_ref()
+                            .map(GopTimes::of)
+                            .ok_or_else(Place::missing)
+                    })
+                }
+            };
+            let gop_times = match gop_times {
+                Ok(t) => Some(t),
+                Err(_) => group_in_memory(&buffer, seq, source).map(|item| GopTimes::of(&item.gop)),
+            };
+            let Some(gop_times) = gop_times else {
+                ok = false;
+                break;
+            };
+            seqs.push(seq);
+            sources.push(source);
+            times.push(gop_times);
+        }
+        if !ok || times.is_empty() {
+            continue;
+        }
+        let lengths = crate::stitcher::clock::real_lengths_ms(&times, |a, b| {
+            sources[a] == sources[b] && seqs[a].checked_add(1) == Some(seqs[b])
+        });
+        let total: u64 = lengths.iter().copied().sum();
+        if total > 0 {
+            let gops = if task.has_markers
+                && lengths
+                    .iter()
+                    .zip(&times)
+                    .any(|(&real, t)| real != t.length_ms.max(0) as u64)
+            {
+                lengths
+                    .into_iter()
+                    .zip(&times)
+                    .map(|(real, t)| (real, t.length_ms.max(0) as u64))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            out.insert(
+                task.take_id,
+                TakeDurationEntry {
+                    duration_ms: total,
+                    first_gop_index: task.first_gop_index,
+                    last_gop_index: task.last_gop_index,
+                    stored_duration_ms: task.stored_duration_ms,
+                    gops,
+                },
+            );
         }
     }
     out
 }
 
-/// Read-only real Take lengths for the currently open project so the Segment list matches playback
-/// and export on older recordings without rewriting `project.json`.
+/// Real playback/export length of each requested finished Take in `project` whose footage is on
+/// disk or in memory, using the same `real_lengths_ms` clock truth as playback and export.
+/// Read-only: never mutates `project` or any file on disk.
+pub fn project_real_take_durations(
+    state: &AppState,
+    project: &crate::types::Project,
+    take_ids: Option<&std::collections::HashSet<u64>>,
+) -> HashMap<u64, TakeDurationEntry> {
+    let tasks = prepare_take_duration_tasks(state, project, take_ids);
+    compute_take_durations(tasks, Arc::clone(&state.buffer))
+}
+
+/// Read-only real Take lengths for the currently open project so the Segment list and Export-Prep
+/// match playback and export on older recordings without rewriting `project.json`.
 #[tauri::command]
 pub async fn project_take_durations(
+    take_ids: Option<Vec<u64>>,
     state: State<'_, AppState>,
 ) -> Result<ProjectTakeDurations, String> {
     let project = state.project.read().map_err(|e| e.to_string())?.clone();
-    let durations = project_real_take_durations(&state, &project);
+    let filter: Option<std::collections::HashSet<u64>> =
+        take_ids.map(|ids| ids.into_iter().collect());
+    let tasks = prepare_take_duration_tasks(&state, &project, filter.as_ref());
+    let durations = if tasks.is_empty() {
+        HashMap::new()
+    } else {
+        let buffer = Arc::clone(&state.buffer);
+        tokio::task::spawn_blocking(move || compute_take_durations(tasks, buffer))
+            .await
+            .map_err(|e| e.to_string())?
+    };
     Ok(ProjectTakeDurations {
         project_id: project.id,
         durations,
@@ -5502,6 +5588,17 @@ mod tests {
         let mut take1 = take_with_press(1, t1_stored, 0, 59, None, None);
         take1.media_source_id = Some(source.to_hex());
         take1.take_ownership_id = Some(crate::types::TakeOwnershipId::fixture(1));
+        take1.markers.push(crate::types::Marker {
+            id: 1,
+            take_id: 1,
+            position_ms: t1_stored / 2,
+            marker_type: crate::types::MarkerType::Flag,
+            label: "Mid".into(),
+            behavior: None,
+            color: None,
+            created_at: "2026-05-26T00:00:00.000Z".into(),
+            modified_at: "2026-05-26T00:00:00.000Z".into(),
+        });
 
         let mut take2 = take_with_press(2, t2_stored, t2_first, t2_last, None, None);
         take2.media_source_id = Some(source.to_hex());
@@ -5543,7 +5640,7 @@ mod tests {
         // Fresh launch + open old project + query read-only real take durations.
         let app = crate::AppState::new(dir.path().to_path_buf());
         let opened = crate::project_commands::open_project_impl(&app, 7).unwrap();
-        let durations = project_real_take_durations(&app, &opened);
+        let durations = project_real_take_durations(&app, &opened, None);
 
         // Match OutputClock (export) and real_lengths_ms (playback) for every old Take.
         let clock_of = |gops: &[Gop], first: u64| {
@@ -5556,13 +5653,36 @@ mod tests {
                 .collect();
             crate::stitcher::OutputClock::new(gops, &origins).end_ms()
         };
-        assert_eq!(durations.get(&1), Some(&60_000));
+        let d1 = durations.get(&1).expect("take 1 duration");
+        assert_eq!(d1.duration_ms, 60_000);
+        assert_eq!(d1.first_gop_index, 0);
+        assert_eq!(d1.last_gop_index, 59);
+        assert_eq!(d1.stored_duration_ms, t1_stored);
+        assert_eq!(
+            d1.gops.len(),
+            60,
+            "marked old take includes GOP timing pairs"
+        );
         assert!((60_000..=60_025).contains(&clock_of(&t1_gops, 0)));
-        assert_eq!(durations.get(&2), Some(&12_520));
+        let d2 = durations.get(&2).expect("take 2 duration");
+        assert_eq!(d2.duration_ms, 12_520);
+        assert!(d2.gops.is_empty(), "unmarked take omits per-GOP array");
         assert!((12_520..=12_545).contains(&clock_of(&t2_gops, t2_first)));
-        assert_eq!(durations.get(&3), Some(&12_000));
+        assert_eq!(durations.get(&3).map(|d| d.duration_ms), Some(12_000));
         assert!((12_000..=12_025).contains(&clock_of(&t3_gops, t3_first)));
         assert_eq!(durations.get(&4), None);
+
+        // Incremental filter: only the requested Take is read, and a running Take is always skipped.
+        let mut only_three = std::collections::HashSet::new();
+        only_three.insert(3);
+        let filtered = project_real_take_durations(&app, &opened, Some(&only_three));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered.get(&3).map(|d| d.duration_ms), Some(12_000));
+
+        let mut with_running = opened.clone();
+        with_running.recording_take_id = Some(3);
+        let skipped = project_real_take_durations(&app, &with_running, None);
+        assert!(!skipped.contains_key(&3));
 
         // Stored duration_ms in memory stays untouched (marker axis preserved).
         assert_eq!(opened.segments[0].takes[0].duration_ms, t1_stored);
@@ -5570,5 +5690,92 @@ mod tests {
         // Opening and displaying the old project leaves its files byte-for-byte identical (no rewrite, no .bak).
         assert_eq!(dir_snapshot(&meta_dir), before_meta);
         assert_eq!(dir_snapshot(&spool_dir), before_spools);
+    }
+
+    /// Measure `project_real_take_durations` on a 3-hour old-format project (10,800 1s GOPs across
+    /// 12 Takes in a real spool) for both full cold read and single-Take incremental read.
+    /// Run with `--nocapture` to print the elapsed milliseconds for PR notes.
+    #[test]
+    fn three_hour_project_take_durations() {
+        use crate::spool::GopSpool;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = crate::buffer::SourceId::from_u128(0x3333).unwrap();
+        let epoch = crate::buffer::CodecEpoch {
+            epoch_id: 0,
+            avc_sequence_header: Some(vec![0x17, 0x00, 0x00, 0x00, 0x00, 0x01, 0x64]),
+            aac_sequence_header: Some(vec![0xaf, 0x00, 0x12, 0x10]),
+        };
+        let mut spool = GopSpool::create_session(dir.path(), source).unwrap();
+
+        let takes_count = 12u64;
+        let gops_per_take = 900u64; // 15 min per Take * 12 = 180 min (3 hours) = 10,800 GOPs.
+        let mut takes = Vec::with_capacity(takes_count as usize);
+        let mut seq = 0u64;
+        for t in 0..takes_count {
+            let first = seq;
+            let mut stored_ms = 0u64;
+            for _ in 0..gops_per_take {
+                let start_ms = seq * 1000;
+                // 30fps old-format GOP: 30 pictures spanning 967ms (missing the last frame step).
+                let frames = (0..30u64)
+                    .map(|i| crate::video::MediaFrame {
+                        data: vec![if i == 0 { 0x17 } else { 0x27 }, 0x01, 0x00, 0x00, 0x00],
+                        timestamp_ms: (start_ms + (i * 1000) / 30) as u32,
+                        is_video: true,
+                    })
+                    .collect();
+                let dur = Duration::from_millis(967);
+                stored_ms += 967;
+                let gop = Gop {
+                    frames,
+                    pts: Duration::from_millis(start_ms),
+                    dts: Duration::from_millis(start_ms),
+                    duration: dur,
+                    video_codec: Default::default(),
+                    audio_codec: Default::default(),
+                    arrival_time_us: 0,
+                };
+                spool.append_evidenced(seq, 0, &gop, &epoch).unwrap();
+                seq += 1;
+            }
+            let last = seq - 1;
+            let mut take = take_with_press(t + 1, stored_ms, first, last, None, None);
+            take.media_source_id = Some(source.to_hex());
+            take.take_ownership_id = Some(crate::types::TakeOwnershipId::fixture((t + 1) as u128));
+            takes.push(take);
+        }
+        spool.flush_codec_sidecar().unwrap();
+        drop(spool);
+
+        let mut project = one_take_project(takes.remove(0));
+        project.id = 300;
+        project.status = crate::types::ProjectStatus::Draft;
+        project.segments[0].takes.extend(takes);
+
+        let app = crate::AppState::new(dir.path().to_path_buf());
+
+        let t0 = Instant::now();
+        let all = project_real_take_durations(&app, &project, None);
+        let full_elapsed = t0.elapsed();
+
+        let mut one = std::collections::HashSet::new();
+        one.insert(12);
+        let t1 = Instant::now();
+        let single = project_real_take_durations(&app, &project, Some(&one));
+        let single_elapsed = t1.elapsed();
+
+        println!(
+            "3-hour project (10800 GOPs, 12 takes): full={:.1}ms, 1-take={:.1}ms",
+            full_elapsed.as_secs_f64() * 1000.0,
+            single_elapsed.as_secs_f64() * 1000.0,
+        );
+        assert_eq!(all.len(), 12);
+        for id in 1..=12u64 {
+            assert_eq!(all.get(&id).map(|d| d.duration_ms), Some(900_000));
+        }
+        assert_eq!(single.len(), 1);
+        assert_eq!(single.get(&12).map(|d| d.duration_ms), Some(900_000));
     }
 }

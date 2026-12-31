@@ -2895,12 +2895,15 @@ fn install_open_project(
     dir: PathBuf,
     save: bool,
 ) -> Result<Project, String> {
+    use std::sync::atomic::Ordering::SeqCst;
     {
         let mut project_slot = app.project.write().map_err(|e| e.to_string())?;
         let mut directory_slot = app.current_project_dir.lock().map_err(|e| e.to_string())?;
         *project_slot = project.clone();
         *directory_slot = Some(dir);
     }
+    app.autosave_failed.store(false, SeqCst);
+    app.saver.clear();
     crate::recording::forget_stop(app);
     crate::recording::check_footage(app);
     write_last_project_id(&app.data_dir, project.id);

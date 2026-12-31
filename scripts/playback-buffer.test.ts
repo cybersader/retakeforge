@@ -1119,8 +1119,15 @@ describe("old recording real durations, fragment slots, and mark alignment", () 
     expect(libPlayer).toContain("playbackToStoredMs(planItems, ms)");
   });
 
-  test("Segment list and Export-Prep view models use real Take durations without mutating stored project data", () => {
+  test("Segment list and Export-Prep view models use real Take durations, convert old marker times with storedToPlaybackMs, and guard running/stale entries", () => {
     const project = structuredClone(demoProject);
+    const oldItems = Array.from({ length: 60 }, (_, seq) => ({
+      seq,
+      baseMs: seq * 1000,
+      durationMs: 1000,
+      storedDurationMs: 967,
+    }));
+    project.recordingTakeId = 4;
     project.segments = [
       {
         ...project.segments[0],
@@ -1133,6 +1140,18 @@ describe("old recording real durations, fragment slots, and mark alignment", () 
             segmentId: 1,
             state: "active",
             durationMs: 58_020,
+            bufferRange: { firstGopIndex: 0, lastGopIndex: 59, startTimestampMs: 0, endTimestampMs: 59_000 },
+            markers: [
+              {
+                id: 501,
+                takeId: 1,
+                positionMs: 29_010, // stored axis midpoint (30 * 967ms) -> 30,000ms on real axis
+                type: "flag",
+                label: "Halfway",
+                createdAt: "2026-05-26T00:00:00.000Z",
+                modifiedAt: "2026-05-26T00:00:00.000Z",
+              },
+            ],
           },
           {
             ...project.segments[0].takes[0],
@@ -1140,6 +1159,8 @@ describe("old recording real durations, fragment slots, and mark alignment", () 
             segmentId: 1,
             state: "active",
             durationMs: 11_604,
+            bufferRange: { firstGopIndex: 60, lastGopIndex: 71, startTimestampMs: 60_000, endTimestampMs: 71_000 },
+            markers: [],
           },
           {
             ...project.segments[0].takes[0],
@@ -1147,22 +1168,57 @@ describe("old recording real durations, fragment slots, and mark alignment", () 
             segmentId: 1,
             state: "alternative",
             durationMs: 5_000,
+            bufferRange: { firstGopIndex: 72, lastGopIndex: 76, startTimestampMs: 72_000, endTimestampMs: 76_000 },
+            markers: [],
+          },
+          {
+            ...project.segments[0].takes[0],
+            id: 4,
+            segmentId: 1,
+            state: "active",
+            durationMs: 4_000,
+            bufferRange: { firstGopIndex: 77, lastGopIndex: 80, startTimestampMs: 77_000, endTimestampMs: 80_000 },
+            markers: [],
           },
         ],
       },
     ];
-    const realDurations = { 1: 60_000, 2: 12_000 };
+    const realDurations = {
+      1: {
+        durationMs: 60_000,
+        firstGopIndex: 0,
+        lastGopIndex: 59,
+        storedDurationMs: 58_020,
+        items: oldItems,
+      },
+      // Stale entry for Take 2 (wrong lastGopIndex) must be ignored.
+      2: {
+        durationMs: 12_000,
+        firstGopIndex: 60,
+        lastGopIndex: 70,
+        storedDurationMs: 11_604,
+      },
+      // Entry for running Take 4 must never be used while Take 4 is recording.
+      4: {
+        durationMs: 9_000,
+        firstGopIndex: 77,
+        lastGopIndex: 80,
+        storedDurationMs: 4_000,
+      },
+    };
 
     const tiles = takeTiles(project, 1, realDurations);
     expect(tiles.map((t) => [t.takeId, t.dur, t.durMs])).toEqual([
       [1, fmtClock(60_000), 60_000],
-      [2, fmtClock(12_000), 12_000],
+      [2, fmtClock(11_604), 11_604],
       [3, fmtClock(5_000), 5_000],
+      [4, fmtClock(4_000), 4_000],
     ]);
+
     const lanes = exportLanes(project, realDurations);
-    expect(lanes[0].dur).toBe(fmtChapter(72_000));
-    expect(totalOutputMs(project, realDurations)).toBe(72_000);
+    expect(lanes[0].markers[0].time).toBe(fmtChapter(30_000));
+    expect(lanes[0].dur).toBe(fmtChapter(60_000 + 11_604 + 4_000));
+    expect(totalOutputMs(project, realDurations)).toBe(60_000 + 11_604 + 4_000);
     expect(project.segments[0].takes[0].durationMs).toBe(58_020);
-    expect(project.segments[0].takes[1].durationMs).toBe(11_604);
   });
 });
