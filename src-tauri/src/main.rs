@@ -1356,10 +1356,10 @@ fn main() {
                                 let _ = app_handle.emit("project-updated", &p);
                             }
                         }
-                        Ok(rtmp::RtmpEvent::PauseReached { epoch }) => {
+                        Ok(rtmp::RtmpEvent::PauseReached { epoch, ticket }) => {
                             let st = app_handle.state::<AppState>();
                             let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
-                            let snap = recording::pause_reached(&st, epoch);
+                            let snap = recording::pause_reached(&st, epoch, ticket);
                             drop(event_apply);
                             if let Some(p) = snap {
                                 st.saver.ask();
@@ -1369,10 +1369,11 @@ fn main() {
                         Ok(rtmp::RtmpEvent::ResumeReached {
                             new_segment,
                             press_ms,
+                            ticket,
                         }) => {
                             let st = app_handle.state::<AppState>();
                             let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
-                            let snap = recording::resume_reached(&st, new_segment, press_ms);
+                            let snap = recording::resume_reached(&st, new_segment, press_ms, ticket);
                             drop(event_apply);
                             if let Some(p) = snap {
                                 st.saver.ask();

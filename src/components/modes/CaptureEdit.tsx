@@ -1391,7 +1391,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
                   </span>
                   <span class="text-[11px] text-gray-300">{pauseHint()}</span>
                   <Show when={(stream().pause_finishing_ms ?? 0) >= 1000}>
-                    <span data-rf-name="Pause saving" class="rounded bg-black/70 px-2 py-0.5 text-[11px] text-gray-200">
+                    <span data-rf-name="Pause saving" class="rounded bg-media-chip px-2 py-0.5 text-[11px] text-media-text">
                       Saving the last seconds...
                     </span>
                   </Show>

@@ -1355,7 +1355,11 @@ pub async fn get_stream_stats(state: State<'_, AppState>) -> Result<StreamStatsI
         fmp4_cache_hits: cache_hits,
         fmp4_cache_misses: cache_misses,
         latest_gop_pts_ms: stats.latest_gop_pts_ms.load(Ordering::SeqCst),
-        pause_finishing_ms: state.pause_barrier.pending_elapsed_ms(),
+        pause_finishing_ms: if state.assignment_started.load(Ordering::SeqCst) {
+            state.pause_barrier.pending_elapsed_ms()
+        } else {
+            0
+        },
     })
 }
 
@@ -1435,21 +1439,21 @@ pub async fn pause_buffer(
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
     let only_a_recording = recording_only.unwrap_or(false);
-    let mut requested_epoch: Option<u64> = None;
+    let mut started: Option<crate::recording::PauseStart> = None;
     let sent = state
         .rtmp_server
         .pause_and_fence(|| {
-            let epoch = crate::recording::begin_pause(&state, only_a_recording)?;
-            requested_epoch = epoch;
-            Ok(epoch)
+            let pause = crate::recording::begin_pause(&state, only_a_recording)?;
+            started = pause;
+            Ok(pause.map(|p| (p.epoch, p.ticket)))
         })
         .await?;
-    let Some(epoch) = requested_epoch else {
+    let Some(pause) = started else {
         tracing::info!("pause_buffer: already paused, or nothing is recorded");
         return Ok(state.is_paused.load(Ordering::SeqCst));
     };
     if sent == 0 {
-        let _ = crate::recording::pause_reached(&state, epoch);
+        let _ = crate::recording::pause_reached(&state, pause.epoch, pause.ticket);
     }
     // End the current take (set end_pts_ms)
     let last_pts_ms = {
@@ -1486,25 +1490,29 @@ pub async fn resume_buffer(
     let press_ms = crate::project_commands::press_stream_ms(&state);
     let mut was_paused = false;
     let mut immediate_project = None;
-    let mut deferred_segment = false;
+    let mut deferred_ticket: Option<u64> = None;
     let sent = state
         .rtmp_server
         .resume_and_fence(creates_segment, press_ms, || {
             if creates_segment && state.pause_barrier.is_pending() {
                 let armed = state.assignment_started.load(Ordering::SeqCst);
                 if !state.is_paused.swap(false, Ordering::SeqCst) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 state.resume_pending.store(false, Ordering::SeqCst);
-                state.pause_barrier.wake();
                 was_paused = true;
-                deferred_segment = armed;
-                Ok(armed)
+                if armed {
+                    let ticket = state.pause_barrier.request_next();
+                    deferred_ticket = Some(ticket);
+                    Ok(Some(ticket))
+                } else {
+                    Ok(None)
+                }
             } else {
                 let resumed = crate::recording::resume(&state, creates_segment)?;
                 was_paused = resumed.was_paused;
                 immediate_project = resumed.project;
-                Ok(false)
+                Ok(None)
             }
         })
         .await?;
@@ -1512,8 +1520,10 @@ pub async fn resume_buffer(
         tracing::warn!("resume_buffer called but was not paused — no-op");
         return Ok(false);
     }
-    if deferred_segment && sent == 0 {
-        immediate_project = crate::recording::resume_reached(&state, true, press_ms);
+    if let Some(ticket) = deferred_ticket {
+        if sent == 0 {
+            immediate_project = crate::recording::resume_reached(&state, true, press_ms, ticket);
+        }
     }
 
     // Legacy session model (unchanged).

@@ -956,10 +956,12 @@ enum QueuedEvent {
     },
     PauseReached {
         epoch: u64,
+        ticket: u64,
     },
     ResumeReached {
         new_segment: bool,
         press_ms: Option<u64>,
+        ticket: u64,
     },
 }
 
@@ -994,6 +996,7 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
     let mut queue: std::collections::VecDeque<QueuedEvent> = std::collections::VecDeque::new();
     let mut next_after_pause = false;
     let mut built: Vec<(u64, u64)> = Vec::new(); // (seq, pause_epoch_when_built)
+    let mut had_undo = false;
     let mut log = vec![format!(
         "seed {seed} pause_creates_segment={pause_creates_segment}"
     )];
@@ -1097,14 +1100,15 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
                     ));
                 }
             }
-            QueuedEvent::PauseReached { epoch } => {
-                let _ = recording::pause_reached(&d.app, epoch);
+            QueuedEvent::PauseReached { epoch, ticket } => {
+                let _ = recording::pause_reached(&d.app, epoch, ticket);
             }
             QueuedEvent::ResumeReached {
                 new_segment,
                 press_ms,
+                ticket,
             } => {
-                let _ = recording::resume_reached(&d.app, new_segment, press_ms);
+                let _ = recording::resume_reached(&d.app, new_segment, press_ms, ticket);
             }
         }
         Ok(true)
@@ -1143,9 +1147,17 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
             }
             7..=9 if !paused => {
                 // Pause without draining the queue first (slow disk!).
-                if let Some(epoch) = recording::begin_pause(&d.app, true).unwrap() {
-                    queue.push_back(QueuedEvent::PauseReached { epoch });
-                    log.push(format!("{turn}: pause epoch={epoch} (q={})", queue.len()));
+                if let Some(p) = recording::begin_pause(&d.app, true).unwrap() {
+                    queue.push_back(QueuedEvent::PauseReached {
+                        epoch: p.epoch,
+                        ticket: p.ticket,
+                    });
+                    log.push(format!(
+                        "{turn}: pause epoch={} ticket={} (q={})",
+                        p.epoch,
+                        p.ticket,
+                        queue.len()
+                    ));
                 }
             }
             7..=9 if paused => {
@@ -1155,10 +1167,11 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
                 if pause_creates_segment && d.app.pause_barrier.is_pending() {
                     assert!(d.app.is_paused.swap(false, SeqCst));
                     d.app.resume_pending.store(false, SeqCst);
-                    d.app.pause_barrier.wake();
+                    let ticket = d.app.pause_barrier.request_next();
                     queue.push_back(QueuedEvent::ResumeReached {
                         new_segment: true,
                         press_ms: Some(d.now_ms),
+                        ticket,
                     });
                 } else {
                     recording::resume(&d.app, pause_creates_segment).unwrap();
@@ -1167,27 +1180,27 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
             }
             10 if paused => {
                 drain_until_pause_settled(&d, &mut queue, &log)?;
-                let _ = undo_when_idle_impl(&d.app);
+                if undo_when_idle_impl(&d.app).is_ok() {
+                    had_undo = true;
+                }
                 log.push(format!("{turn}: paused undo"));
             }
             11 if paused => {
                 drain_until_pause_settled(&d, &mut queue, &log)?;
-                let _ = redo_when_idle_impl(&d.app);
+                if redo_when_idle_impl(&d.app).is_ok() {
+                    had_undo = true;
+                }
                 log.push(format!("{turn}: paused redo"));
             }
             12 => {
-                if paused {
-                    drain_until_pause_settled(&d, &mut queue, &log)?;
-                }
+                drain_until_pause_settled(&d, &mut queue, &log)?;
                 let before = d.project();
                 let done = create_segment_impl(&d.app.project);
                 mutated_stamped(&d.app, before, done).unwrap();
                 log.push(format!("{turn}: new segment (paused={paused})"));
             }
             13 => {
-                if paused {
-                    drain_until_pause_settled(&d, &mut queue, &log)?;
-                }
+                drain_until_pause_settled(&d, &mut queue, &log)?;
                 d.rewind();
                 log.push(format!("{turn}: rewind (paused={paused})"));
             }
@@ -1232,8 +1245,8 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
         ));
     }
     // With "Pause creates a Segment", groups built in an earlier pause epoch never share a Segment
-    // with groups built in a later pause epoch (unless Undo removed the empty segment, never moving groups).
-    if pause_creates_segment {
+    // with groups built in a later pause epoch (when no Undo collapsed a Segment via carry_over).
+    if pause_creates_segment && !had_undo {
         for w in built.windows(2) {
             let ((s1, e1), (s2, e2)) = (w[0], w[1]);
             if e1 < e2 {

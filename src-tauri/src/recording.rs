@@ -240,16 +240,23 @@ fn epoch_now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PauseStart {
+    pub epoch: u64,
+    pub ticket: u64,
+}
+
 impl PauseBarrier {
-    pub fn request(&self, epoch: u64) {
-        self.requested.fetch_max(epoch, SeqCst);
+    pub fn request_next(&self) -> u64 {
+        let ticket = self.requested.fetch_add(1, SeqCst) + 1;
         let _ = self
             .started_ms
             .compare_exchange(0, epoch_now_ms(), SeqCst, SeqCst);
+        ticket
     }
 
-    pub fn settle(&self, epoch: u64) {
-        let settled = self.settled.fetch_max(epoch, SeqCst).max(epoch);
+    pub fn settle(&self, ticket: u64) {
+        let settled = self.settled.fetch_max(ticket, SeqCst).max(ticket);
         if settled >= self.requested.load(SeqCst) {
             self.started_ms.store(0, SeqCst);
         }
@@ -260,10 +267,6 @@ impl PauseBarrier {
         let target = self.requested.load(SeqCst);
         self.settled.fetch_max(target, SeqCst);
         self.started_ms.store(0, SeqCst);
-        self.notify.notify_waiters();
-    }
-
-    pub fn wake(&self) {
         self.notify.notify_waiters();
     }
 
@@ -283,14 +286,10 @@ impl PauseBarrier {
         }
     }
 
-    /// Wait without holding any lock until queued pre-pause groups reach `PauseReached`, or until
-    /// recording resumes or ends, or `limit` elapses (never deadlocks or waits forever).
+    /// Wait without holding any lock until queued pre-pause groups and any deferred resume
+    /// boundary settle, or until recording ends, or `limit` elapses (never deadlocks or waits forever).
     pub async fn wait(&self, app: &AppState, limit: Duration) -> Result<(), String> {
-        let done = || {
-            !app.is_paused.load(SeqCst)
-                || !app.assignment_started.load(SeqCst)
-                || !self.is_pending()
-        };
+        let done = || !app.assignment_started.load(SeqCst) || !self.is_pending();
         if done() {
             return Ok(());
         }
@@ -676,9 +675,9 @@ pub fn arm(app: &AppState, new_segment: bool) -> Result<bool, String> {
 }
 
 /// Begin a pause immediately without waiting on disk writes: sets `is_paused`, bumps the pause
-/// epoch, and arms `pause_barrier`. The caller sends `PauseReached { epoch }` through the event
-/// queue so already-built pre-pause groups commit before `pause_reached` clamps open marks.
-pub fn begin_pause(app: &AppState, only_a_recording: bool) -> Result<Option<u64>, String> {
+/// epoch, and arms `pause_barrier`. The caller sends `PauseReached { epoch, ticket }` through the
+/// event queue so already-built pre-pause groups commit before `pause_reached` clamps open marks.
+pub fn begin_pause(app: &AppState, only_a_recording: bool) -> Result<Option<PauseStart>, String> {
     if only_a_recording && !app.assignment_started.load(SeqCst) {
         return Ok(None);
     }
@@ -689,42 +688,50 @@ pub fn begin_pause(app: &AppState, only_a_recording: bool) -> Result<Option<u64>
     }
     // The receiver compares this, so it also notices a pause during which nothing arrived.
     let epoch = app.stats.pauses.fetch_add(1, SeqCst) + 1;
-    app.pause_barrier.request(epoch);
-    Ok(Some(epoch))
+    let ticket = app.pause_barrier.request_next();
+    Ok(Some(PauseStart { epoch, ticket }))
 }
 
 /// Called once every complete group built before Pause `epoch` has committed from the queue.
 /// Holds marks from the discarded partial open group and wakes commands waiting on the barrier.
-pub fn pause_reached(app: &AppState, epoch: u64) -> Option<Project> {
+pub fn pause_reached(app: &AppState, epoch: u64, ticket: u64) -> Option<Project> {
     let mut changed = None;
     if let Ok(mut project) = app.project.write() {
         if crate::marks::hold(app, &mut project, epoch) {
             changed = Some(project.clone());
         }
     }
-    app.pause_barrier.settle(epoch);
+    app.pause_barrier.settle(ticket);
     changed
 }
 
 /// Apply a deferred "Pause creates a Segment" boundary once queued pre-pause groups have landed in
-/// the Segment before the pause.
-pub fn resume_reached(app: &AppState, new_segment: bool, press_ms: Option<u64>) -> Option<Project> {
-    if !new_segment || !app.assignment_started.load(SeqCst) {
-        return None;
+/// the Segment before the pause, and settle its barrier ticket.
+pub fn resume_reached(
+    app: &AppState,
+    new_segment: bool,
+    press_ms: Option<u64>,
+    ticket: u64,
+) -> Option<Project> {
+    let mut changed = None;
+    if new_segment && app.assignment_started.load(SeqCst) {
+        if let Ok(mut project) = app.project.write() {
+            let before = project.clone();
+            project_commands::live_resume(&mut project, true, &now());
+            project_commands::stamp_press_boundary(&before, &mut project, press_ms);
+            changed = Some(project.clone());
+        }
     }
-    let mut project = app.project.write().ok()?;
-    let before = project.clone();
-    project_commands::live_resume(&mut project, true, &now());
-    project_commands::stamp_press_boundary(&before, &mut project, press_ms);
-    Some(project.clone())
+    app.pause_barrier.settle(ticket);
+    changed
 }
 
 /// Hold the groups back synchronously (for callers without an async event queue).
 pub fn pause(app: &AppState, only_a_recording: bool) -> Result<bool, String> {
-    let Some(epoch) = begin_pause(app, only_a_recording)? else {
+    let Some(started) = begin_pause(app, only_a_recording)? else {
         return Ok(false);
     };
-    let _ = pause_reached(app, epoch);
+    let _ = pause_reached(app, started.epoch, started.ticket);
     Ok(true)
 }
 
@@ -748,7 +755,6 @@ pub fn resume(app: &AppState, new_segment: bool) -> Result<Resumed, String> {
             project: None,
         });
     }
-    app.pause_barrier.wake();
     let mut changed = None;
     if armed && new_segment {
         let before = project.clone();
@@ -1900,7 +1906,7 @@ mod tests {
 
         // Pause returns immediately without waiting for g1 and g2 to write to disk.
         let began = Instant::now();
-        let epoch = begin_pause(&r.app, true).unwrap().expect("paused now");
+        let p = begin_pause(&r.app, true).unwrap().expect("paused now");
         assert!(began.elapsed() < Duration::from_millis(50));
         assert!(r.app.is_paused.load(SeqCst));
         assert!(r.app.pause_barrier.is_pending());
@@ -1922,7 +1928,7 @@ mod tests {
             assert!(!c.stopped);
             assert!(c.project.is_some());
         }
-        let _ = pause_reached(&r.app, epoch);
+        let _ = pause_reached(&r.app, p.epoch, p.ticket);
         assert!(!r.app.pause_barrier.is_pending());
         assert_eq!(r.app.pause_barrier.pending_elapsed_ms(), 0);
 
@@ -1949,14 +1955,14 @@ mod tests {
             // and g3 (12s), then Pause 2, all while g0 and g1 are still waiting in the queue.
             let e1 = begin_pause(&r.app, true).unwrap().unwrap();
             assert!(r.app.pause_barrier.is_pending());
-            let defer_segment = pause_creates_segment && r.app.pause_barrier.is_pending();
-            if defer_segment {
+            let defer_ticket = if pause_creates_segment && r.app.pause_barrier.is_pending() {
                 assert!(r.app.is_paused.swap(false, SeqCst));
                 r.app.resume_pending.store(false, SeqCst);
-                r.app.pause_barrier.wake();
+                Some(r.app.pause_barrier.request_next())
             } else {
                 assert!(resume(&r.app, false).unwrap().was_paused);
-            }
+                None
+            };
 
             let g2 = queued_gop(11_000, 20);
             let p2 = r.app.buffer.push_next(g2.clone());
@@ -1982,9 +1988,9 @@ mod tests {
                     .stopped
                 );
             }
-            let _ = pause_reached(&r.app, e1);
-            if defer_segment {
-                assert!(resume_reached(&r.app, true, Some(11_000)).is_some());
+            let _ = pause_reached(&r.app, e1.epoch, e1.ticket);
+            if let Some(ticket) = defer_ticket {
+                assert!(resume_reached(&r.app, true, Some(11_000), ticket).is_some());
             }
             for (p, pts, g, ap) in [(&p2, 11_000, &g2, true), (&p3, 12_000, &g3, false)] {
                 assert!(
@@ -2003,7 +2009,7 @@ mod tests {
                     .stopped
                 );
             }
-            let _ = pause_reached(&r.app, e2);
+            let _ = pause_reached(&r.app, e2.epoch, e2.ticket);
             assert!(!r.app.pause_barrier.is_pending());
 
             let proj = stream_stopped(&r.app, 13_000).unwrap();
@@ -2086,7 +2092,7 @@ mod tests {
                 },
             );
         }
-        let _ = pause_reached(&r.app, e1);
+        let _ = pause_reached(&r.app, e1.epoch, e1.ticket);
         commit(
             &r.app,
             IncomingGop {
@@ -2099,7 +2105,7 @@ mod tests {
                 gop: &g4,
             },
         );
-        let _ = pause_reached(&r.app, e2);
+        let _ = pause_reached(&r.app, e2.epoch, e2.ticket);
 
         let proj = stream_stopped(&r.app, 11_000).unwrap();
         let positions: Vec<u64> = proj.segments[0].takes[0]
@@ -2139,7 +2145,7 @@ mod tests {
             tokio::spawn(async move { app.pause_barrier.wait(&app, Duration::from_secs(5)).await })
         };
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let _ = pause_reached(&app, _e1);
+        let _ = pause_reached(&app, _e1.epoch, _e1.ticket);
         assert!(waiter.await.unwrap().is_ok());
 
         // 3. Disk full / queue full / stream stop / finish each unblock a waiter immediately.

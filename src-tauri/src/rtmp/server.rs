@@ -66,11 +66,13 @@ pub enum RtmpEvent {
     /// Every complete group built before Pause `epoch` is already ahead of this in the queue.
     PauseReached {
         epoch: u64,
+        ticket: u64,
     },
     /// Resume arrived while pre-pause groups were still draining in the queue.
     ResumeReached {
         new_segment: bool,
         press_ms: Option<u64>,
+        ticket: u64,
     },
     /// The recording is so far behind that a group no longer fits into the queue. It is lost.
     GroupLost,
@@ -305,11 +307,13 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
     /// Returns the number of live receivers that received the barrier (`0` if none).
     pub async fn pause_and_fence<F>(&self, begin: F) -> Result<usize, String>
     where
-        F: FnOnce() -> Result<Option<u64>, String>,
+        F: FnOnce() -> Result<Option<(u64, u64)>, String>,
     {
         let _ingest = self.ingest_transaction.lock().await;
         match begin()? {
-            Some(epoch) => Ok(self.event_tx.send(RtmpEvent::PauseReached { epoch })),
+            Some((epoch, ticket)) => Ok(self
+                .event_tx
+                .send(RtmpEvent::PauseReached { epoch, ticket })),
             None => Ok(0),
         }
     }
@@ -324,16 +328,16 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
         begin: F,
     ) -> Result<usize, String>
     where
-        F: FnOnce() -> Result<bool, String>,
+        F: FnOnce() -> Result<Option<u64>, String>,
     {
         let _ingest = self.ingest_transaction.lock().await;
-        if begin()? {
-            Ok(self.event_tx.send(RtmpEvent::ResumeReached {
+        match begin()? {
+            Some(ticket) => Ok(self.event_tx.send(RtmpEvent::ResumeReached {
                 new_segment,
                 press_ms,
-            }))
-        } else {
-            Ok(0)
+                ticket,
+            })),
+            None => Ok(0),
         }
     }
 
@@ -2288,7 +2292,7 @@ mod tests {
             .pause_and_fence(|| {
                 is_paused.store(true, Ordering::SeqCst);
                 let epoch = stats.pauses.fetch_add(1, Ordering::SeqCst) + 1;
-                Ok(Some(epoch))
+                Ok(Some((epoch, 1)))
             })
             .await
             .unwrap();
@@ -2316,7 +2320,10 @@ mod tests {
         ));
         assert!(matches!(
             rx.try_recv(),
-            Ok(RtmpEvent::PauseReached { epoch: 1 })
+            Ok(RtmpEvent::PauseReached {
+                epoch: 1,
+                ticket: 1
+            })
         ));
         assert!(matches!(rx.try_recv(), Ok(RtmpEvent::StreamStopped { .. })));
         assert!(rx.try_recv().is_err());
