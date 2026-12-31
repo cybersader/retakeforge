@@ -326,11 +326,9 @@ impl Story {
             }
             Press::RecordHere { at } => {
                 if let Some(running) = self.running {
-                    if self.parts[running].groups.is_empty() {
-                        self.parts[running].began = Some(*at);
-                        return;
+                    if !self.parts[running].groups.is_empty() {
+                        self.end_running(*at);
                     }
-                    self.end_running(*at);
                 }
                 self.running = Some(self.begin(Fate::Good, Some(*at)));
             }

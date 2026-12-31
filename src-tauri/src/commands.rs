@@ -5727,17 +5727,17 @@ mod tests {
                         is_video: true,
                     })
                     .collect();
-                let dur = Duration::from_millis(967);
-                stored_ms += 967;
-                let gop = Gop {
+                let mut gop = Gop {
                     frames,
                     pts: Duration::from_millis(start_ms),
                     dts: Duration::from_millis(start_ms),
-                    duration: dur,
+                    duration: Duration::ZERO,
                     video_codec: Default::default(),
                     audio_codec: Default::default(),
                     arrival_time_us: 0,
                 };
+                gop.duration = gop.first_to_last_picture();
+                stored_ms += gop.duration.as_millis() as u64;
                 spool.append_evidenced(seq, 0, &gop, &epoch).unwrap();
                 seq += 1;
             }

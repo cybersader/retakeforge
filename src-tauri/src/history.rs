@@ -984,7 +984,9 @@ mod tests {
         assert_eq!(segment_of_seq(&now, 7), Some(1));
         assert_eq!(segment_of_seq(&now, 8), Some(1));
         assert_eq!(now.segments[1].takes.len(), 1);
-        assert_eq!(all_placed_seqs(&now), (1..=8).collect::<Vec<_>>());
+        let mut placed = all_placed_seqs(&now);
+        placed.sort();
+        assert_eq!(placed, (1..=8).collect::<Vec<_>>());
     }
 
     /// Undo and Redo while paused with "Pause creates a Segment" on and no new footage between them.
