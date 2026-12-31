@@ -1946,7 +1946,7 @@ mod tests {
             let p1 = r.app.buffer.push_next(g1.clone());
 
             // Pause 1, then Resume 1 after a 10s wall/PTS gap, then g2 (11s, after_pause=true)
-            // and g3 (12s), then Pause 2 — ALL while g0 and g1 are still waiting in the queue!
+            // and g3 (12s), then Pause 2, all while g0 and g1 are still waiting in the queue.
             let e1 = begin_pause(&r.app, true).unwrap().unwrap();
             assert!(r.app.pause_barrier.is_pending());
             let defer_segment = pause_creates_segment && r.app.pause_barrier.is_pending();
