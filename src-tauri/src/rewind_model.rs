@@ -1127,6 +1127,9 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
     };
 
     for turn in 0..30 {
+        // Like `play()`, advance the live OBS stream clock by one frame tick per turn so
+        // presses and post-pause keyframes have realistic monotonic timestamps.
+        build_for(&mut d, 37, &mut queue, &mut next_after_pause, &mut built);
         let action = dice(14);
         let paused = d.app.is_paused.load(SeqCst);
         match action {
