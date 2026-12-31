@@ -1115,3 +1115,37 @@ fn paused_rewind_undo_and_redo_after_new_footage_keep_every_group() {
     let mut file = crate::spool::GopSpool::open(&path).unwrap();
     assert_eq!(file.read_range(0, 100).unwrap().len(), 18);
 }
+
+/// A mark placed while waiting for the first group of a Take stays pending across Pause,
+/// Undo, and Resume, and settles cleanly onto the resumed Take when its next group arrives.
+#[test]
+fn waiting_mark_survives_pause_undo_and_resume() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(5_000);
+    let before = d.project();
+    let done = create_segment_impl(&d.app.project);
+    mutated_stamped(&d.app, before, done).unwrap();
+
+    // No group has arrived in Segment 2 yet, so the mark waits in open_marks (shown = false).
+    d.say(200);
+    assert!(crate::marks::set(&d.app, None).unwrap().is_none());
+    assert_eq!(d.app.open_marks.lock().unwrap().len(), 1);
+
+    // Pause keeps waiting marks; Undo returns recording to Take 1 in Segment 1.
+    d.pause();
+    d.say(2_000);
+    assert_eq!(d.app.open_marks.lock().unwrap().len(), 1);
+    let undone = undo_when_idle_impl(&d.app).unwrap();
+    assert_eq!(undone.segments.len(), 1);
+    assert_eq!(undone.recording_take_id, Some(1));
+
+    // Resume and record one group into Take 1: the waiting mark settles at the resume join.
+    d.resume();
+    d.say(1_500);
+    let after = d.project();
+    assert!(d.app.open_marks.lock().unwrap().is_empty());
+    let take1 = &after.segments[0].takes[0];
+    assert_eq!(take1.markers.len(), 1);
+    assert_eq!(take1.markers[0].take_id, take1.id);
+    assert_eq!(take1.markers[0].position_ms, 5_000);
+}

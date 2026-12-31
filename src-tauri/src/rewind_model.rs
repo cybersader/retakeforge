@@ -16,6 +16,9 @@ enum Press {
     Segment {
         at: u64,
     },
+    RecordHere {
+        at: u64,
+    },
     /// These groups, and the running Take ends if they are in it.
     Discard {
         at: u64,
@@ -321,6 +324,16 @@ impl Story {
                 }
                 self.running = None;
             }
+            Press::RecordHere { at } => {
+                if let Some(running) = self.running {
+                    if self.parts[running].groups.is_empty() {
+                        self.parts[running].began = Some(*at);
+                        return;
+                    }
+                    self.end_running(*at);
+                }
+                self.running = Some(self.begin(Fate::Good, Some(*at)));
+            }
             Press::Discard { at, groups } => {
                 for part in &mut self.parts {
                     if part.groups.iter().any(|g| groups.contains(&g.seq)) {
@@ -509,6 +522,86 @@ fn every_group_is_where_the_presses_say_after_every_step() {
     }
 }
 
+fn recording_place(project: &Project) -> Option<u64> {
+    project
+        .recording_take_id
+        .and_then(|id| {
+            project
+                .segments
+                .iter()
+                .find(|s| s.takes.iter().any(|t| t.id == id))
+                .map(|s| s.id)
+        })
+        .or(project
+            .recording_segment_id
+            .filter(|id| project.segments.iter().any(|s| s.id == *id)))
+        .or(project.segments.last().map(|s| s.id))
+}
+
+fn segment_of_group(project: &Project, seq: u64) -> Option<u64> {
+    project.segments.iter().find_map(|s| {
+        s.takes
+            .iter()
+            .any(|t| {
+                t.duration_ms > 0
+                    && (t.buffer_range.first_gop_index..=t.buffer_range.last_gop_index)
+                        .contains(&seq)
+            })
+            .then_some(s.id)
+    })
+}
+
+fn say_and_check_place(
+    d: &mut Desk,
+    ms: u64,
+    after_resume_place: &mut Option<u64>,
+    log: &[String],
+) -> Result<(), Difference> {
+    let before = d.project();
+    let before_len = d.app.saved_groups.lock().unwrap().0.len();
+    let expected = recording_place(&before);
+    d.say(ms);
+    let new_groups: Vec<SavedGroup> = {
+        let saved = d.app.saved_groups.lock().unwrap();
+        saved.0[before_len..].to_vec()
+    };
+    if new_groups.is_empty() {
+        return Ok(());
+    }
+    let after = d.project();
+    for g in &new_groups {
+        let claimed_by_rewind = before
+            .rewound
+            .as_ref()
+            .is_some_and(|r| r.open.is_some_and(|open| g.seq <= open) && g.pts_ms <= r.pressed_ms);
+        if claimed_by_rewind {
+            continue;
+        }
+        let landed = segment_of_group(&after, g.seq);
+        if landed != expected {
+            return Err((
+                log.len(),
+                format!(
+                    "{log:#?}\ngroup {} landed in segment {landed:?}, expected {expected:?}",
+                    g.seq
+                ),
+            ));
+        }
+        if let Some(resumed_seg) = after_resume_place.take() {
+            if landed != Some(resumed_seg) {
+                return Err((
+                    log.len(),
+                    format!(
+                        "{log:#?}\nafter Resume, group {} landed in segment {landed:?}, expected {resumed_seg}",
+                        g.seq
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn play(seed: u64) -> Result<(), Difference> {
     {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -529,10 +622,13 @@ fn play(seed: u64) -> Result<(), Difference> {
         };
         let mut log = vec![format!("seed {seed}")];
         let mut stopped = false;
+        let mut after_resume_place: Option<u64> = None;
+        let mut undo_groups: Vec<usize> = Vec::new();
+        let mut redo_groups: Vec<usize> = Vec::new();
         for turn in 0..26 {
-            let action = dice(20);
+            let action = dice(21);
             if !stopped {
-                d.say(37);
+                say_and_check_place(&mut d, 37, &mut after_resume_place, &log)?;
                 record.arrived(&d);
             }
             let project = d.project();
@@ -562,7 +658,7 @@ fn play(seed: u64) -> Result<(), Difference> {
             let paused = d.app.is_paused.load(SeqCst);
             let press = match action {
                 0..=5 if !stopped => {
-                    d.say(dice(4_500));
+                    say_and_check_place(&mut d, dice(4_500), &mut after_resume_place, &log)?;
                     None
                 }
                 6 | 7 if !stopped => {
@@ -579,23 +675,91 @@ fn play(seed: u64) -> Result<(), Difference> {
                     Some(Press::Rewind(press))
                 }
                 8..=10 => {
+                    let step_proj = d
+                        .app
+                        .undo_stack
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .map(|s| s.project.clone());
                     if undo_impl(&d.app).is_ok() {
-                        record.step(true);
+                        if let Some(step_proj) = step_proj {
+                            record.step(true);
+                            let pushed_at = undo_groups.pop();
+                            redo_groups.push(record.groups);
+                            if paused {
+                                if let Some(gcount) = pushed_at {
+                                    if gcount == record.groups
+                                        && step_proj.recording_run == project.recording_run
+                                        && matches!(step_proj.status, ProjectStatus::Recording)
+                                    {
+                                        let got = recording_place(&d.project());
+                                        let want = recording_place(&step_proj);
+                                        if got != want {
+                                            return Err((
+                                                log.len(),
+                                                format!(
+                                                    "{log:#?}\npaused undo left recording place {got:?}, step had {want:?}"
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if after_resume_place.is_some() {
+                            after_resume_place = recording_place(&d.project());
+                        }
                     }
                     None
                 }
                 11 | 12 => {
+                    let step_proj = d
+                        .app
+                        .redo_stack
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .map(|s| s.project.clone());
                     if redo_impl(&d.app).is_ok() {
-                        record.step(false);
+                        if let Some(step_proj) = step_proj {
+                            record.step(false);
+                            let pushed_at = redo_groups.pop();
+                            undo_groups.push(record.groups);
+                            if paused {
+                                if let Some(gcount) = pushed_at {
+                                    if gcount == record.groups
+                                        && step_proj.recording_run == project.recording_run
+                                        && matches!(step_proj.status, ProjectStatus::Recording)
+                                    {
+                                        let got = recording_place(&d.project());
+                                        let want = recording_place(&step_proj);
+                                        if got != want {
+                                            return Err((
+                                                log.len(),
+                                                format!(
+                                                    "{log:#?}\npaused redo left recording place {got:?}, step had {want:?}"
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if after_resume_place.is_some() {
+                            after_resume_place = recording_place(&d.project());
+                        }
                     }
                     None
                 }
                 13 if !stopped && paused => {
                     d.resume();
+                    after_resume_place = recording_place(&d.project());
                     None
                 }
                 13 if !stopped => {
                     d.pause();
+                    after_resume_place = None;
                     None
                 }
                 14 | 15 if !stopped => {
@@ -638,12 +802,26 @@ fn play(seed: u64) -> Result<(), Difference> {
                         Press::Nothing
                     })
                 }
+                20 if !stopped && !project.segments.is_empty() => {
+                    let to = &project.segments[dice(project.segments.len() as u64) as usize];
+                    let done = record_into_segment_impl(&d.app.project, to.id);
+                    stamped(&d, done);
+                    Some(Press::RecordHere { at })
+                }
                 _ => None,
             };
             log.push(format!("{turn}: {action} at {at} {press:?}"));
             record.arrived(&d);
             if let Some(press) = press {
-                record.pressed(press, begins(&project), (had, steps(&d)));
+                let now_steps = steps(&d);
+                if now_steps > had {
+                    undo_groups.push(record.groups);
+                    redo_groups.clear();
+                }
+                record.pressed(press, begins(&project), (had, now_steps));
+                if after_resume_place.is_some() {
+                    after_resume_place = recording_place(&d.project());
+                }
             }
             let now = d.project();
             let short: Vec<_> = now
