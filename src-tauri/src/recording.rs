@@ -2348,7 +2348,7 @@ mod tests {
         use crate::types::MarkerBehavior;
         for behavior in [
             MarkerBehavior::RetryTake {
-                rewind_to_marker: false,
+                rewind_to_marker: 0,
             },
             MarkerBehavior::NewTake,
         ] {

@@ -1104,7 +1104,7 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
                 1,
                 None,
                 &MarkerBehavior::RetryTake {
-                    rewind_to_marker: false,
+                    rewind_to_marker: 0,
                 },
             );
         }
