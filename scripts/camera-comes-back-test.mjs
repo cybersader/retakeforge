@@ -267,12 +267,115 @@ export async function cameraComesBackTest(page, base) {
       await until("start screen opened", () => document.querySelector('[data-rf-start-delay="true"]')?.disabled === false);
       outcomes[system] = {
         saysStartScreen: /start screen/i.test(text),
+        mentionsPrivacy: /Privacy/i.test(text),
         hasChooseBtn,
       };
     }
     return {
-      PASS: Object.values(outcomes).every(o => o.saysStartScreen && !o.hasChooseBtn),
+      PASS: Object.values(outcomes).every(o => o.saysStartScreen && !o.mentionsPrivacy && !o.hasChooseBtn),
       outcomes,
+    };
+  });
+
+  await run("hungTeardownUnlocksAfterFiveSecondsWithOutlineOnStartAgain", async () => {
+    await startAt(9, "desk");
+    await fix("holdReply", "stop", false);
+    await loseCamera(true);
+    await fix("setNoDevices", false);
+
+    await press("Enter");
+    await until("Start again disabled while waiting", () => document.querySelector('[data-rf-start-again="true"]')?.disabled === true);
+    await until("buttons unlock after 5 s limit", () => document.querySelector('[data-rf-start-again="true"]')?.disabled === false, 8_000);
+    await sleep(150);
+    const after = await page.evaluate(() => ({
+      active: document.activeElement?.textContent?.trim() ?? "",
+      text: document.body.innerText,
+      chooseDisabled: Boolean(document.querySelector('[data-rf-choose-camera="true"]')?.disabled),
+    }));
+    await fix("releaseReply");
+    await sleep(150);
+    await press("Enter");
+    await until("recovers after teardown finishes", () => document.querySelector('[data-rf-hold-note="true"]')?.textContent?.includes("9 seconds"));
+    await fix("advance", 9_000);
+    await liveAt(9);
+    return {
+      PASS: after.active === "Start again"
+        && !after.chooseDisabled
+        && after.text.includes("The old camera is still closing. Wait a moment, then press Start again."),
+      after,
+    };
+  });
+
+  await run("screenBecomesSharedDuringRestartNeverAsksForLivePicture", async () => {
+    await startAt(9, "desk");
+    await loseCamera(true);
+    await fix("setNoDevices", false);
+    const beforeLive = (await state()).liveStillRequests;
+
+    // Hold the post-open describe so reviewPort answers "ready" while port.step("describe") is pending, then flip the screen to shared.
+    await fix("holdReply", "describe", false);
+    await press("Enter");
+    await until("pre-open describe held", () => window.__RF_CAPTURE_FIXTURE__.getState().replyHeld);
+    await page.evaluate(() => {
+      window.__RF_CAPTURE_FIXTURE__.releaseReply();
+      window.__RF_CAPTURE_FIXTURE__.holdReply("describe", false);
+    });
+    await until("post-open describe held", () => window.__RF_CAPTURE_FIXTURE__.getState().replyHeld);
+    await sleep(200);
+    await fix("setSurface", "room_tv", { remount: false });
+    await fix("changeScreens");
+    await fix("releaseReply");
+
+    await until("filling on shared screen", () => document.querySelector('[data-rf-hold-note="true"]')?.textContent?.includes("9 seconds"));
+    const duringFill = await page.evaluate(() => ({
+      why: document.querySelector('[data-rf-why="true"]')?.textContent?.trim() ?? "",
+      liveElements: document.querySelectorAll('[data-rf-live-host] video, [data-rf-live-host] canvas').length,
+      heldFrames: document.querySelectorAll('[data-rf-held-frame]').length,
+      moreBtn: Boolean(document.querySelector('[data-rf-more-trigger]')),
+      clipsBtn: Boolean(document.querySelector('[data-rf-review-clips], [data-rf-saved-clips]')),
+    }));
+    await fix("advance", 9_000);
+    await liveAt(9);
+    const after = await state();
+
+    return {
+      PASS: duringFill.why === "Others may see this screen, so the live picture stays off."
+        && duringFill.liveElements === 0
+        && duringFill.heldFrames === 0
+        && !duringFill.moreBtn
+        && !duringFill.clipsBtn
+        && after.liveStillRequests === beforeLive
+        && after.configuredDelayMs === 9000,
+      duringFill,
+      liveStillDelta: after.liveStillRequests - beforeLive,
+      delayMs: after.configuredDelayMs,
+    };
+  });
+
+  await run("saveRunningWhenCameraDropsFinishesWithoutCoveringTopButtons", async () => {
+    await startAt(9, "desk");
+    await fix("setSaveDelay", 1500);
+    await press("s");
+    await until("save started", () => Boolean(document.querySelector(".rf-save-receipt")));
+    await fix("setNoDevices", true);
+    await fix("dropCamera");
+    await until("stopped screen while save finishes", () => Boolean(document.querySelector('[data-rf-start-again="true"]')));
+    await until("save committed on stopped screen", () => document.querySelector(".rf-save-receipt")?.textContent?.includes("Saved clip"), 10_000);
+    await until("Saved clips count updated", () => document.querySelector('[data-rf-review-clips="true"]')?.textContent?.includes("Saved clips (5)"), 5_000);
+    await snap("05-save-receipt-on-stopped");
+    const layout = await page.evaluate(() => {
+      const top = document.querySelector(".rf-cap-top-actions")?.getBoundingClientRect();
+      const receipt = document.querySelector(".rf-save-receipt")?.getBoundingClientRect();
+      return {
+        receiptText: document.querySelector(".rf-save-receipt")?.textContent?.trim() ?? "",
+        topBottom: top?.bottom ?? 0,
+        receiptTop: receipt?.top ?? 0,
+        clearOfTopActions: Boolean(top && receipt && receipt.top >= top.bottom - 1),
+      };
+    });
+    return {
+      PASS: layout.receiptText.includes("Saved clip") && layout.clearOfTopActions,
+      layout,
     };
   });
 
