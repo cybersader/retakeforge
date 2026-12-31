@@ -980,6 +980,7 @@ enum WaitingCmd {
     Rewind {
         paused_at_press: bool,
         pressed_at_ms: u64,
+        pressed_open: u64,
     },
     PausedUndo,
     PausedRedo,
@@ -1111,15 +1112,21 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
         WaitingCmd::Rewind {
             paused_at_press,
             pressed_at_ms,
+            pressed_open,
         } => {
-            let extra = if paused_at_press || d.app.is_paused.load(SeqCst) {
-                0
+            let (at_ms, open) = if paused_at_press {
+                (d.now_ms, d.app.buffer.next_seq())
             } else {
-                d.now_ms.saturating_sub(pressed_at_ms)
+                (pressed_at_ms, pressed_open)
             };
-            if let Ok((_, Some(before))) =
-                crate::rewind::press_in_memory(&d.app, d.now_ms + 30_000, 0, extra, paused_at_press)
-            {
+            if let Ok((_, Some(before))) = crate::rewind::press_in_memory(
+                &d.app,
+                at_ms + 30_000,
+                0,
+                at_ms,
+                open,
+                paused_at_press,
+            ) {
                 push_undo(&d.app, before);
             }
         }
@@ -1346,11 +1353,13 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
             }
             13 => {
                 let at = d.now_ms;
+                let open = d.app.buffer.next_seq();
                 enqueue_or_run(
                     &mut d,
                     WaitingCmd::Rewind {
                         paused_at_press: paused,
                         pressed_at_ms: at,
+                        pressed_open: open,
                     },
                     &mut waiting_cmds,
                     requested_ticket,

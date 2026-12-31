@@ -469,7 +469,9 @@ const LONGEST_WAIT_MS: u64 = 30_000;
 /// Rewind the recording by the seconds of the setting. The press was `age_ms` before `wall_ms`.
 pub fn press(app: &AppState, wall_ms: u64, age_ms: u64) -> Result<Project, String> {
     let paused = app.is_paused.load(SeqCst);
-    let (snap, before) = press_in_memory(app, wall_ms, age_ms, 0, paused)?;
+    let at_ms = app.stats.last_timestamp_ms.load(SeqCst);
+    let open = app.buffer.next_seq();
+    let (snap, before) = press_in_memory(app, wall_ms, age_ms, at_ms, open, paused)?;
     finish_press(app, snap, before)
 }
 
@@ -482,17 +484,17 @@ fn finish_press(app: &AppState, snap: Project, before: Option<Project>) -> Resul
 }
 
 /// Apply the in-memory Rewind cut without writing to disk so a `PauseBarrier` turn can be released
-/// before autosave. `press_wall_ms` is the wall clock at the press, `age_ms` is the press age before
-/// entering the barrier, and `extra_wait_ms` is stream time that elapsed while waiting on the barrier.
+/// before autosave. `press_wall_ms`, `at_ms`, and `open` are captured at the press before waiting
+/// on the barrier so Rewind never cuts late or claims footage from after a later Pause/Resume.
 pub fn press_in_memory(
     app: &AppState,
     press_wall_ms: u64,
     age_ms: u64,
-    extra_wait_ms: u64,
+    at_ms: u64,
+    open: u64,
     paused_at_press: bool,
 ) -> Result<(Project, Option<Project>), String> {
     let age_ms = age_ms.min(LONGEST_WAIT_MS);
-    let waited_ms = age_ms.saturating_add(extra_wait_ms).min(LONGEST_WAIT_MS);
     let seconds = app
         .settings
         .read()
@@ -506,9 +508,6 @@ pub fn press_in_memory(
             error.to_string()
         })?
         .default_rewind_seconds;
-    // The open group is named before the project is locked. If it is saved meanwhile, the Take knows it.
-    let open = app.buffer.next_seq();
-    let at_ms = app.stats.last_timestamp_ms.load(SeqCst);
     let mut project = app.project.write().map_err(|error| {
         tracing::warn!(
             target: "retakeforge::project",
@@ -525,7 +524,7 @@ pub fn press_in_memory(
     let press = Press {
         back_ms: (seconds_of(seconds) * 1000.0) as u64,
         // The seconds count from the press. What came while it waited is left out as well.
-        waited_ms,
+        waited_ms: age_ms,
         at_ms,
         wall_ms: press_wall_ms.saturating_sub(age_ms),
         open: (!paused).then_some(open),
@@ -576,33 +575,28 @@ pub fn press_in_memory(
 }
 
 /// Apply Rewind while waiting in order behind any pending PauseBarrier ticket, capturing the
-/// press clock and stream time before the wait so Rewind after Resume during a drain never cuts late.
+/// press clock, stream time, and open group before the wait so Rewind after Resume during a drain
+/// never cuts late or claims footage from a later pause epoch.
 pub async fn rewind_after_barrier(app: &AppState, age_ms: u64) -> Result<Project, String> {
     let paused_at_press = app.is_paused.load(SeqCst);
     let pressed_wall = wall_ms();
     let pressed_at_ms = app.stats.last_timestamp_ms.load(SeqCst);
+    let pressed_open = app.buffer.next_seq();
     let (snap, before) = {
         let _turn = app
             .pause_barrier
             .enter(app, crate::project_commands::PAUSE_WAIT_LIMIT)
             .await?;
-        let extra_wait_ms = if paused_at_press || app.is_paused.load(SeqCst) {
-            0
+        let (clock, at_ms, open) = if paused_at_press {
+            (
+                wall_ms(),
+                app.stats.last_timestamp_ms.load(SeqCst),
+                app.buffer.next_seq(),
+            )
         } else {
-            let stream_wait = app
-                .stats
-                .last_timestamp_ms
-                .load(SeqCst)
-                .saturating_sub(pressed_at_ms);
-            let wall_wait = wall_ms().saturating_sub(pressed_wall);
-            stream_wait.max(wall_wait)
+            (pressed_wall, pressed_at_ms, pressed_open)
         };
-        let clock = if paused_at_press {
-            wall_ms()
-        } else {
-            pressed_wall
-        };
-        let res = press_in_memory(app, clock, age_ms, extra_wait_ms, paused_at_press)?;
+        let res = press_in_memory(app, clock, age_ms, at_ms, open, paused_at_press)?;
         if let Some(ref before) = res.1 {
             commands::push_undo(app, before.clone());
         }
