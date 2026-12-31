@@ -59,8 +59,8 @@ pub enum RtmpEvent {
         /// Persistent source identity stamped at the ring insertion site.
         source_id: crate::buffer::SourceId,
         pts_ms: u64,
-        /// True on the first complete group built after a pause/resume transition.
-        after_pause: bool,
+        /// Pause epoch on the first complete group built after a pause/resume transition.
+        after_pause_epoch: Option<u64>,
         gop: QueuedGop,
     },
     /// Every complete group built before Pause `epoch` is already ahead of this in the queue.
@@ -73,6 +73,7 @@ pub enum RtmpEvent {
         new_segment: bool,
         press_ms: Option<u64>,
         ticket: u64,
+        recording_run: u64,
     },
     /// The recording is so far behind that a group no longer fits into the queue. It is lost.
     GroupLost,
@@ -81,6 +82,10 @@ pub enum RtmpEvent {
 /// Footage that may wait for a slow disk. It is shared with the buffer, but the buffer lets go of
 /// it earlier, so without a limit high bitrates and long keyframe intervals could fill the memory.
 const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum queued GOP events; control events (`PauseReached`, `ResumeReached`, `StreamStopped`,
+/// `GroupLost`) have dedicated extra capacity so they never push out the oldest queued GOP.
+const MAX_QUEUED_GROUPS: usize = 100;
+const CONTROL_EVENT_SLOTS: usize = 256;
 
 /// A group on its way to the recording, shared with the buffer.
 #[derive(Debug, Clone)]
@@ -101,12 +106,14 @@ impl std::ops::Deref for QueuedGop {
 #[derive(Debug)]
 struct QueuedBytes {
     total: Arc<AtomicUsize>,
+    groups: Arc<AtomicUsize>,
     bytes: usize,
 }
 
 impl Drop for QueuedBytes {
     fn drop(&mut self) {
         self.total.fetch_sub(self.bytes, Ordering::SeqCst);
+        self.groups.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -114,18 +121,25 @@ impl Drop for QueuedBytes {
 struct EventQueue {
     events: broadcast::Sender<RtmpEvent>,
     waiting: Arc<AtomicUsize>,
+    waiting_groups: Arc<AtomicUsize>,
+    max_groups: usize,
     max_bytes: usize,
 }
 
 impl EventQueue {
     fn new() -> Self {
+        Self::with_limits(MAX_QUEUED_GROUPS, MAX_QUEUED_BYTES)
+    }
+
+    fn with_limits(max_groups: usize, max_bytes: usize) -> Self {
         Self {
-            // Room for 100 groups, over a minute with the usual keyframe interval. A slow disk may
-            // hold up one save for seconds, and a full queue ends the recording. That is why
-            // nothing is sent for single packets.
-            events: broadcast::channel(100).0,
+            // Room for `max_groups` GOPs plus dedicated slots for control events so PauseReached,
+            // ResumeReached, StreamStopped, and GroupLost never evict a queued GOP.
+            events: broadcast::channel(max_groups + CONTROL_EVENT_SLOTS).0,
             waiting: Arc::default(),
-            max_bytes: MAX_QUEUED_BYTES,
+            waiting_groups: Arc::default(),
+            max_groups,
+            max_bytes,
         }
     }
 
@@ -133,17 +147,32 @@ impl EventQueue {
         self.events.send(event).unwrap_or(0)
     }
 
-    /// One group always fits, however large it is.
-    fn send_group(&self, pushed: PushedGop, item: Arc<SequencedGop>, after_pause: bool) {
+    /// One group always fits (even if larger than `max_bytes`), up to `max_groups`.
+    fn send_group(
+        &self,
+        pushed: PushedGop,
+        item: Arc<SequencedGop>,
+        after_pause_epoch: Option<u64>,
+    ) {
         let bytes = item.gop.total_size();
-        let before = self.waiting.fetch_add(bytes, Ordering::SeqCst);
+        let before_bytes = self.waiting.fetch_add(bytes, Ordering::SeqCst);
+        let before_groups = self.waiting_groups.fetch_add(1, Ordering::SeqCst);
         let waiting = Arc::new(QueuedBytes {
             total: self.waiting.clone(),
+            groups: self.waiting_groups.clone(),
             bytes,
         });
-        if before > 0 && before + bytes > self.max_bytes {
+        if before_groups >= self.max_groups
+            || (before_bytes > 0 && before_bytes + bytes > self.max_bytes)
+        {
             drop(waiting);
-            tracing::error!(name: "rf.queue_full", waiting_bytes = before, group = pushed.seq, "The recording is too far behind");
+            tracing::error!(
+                name: "rf.queue_full",
+                waiting_bytes = before_bytes,
+                waiting_groups = before_groups,
+                group = pushed.seq,
+                "The recording is too far behind"
+            );
             let _ = self.send(RtmpEvent::GroupLost);
             return;
         }
@@ -153,7 +182,7 @@ impl EventQueue {
             epoch_id: pushed.epoch_id,
             source_id: pushed.source_id,
             pts_ms: item.gop.pts.as_millis() as u64,
-            after_pause,
+            after_pause_epoch,
             gop: QueuedGop {
                 item,
                 _waiting: waiting,
@@ -325,6 +354,7 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
         &self,
         new_segment: bool,
         press_ms: Option<u64>,
+        recording_run: u64,
         begin: F,
     ) -> Result<usize, String>
     where
@@ -336,6 +366,7 @@ impl<B: GopBuffer + Send + Sync + 'static> RtmpServer<B> {
                 new_segment,
                 press_ms,
                 ticket,
+                recording_run,
             })),
             None => Ok(0),
         }
@@ -553,7 +584,7 @@ impl Drop for PublisherLease {
 struct CompletedClientGop {
     gop: Gop,
     builder_generation: u64,
-    after_pause: bool,
+    after_pause_epoch: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -565,8 +596,8 @@ struct GenerationTrackedGopBuilder {
     next_aac_header: Option<Vec<u8>>,
     /// `StreamStats::pauses` when the last packet arrived.
     pauses: u64,
-    /// True once the builder was reset after a pause, until the next completed GOP consumes it.
-    after_pause: bool,
+    /// Pause epoch once the builder was reset after a pause, until the next completed GOP consumes it.
+    after_pause_epoch: Option<u64>,
 }
 
 impl GenerationTrackedGopBuilder {
@@ -581,12 +612,12 @@ impl GenerationTrackedGopBuilder {
             next_avc_header: None,
             next_aac_header: None,
             pauses,
-            after_pause: false,
+            after_pause_epoch: None,
         }
     }
 
     fn mark_after_pause(&mut self) {
-        self.after_pause = true;
+        self.after_pause_epoch = Some(self.pauses.max(1));
     }
 
     fn is_empty(&self) -> bool {
@@ -656,7 +687,7 @@ impl GenerationTrackedGopBuilder {
             gop,
             builder_generation: completed_generation
                 .expect("a completed GOP always had a sampled partial generation"),
-            after_pause: std::mem::take(&mut self.after_pause),
+            after_pause_epoch: self.after_pause_epoch.take(),
         })
     }
 
@@ -676,7 +707,7 @@ impl GenerationTrackedGopBuilder {
         Some(CompletedClientGop {
             gop,
             builder_generation: generation,
-            after_pause: std::mem::take(&mut self.after_pause),
+            after_pause_epoch: self.after_pause_epoch.take(),
         })
     }
 }
@@ -720,7 +751,7 @@ fn publish_completed_gop_locked<B: GopBuffer + Send + Sync>(
 ) {
     let gop_pts_ms = completed.gop.pts.as_millis() as u64;
     let gop_duration_us = completed.gop.duration.as_micros() as u64;
-    let after_pause = completed.after_pause;
+    let after_pause_epoch = completed.after_pause_epoch;
     let push_start = std::time::Instant::now();
     let Some((pushed, item)) = push_completed_if_current(buffer.as_ref(), completed) else {
         return;
@@ -750,7 +781,7 @@ fn publish_completed_gop_locked<B: GopBuffer + Send + Sync>(
         );
     }
 
-    event_tx.send_group(pushed, item, after_pause);
+    event_tx.send_group(pushed, item, after_pause_epoch);
 }
 
 async fn publish_completed_gop<B: GopBuffer + Send + Sync>(
@@ -1610,7 +1641,7 @@ mod tests {
                 is_video: true,
             });
             let (pushed, item) = buffer.push_shared(gop);
-            queue.send_group(pushed, item, false);
+            queue.send_group(pushed, item, None);
         };
         for second in 0..3 {
             group(second, 1_000);
@@ -2152,7 +2183,7 @@ mod tests {
         let (pushed, item) = buffer.push_shared(gop);
         let queue = EventQueue::new();
         let mut events = queue.events.subscribe();
-        queue.send_group(pushed, item, false);
+        queue.send_group(pushed, item, None);
         let event = events.try_recv().unwrap();
         assert!(gop_generation_is_current(
             pushed.generation,
@@ -2314,7 +2345,7 @@ mod tests {
             rx.try_recv(),
             Ok(RtmpEvent::GopPushed {
                 seq: 0,
-                after_pause: false,
+                after_pause_epoch: None,
                 ..
             })
         ));
@@ -2327,5 +2358,90 @@ mod tests {
         ));
         assert!(matches!(rx.try_recv(), Ok(RtmpEvent::StreamStopped { .. })));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn pause_reached_with_full_group_queue_does_not_evict_oldest_group() {
+        let buffer = RingBuffer::new(BufferConfig::default());
+        let queue = EventQueue::with_limits(3, 1024 * 1024);
+        let mut rx = queue.events.subscribe();
+
+        let push = |sec: u64| {
+            let mut gop = Gop::new(
+                Duration::from_secs(sec),
+                Duration::from_secs(sec),
+                Duration::from_secs(1),
+            );
+            gop.frames.push(crate::video::MediaFrame {
+                data: vec![sec as u8; 512],
+                timestamp_ms: (sec * 1000) as u32,
+                is_video: true,
+            });
+            let (pushed, item) = buffer.push_shared(gop);
+            queue.send_group(pushed, item, None);
+        };
+
+        // Fill the group queue to its exact limit (3 groups).
+        for sec in 0..3 {
+            push(sec);
+        }
+        assert_eq!(queue.waiting_groups.load(Ordering::SeqCst), 3);
+
+        // Control events (PauseReached, ResumeReached, StreamStopped) have slots of their own
+        // and must NOT push out seq 0 when the group queue is full.
+        assert_eq!(
+            queue.send(RtmpEvent::PauseReached {
+                epoch: 1,
+                ticket: 1
+            }),
+            1
+        );
+        assert_eq!(
+            queue.send(RtmpEvent::ResumeReached {
+                new_segment: true,
+                press_ms: Some(3000),
+                ticket: 2,
+                recording_run: 1,
+            }),
+            1
+        );
+        // A 4th GOP beyond max_groups emits GroupLost without evicting seq 0..2.
+        push(3);
+        assert_eq!(
+            queue.send(RtmpEvent::StreamStopped { last_pts_ms: 4000 }),
+            1
+        );
+
+        for expected_seq in 0..3 {
+            assert!(
+                matches!(
+                    rx.try_recv(),
+                    Ok(RtmpEvent::GopPushed { seq, .. }) if seq == expected_seq
+                ),
+                "expected queued GOP {expected_seq} without lag/eviction"
+            );
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RtmpEvent::PauseReached {
+                epoch: 1,
+                ticket: 1
+            })
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RtmpEvent::ResumeReached {
+                new_segment: true,
+                ticket: 2,
+                recording_run: 1,
+                ..
+            })
+        ));
+        assert!(matches!(rx.try_recv(), Ok(RtmpEvent::GroupLost)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RtmpEvent::StreamStopped { last_pts_ms: 4000 })
+        ));
+        assert_eq!(queue.waiting_groups.load(Ordering::SeqCst), 0);
     }
 }

@@ -26,9 +26,25 @@ fn takes(project: &mut Project) -> impl Iterator<Item = &mut Take> {
 /// Set a mark at this moment of the recording. Returns the project from before if it changed, for Undo.
 /// Before the first group there is no Take to change, and `settle` returns it.
 pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Project>, String> {
+    set_at(
+        app,
+        behavior,
+        project_commands::press_stream_ms(app),
+        app.stats.pauses.load(SeqCst),
+    )
+}
+
+/// Set a mark at a previously captured press moment (`pressed_at_ms`, `pressed_pause_epoch`) so a
+/// mark that waited on `PauseBarrier` still lands on the picture from when the key was pressed.
+pub fn set_at(
+    app: &AppState,
+    behavior: Option<MarkerBehavior>,
+    pressed_at_ms: Option<u64>,
+    pressed_pause_epoch: u64,
+) -> Result<Option<Project>, String> {
     let mut project = app.project.write().map_err(|e| e.to_string())?;
     let mut open = app.open_marks.lock().map_err(|e| e.to_string())?;
-    let Some(at_ms) = project_commands::press_stream_ms(app) else {
+    let Some(at_ms) = pressed_at_ms else {
         return Ok(None);
     };
     if !app.assignment_started.load(SeqCst) {
@@ -51,7 +67,7 @@ pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Pr
     // While it is paused nothing arrives for the Take, so the mark is at its end and stays there.
     let paused = app.is_paused.load(SeqCst);
     // After a pause the Take goes on at its end, whatever the clock says.
-    let since = if paused || app.resume_pending.load(SeqCst) {
+    let since = if paused || app.resume_pending.load(SeqCst) != 0 {
         0
     } else {
         at_ms.saturating_sub(app.last_group_end_ms.load(SeqCst))
@@ -68,7 +84,7 @@ pub fn set(app: &AppState, behavior: Option<MarkerBehavior>) -> Result<Option<Pr
     if !(paused && shown) {
         open.push(OpenMark {
             at_ms,
-            pause_epoch: app.stats.pauses.load(SeqCst),
+            pause_epoch: pressed_pause_epoch,
             marker,
             shown,
         });

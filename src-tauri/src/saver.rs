@@ -98,7 +98,8 @@ pub fn run(app: &AppState) {
 mod tests {
     use super::*;
     use crate::project_commands::{
-        create_project_impl, open_project_impl, project_dir_for, rename_segment_impl,
+        create_project_impl, open_project_impl, open_project_with_options, project_dir_for,
+        rename_segment_impl,
     };
 
     #[test]
@@ -197,5 +198,54 @@ mod tests {
         let create_err = create_project_impl(&app, "Project C").unwrap_err();
         assert!(create_err.starts_with(crate::project_commands::SAVE_BEFORE_SWITCH_PREFIX));
         assert!(!project_dir_for(&app.data_dir, id_b + 1).exists());
+
+        // Deliberate second press ("Open anyway and lose the unsaved change") succeeds.
+        open_project_with_options(&app, id_b, true).unwrap();
+        assert_eq!(app.project.read().unwrap().id, id_b);
+        assert!(!app.autosave_failed.load(SeqCst));
+        assert!(!app.saver.is_wanted());
+        assert_eq!(std::fs::read(&path_b).unwrap(), bytes_b_before);
+    }
+
+    #[test]
+    fn stop_during_running_save_keeps_final_change_when_opening_another_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppState::new(dir.path().to_path_buf());
+        let id_a = create_project_impl(&app, "Project A").unwrap().id;
+        let id_b = create_project_impl(&app, "Project B").unwrap().id;
+        open_project_impl(&app, id_a).unwrap();
+        crate::project_commands::create_segment_impl(&app.project).unwrap();
+        rename_segment_impl(&app.project, 1, "Before stop").unwrap();
+        app.slow_save_ms.store(250, SeqCst);
+
+        // Start a slow background save of "Before stop".
+        std::thread::scope(|scope| {
+            let saving = scope.spawn(|| autosave_project(&app));
+            // Wait until the slow save has already read "Before stop" and is writing it.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while app.saves.load(SeqCst) == 0 {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // While that save is still in flight, final groups / stop mutate A and ask for another save.
+            rename_segment_impl(&app.project, 1, "Final groups after stop").unwrap();
+            app.saver.ask();
+            // Old slow save finishes; it must NOT clear the newer saver request!
+            saving.join().unwrap();
+        });
+
+        assert!(
+            app.saver.is_wanted(),
+            "old save completing must not erase a newer saver.ask() request"
+        );
+        app.slow_save_ms.store(0, SeqCst);
+        open_project_impl(&app, id_b).unwrap();
+
+        let saved_a = crate::storage::load_project(&project_dir_for(&app.data_dir, id_a)).unwrap();
+        assert_eq!(
+            saved_a.segments[0].label.as_deref(),
+            Some("Final groups after stop"),
+            "final change queued during slow save must be flushed before opening project B"
+        );
     }
 }

@@ -1488,18 +1488,19 @@ pub async fn resume_buffer(
         settings.pause_creates_segment
     };
     let press_ms = crate::project_commands::press_stream_ms(&state);
+    let recording_run = state.project.read().map(|p| p.recording_run).unwrap_or(0);
     let mut was_paused = false;
     let mut immediate_project = None;
     let mut deferred_ticket: Option<u64> = None;
     let sent = state
         .rtmp_server
-        .resume_and_fence(creates_segment, press_ms, || {
+        .resume_and_fence(creates_segment, press_ms, recording_run, || {
             if creates_segment && state.pause_barrier.is_pending() {
                 let armed = state.assignment_started.load(Ordering::SeqCst);
                 if !state.is_paused.swap(false, Ordering::SeqCst) {
                     return Ok(None);
                 }
-                state.resume_pending.store(false, Ordering::SeqCst);
+                state.resume_pending.store(0, Ordering::SeqCst);
                 was_paused = true;
                 if armed {
                     let ticket = state.pause_barrier.request_next();
@@ -1522,7 +1523,8 @@ pub async fn resume_buffer(
     }
     if let Some(ticket) = deferred_ticket {
         if sent == 0 {
-            immediate_project = crate::recording::resume_reached(&state, true, press_ms, ticket);
+            immediate_project =
+                crate::recording::resume_reached(&state, true, press_ms, ticket, recording_run);
         }
     }
 

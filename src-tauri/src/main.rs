@@ -93,10 +93,10 @@ pub struct AppState {
     /// Counts the streams since launch. Group numbers go on across a reconnect, so this is what
     /// tells the page that a new stream began.
     pub stream_session: AtomicU64,
-    /// One-shot latch: pause-to-resume (continue mode) arms this before un-pausing, and the
-    /// first assigned GOP after resume consumes it via atomic swap so the recording take
-    /// continues across the pause instead of auto-splitting on the resume PTS jump. Runtime only.
-    pub resume_pending: Arc<AtomicBool>,
+    /// Pause-epoch latch (`0` = idle, `> 0` = pause epoch of the pending continue-mode resume).
+    /// Cleared only by the first assigned GOP of the matching pause epoch so an earlier Resume's
+    /// queued GOP cannot clear a later Resume's latch. Runtime only.
+    pub resume_pending: Arc<AtomicU64>,
     /// Markers placed by the user during recording
     pub markers: std::sync::RwLock<Vec<Marker>>,
     /// Counter for generating unique marker IDs
@@ -473,7 +473,7 @@ impl AppState {
             open_marks: std::sync::Mutex::new(Vec::new()),
             last_group_end_ms: AtomicU64::new(0),
             stream_session: AtomicU64::new(0),
-            resume_pending: Arc::new(AtomicBool::new(false)),
+            resume_pending: Arc::new(AtomicU64::new(0)),
             markers: std::sync::RwLock::new(Vec::new()),
             next_marker_id: AtomicU64::new(1),
             edit_state: std::sync::RwLock::new(edit::EditState::new()),
@@ -1290,7 +1290,7 @@ fn main() {
                             generation,
                             epoch_id,
                             pts_ms,
-                            after_pause,
+                            after_pause_epoch,
                             gop,
                             source_id,
                         }) => {
@@ -1340,7 +1340,7 @@ fn main() {
                                     source_id,
                                     pts_ms,
                                     from_queue: true,
-                                    after_pause,
+                                    after_pause_epoch,
                                     gop: &gop,
                                 },
                             );
@@ -1361,6 +1361,7 @@ fn main() {
                             let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
                             let snap = recording::pause_reached(&st, epoch, ticket);
                             drop(event_apply);
+                            st.pause_barrier.yield_to_commands().await;
                             if let Some(p) = snap {
                                 st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
@@ -1370,11 +1371,19 @@ fn main() {
                             new_segment,
                             press_ms,
                             ticket,
+                            recording_run,
                         }) => {
                             let st = app_handle.state::<AppState>();
                             let event_apply = st.rtmp_server.lock_event_apply_transaction().await;
-                            let snap = recording::resume_reached(&st, new_segment, press_ms, ticket);
+                            let snap = recording::resume_reached(
+                                &st,
+                                new_segment,
+                                press_ms,
+                                ticket,
+                                recording_run,
+                            );
                             drop(event_apply);
+                            st.pause_barrier.yield_to_commands().await;
                             if let Some(p) = snap {
                                 st.saver.ask();
                                 let _ = app_handle.emit("project-updated", &p);
@@ -1806,10 +1815,13 @@ fn main() {
                     tauri::async_runtime::spawn(async move {
                         // First of all, a recording ends as it does when OBS stops, and the newest
                         // project is written. Nothing below may come before that.
+                        let deadline = std::time::Instant::now() + recording::EXIT_LIMIT;
                         let recorder = app_handle.clone();
-                        let _no_new_stream = recording::end_the_stream(&recorder.state()).await;
+                        let _no_new_stream =
+                            recording::end_the_stream(&recorder.state(), deadline).await;
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
                         let last = app_handle.clone();
-                        let saved = recording::in_time(recording::EXIT_LIMIT, move || {
+                        let saved = recording::in_time(left, move || {
                             recording::finish(&last.state())
                         });
                         if !saved.await {

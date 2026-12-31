@@ -667,7 +667,7 @@ fn play(seed: u64) -> Result<(), Difference> {
                         at_ms: at,
                         wall_ms: at + 30_000,
                         open: (!paused).then(|| d.app.buffer.next_seq()),
-                        just_resumed: d.app.resume_pending.load(SeqCst),
+                        just_resumed: d.app.resume_pending.load(SeqCst) != 0,
                     };
                     d.rewind();
                     Some(Press::Rewind(press))
@@ -951,7 +951,7 @@ enum QueuedEvent {
         epoch_id: u32,
         source_id: crate::buffer::SourceId,
         pts_ms: u64,
-        after_pause: bool,
+        after_pause_epoch: Option<u64>,
         gop: crate::video::Gop,
     },
     PauseReached {
@@ -962,13 +962,35 @@ enum QueuedEvent {
         new_segment: bool,
         press_ms: Option<u64>,
         ticket: u64,
+        recording_run: u64,
     },
 }
 
-/// Random model test with a delayed queue (simulating a slow disk): Pause, Resume, and Pause can
-/// happen while complete groups still wait in the queue. Checks for every group whether it was
-/// built before or after Pause, that every pre-pause group is preserved without wrong splits, and
-/// that with "Pause creates a Segment" waiting groups land in the Segment before the pause.
+enum WaitingCmd {
+    NewSegment,
+    Retry {
+        stale_seg: u64,
+    },
+    NewTake {
+        stale_seg: u64,
+    },
+    MarkerRetry {
+        stale_seg: u64,
+    },
+    Rewind {
+        paused_at_press: bool,
+        pressed_at_ms: u64,
+    },
+    PausedUndo,
+    PausedRedo,
+}
+
+/// Random model test with a delayed queue (simulating a slow disk): Pause, Resume, Pause, and
+/// capture commands (New Segment, Retry, New Take, Marker Run, Rewind, Undo, Redo) can all happen
+/// DURING the drain while complete groups still wait in the queue. Checks for every group whether
+/// it was built before or after Pause, that every pre-pause group is preserved without wrong
+/// splits, and that commands pressed during the drain run in FIFO order at their target ticket
+/// before the next post-pause group commits.
 #[test]
 fn every_group_is_where_the_presses_say_with_a_queued_slow_disk() {
     let mut differences: Vec<_> = (1..=500)
@@ -994,7 +1016,11 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
     d.lengths = (0..7).map(|_| 400 + dice(6) * 700).collect();
 
     let mut queue: std::collections::VecDeque<QueuedEvent> = std::collections::VecDeque::new();
-    let mut next_after_pause = false;
+    let mut waiting_cmds: std::collections::VecDeque<(u64, WaitingCmd)> =
+        std::collections::VecDeque::new();
+    let mut requested_ticket: u64 = 0;
+    let mut settled_ticket: u64 = 0;
+    let mut next_after_pause_epoch: Option<u64> = None;
     let mut built: Vec<(u64, u64)> = Vec::new(); // (seq, pause_epoch_when_built)
     let mut had_undo = false;
     let mut log = vec![format!(
@@ -1004,7 +1030,7 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
     let build_for = |d: &mut Desk,
                      ms: u64,
                      queue: &mut std::collections::VecDeque<QueuedEvent>,
-                     next_after_pause: &mut bool,
+                     next_after_pause_epoch: &mut Option<u64>,
                      built: &mut Vec<(u64, u64)>| {
         let until = d.now_ms + ms;
         while d.open_ms + d.group_ms <= until {
@@ -1032,14 +1058,14 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
                 ];
                 let pushed = d.app.buffer.push_next(gop.clone());
                 let epoch = d.app.stats.pauses.load(SeqCst);
-                let after_pause = std::mem::take(next_after_pause);
+                let after_pause_epoch = next_after_pause_epoch.take();
                 built.push((pushed.seq, epoch));
                 queue.push_back(QueuedEvent::Gop {
                     seq: pushed.seq,
                     epoch_id: pushed.epoch_id,
                     source_id: pushed.source_id,
                     pts_ms: d.open_ms,
-                    after_pause,
+                    after_pause_epoch,
                     gop,
                 });
                 d.open_ms = end_ms;
@@ -1053,8 +1079,78 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
         d.app.stats.last_timestamp_ms.store(until, SeqCst);
     };
 
-    let drain_one = |d: &Desk,
+    let run_cmd = |d: &mut Desk, cmd: WaitingCmd, had_undo: &mut bool| match cmd {
+        WaitingCmd::NewSegment => {
+            let before = d.project();
+            let done = create_segment_impl(&d.app.project);
+            mutated_stamped(&d.app, before, done).unwrap();
+        }
+        WaitingCmd::Retry { stale_seg } => {
+            let before = d.project();
+            let target = recording_place(&before).unwrap_or(stale_seg);
+            let done = retry_impl(&d.app.project, target);
+            mutated_stamped(&d.app, before, done).unwrap();
+        }
+        WaitingCmd::NewTake { stale_seg } => {
+            let before = d.project();
+            let target = recording_place(&before).unwrap_or(stale_seg);
+            let done = new_take_impl(&d.app.project, target);
+            mutated_stamped(&d.app, before, done).unwrap();
+        }
+        WaitingCmd::MarkerRetry { stale_seg } => {
+            let _ = crate::project_commands::execute_marker(
+                &d.app,
+                stale_seg,
+                1,
+                None,
+                &MarkerBehavior::RetryTake { reason: None },
+            );
+        }
+        WaitingCmd::Rewind {
+            paused_at_press,
+            pressed_at_ms,
+        } => {
+            let extra = if paused_at_press || d.app.is_paused.load(SeqCst) {
+                0
+            } else {
+                d.now_ms.saturating_sub(pressed_at_ms)
+            };
+            if let Ok((_, Some(before))) =
+                crate::rewind::press_in_memory(&d.app, d.now_ms + 30_000, 0, extra, paused_at_press)
+            {
+                push_undo(&d.app, before);
+            }
+        }
+        WaitingCmd::PausedUndo => {
+            if undo_when_idle_impl(&d.app).is_ok() {
+                *had_undo = true;
+            }
+        }
+        WaitingCmd::PausedRedo => {
+            if redo_when_idle_impl(&d.app).is_ok() {
+                *had_undo = true;
+            }
+        }
+    };
+
+    let flush_ready_cmds = |d: &mut Desk,
+                            waiting_cmds: &mut std::collections::VecDeque<(u64, WaitingCmd)>,
+                            settled_ticket: u64,
+                            had_undo: &mut bool| {
+        while waiting_cmds
+            .front()
+            .is_some_and(|(target, _)| *target <= settled_ticket)
+        {
+            let (_, cmd) = waiting_cmds.pop_front().unwrap();
+            run_cmd(d, cmd, had_undo);
+        }
+    };
+
+    let drain_one = |d: &mut Desk,
                      queue: &mut std::collections::VecDeque<QueuedEvent>,
+                     waiting_cmds: &mut std::collections::VecDeque<(u64, WaitingCmd)>,
+                     settled_ticket: &mut u64,
+                     had_undo: &mut bool,
                      log: &[String]|
      -> Result<bool, Difference> {
         let Some(event) = queue.pop_front() else {
@@ -1066,7 +1162,7 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
                 epoch_id,
                 source_id,
                 pts_ms,
-                after_pause,
+                after_pause_epoch,
                 gop,
             } => {
                 let before = d.project();
@@ -1079,7 +1175,7 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
                         source_id,
                         pts_ms,
                         from_queue: true,
-                        after_pause,
+                        after_pause_epoch,
                         gop: &gop,
                     },
                 );
@@ -1102,40 +1198,58 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
             }
             QueuedEvent::PauseReached { epoch, ticket } => {
                 let _ = recording::pause_reached(&d.app, epoch, ticket);
+                *settled_ticket = (*settled_ticket).max(ticket);
+                flush_ready_cmds(d, waiting_cmds, *settled_ticket, had_undo);
             }
             QueuedEvent::ResumeReached {
                 new_segment,
                 press_ms,
                 ticket,
+                recording_run,
             } => {
-                let _ = recording::resume_reached(&d.app, new_segment, press_ms, ticket);
+                let _ =
+                    recording::resume_reached(&d.app, new_segment, press_ms, ticket, recording_run);
+                *settled_ticket = (*settled_ticket).max(ticket);
+                flush_ready_cmds(d, waiting_cmds, *settled_ticket, had_undo);
             }
         }
         Ok(true)
     };
 
-    let drain_until_pause_settled = |d: &Desk,
-                                     queue: &mut std::collections::VecDeque<QueuedEvent>,
-                                     log: &[String]|
-     -> Result<(), Difference> {
-        while d.app.pause_barrier.is_pending() {
-            if !drain_one(d, queue, log)? {
-                return Err((log.len(), format!("{log:#?}\npause barrier never settled")));
-            }
-        }
-        Ok(())
-    };
-
-    for turn in 0..30 {
+    for turn in 0..35 {
         // Like `play()`, advance the live OBS stream clock by one frame tick per turn so
         // presses and post-pause keyframes have realistic monotonic timestamps.
-        build_for(&mut d, 37, &mut queue, &mut next_after_pause, &mut built);
-        let action = dice(14);
+        build_for(
+            &mut d,
+            37,
+            &mut queue,
+            &mut next_after_pause_epoch,
+            &mut built,
+        );
+        let action = dice(18);
         let paused = d.app.is_paused.load(SeqCst);
+        let enqueue_or_run = |d: &mut Desk,
+                              cmd: WaitingCmd,
+                              waiting_cmds: &mut std::collections::VecDeque<(u64, WaitingCmd)>,
+                              requested_ticket: u64,
+                              settled_ticket: u64,
+                              had_undo: &mut bool| {
+            if settled_ticket >= requested_ticket && waiting_cmds.is_empty() {
+                run_cmd(d, cmd, had_undo);
+            } else {
+                waiting_cmds.push_back((requested_ticket, cmd));
+            }
+        };
         match action {
             0..=3 => {
                 let ms = 500 + dice(5_000);
-                build_for(&mut d, ms, &mut queue, &mut next_after_pause, &mut built);
+                build_for(
+                    &mut d,
+                    ms,
+                    &mut queue,
+                    &mut next_after_pause_epoch,
+                    &mut built,
+                );
                 log.push(format!(
                     "{turn}: say {ms}ms (paused={paused}, q={})",
                     queue.len()
@@ -1144,13 +1258,21 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
             4..=6 => {
                 let n = dice(3) as usize;
                 for _ in 0..n {
-                    drain_one(&d, &mut queue, &log)?;
+                    drain_one(
+                        &mut d,
+                        &mut queue,
+                        &mut waiting_cmds,
+                        &mut settled_ticket,
+                        &mut had_undo,
+                        &log,
+                    )?;
                 }
                 log.push(format!("{turn}: drain {n} (q={})", queue.len()));
             }
             7..=9 if !paused => {
                 // Pause without draining the queue first (slow disk!).
                 if let Some(p) = recording::begin_pause(&d.app, true).unwrap() {
+                    requested_ticket = p.ticket;
                     queue.push_back(QueuedEvent::PauseReached {
                         epoch: p.epoch,
                         ticket: p.ticket,
@@ -1166,15 +1288,19 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
             7..=9 if paused => {
                 // Resume without draining the queue first (allows Pause -> Resume -> Pause while queue is full!).
                 d.open_ms = d.now_ms;
-                next_after_pause = true;
+                let cur_epoch = d.app.stats.pauses.load(SeqCst).max(1);
+                next_after_pause_epoch = Some(cur_epoch);
                 if pause_creates_segment && d.app.pause_barrier.is_pending() {
+                    let run_id = d.project().recording_run;
                     assert!(d.app.is_paused.swap(false, SeqCst));
-                    d.app.resume_pending.store(false, SeqCst);
+                    d.app.resume_pending.store(0, SeqCst);
                     let ticket = d.app.pause_barrier.request_next();
+                    requested_ticket = ticket;
                     queue.push_back(QueuedEvent::ResumeReached {
                         new_segment: true,
                         press_ms: Some(d.now_ms),
                         ticket,
+                        recording_run: run_id,
                     });
                 } else {
                     recording::resume(&d.app, pause_creates_segment).unwrap();
@@ -1182,37 +1308,117 @@ fn play_queued(seed: u64) -> Result<(), Difference> {
                 log.push(format!("{turn}: resume (q={})", queue.len()));
             }
             10 if paused => {
-                drain_until_pause_settled(&d, &mut queue, &log)?;
-                if undo_when_idle_impl(&d.app).is_ok() {
-                    had_undo = true;
-                }
-                log.push(format!("{turn}: paused undo"));
+                enqueue_or_run(
+                    &mut d,
+                    WaitingCmd::PausedUndo,
+                    &mut waiting_cmds,
+                    requested_ticket,
+                    settled_ticket,
+                    &mut had_undo,
+                );
+                log.push(format!("{turn}: paused undo (t={requested_ticket})"));
             }
             11 if paused => {
-                drain_until_pause_settled(&d, &mut queue, &log)?;
-                if redo_when_idle_impl(&d.app).is_ok() {
-                    had_undo = true;
-                }
-                log.push(format!("{turn}: paused redo"));
+                enqueue_or_run(
+                    &mut d,
+                    WaitingCmd::PausedRedo,
+                    &mut waiting_cmds,
+                    requested_ticket,
+                    settled_ticket,
+                    &mut had_undo,
+                );
+                log.push(format!("{turn}: paused redo (t={requested_ticket})"));
             }
             12 => {
-                drain_until_pause_settled(&d, &mut queue, &log)?;
-                let before = d.project();
-                let done = create_segment_impl(&d.app.project);
-                mutated_stamped(&d.app, before, done).unwrap();
-                log.push(format!("{turn}: new segment (paused={paused})"));
+                enqueue_or_run(
+                    &mut d,
+                    WaitingCmd::NewSegment,
+                    &mut waiting_cmds,
+                    requested_ticket,
+                    settled_ticket,
+                    &mut had_undo,
+                );
+                log.push(format!(
+                    "{turn}: new segment (paused={paused}, t={requested_ticket})"
+                ));
             }
             13 => {
-                drain_until_pause_settled(&d, &mut queue, &log)?;
-                d.rewind();
-                log.push(format!("{turn}: rewind (paused={paused})"));
+                let at = d.now_ms;
+                enqueue_or_run(
+                    &mut d,
+                    WaitingCmd::Rewind {
+                        paused_at_press: paused,
+                        pressed_at_ms: at,
+                    },
+                    &mut waiting_cmds,
+                    requested_ticket,
+                    settled_ticket,
+                    &mut had_undo,
+                );
+                log.push(format!(
+                    "{turn}: rewind (paused={paused}, t={requested_ticket})"
+                ));
+            }
+            14 => {
+                let stale_seg = recording_place(&d.project()).unwrap_or(1);
+                enqueue_or_run(
+                    &mut d,
+                    WaitingCmd::Retry { stale_seg },
+                    &mut waiting_cmds,
+                    requested_ticket,
+                    settled_ticket,
+                    &mut had_undo,
+                );
+                log.push(format!(
+                    "{turn}: retry (stale_seg={stale_seg}, t={requested_ticket})"
+                ));
+            }
+            15 => {
+                let stale_seg = recording_place(&d.project()).unwrap_or(1);
+                enqueue_or_run(
+                    &mut d,
+                    WaitingCmd::NewTake { stale_seg },
+                    &mut waiting_cmds,
+                    requested_ticket,
+                    settled_ticket,
+                    &mut had_undo,
+                );
+                log.push(format!(
+                    "{turn}: new take (stale_seg={stale_seg}, t={requested_ticket})"
+                ));
+            }
+            16 => {
+                let stale_seg = recording_place(&d.project()).unwrap_or(1);
+                enqueue_or_run(
+                    &mut d,
+                    WaitingCmd::MarkerRetry { stale_seg },
+                    &mut waiting_cmds,
+                    requested_ticket,
+                    settled_ticket,
+                    &mut had_undo,
+                );
+                log.push(format!(
+                    "{turn}: marker retry (stale_seg={stale_seg}, t={requested_ticket})"
+                ));
             }
             _ => {}
         }
     }
 
     // Stream stops: drain remaining queue (every complete pre-pause group must land).
-    while drain_one(&d, &mut queue, &log)? {}
+    while drain_one(
+        &mut d,
+        &mut queue,
+        &mut waiting_cmds,
+        &mut settled_ticket,
+        &mut had_undo,
+        &log,
+    )? {}
+    flush_ready_cmds(&mut d, &mut waiting_cmds, settled_ticket, &mut had_undo);
+    assert!(
+        waiting_cmds.is_empty(),
+        "{log:#?}\nleftover waiting commands"
+    );
     let final_proj = recording::stream_stopped(&d.app, d.now_ms).unwrap();
 
     // Verify EVERY complete group built before Pause is in saved_groups and placed in the project.

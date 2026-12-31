@@ -15,7 +15,7 @@ use crate::types::{
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
-use tauri::State;
+use tauri::{Manager, State};
 
 /// Serializes project-context mutations that can retarget or invalidate transcript
 /// storage. The sequence is odd for the complete mutation transaction, including
@@ -1746,18 +1746,19 @@ fn save_current_project(app: &crate::AppState) -> Result<(), String> {
     });
     match failure {
         Some(reason) => Err(reason),
-        None => {
-            app.saver.clear();
-            Ok(())
-        }
+        None => Ok(()),
     }
 }
 
 /// If the open project has a queued or failed save, persist it before switching projects.
-/// Leaves an already-saved project untouched on disk. Refuses the switch if saving fails.
-fn flush_current_project_before_switch(app: &crate::AppState) -> Result<(), String> {
+/// Leaves an already-saved project untouched on disk. Refuses the switch if saving fails, unless
+/// `discard_unsaved` was explicitly chosen after a prior refusal.
+fn flush_current_project_before_switch(
+    app: &crate::AppState,
+    discard_unsaved: bool,
+) -> Result<(), String> {
     use std::sync::atomic::Ordering::SeqCst;
-    if !app.saver.is_wanted() && !app.autosave_failed.load(SeqCst) {
+    if discard_unsaved || (!app.saver.is_wanted() && !app.autosave_failed.load(SeqCst)) {
         return Ok(());
     }
     save_current_project(app).map_err(|reason| format!("{SAVE_BEFORE_SWITCH_PREFIX}: {reason}"))
@@ -1948,6 +1949,25 @@ fn mutated(
     autosaved(app, r)
 }
 
+/// Apply press-boundary stamping and undo push in memory without touching disk, so callers can
+/// release a `PauseBarrier` turn before running `autosaved`.
+fn mutated_stamped_in_memory(
+    app: &crate::AppState,
+    before: Project,
+    r: Result<Project, String>,
+) -> Result<Project, String> {
+    let press_ms = press_stream_ms(app);
+    let snap = if r.is_ok() {
+        let mut project = app.project.write().map_err(|e| e.to_string())?;
+        stamp_press_boundary(&before, &mut project, press_ms);
+        project.clone()
+    } else {
+        return r;
+    };
+    push_undo(app, before);
+    Ok(snap)
+}
+
 /// Compose `stamp_press_boundary` with `mutated` for a structural verb command: stamp the
 /// verb-press boundary on the project itself (using the current stream pts) before the undo-snapshot
 /// and autosave, so both persist the stamp.
@@ -1956,12 +1976,7 @@ pub fn mutated_stamped(
     before: Project,
     r: Result<Project, String>,
 ) -> Result<Project, String> {
-    let press_ms = press_stream_ms(app);
-    if r.is_ok() {
-        let mut project = app.project.write().map_err(|e| e.to_string())?;
-        stamp_press_boundary(&before, &mut project, press_ms);
-    }
-    mutated(app, before, r)
+    autosaved(app, mutated_stamped_in_memory(app, before, r))
 }
 
 pub const UNDO_WHILE_RECORDING_REASON: &str =
@@ -2124,11 +2139,11 @@ pub const PAUSE_FINISHING_REASON: &str =
 
 pub const PAUSE_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
 
-/// Hold the RTMP event-apply lock only for the in-memory restore, releasing it before disk checks
-/// and autosave so a slow disk never delays incoming groups across Resume and a later Pause.
+/// Hold the barrier turn and RTMP event-apply lock only for the in-memory restore, releasing both
+/// before disk checks and autosave so a slow disk never delays incoming groups across Resume.
 pub async fn undo_when_idle_locked(app: &crate::AppState) -> Result<Project, String> {
-    app.pause_barrier.wait(app, PAUSE_WAIT_LIMIT).await?;
     let (snap, changed) = {
+        let _turn = app.pause_barrier.enter(app, PAUSE_WAIT_LIMIT).await?;
         let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
         undo_when_idle_restore(app)?
     };
@@ -2137,8 +2152,8 @@ pub async fn undo_when_idle_locked(app: &crate::AppState) -> Result<Project, Str
 }
 
 pub async fn redo_when_idle_locked(app: &crate::AppState) -> Result<Project, String> {
-    app.pause_barrier.wait(app, PAUSE_WAIT_LIMIT).await?;
     let (snap, changed) = {
+        let _turn = app.pause_barrier.enter(app, PAUSE_WAIT_LIMIT).await?;
         let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
         redo_when_idle_restore(app)?
     };
@@ -2330,10 +2345,38 @@ pub async fn project_set_take_state(
     state: TakeState,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    set_take_state(app.inner(), segment_id, take_id, state)
+    let (snap, changed) = {
+        let _turn = app
+            .pause_barrier
+            .enter(app.inner(), PAUSE_WAIT_LIMIT)
+            .await?;
+        set_take_state_in_memory(app.inner(), segment_id, take_id, state)?
+    };
+    if changed {
+        autosaved(app.inner(), Ok(snap))
+    } else {
+        Ok(snap)
+    }
+}
+
+fn set_take_state_in_memory(
+    app: &crate::AppState,
+    segment_id: u64,
+    take_id: u64,
+    state: TakeState,
+) -> Result<(Project, bool), String> {
+    let before = app.project.read().map_err(|e| e.to_string())?.clone();
+    let mut takes = before.segments.iter().flat_map(|s| &s.takes);
+    if takes.any(|t| t.id == take_id && t.state == state) {
+        // Good on a Take that is Good. Undo would seem to do nothing.
+        return Ok((before, false));
+    }
+    let snap = mutated_stamped_in_memory(
+        app,
+        before,
+        set_take_state_impl(&app.project, segment_id, take_id, state),
+    )?;
+    Ok((snap, true))
 }
 
 pub fn set_take_state(
@@ -2342,19 +2385,12 @@ pub fn set_take_state(
     take_id: u64,
     state: TakeState,
 ) -> Result<Project, String> {
-    let before = app.project.read().map_err(|e| e.to_string())?.clone();
-    let mut takes = before.segments.iter().flat_map(|s| &s.takes);
-    if takes.any(|t| t.id == take_id && t.state == state) {
-        // Good on a Take that is Good. Undo would seem to do nothing.
-        return Ok(before);
+    let (snap, changed) = set_take_state_in_memory(app, segment_id, take_id, state)?;
+    if changed {
+        autosaved(app, Ok(snap))
+    } else {
+        Ok(snap)
     }
-    // Stamped: discarding or demoting the currently-recording take ends it and starts a successor,
-    // so this verb is a press boundary too (plain `mutated` would leave both sides unstamped).
-    mutated_stamped(
-        app,
-        before,
-        set_take_state_impl(&app.project, segment_id, take_id, state),
-    )
 }
 
 /// Move a segment up/down by `delta` (mirrors `moveSegment`).
@@ -2404,21 +2440,59 @@ pub async fn project_rename_segment(
     )
 }
 
+/// Resolve the live recording Segment after waiting on the barrier, so commands whose page-side
+/// `segment_id` was captured before a deferred "Pause creates a Segment" still target the active Segment.
+fn active_recording_segment(project: &Project, fallback: u64) -> u64 {
+    let running = project.recording_take_id;
+    let holds = |s: &&Segment| s.takes.iter().any(|t| Some(t.id) == running);
+    let anchored = |s: &&Segment| Some(s.id) == project.recording_segment_id;
+    let segments = &project.segments;
+    segments
+        .iter()
+        .find(holds)
+        .or_else(|| segments.iter().find(anchored))
+        .or(segments.last())
+        .map_or(fallback, |s| s.id)
+}
+
 /// Capture verb: append a new (empty, unlabeled) segment.
+pub async fn create_segment_after_barrier(app: &crate::AppState) -> Result<Project, String> {
+    let snap = {
+        let _turn = app.pause_barrier.enter(app, PAUSE_WAIT_LIMIT).await?;
+        let before = app.project.read().map_err(|e| e.to_string())?.clone();
+        mutated_stamped_in_memory(app, before, create_segment_impl(&app.project))?
+    };
+    log_verb(app, "new-segment", None, None);
+    autosaved(app, Ok(snap))
+}
+
 #[tauri::command]
 pub async fn project_create_segment(app: State<'_, crate::AppState>) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    log_verb(app.inner(), "new-segment", None, None);
-    let before = app.project.read().map_err(|e| e.to_string())?.clone();
-    mutated_stamped(app.inner(), before, create_segment_impl(&app.project))
+    create_segment_after_barrier(app.inner()).await
 }
 
 /// Actions on the running Take that arrive after the recording has ended change nothing.
 fn is_recording(app: &crate::AppState) -> bool {
     app.assignment_started
         .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+pub async fn retry_after_barrier(
+    app: &crate::AppState,
+    segment_id: u64,
+) -> Result<Project, String> {
+    let (snap, target) = {
+        let _turn = app.pause_barrier.enter(app, PAUSE_WAIT_LIMIT).await?;
+        if !is_recording(app) {
+            return get_impl(&app.project);
+        }
+        let before = app.project.read().map_err(|e| e.to_string())?.clone();
+        let target = active_recording_segment(&before, segment_id);
+        let snap = mutated_stamped_in_memory(app, before, retry_impl(&app.project, target))?;
+        (snap, target)
+    };
+    log_verb(app, "retry", Some(target), None);
+    autosaved(app, Ok(snap))
 }
 
 /// Capture verb: Retry — redo this take. The take that was recording is kept as an Alternative
@@ -2428,15 +2502,25 @@ pub async fn project_retry(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    if !is_recording(app.inner()) {
-        return get_impl(&app.project);
-    }
-    log_verb(app.inner(), "retry", Some(segment_id), None);
-    let before = app.project.read().map_err(|e| e.to_string())?.clone();
-    mutated_stamped(app.inner(), before, retry_impl(&app.project, segment_id))
+    retry_after_barrier(app.inner(), segment_id).await
+}
+
+pub async fn new_take_after_barrier(
+    app: &crate::AppState,
+    segment_id: u64,
+) -> Result<Project, String> {
+    let (snap, target) = {
+        let _turn = app.pause_barrier.enter(app, PAUSE_WAIT_LIMIT).await?;
+        if !is_recording(app) {
+            return get_impl(&app.project);
+        }
+        let before = app.project.read().map_err(|e| e.to_string())?.clone();
+        let target = active_recording_segment(&before, segment_id);
+        let snap = mutated_stamped_in_memory(app, before, new_take_impl(&app.project, target))?;
+        (snap, target)
+    };
+    log_verb(app, "new-take", Some(target), None);
+    autosaved(app, Ok(snap))
 }
 
 /// Capture verb: +Take — a new PART. The prior take stays kept (Good/Active); a fresh recording
@@ -2447,15 +2531,7 @@ pub async fn project_new_take(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    if !is_recording(app.inner()) {
-        return get_impl(&app.project);
-    }
-    log_verb(app.inner(), "new-take", Some(segment_id), None);
-    let before = app.project.read().map_err(|e| e.to_string())?.clone();
-    mutated_stamped(app.inner(), before, new_take_impl(&app.project, segment_id))
+    new_take_after_barrier(app.inner(), segment_id).await
 }
 
 /// Capture verb: "Record here" — move the recording anchor to `segment_id` and start a fresh
@@ -2503,24 +2579,28 @@ pub async fn project_record_after_take(
     take_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    if !is_recording(app.inner()) {
-        return get_impl(&app.project);
-    }
+    let snap = {
+        let _turn = app
+            .pause_barrier
+            .enter(app.inner(), PAUSE_WAIT_LIMIT)
+            .await?;
+        if !is_recording(app.inner()) {
+            return get_impl(&app.project);
+        }
+        let before = app.project.read().map_err(|e| e.to_string())?.clone();
+        mutated_stamped_in_memory(
+            app.inner(),
+            before,
+            record_after_take_impl(&app.project, segment_id, take_id),
+        )?
+    };
     log_verb(
         app.inner(),
         "record-after-take",
         Some(segment_id),
         Some(take_id),
     );
-    let before = app.project.read().map_err(|e| e.to_string())?.clone();
-    mutated_stamped(
-        app.inner(),
-        before,
-        record_after_take_impl(&app.project, segment_id, take_id),
-    )
+    autosaved(app.inner(), Ok(snap))
 }
 
 #[tauri::command]
@@ -2528,19 +2608,23 @@ pub async fn project_record_into_segment(
     segment_id: u64,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    if !is_recording(app.inner()) {
-        return get_impl(&app.project);
-    }
+    let snap = {
+        let _turn = app
+            .pause_barrier
+            .enter(app.inner(), PAUSE_WAIT_LIMIT)
+            .await?;
+        if !is_recording(app.inner()) {
+            return get_impl(&app.project);
+        }
+        let before = app.project.read().map_err(|e| e.to_string())?.clone();
+        mutated_stamped_in_memory(
+            app.inner(),
+            before,
+            record_into_segment_impl(&app.project, segment_id),
+        )?
+    };
     log_verb(app.inner(), "record-here", Some(segment_id), None);
-    let before = app.project.read().map_err(|e| e.to_string())?.clone();
-    mutated_stamped(
-        app.inner(),
-        before,
-        record_into_segment_impl(&app.project, segment_id),
-    )
+    autosaved(app.inner(), Ok(snap))
 }
 
 /// Capture verb: drop a marker on a take.
@@ -2568,19 +2652,41 @@ pub async fn project_add_marker(
     )
 }
 
-/// Set a mark in the running Take, at the picture that arrived last.
+/// Set a mark in the running Take, capturing stream time at the press before waiting on the barrier.
+pub async fn mark_recording_after_barrier(
+    app: &crate::AppState,
+    behavior: Option<MarkerBehavior>,
+) -> Result<Project, String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    let paused_at_press = app.is_paused.load(SeqCst);
+    let pressed_at_ms = press_stream_ms(app);
+    let pressed_pause_epoch = app.stats.pauses.load(SeqCst);
+    let snap = {
+        let _turn = app.pause_barrier.enter(app, PAUSE_WAIT_LIMIT).await?;
+        let at_ms = if paused_at_press {
+            press_stream_ms(app)
+        } else {
+            pressed_at_ms
+        };
+        let epoch = if paused_at_press {
+            app.stats.pauses.load(SeqCst)
+        } else {
+            pressed_pause_epoch
+        };
+        if let Some(before) = crate::marks::set_at(app, behavior, at_ms, epoch)? {
+            push_undo(app, before);
+        }
+        get_impl(&app.project)?
+    };
+    autosaved(app, Ok(snap))
+}
+
 #[tauri::command]
 pub async fn project_mark_recording(
     behavior: Option<MarkerBehavior>,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    if let Some(before) = crate::marks::set(app.inner(), behavior)? {
-        push_undo(app.inner(), before);
-    }
-    autosaved(app.inner(), get_impl(&app.project))
+    mark_recording_after_barrier(app.inner(), behavior).await
 }
 
 /// Toggle a marker's promote-to-chapter behavior (mirrors `togglePromote`).
@@ -2724,6 +2830,25 @@ pub async fn project_set_take_note(
 /// `SetTakeState` off the recording take) also gets shift-left press stamping just like pressing
 /// the equivalent ActionBar button directly. `marker_id` is optional (used only by
 /// `PromoteToChapter`).
+pub async fn execute_marker_after_barrier(
+    app: &crate::AppState,
+    segment_id: u64,
+    take_id: u64,
+    marker_id: Option<u64>,
+    behavior: &MarkerBehavior,
+) -> Result<Project, String> {
+    let (snap, target, mutated) = {
+        let _turn = app.pause_barrier.enter(app, PAUSE_WAIT_LIMIT).await?;
+        execute_marker_in_memory(app, segment_id, take_id, marker_id, behavior)?
+    };
+    if mutated {
+        log_verb(app, "execute-marker", Some(target), Some(take_id));
+        autosaved(app, Ok(snap))
+    } else {
+        Ok(snap)
+    }
+}
+
 #[tauri::command]
 pub async fn project_execute_marker(
     segment_id: u64,
@@ -2732,7 +2857,34 @@ pub async fn project_execute_marker(
     behavior: MarkerBehavior,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    execute_marker(app.inner(), segment_id, take_id, marker_id, &behavior)
+    execute_marker_after_barrier(app.inner(), segment_id, take_id, marker_id, &behavior).await
+}
+
+fn execute_marker_in_memory(
+    app: &crate::AppState,
+    segment_id: u64,
+    take_id: u64,
+    marker_id: Option<u64>,
+    behavior: &MarkerBehavior,
+) -> Result<(Project, u64, bool), String> {
+    let before = app.project.read().map_err(|e| e.to_string())?.clone();
+    let mut target = segment_id;
+    if matches!(
+        behavior,
+        MarkerBehavior::RetryTake { .. } | MarkerBehavior::NewTake
+    ) {
+        // Like the buttons: these belong to the recording, and not to the Take with the marker.
+        if !is_recording(app) {
+            return Ok((before, target, false));
+        }
+        target = active_recording_segment(&before, segment_id);
+    }
+    let snap = mutated_stamped_in_memory(
+        app,
+        before,
+        execute_marker_behavior_impl(&app.project, target, take_id, marker_id, behavior),
+    )?;
+    Ok((snap, target, true))
 }
 
 pub fn execute_marker(
@@ -2742,30 +2894,14 @@ pub fn execute_marker(
     marker_id: Option<u64>,
     behavior: &MarkerBehavior,
 ) -> Result<Project, String> {
-    let before = app.project.read().map_err(|e| e.to_string())?.clone();
-    let mut target = segment_id;
-    if matches!(
-        behavior,
-        MarkerBehavior::RetryTake { .. } | MarkerBehavior::NewTake
-    ) {
-        // Like the buttons: these belong to the recording, and not to the Take with the marker.
-        if !is_recording(app) {
-            return Ok(before);
-        }
-        let running = before.recording_take_id;
-        let holds = |s: &&Segment| s.takes.iter().any(|t| Some(t.id) == running);
-        let anchored = |s: &&Segment| Some(s.id) == before.recording_segment_id;
-        let segments = &before.segments;
-        let place = segments.iter().find(holds);
-        let place = place.or_else(|| segments.iter().find(anchored));
-        target = place.or(segments.last()).map_or(segment_id, |s| s.id);
+    let (snap, target, mutated) =
+        execute_marker_in_memory(app, segment_id, take_id, marker_id, behavior)?;
+    if mutated {
+        log_verb(app, "execute-marker", Some(target), Some(take_id));
+        autosaved(app, Ok(snap))
+    } else {
+        Ok(snap)
     }
-    log_verb(app, "execute-marker", Some(target), Some(take_id));
-    mutated_stamped(
-        app,
-        before,
-        execute_marker_behavior_impl(&app.project, target, take_id, marker_id, behavior),
-    )
 }
 
 // Multi-project CRUD (file-per-project)
@@ -2973,11 +3109,19 @@ fn install_open_project(
 }
 
 pub fn create_project_impl(app: &crate::AppState, name: &str) -> Result<Project, String> {
+    create_project_with_options(app, name, false)
+}
+
+pub fn create_project_with_options(
+    app: &crate::AppState,
+    name: &str,
+    discard_unsaved: bool,
+) -> Result<Project, String> {
     use std::sync::atomic::Ordering::SeqCst;
     if app.assignment_started.load(SeqCst) {
         return Err("Stop recording before creating a project".into());
     }
-    flush_current_project_before_switch(app)?;
+    flush_current_project_before_switch(app, discard_unsaved)?;
     let next_id = list_project_dirs(&app.data_dir)
         .last()
         .map(|(id, _)| id + 1)
@@ -3010,6 +3154,14 @@ pub fn create_project_impl(app: &crate::AppState, name: &str) -> Result<Project,
 }
 
 pub fn open_project_impl(app: &crate::AppState, id: u64) -> Result<Project, String> {
+    open_project_with_options(app, id, false)
+}
+
+pub fn open_project_with_options(
+    app: &crate::AppState,
+    id: u64,
+    discard_unsaved: bool,
+) -> Result<Project, String> {
     use std::sync::atomic::Ordering::SeqCst;
     // Re-entering the project you're ALREADY in (e.g. went "home" to the picker, then clicked
     // back into the same project) is NOT a switch: return the in-memory project untouched. This
@@ -3023,7 +3175,7 @@ pub fn open_project_impl(app: &crate::AppState, id: u64) -> Result<Project, Stri
     if app.assignment_started.load(SeqCst) {
         return Err("Stop recording before switching projects".into());
     }
-    flush_current_project_before_switch(app)?;
+    flush_current_project_before_switch(app, discard_unsaved)?;
     let dir = project_dir_for(&app.data_dir, id);
     let mut p = crate::storage::load_project(&dir).map_err(|e| {
         tracing::warn!(
@@ -3332,6 +3484,7 @@ pub async fn project_restore(
 #[tauri::command]
 pub async fn project_create(
     name: String,
+    discard_unsaved: Option<bool>,
     app_handle: tauri::AppHandle,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
@@ -3342,19 +3495,33 @@ pub async fn project_create(
     )
     .await?;
     let _transition = mutation.begin_transition()?;
-    let result = create_project_impl(app.inner(), &name);
+    let discard = discard_unsaved.unwrap_or(false);
+    let handle = app_handle.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        create_project_with_options(&handle.state::<crate::AppState>(), &name, discard)
+    })
+    .await
+    .map_err(|e| format!("Project create worker failed: {e}"))?;
     drop(_transition);
     drop(barrier);
     result
 }
 
 pub fn open_project_backup_impl(app: &crate::AppState, id: u64) -> Result<OpenedBackup, String> {
+    open_project_backup_with_options(app, id, false)
+}
+
+pub fn open_project_backup_with_options(
+    app: &crate::AppState,
+    id: u64,
+    discard_unsaved: bool,
+) -> Result<OpenedBackup, String> {
     use std::sync::atomic::Ordering::SeqCst;
     if app.assignment_started.load(SeqCst) {
         return Err("Stop recording before switching projects".into());
     }
     if app.project.read().ok().is_some_and(|cur| cur.id != id) {
-        flush_current_project_before_switch(app)?;
+        flush_current_project_before_switch(app, discard_unsaved)?;
     }
     let dir = project_dir_for(&app.data_dir, id);
     let opened = crate::storage::open_project_backup(&dir).map_err(|e| {
@@ -3395,6 +3562,7 @@ pub fn open_project_backup_impl(app: &crate::AppState, id: u64) -> Result<Opened
 #[tauri::command]
 pub async fn project_open_backup(
     id: u64,
+    discard_unsaved: Option<bool>,
     app_handle: tauri::AppHandle,
     app: State<'_, crate::AppState>,
 ) -> Result<OpenedBackup, String> {
@@ -3405,7 +3573,13 @@ pub async fn project_open_backup(
     )
     .await?;
     let _transition = mutation.begin_transition()?;
-    let result = open_project_backup_impl(app.inner(), id);
+    let discard = discard_unsaved.unwrap_or(false);
+    let handle = app_handle.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        open_project_backup_with_options(&handle.state::<crate::AppState>(), id, discard)
+    })
+    .await
+    .map_err(|e| format!("Project backup worker failed: {e}"))?;
     drop(_transition);
     drop(barrier);
     result
@@ -3414,6 +3588,7 @@ pub async fn project_open_backup(
 #[tauri::command]
 pub async fn project_open(
     id: u64,
+    discard_unsaved: Option<bool>,
     app_handle: tauri::AppHandle,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
@@ -3431,14 +3606,16 @@ pub async fn project_open(
     )
     .await?;
     let _transition = mutation.begin_transition()?;
-    // Log failures too (success is logged in `open_project_impl`). A refused open (most often the
-    // "Stop recording before switching projects" guard while assignment is still active) would
-    // otherwise surface only as a webview console.error, leaving the log file silent on why the
-    // open was rejected.
-    let result = open_project_impl(app.inner(), id).map_err(|e| {
-        tracing::warn!(target: "retakeforge::project", "project_open({id}) refused/failed: {e}");
-        e
-    });
+    let discard = discard_unsaved.unwrap_or(false);
+    let handle = app_handle.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        open_project_with_options(&handle.state::<crate::AppState>(), id, discard).map_err(|e| {
+            tracing::warn!(target: "retakeforge::project", "project_open({id}) refused/failed: {e}");
+            e
+        })
+    })
+    .await
+    .map_err(|e| format!("Project open worker failed: {e}"))?;
     if result.is_ok() {
         let dir = project_dir_for(&app.data_dir, id);
         crate::transcription::commands::recover_project_storage(&dir);
@@ -6555,7 +6732,7 @@ mod tests {
                     source_id: pushed.source_id,
                     pts_ms,
                     from_queue: false,
-                    after_pause: false,
+                    after_pause_epoch: None,
                     gop: &gop,
                 },
             );
@@ -6598,7 +6775,7 @@ mod tests {
                 source_id: pushed.source_id,
                 pts_ms: 5000,
                 from_queue: false,
-                after_pause: false,
+                after_pause_epoch: None,
                 gop: &gop,
             },
         );
