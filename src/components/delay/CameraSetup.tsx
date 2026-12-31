@@ -506,7 +506,12 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
     if (!list) return "";
     if (list.ffmpeg !== "ready") return ffmpegHelp(list.ffmpeg, list.system);
     const others = list.devices.filter(d => !madeByObs(d));
-    if (!others.length) return "No camera was found. To use one, plug it in and choose “Look for cameras again”.";
+    if (!others.length) {
+      const permission = permissionHelp(list.system);
+      return permission
+        ? `No camera was found. To use one, plug it in and choose “Look for cameras again”. ${permission}`
+        : "No camera was found. To use one, plug it in and choose “Look for cameras again”.";
+    }
     if (others.some(recommended)) return "";
     if (others.every(onlyPalRates)) {
       return `Live Delay cannot use ${cameraName(others[0], 0)}, because it only sends 25 or 50 pictures per second. Replay needs 29.97 or 30.`;
@@ -730,7 +735,12 @@ export function createCameraSetup(port: CapturePort, memory: CameraMemory = {}, 
       if (released) {
         setStatus(undefined);
         if (!closed) settle();
-        if (lost) setMessage("The camera stopped. Check its cable at both ends, then choose “Look for cameras again”.");
+        if (lost) {
+          const permission = permissionHelp(catalog()?.system);
+          setMessage(opened || !permission
+            ? "The camera stopped. Check its cable at both ends, then choose “Look for cameras again”."
+            : `The camera did not open. ${permission} Then choose “Look for cameras again”.`);
+        }
       }
       setBusy(false);
     });
