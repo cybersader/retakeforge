@@ -227,10 +227,15 @@ function Shell(props: {
   };
   const attempt = (step: (onBlocked: () => void) => void) => () => {
     if (undoBlocked()) return showBlocked();
-    void waitForPauseSettled().then(() => {
-      if (undoBlocked()) return showBlocked();
-      step(showBlocked);
-    });
+    void waitForPauseSettled().then(
+      () => {
+        if (undoBlocked()) return showBlocked();
+        step(showBlocked);
+      },
+      () => {
+        showBlocked();
+      },
+    );
   };
   const attemptUndo = attempt((onBlocked) => proj.actions.undo(onBlocked));
   const attemptRedo = attempt((onBlocked) => proj.actions.redo(onBlocked));

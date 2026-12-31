@@ -109,4 +109,26 @@ describe("CapturePauseController", () => {
     await Promise.all([req, after]);
     expect(order).toEqual(["paused", "undo"]);
   });
+
+  test("waitSettled rejects when pause fails so callers can surface the blocked reason", async () => {
+    const first = deferred();
+    const events: string[] = [];
+    const controller = new CapturePauseController({
+      invoke: async () => {
+        await first.promise;
+        throw new Error("pause failed");
+      },
+      onOptimistic: (p) => events.push(`opt:${p}`),
+      onFailure: () => events.push("cleared"),
+    });
+
+    const req = controller.request(true, false).catch(() => undefined);
+    const after = controller.waitSettled().then(
+      () => events.push("undo"),
+      () => events.push("blocked"),
+    );
+    first.resolve();
+    await Promise.all([req, after]);
+    expect(events).toEqual(["opt:true", "cleared", "blocked"]);
+  });
 });
