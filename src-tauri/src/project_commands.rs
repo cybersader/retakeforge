@@ -1951,7 +1951,7 @@ pub const UNDO_WHILE_RECORDING_REASON: &str =
 /// change this order in one function without changing it in the other, and do not add a fourth
 /// shared lock to either function without extending the same fixed order everywhere it is acquired
 /// alongside these three. `saved_groups` comes after `project` everywhere.
-pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
+fn undo_restore_impl(app: &crate::AppState) -> Result<(Project, bool), String> {
     use std::sync::atomic::Ordering::SeqCst;
     let mut ustack = app.undo_stack.lock().map_err(|e| e.to_string())?;
     let mut rstack = app.redo_stack.lock().map_err(|e| e.to_string())?;
@@ -1959,7 +1959,7 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
         drop(rstack);
         drop(ustack);
         tracing::info!(target: "retakeforge::project", "Undo: stack empty");
-        return get_impl(&app.project);
+        return get_impl(&app.project).map(|p| (p, false));
     };
     let mut p = app.project.write().map_err(|e| e.to_string())?;
     // Released at once. Saving, below, waits for the project, and a group that arrives holds it first.
@@ -1993,14 +1993,10 @@ pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
     drop(p);
     drop(rstack);
     drop(ustack);
-    crate::recording::check_footage(app);
-    autosave_project(app);
-    Ok(snap)
+    Ok((snap, true))
 }
 
-/// Same fixed lock order as `undo_impl` (see its doc comment): `undo_stack`, then `redo_stack`,
-/// then `project`. Must NOT be reordered independently of `undo_impl` — see the invariant above.
-pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
+fn redo_restore_impl(app: &crate::AppState) -> Result<(Project, bool), String> {
     use std::sync::atomic::Ordering::SeqCst;
     let mut ustack = app.undo_stack.lock().map_err(|e| e.to_string())?;
     let mut rstack = app.redo_stack.lock().map_err(|e| e.to_string())?;
@@ -2008,7 +2004,7 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
         drop(rstack);
         drop(ustack);
         tracing::info!(target: "retakeforge::project", "Redo: stack empty");
-        return get_impl(&app.project);
+        return get_impl(&app.project).map(|p| (p, false));
     };
     let mut p = app.project.write().map_err(|e| e.to_string())?;
     // Released at once. Saving, below, waits for the project, and a group that arrives holds it first.
@@ -2044,27 +2040,78 @@ pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
     drop(p);
     drop(rstack);
     drop(ustack);
-    crate::recording::check_footage(app);
-    autosave_project(app);
+    Ok((snap, true))
+}
+
+fn finish_history_restore(app: &crate::AppState, changed: bool) {
+    if changed {
+        crate::recording::check_footage(app);
+        autosave_project(app);
+    }
+}
+
+pub fn undo_impl(app: &crate::AppState) -> Result<Project, String> {
+    let (snap, changed) = undo_restore_impl(app)?;
+    finish_history_restore(app, changed);
     Ok(snap)
+}
+
+/// Same fixed lock order as `undo_impl` (see its doc comment): `undo_stack`, then `redo_stack`,
+/// then `project`. Must NOT be reordered independently of `undo_impl` — see the invariant above.
+pub fn redo_impl(app: &crate::AppState) -> Result<Project, String> {
+    let (snap, changed) = redo_restore_impl(app)?;
+    finish_history_restore(app, changed);
+    Ok(snap)
+}
+
+fn undo_when_idle_restore(app: &crate::AppState) -> Result<(Project, bool), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if app.assignment_started.load(SeqCst) && !app.is_paused.load(SeqCst) {
+        return Err(UNDO_WHILE_RECORDING_REASON.into());
+    }
+    undo_restore_impl(app)
+}
+
+fn redo_when_idle_restore(app: &crate::AppState) -> Result<(Project, bool), String> {
+    use std::sync::atomic::Ordering::SeqCst;
+    if app.assignment_started.load(SeqCst) && !app.is_paused.load(SeqCst) {
+        return Err(UNDO_WHILE_RECORDING_REASON.into());
+    }
+    redo_restore_impl(app)
 }
 
 /// Undo only when nothing is actively being written into a Take (either not recording, or paused).
 pub fn undo_when_idle_impl(app: &crate::AppState) -> Result<Project, String> {
-    use std::sync::atomic::Ordering::SeqCst;
-    if app.assignment_started.load(SeqCst) && !app.is_paused.load(SeqCst) {
-        return Err(UNDO_WHILE_RECORDING_REASON.into());
-    }
-    undo_impl(app)
+    let (snap, changed) = undo_when_idle_restore(app)?;
+    finish_history_restore(app, changed);
+    Ok(snap)
 }
 
 /// Redo only when nothing is actively being written into a Take (either not recording, or paused).
 pub fn redo_when_idle_impl(app: &crate::AppState) -> Result<Project, String> {
-    use std::sync::atomic::Ordering::SeqCst;
-    if app.assignment_started.load(SeqCst) && !app.is_paused.load(SeqCst) {
-        return Err(UNDO_WHILE_RECORDING_REASON.into());
-    }
-    redo_impl(app)
+    let (snap, changed) = redo_when_idle_restore(app)?;
+    finish_history_restore(app, changed);
+    Ok(snap)
+}
+
+/// Hold the RTMP event-apply lock only for the in-memory restore, releasing it before disk checks
+/// and autosave so a slow disk never delays incoming groups across Resume and a later Pause.
+pub async fn undo_when_idle_locked(app: &crate::AppState) -> Result<Project, String> {
+    let (snap, changed) = {
+        let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
+        undo_when_idle_restore(app)?
+    };
+    finish_history_restore(app, changed);
+    Ok(snap)
+}
+
+pub async fn redo_when_idle_locked(app: &crate::AppState) -> Result<Project, String> {
+    let (snap, changed) = {
+        let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
+        redo_when_idle_restore(app)?
+    };
+    finish_history_restore(app, changed);
+    Ok(snap)
 }
 
 /// Restore normalization: transient recording state must not survive a relaunch, because the
@@ -3417,7 +3464,7 @@ pub async fn project_new(
 }
 
 /// Undo the last user verb while recording is paused or stopped. Serializes with incoming GOP
-/// commits so an in-flight group finishes before the project is restored.
+/// commits only during the in-memory restore, releasing the lock before disk checks and autosave.
 #[tauri::command]
 pub async fn project_undo(
     app_handle: tauri::AppHandle,
@@ -3429,13 +3476,16 @@ pub async fn project_undo(
         crate::transcription::coordinator::LifecycleScope::All,
     )
     .await?;
-    let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
-    let _transition = mutation.begin_transition()?;
-    let result = undo_when_idle_impl(app.inner());
-    drop(_transition);
-    drop(_event_apply);
+    let restored = {
+        let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
+        let _transition = mutation.begin_transition()?;
+        undo_when_idle_restore(app.inner())
+    };
     drop(barrier);
-    result
+    drop(mutation);
+    let (snap, changed) = restored?;
+    finish_history_restore(app.inner(), changed);
+    Ok(snap)
 }
 
 /// Redo the last undone verb while recording is paused or stopped. Same serialization as undo.
@@ -3450,13 +3500,16 @@ pub async fn project_redo(
         crate::transcription::coordinator::LifecycleScope::All,
     )
     .await?;
-    let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
-    let _transition = mutation.begin_transition()?;
-    let result = redo_when_idle_impl(app.inner());
-    drop(_transition);
-    drop(_event_apply);
+    let restored = {
+        let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
+        let _transition = mutation.begin_transition()?;
+        redo_when_idle_restore(app.inner())
+    };
     drop(barrier);
-    result
+    drop(mutation);
+    let (snap, changed) = restored?;
+    finish_history_restore(app.inner(), changed);
+    Ok(snap)
 }
 
 #[cfg(test)]
@@ -6384,5 +6437,111 @@ mod tests {
         let behavior = MarkerBehavior::NoteAnchor { note_id: 1 };
         let after = execute_marker_behavior_impl(&lock, 1, 1, None, &behavior).unwrap();
         assert_eq!(before_json, serde_json::to_string(&after).unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slow_disk_undo_releases_event_lock_before_saving() {
+        use crate::buffer::GopBuffer as _;
+        use crate::recording::{self, IncomingGop};
+        use crate::video::{Gop, MediaFrame};
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = crate::AppState::new(dir.path().to_path_buf());
+        state.free_space = |_| Some(1 << 40);
+        state.buffer.set_avc_sequence_header(vec![1, 2, 3]);
+        state.buffer.set_aac_sequence_header(vec![4, 5]);
+        let app = Arc::new(state);
+        create_project_impl(&app, "SlowSave").unwrap();
+        recording::prepare(&app).unwrap();
+        recording::arm(&app, false).unwrap();
+
+        let make_gop = |pts_ms: u64| {
+            let mut gop = Gop::new(
+                Duration::from_millis(pts_ms),
+                Duration::from_millis(pts_ms),
+                Duration::from_millis(1000),
+            );
+            gop.frames = vec![
+                MediaFrame {
+                    data: vec![0x65, 1, 2, 3, 4],
+                    timestamp_ms: pts_ms as u32,
+                    is_video: true,
+                },
+                MediaFrame {
+                    data: vec![0xaf, 0x01, 1, 2, 3],
+                    timestamp_ms: pts_ms as u32,
+                    is_video: false,
+                },
+            ];
+            gop
+        };
+
+        for pts_ms in [0, 1000] {
+            let gop = make_gop(pts_ms);
+            let pushed = app.buffer.push_next(gop.clone());
+            let committed = recording::commit(
+                &app,
+                IncomingGop {
+                    seq: pushed.seq,
+                    epoch_id: pushed.epoch_id,
+                    source_id: pushed.source_id,
+                    pts_ms,
+                    gop: &gop,
+                },
+            );
+            assert!(!committed.stopped);
+        }
+
+        let before = app.project.read().unwrap().clone();
+        rename_segment_impl(&app.project, 1, "Named").unwrap();
+        push_undo(&app, before);
+        assert_eq!(recording::pause(&app, true), Ok(true));
+
+        // Simulate a slow disk on autosave during Undo.
+        app.slow_save_ms.store(400, SeqCst);
+        let undo_app = Arc::clone(&app);
+        let undo_task = tokio::spawn(async move { undo_when_idle_locked(&undo_app).await });
+
+        // Wait until the restore finished and autosave is running on the slow disk.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.project.read().unwrap().segments[0].label.is_some() {
+            assert!(Instant::now() < deadline, "undo restore did not finish");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Resume, speak a group through the event_apply lock, and Pause again before the save finishes.
+        assert!(recording::resume(&app, false).unwrap().was_paused);
+        let wait_start = Instant::now();
+        let spoken_guard = app.rtmp_server.lock_event_apply_transaction().await;
+        assert!(
+            wait_start.elapsed() < Duration::from_millis(200),
+            "event_apply lock was held during slow save ({:?})",
+            wait_start.elapsed()
+        );
+        let gop = make_gop(5000);
+        let pushed = app.buffer.push_next(gop.clone());
+        let committed = recording::commit(
+            &app,
+            IncomingGop {
+                seq: pushed.seq,
+                epoch_id: pushed.epoch_id,
+                source_id: pushed.source_id,
+                pts_ms: 5000,
+                gop: &gop,
+            },
+        );
+        drop(spoken_guard);
+        assert!(!committed.stopped);
+        assert!(committed.project.is_some());
+        assert_eq!(recording::pause(&app, true), Ok(true));
+
+        let undone = undo_task.await.unwrap().unwrap();
+        assert_eq!(undone.segments[0].label, None);
+        let now = app.project.read().unwrap().clone();
+        assert_eq!(now.segments[0].takes[0].duration_ms, 3000);
+        assert_eq!(now.segments[0].takes[0].buffer_range.last_gop_index, 2);
     }
 }
