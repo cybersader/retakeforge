@@ -74,6 +74,12 @@ describe("backend user-facing sentences vs unknown technical errors", () => {
     expect(workspaceActionError("create", "The project folder is not writable. Check folder permissions and try again.")).toBe(
       "The project folder is not writable. Check folder permissions and try again.",
     );
+    expect(
+      captureActionError(
+        "edit.undo",
+        "Still saving the last seconds before pausing. Wait a moment and try again.",
+      ),
+    ).toBe("Still saving the last seconds before pausing. Wait a moment and try again.");
     expect(captureActionError("capture.delete", "only a segment with no takes can be deleted")).toBe(
       "Only a segment with no takes can be deleted.",
     );

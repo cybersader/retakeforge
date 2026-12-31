@@ -944,3 +944,311 @@ fn a_note_follows_the_new_number_of_its_take() {
     };
     assert_eq!(reference.take, 3);
 }
+
+enum QueuedEvent {
+    Gop {
+        seq: u64,
+        epoch_id: u32,
+        source_id: crate::buffer::SourceId,
+        pts_ms: u64,
+        after_pause: bool,
+        gop: crate::video::Gop,
+    },
+    PauseReached {
+        epoch: u64,
+    },
+    ResumeReached {
+        new_segment: bool,
+        press_ms: Option<u64>,
+    },
+}
+
+/// Random model test with a delayed queue (simulating a slow disk): Pause, Resume, and Pause can
+/// happen while complete groups still wait in the queue. Checks for every group whether it was
+/// built before or after Pause, that every pre-pause group is preserved without wrong splits, and
+/// that with "Pause creates a Segment" waiting groups land in the Segment before the pause.
+#[test]
+fn every_group_is_where_the_presses_say_with_a_queued_slow_disk() {
+    let mut differences: Vec<_> = (1..=500)
+        .filter_map(|seed| play_queued(seed).err())
+        .collect();
+    differences.sort();
+    if let Some((_, shortest)) = differences.first() {
+        panic!("{} queued sequences differ. {shortest}", differences.len());
+    }
+}
+
+fn play_queued(seed: u64) -> Result<(), Difference> {
+    let mut state = seed.wrapping_mul(0xD1B5_4A32_D192_ED03);
+    let mut dice = |sides: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % sides
+    };
+    let pause_creates_segment = dice(2) == 0;
+    let mut d = Desk::new([3.0, 5.0][dice(2) as usize], 1000);
+    d.app.settings.write().unwrap().pause_creates_segment = pause_creates_segment;
+    d.lengths = (0..7).map(|_| 400 + dice(6) * 700).collect();
+
+    let mut queue: std::collections::VecDeque<QueuedEvent> = std::collections::VecDeque::new();
+    let mut next_after_pause = false;
+    let mut built: Vec<(u64, u64)> = Vec::new(); // (seq, pause_epoch_when_built)
+    let mut log = vec![format!(
+        "seed {seed} pause_creates_segment={pause_creates_segment}"
+    )];
+
+    let build_for = |d: &mut Desk,
+                     ms: u64,
+                     queue: &mut std::collections::VecDeque<QueuedEvent>,
+                     next_after_pause: &mut bool,
+                     built: &mut Vec<(u64, u64)>| {
+        let until = d.now_ms + ms;
+        while d.open_ms + d.group_ms <= until {
+            let end_ms = d.open_ms + d.group_ms;
+            if end_ms == d.open_ms || d.app.is_paused.load(SeqCst) {
+                d.open_ms = end_ms;
+            } else {
+                let mark = d.app.buffer.next_seq() as u8;
+                let mut gop = crate::video::Gop::new(
+                    std::time::Duration::from_millis(d.open_ms),
+                    std::time::Duration::from_millis(d.open_ms),
+                    std::time::Duration::from_millis(end_ms - d.open_ms),
+                );
+                gop.frames = vec![
+                    crate::video::MediaFrame {
+                        data: vec![mark; 900],
+                        timestamp_ms: d.open_ms as u32,
+                        is_video: true,
+                    },
+                    crate::video::MediaFrame {
+                        data: vec![mark; 90],
+                        timestamp_ms: d.open_ms as u32,
+                        is_video: false,
+                    },
+                ];
+                let pushed = d.app.buffer.push_next(gop.clone());
+                let epoch = d.app.stats.pauses.load(SeqCst);
+                let after_pause = std::mem::take(next_after_pause);
+                built.push((pushed.seq, epoch));
+                queue.push_back(QueuedEvent::Gop {
+                    seq: pushed.seq,
+                    epoch_id: pushed.epoch_id,
+                    source_id: pushed.source_id,
+                    pts_ms: d.open_ms,
+                    after_pause,
+                    gop,
+                });
+                d.open_ms = end_ms;
+            }
+            if !d.lengths.is_empty() {
+                let turn = d.app.buffer.next_seq() as usize % d.lengths.len();
+                d.group_ms = d.lengths[turn];
+            }
+        }
+        d.now_ms = until;
+        d.app.stats.last_timestamp_ms.store(until, SeqCst);
+    };
+
+    let drain_one = |d: &Desk,
+                     queue: &mut std::collections::VecDeque<QueuedEvent>,
+                     log: &[String]|
+     -> Result<bool, Difference> {
+        let Some(event) = queue.pop_front() else {
+            return Ok(false);
+        };
+        match event {
+            QueuedEvent::Gop {
+                seq,
+                epoch_id,
+                source_id,
+                pts_ms,
+                after_pause,
+                gop,
+            } => {
+                let before = d.project();
+                let expected = recording_place(&before);
+                let c = recording::commit(
+                    &d.app,
+                    recording::IncomingGop {
+                        seq,
+                        epoch_id,
+                        source_id,
+                        pts_ms,
+                        from_queue: true,
+                        after_pause,
+                        gop: &gop,
+                    },
+                );
+                if c.stopped {
+                    return Err((log.len(), format!("{log:#?}\nunexpected stop at seq {seq}")));
+                }
+                let after = d.project();
+                let claimed = before.rewound.as_ref().is_some_and(|r| {
+                    r.open.is_some_and(|open| seq <= open) && pts_ms <= r.pressed_ms
+                });
+                if !claimed && segment_of_group(&after, seq) != expected {
+                    return Err((
+                        log.len(),
+                        format!(
+                            "{log:#?}\nqueued seq {seq} landed in {:?}, expected {expected:?}",
+                            segment_of_group(&after, seq)
+                        ),
+                    ));
+                }
+            }
+            QueuedEvent::PauseReached { epoch } => {
+                let _ = recording::pause_reached(&d.app, epoch);
+            }
+            QueuedEvent::ResumeReached {
+                new_segment,
+                press_ms,
+            } => {
+                let _ = recording::resume_reached(&d.app, new_segment, press_ms);
+            }
+        }
+        Ok(true)
+    };
+
+    let drain_until_pause_settled = |d: &Desk,
+                                     queue: &mut std::collections::VecDeque<QueuedEvent>,
+                                     log: &[String]|
+     -> Result<(), Difference> {
+        while d.app.pause_barrier.is_pending() {
+            if !drain_one(d, queue, log)? {
+                return Err((log.len(), format!("{log:#?}\npause barrier never settled")));
+            }
+        }
+        Ok(())
+    };
+
+    for turn in 0..30 {
+        let action = dice(14);
+        let paused = d.app.is_paused.load(SeqCst);
+        match action {
+            0..=3 => {
+                let ms = 500 + dice(5_000);
+                build_for(&mut d, ms, &mut queue, &mut next_after_pause, &mut built);
+                log.push(format!(
+                    "{turn}: say {ms}ms (paused={paused}, q={})",
+                    queue.len()
+                ));
+            }
+            4..=6 => {
+                let n = dice(3) as usize;
+                for _ in 0..n {
+                    drain_one(&d, &mut queue, &log)?;
+                }
+                log.push(format!("{turn}: drain {n} (q={})", queue.len()));
+            }
+            7..=9 if !paused => {
+                // Pause without draining the queue first (slow disk!).
+                if let Some(epoch) = recording::begin_pause(&d.app, true).unwrap() {
+                    queue.push_back(QueuedEvent::PauseReached { epoch });
+                    log.push(format!("{turn}: pause epoch={epoch} (q={})", queue.len()));
+                }
+            }
+            7..=9 if paused => {
+                // Resume without draining the queue first (allows Pause -> Resume -> Pause while queue is full!).
+                d.open_ms = d.now_ms;
+                next_after_pause = true;
+                if pause_creates_segment && d.app.pause_barrier.is_pending() {
+                    assert!(d.app.is_paused.swap(false, SeqCst));
+                    d.app.resume_pending.store(false, SeqCst);
+                    d.app.pause_barrier.wake();
+                    queue.push_back(QueuedEvent::ResumeReached {
+                        new_segment: true,
+                        press_ms: Some(d.now_ms),
+                    });
+                } else {
+                    recording::resume(&d.app, pause_creates_segment).unwrap();
+                }
+                log.push(format!("{turn}: resume (q={})", queue.len()));
+            }
+            10 if paused => {
+                drain_until_pause_settled(&d, &mut queue, &log)?;
+                let _ = undo_when_idle_impl(&d.app);
+                log.push(format!("{turn}: paused undo"));
+            }
+            11 if paused => {
+                drain_until_pause_settled(&d, &mut queue, &log)?;
+                let _ = redo_when_idle_impl(&d.app);
+                log.push(format!("{turn}: paused redo"));
+            }
+            12 => {
+                if paused {
+                    drain_until_pause_settled(&d, &mut queue, &log)?;
+                }
+                let before = d.project();
+                let done = create_segment_impl(&d.app.project);
+                mutated_stamped(&d.app, before, done).unwrap();
+                log.push(format!("{turn}: new segment (paused={paused})"));
+            }
+            13 => {
+                if paused {
+                    drain_until_pause_settled(&d, &mut queue, &log)?;
+                }
+                d.rewind();
+                log.push(format!("{turn}: rewind (paused={paused})"));
+            }
+            _ => {}
+        }
+    }
+
+    // Stream stops: drain remaining queue (every complete pre-pause group must land).
+    while drain_one(&d, &mut queue, &log)? {}
+    let final_proj = recording::stream_stopped(&d.app, d.now_ms).unwrap();
+
+    // Verify EVERY complete group built before Pause is in saved_groups and placed in the project.
+    let saved_seqs: Vec<u64> = d
+        .app
+        .saved_groups
+        .lock()
+        .unwrap()
+        .0
+        .iter()
+        .map(|g| g.seq)
+        .collect();
+    let expected_seqs: Vec<u64> = built.iter().map(|(seq, _)| *seq).collect();
+    if saved_seqs != expected_seqs {
+        return Err((
+            log.len(),
+            format!("{log:#?}\nsaved_seqs={saved_seqs:?} != built={expected_seqs:?}"),
+        ));
+    }
+    rows(&final_proj);
+    let mut placed: Vec<u64> = final_proj
+        .segments
+        .iter()
+        .flat_map(|s| &s.takes)
+        .filter(|t| t.duration_ms > 0)
+        .flat_map(|t| t.buffer_range.first_gop_index..=t.buffer_range.last_gop_index)
+        .collect();
+    placed.sort();
+    if placed != expected_seqs {
+        return Err((
+            log.len(),
+            format!("{log:#?}\nplaced={placed:?} != built={expected_seqs:?}"),
+        ));
+    }
+    // With "Pause creates a Segment", groups built in an earlier pause epoch never share a Segment
+    // with groups built in a later pause epoch (unless Undo removed the empty segment, never moving groups).
+    if pause_creates_segment {
+        for w in built.windows(2) {
+            let ((s1, e1), (s2, e2)) = (w[0], w[1]);
+            if e1 < e2 {
+                let seg1 = segment_of_group(&final_proj, s1);
+                let seg2 = segment_of_group(&final_proj, s2);
+                if seg1 == seg2 {
+                    return Err((
+                        log.len(),
+                        format!(
+                            "{log:#?}\nwith pause_creates_segment, pre-pause seq {s1} (epoch {e1}) and post-resume seq {s2} (epoch {e2}) landed in same segment {seg1:?}"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}

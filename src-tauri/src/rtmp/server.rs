@@ -2236,4 +2236,89 @@ mod tests {
             "expected handshake error on partial handshake, got {result:?}"
         );
     }
+
+    #[tokio::test]
+    async fn partial_open_group_at_pause_is_discarded_even_when_stream_stops_while_paused() {
+        use crate::buffer::RingBuffer;
+
+        let buffer = Arc::new(RingBuffer::with_defaults());
+        let stats = Arc::new(StreamStats::new());
+        let is_paused = Arc::new(AtomicBool::new(false));
+        let server = RtmpServer::new(0, buffer.clone(), stats.clone(), is_paused.clone());
+        let mut rx = server.subscribe();
+        let builder = Arc::new(Mutex::new(GenerationTrackedGopBuilder::new()));
+        let mut lease = PublisherLease {
+            active: Arc::new(AtomicBool::new(true)),
+            held: true,
+            feed: None,
+            publisher: None,
+        };
+
+        let keyframe = Bytes::from_static(&[0x17, 0x01, 0x00, 0x00, 0x00, 0x65]);
+        let inter = Bytes::from_static(&[0x27, 0x01, 0x00, 0x00, 0x00, 0x41]);
+        let gen = buffer.ingest_generation();
+
+        // Build and complete GOP 0 (0ms..1000ms), leaving GOP 1 (1000ms..1500ms) partial/open.
+        {
+            let mut b = builder.lock().await;
+            assert!(b
+                .push_video_data(&keyframe, Duration::from_millis(0), gen)
+                .is_none());
+            assert!(b
+                .push_video_data(&inter, Duration::from_millis(500), gen)
+                .is_none());
+            let completed = b
+                .push_video_data(&keyframe, Duration::from_millis(1000), gen)
+                .expect("second keyframe completes GOP 0");
+            publish_completed_gop(
+                completed,
+                &buffer,
+                &stats,
+                &server.event_tx,
+                &server.ingest_transaction,
+            )
+            .await;
+            assert!(b
+                .push_video_data(&inter, Duration::from_millis(1500), gen)
+                .is_none());
+        }
+
+        // Pause while GOP 1 is still open, enqueue PauseReached, then OBS stops while paused.
+        let sent = server
+            .pause_and_fence(|| {
+                is_paused.store(true, Ordering::SeqCst);
+                let epoch = stats.pauses.fetch_add(1, Ordering::SeqCst) + 1;
+                Ok(Some(epoch))
+            })
+            .await
+            .unwrap();
+        assert_eq!(sent, 1);
+
+        finish_publisher(
+            &mut lease,
+            &builder,
+            &buffer,
+            &stats,
+            &is_paused,
+            &server.event_tx,
+            &server.ingest_transaction,
+        )
+        .await;
+
+        // Only GOP 0 (completed before Pause), PauseReached(1), and StreamStopped appear; partial GOP 1 is discarded.
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RtmpEvent::GopPushed {
+                seq: 0,
+                after_pause: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RtmpEvent::PauseReached { epoch: 1 })
+        ));
+        assert!(matches!(rx.try_recv(), Ok(RtmpEvent::StreamStopped { .. })));
+        assert!(rx.try_recv().is_err());
+    }
 }
