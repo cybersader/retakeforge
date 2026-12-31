@@ -9,7 +9,7 @@ next: false
 <div class="rf-roadmap">
 
 <div class="rf-roadmap-meta">
-  <span class="rf-chip rf-chip--active">Updated 2026-12-23</span>
+  <span class="rf-chip rf-chip--active">Updated 2026-12-30</span>
   <span>Long-horizon view distinguishing what works today from what is in progress or planned.</span>
 </div>
 
@@ -35,7 +35,7 @@ next: false
 ### Capture engine
 
 - RTMP ingest from OBS, GOP-aware ring buffer
-- Rewind and pause/resume, snapped to keyframe boundaries
+- Rewind (leaves out the last seconds and keeps the part before) and pause/resume, snapped to keyframe boundaries
 - Codec-copy export to MP4 with chapter metadata
 - Non-destructive by default, takes are never overwritten
 
@@ -54,9 +54,9 @@ next: false
 
 ### RetakeForge Replay software
 
-- Separate launcher for Live Delay, temporary Look-Back, and local Save, isolated from the RetakeForge creator recorder (Domain Packs work on Linux only for now)
-- Direct Capture at 30 fps and 29.97 fps NTSC
-- Mirrored-display checks on Linux, Windows, and macOS that keep the Private Library closed when privacy is uncertain
+- Separate launcher for Live Delay (any delay from 4 to 45 seconds by waiting), temporary Look-Back, TV remote navigation, local Save, Private Review, and Export a copy on Linux, Windows, and macOS, isolated from the RetakeForge creator recorder (physical Windows and macOS testing is pending, and Domain Packs work on Linux only for now)
+- Direct Capture at 30 fps and 29.97 fps NTSC, with an experimental switch for older interlaced cameras on Linux and Windows
+- Mirrored-display and single-screen TV checks on Linux, Windows, and macOS that keep the Private Library closed when privacy is uncertain
 - Hardware H.264 encoder candidates on all three systems, with physical testing still pending on Windows and macOS
 - Local Wi-Fi Phone Remote web app paired privately by QR or code for playback controls and Save confirmations without streaming video to the phone (real venue multi-device field testing pending)
 
@@ -91,7 +91,7 @@ next: false
 ### Replay hardware qualification
 
 - Measure the delay on a wired TV by filming a witness clock and the TV
-- Test Windows and macOS cameras, hardware encoders, and display privacy checks on physical computers
+- Test Windows and macOS clip saving, cameras, hardware encoders, and display privacy checks on physical computers
 - Confirm physical remotes and private screen protection with a connected TV
 
 </div>
@@ -132,6 +132,7 @@ next: false
 
 ### Export fidelity and signing
 
+- Domain Packs on Windows and macOS
 - OS code signing (Windows Authenticode and Apple Developer ID) to remove first-launch warnings
 - Improved marker-to-export alignment options and standard editor interchange formats while keeping codec copy as the default
 

@@ -88,4 +88,47 @@ describe("CapturePauseController", () => {
     await controller.request(false, false);
     expect(invokes).toBe(0);
   });
+
+  test("waitSettled waits for an in-flight pause request before callers proceed", async () => {
+    const first = deferred();
+    const order: string[] = [];
+    const controller = new CapturePauseController({
+      invoke: async () => {
+        await first.promise;
+        order.push("paused");
+      },
+      onOptimistic: () => undefined,
+      onFailure: () => undefined,
+    });
+
+    const req = controller.request(true, false);
+    const after = controller.waitSettled().then(() => order.push("undo"));
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    first.resolve();
+    await Promise.all([req, after]);
+    expect(order).toEqual(["paused", "undo"]);
+  });
+
+  test("waitSettled rejects when pause fails so callers can surface the blocked reason", async () => {
+    const first = deferred();
+    const events: string[] = [];
+    const controller = new CapturePauseController({
+      invoke: async () => {
+        await first.promise;
+        throw new Error("pause failed");
+      },
+      onOptimistic: (p) => events.push(`opt:${p}`),
+      onFailure: () => events.push("cleared"),
+    });
+
+    const req = controller.request(true, false).catch(() => undefined);
+    const after = controller.waitSettled().then(
+      () => events.push("undo"),
+      () => events.push("blocked"),
+    );
+    first.resolve();
+    await Promise.all([req, after]);
+    expect(events).toEqual(["opt:true", "cleared", "blocked"]);
+  });
 });

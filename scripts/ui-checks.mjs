@@ -136,25 +136,32 @@ export async function uiChecks(p, base) {
 
   await section("pausedUndo", async () => {
     const region = await p.$('[role="status"][data-rf-name="Undo status"]');
-    const reason = el => el.isConnected && el.textContent.includes("Undo and Redo work after you stop streaming in OBS");
+    const msg = "Undo and Redo work while recording is paused, or after you stop streaming in OBS";
+    const reason = (el, text) => el.isConnected && el.textContent.includes(text);
     const empty = el => el.isConnected && !el.textContent.trim();
     const mounted = region && await region.evaluate(empty);
-    await p.keyboard.press("Space");
-    await p.waitForSelector('[data-rf-name="Capture paused"]', { timeout: 2000 });
+    // While actively recording (not paused), Undo is blocked via keyboard and button.
     await p.keyboard.down("Control");
     await p.keyboard.press("z");
     await p.keyboard.up("Control");
-    const keys = mounted && await waitFor(p, reason, 1500, region);
-    await waitFor(p, () => !document.body.textContent.includes("Undo and Redo work after you stop streaming in OBS"));
+    const keys = mounted && await waitFor(p, reason, 1500, region, msg);
+    await waitFor(p, text => !document.body.textContent.includes(text), 6000, msg);
     const cleared = mounted && await region.evaluate(empty);
-    // The simulated pause expires after three seconds. Pause again for the button.
+    await p.click('[data-rf-name="Undo"]');
+    const button = mounted && await waitFor(p, reason, 1500, region, msg);
+    // Once paused, Undo and Redo unlock immediately and no longer show the blocked notice.
     await p.keyboard.press("Space");
     await p.waitForSelector('[data-rf-name="Capture paused"]', { timeout: 2000 });
+    const unlocked = await p.evaluate(() =>
+      document.querySelector('[data-rf-name="Undo"]')?.getAttribute("aria-disabled") !== "true"
+      && document.querySelector('[data-rf-name="Redo"]')?.getAttribute("aria-disabled") !== "true",
+    );
     await p.click('[data-rf-name="Undo"]');
-    const button = mounted && await waitFor(p, reason, 1500, region);
+    const quiet = mounted && await region.evaluate(empty);
+    await p.evaluate(() => document.activeElement?.blur());
     await p.keyboard.press("Space");
     await region?.dispose();
-    return { mounted, keys, cleared, button, PASS: !!(keys && cleared && button) };
+    return { mounted, keys, cleared, button, unlocked, quiet, PASS: !!(keys && cleared && button && unlocked && quiet) };
   });
 
   // Studio-wide geometry, accessibility, and media-plane invariance on Capture-Edit + Export-Prep

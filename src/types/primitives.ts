@@ -80,7 +80,7 @@ export interface Project {
   settings: ScopedSettings; // project-tier settings (override workspace)
   createdAt: string;
   modifiedAt: string;
-  lastOpenedAt: string; // for recent-projects ordering
+  lastOpenedAt: string; // legacy field kept on disk; opening a project does not rewrite it
   // Recording anchor — TRANSIENT (mirrors Rust `Project.recording_segment_id` /
   // `recording_take_id`, both `skip_serializing_if = None`). recordingSegmentId = where capture is
   // anchored ("record here"); recordingTakeId = WHICH take is currently growing. Separate from

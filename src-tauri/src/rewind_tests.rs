@@ -1064,3 +1064,88 @@ fn a_new_take_does_not_inherit_the_press_of_the_discard() {
     assert_eq!(rows(&undone), good);
     assert_eq!(rows(&opened_again(&undone)), good);
 }
+
+/// Rewind, Pause while OBS keeps streaming, Undo, Resume with new footage, Pause, and Redo:
+/// every recorded group stays in place without loss or shortening.
+#[test]
+fn paused_rewind_undo_and_redo_after_new_footage_keep_every_group() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(12_000);
+    d.rewind();
+    assert_eq!(rows(&d.project()), [(Active, 0, 6), (Abandoned, 7, 11)]);
+    // Pause while OBS keeps streaming; Undo puts the rewound seconds back without stopping OBS.
+    d.pause();
+    d.say(2_000);
+    let undone = undo_when_idle_impl(&d.app).unwrap();
+    assert_eq!(rows(&undone), [(Active, 0, 11)]);
+    assert_eq!(undone.recording_take_id, Some(1));
+
+    // Resume and record 4 more seconds into Take 1 while OBS streams.
+    d.resume();
+    d.say(4_000);
+    assert_eq!(rows(&d.project()), [(Active, 0, 15)]);
+
+    // Pause again and Redo: the rewound 5s return to Abandoned and the new 4s live in the new Take.
+    d.pause();
+    d.say(2_000);
+    let redone = redo_when_idle_impl(&d.app).unwrap();
+    assert_eq!(
+        rows(&redone),
+        [(Active, 0, 6), (Abandoned, 7, 11), (Active, 12, 15)]
+    );
+    assert_eq!(video(&redone), span(&[0..=6, 12..=15]));
+
+    // Stop OBS and verify every group is still on disk.
+    d.resume();
+    d.say(2_000);
+    let stopped = d.stop();
+    assert_eq!(
+        rows(&stopped),
+        [(Active, 0, 6), (Abandoned, 7, 11), (Active, 12, 17)]
+    );
+    let path = d
+        .app
+        .spool
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .path()
+        .to_path_buf();
+    let mut file = crate::spool::GopSpool::open(&path).unwrap();
+    assert_eq!(file.read_range(0, 100).unwrap().len(), 18);
+}
+
+/// A mark placed while waiting for the first group of a Take stays pending across Pause,
+/// Undo, and Resume, and settles cleanly onto the resumed Take when its next group arrives.
+#[test]
+fn waiting_mark_survives_pause_undo_and_resume() {
+    let mut d = Desk::new(5.0, 1000);
+    d.say(5_000);
+    let before = d.project();
+    let done = create_segment_impl(&d.app.project);
+    mutated_stamped(&d.app, before, done).unwrap();
+
+    // No group has arrived in Segment 2 yet, so the mark waits in open_marks (shown = false).
+    d.say(200);
+    assert!(crate::marks::set(&d.app, None).unwrap().is_none());
+    assert_eq!(d.app.open_marks.lock().unwrap().len(), 1);
+
+    // Pause keeps waiting marks; Undo returns recording to Take 1 in Segment 1.
+    d.pause();
+    d.say(2_000);
+    assert_eq!(d.app.open_marks.lock().unwrap().len(), 1);
+    let undone = undo_when_idle_impl(&d.app).unwrap();
+    assert_eq!(undone.segments.len(), 1);
+    assert_eq!(undone.recording_take_id, Some(1));
+
+    // Resume and record one group into Take 1: the waiting mark settles at the resume join.
+    d.resume();
+    d.say(1_500);
+    let after = d.project();
+    assert!(d.app.open_marks.lock().unwrap().is_empty());
+    let take1 = &after.segments[0].takes[0];
+    assert_eq!(take1.markers.len(), 1);
+    assert_eq!(take1.markers[0].take_id, take1.id);
+    assert_eq!(take1.markers[0].position_ms, 5_000);
+}

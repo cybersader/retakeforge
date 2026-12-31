@@ -9,6 +9,7 @@
  */
 import type { Project, Segment, Take, TakeState, Marker, Tag } from "../types/primitives";
 import { shipsToOutput } from "../lib/takeStates";
+import { storedToPlaybackMs, type PlaybackItem } from "../lib/playbackBuffer";
 import type { SegmentRowData } from "../components/shared/SegmentBrowser";
 import type { TakeTileData } from "../components/shared/TakeTile";
 
@@ -120,10 +121,63 @@ export const segmentRows = (p: Project): SegmentRowData[] =>
       .map((t) => ({ id: t.id, label: t.label, color: t.color })),
   }));
 
+/** Real playback/export length for one finished Take, verified against its range and stored length. */
+export interface TakeDurationInfo {
+  durationMs: number;
+  firstGopIndex?: number;
+  lastGopIndex?: number;
+  storedDurationMs?: number;
+  /** Per-GOP real vs stored lengths when markers need `storedToPlaybackMs`. */
+  items?: readonly PlaybackItem[];
+}
+
+/** Real playback/export lengths keyed by Take id, when older recordings store short GOP sums. */
+export type TakeDurations = Readonly<Record<number, number | TakeDurationInfo>>;
+
+type TakeLike = {
+  id: number;
+  durationMs: number;
+  bufferRange?: { firstGopIndex: number; lastGopIndex: number };
+};
+
+const matchingTakeDuration = (
+  t: TakeLike,
+  durations?: TakeDurations,
+  recordingTakeId?: number,
+): TakeDurationInfo | undefined => {
+  if (t.durationMs <= 0 || (recordingTakeId != null && t.id === recordingTakeId)) return undefined;
+  const entry = durations?.[t.id];
+  if (entry == null) return undefined;
+  if (typeof entry === "number") return entry > 0 ? { durationMs: entry } : undefined;
+  if (entry.durationMs <= 0) return undefined;
+  if (entry.storedDurationMs != null && entry.storedDurationMs !== t.durationMs) return undefined;
+  if (
+    entry.firstGopIndex != null &&
+    t.bufferRange != null &&
+    entry.firstGopIndex !== t.bufferRange.firstGopIndex
+  ) {
+    return undefined;
+  }
+  if (
+    entry.lastGopIndex != null &&
+    t.bufferRange != null &&
+    entry.lastGopIndex !== t.bufferRange.lastGopIndex
+  ) {
+    return undefined;
+  }
+  return entry;
+};
+
+export const takeDisplayDurationMs = (
+  t: TakeLike,
+  durations?: TakeDurations,
+  recordingTakeId?: number,
+): number => matchingTakeDuration(t, durations, recordingTakeId)?.durationMs ?? t.durationMs;
+
 /** Undo and Redo can give a number to another Take. What the project calls its owner stays. */
 export const takeKey = (t: { id: number; takeOwnershipId?: string }): string => t.takeOwnershipId ?? `number ${t.id}`;
 
-export const takeTiles = (p: Project, segmentId: number): TakeTileData[] => {
+export const takeTiles = (p: Project, segmentId: number, durations?: TakeDurations): TakeTileData[] => {
   const seg = p.segments.find((s) => s.id === segmentId);
   if (!seg) return [];
   // EXACTLY ONE `current` per segment (the now-playing / default-preview take): the recording take
@@ -136,27 +190,30 @@ export const takeTiles = (p: Project, segmentId: number): TakeTileData[] => {
   // back to the first Good take and return.
   const inVerbGap = recId == null && p.status === "recording";
   const currentId = recHere ? recId : inVerbGap ? undefined : seg.takes.find((t) => t.state === "active")?.id;
-  return seg.takes.map((t, i) => ({
-    n: i + 1, state: t.state, dur: fmtClock(t.durationMs), durMs: t.durationMs,
-    markers: markerSummary(t.markers),
-    current: t.id === currentId,
-    recording: recId != null && t.id === recId, // transient REC pointer (not keep-status)
-    lastViewed: t.state === "superseded" && i === 0,
-    segmentId: seg.id, takeId: t.id, key: takeKey(t),
-    // GOP seq range for the filmstrip's keyframe thumbnails (one keyframe per GOP).
-    // A row without footage has none, and its range still says 0.
-    firstSeq: t.durationMs > 0 ? t.bufferRange?.firstGopIndex : undefined,
-    lastSeq: t.durationMs > 0 ? t.bufferRange?.lastGopIndex : undefined,
-  }));
+  return seg.takes.map((t, i) => {
+    const durMs = takeDisplayDurationMs(t, durations, recId);
+    return {
+      n: i + 1, state: t.state, dur: fmtClock(durMs), durMs,
+      markers: markerSummary(t.markers),
+      current: t.id === currentId,
+      recording: recId != null && t.id === recId, // transient REC pointer (not keep-status)
+      lastViewed: t.state === "superseded" && i === 0,
+      segmentId: seg.id, takeId: t.id, key: takeKey(t),
+      // GOP seq range for the filmstrip's keyframe thumbnails (one keyframe per GOP).
+      // A row without footage has none, and its range still says 0.
+      firstSeq: t.durationMs > 0 ? t.bufferRange?.firstGopIndex : undefined,
+      lastSeq: t.durationMs > 0 ? t.bufferRange?.lastGopIndex : undefined,
+    };
+  });
 };
 
 export interface CullGroupView { segmentId: number; name: string; colorIndex: number; takes: TakeTileData[] }
-export const cullGroups = (p: Project): CullGroupView[] =>
+export const cullGroups = (p: Project, durations?: TakeDurations): CullGroupView[] =>
   p.segments.map((s) => ({
     segmentId: s.id,
     name: s.label ?? `Segment ${s.id}`,
     colorIndex: ((s.id - 1) % 5) + 1,
-    takes: takeTiles(p, s.id),
+    takes: takeTiles(p, s.id, durations),
   }));
 
 export interface MarkerRowView {
@@ -168,7 +225,7 @@ export interface MarkerRowView {
  *  the keep-status model made visible; an Alternative is a bucket, not a link). */
 export interface LanePart { takeId: number; segmentId: number; n: number; dur: string; durMs: number; ships: boolean; state: string }
 export interface LaneView { segmentId: number; name: string; colorIndex: number; start: string; dur: string; chapter: string; markers: MarkerRowView[]; parts: LanePart[] }
-export const exportLanes = (p: Project): LaneView[] => {
+export const exportLanes = (p: Project, durations?: TakeDurations): LaneView[] => {
   let offset = 0;
   const lanes: LaneView[] = [];
   for (const s of p.segments) {
@@ -178,28 +235,33 @@ export const exportLanes = (p: Project): LaneView[] => {
     // Parts strip: shipping takes + KEPT backups (Alternatives) in their real sequence
     // position. Excluded/scrapped states stay out (they're not part of the story).
     const parts: LanePart[] = s.takes
-      .map((t, i) => ({ takeId: t.id, segmentId: s.id, n: i + 1, dur: fmtClock(t.durationMs), durMs: t.durationMs, ships: shipsToOutput(t.state), state: t.state }))
+      .map((t, i) => {
+        const durMs = takeDisplayDurationMs(t, durations, p.recordingTakeId);
+        return { takeId: t.id, segmentId: s.id, n: i + 1, dur: fmtClock(durMs), durMs, ships: shipsToOutput(t.state), state: t.state };
+      })
       .filter((pt, i) => pt.ships || s.takes[i].state === "alternative");
     // A segment with ONLY alternatives still shows (greyed) — otherwise its kept takes
     // would be unreachable from Export-Prep.
     if (!shipping.length && !parts.length) continue;
     const start = offset;
-    const segDur = shipping.reduce((a, t) => a + t.durationMs, 0);
-    // markers in output time: each take's markers offset by the parts before it
+    const segDur = shipping.reduce((a, t) => a + takeDisplayDurationMs(t, durations, p.recordingTakeId), 0);
+    // markers in output time: each take's markers converted onto the real playback clock and offset by earlier parts
     const markers: MarkerRowView[] = [];
     let takeOffset = start;
     for (const t of shipping) {
+      const timing = matchingTakeDuration(t, durations, p.recordingTakeId);
       for (const m of t.markers) {
+        const atMs = timing?.items?.length ? storedToPlaybackMs(timing.items, m.positionMs) : m.positionMs;
         markers.push({
           icon: m.type === "star" ? "star" : "flag",
-          time: fmtChapter(takeOffset + m.positionMs),
+          time: fmtChapter(takeOffset + atMs),
           label: m.label,
           promoted: (m as Marker).behavior?.kind === "promote-to-chapter",
           chapter: m.label,
           segmentId: s.id, takeId: t.id, markerId: m.id,
         });
       }
-      takeOffset += t.durationMs;
+      takeOffset += timing?.durationMs ?? t.durationMs;
     }
     lanes.push({
       parts,
@@ -216,7 +278,7 @@ export const exportLanes = (p: Project): LaneView[] => {
   return lanes;
 };
 
-export const totalOutputMs = (p: Project) =>
-  p.segments.reduce((a, s) => a + s.takes.filter((t) => shipsToOutput(t.state)).reduce((x, t) => x + t.durationMs, 0), 0);
+export const totalOutputMs = (p: Project, durations?: TakeDurations) =>
+  p.segments.reduce((a, s) => a + s.takes.filter((t) => shipsToOutput(t.state)).reduce((x, t) => x + takeDisplayDurationMs(t, durations, p.recordingTakeId), 0), 0);
 export const chapterCount = (p: Project) =>
   exportLanes(p).length + exportLanes(p).flatMap((l) => l.markers).filter((m) => m.promoted).length;

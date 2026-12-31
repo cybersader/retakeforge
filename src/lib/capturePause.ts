@@ -24,6 +24,10 @@ export class CapturePauseController {
 
   constructor(private readonly options: CapturePauseControllerOptions) {}
 
+  waitSettled(): Promise<void> {
+    return this.running ?? Promise.resolve();
+  }
+
   request(targetPaused: boolean, currentPaused: boolean): Promise<void> {
     if (this.running) {
       const pendingTarget = this.desired ?? this.active;
@@ -117,6 +121,11 @@ export function reconcilePauseOverride(backendPaused: boolean): void {
 /** Set capture pause state explicitly. Repeated requests for the effective state are no-ops. */
 export function setCapturePaused(paused: boolean, currentPaused: boolean): Promise<void> {
   return controller.request(paused, currentPaused);
+}
+
+/** Wait for any in-flight pause/resume IPC to finish before acting on the new state. */
+export function waitForPauseSettled(): Promise<void> {
+  return controller.waitSettled();
 }
 
 /** Preserve the existing pause-toggle command over the same serialized coordinator. */

@@ -509,7 +509,7 @@ export function CaptureEdit(props: { active?: () => boolean }) {
             growing: proj.project.recordingTakeId === id,
             first: t.bufferRange.firstGopIndex,
             last: t.bufferRange.lastGopIndex,
-            dur: t.durationMs,
+            dur: proj.takeDurationMs(t),
             name: s.label ?? `Segment ${s.id}`,
           };
         }

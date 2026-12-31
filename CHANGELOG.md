@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Experimental switch for older cameras in Replay:** In Replay's Camera window on Linux and Windows, each camera now has an off-by-default **Fix jagged lines from older cameras (Experimental)** switch remembered for that camera alone, using FFmpeg's `bwdif` filter inside the existing capture pass with no second encoding, alongside Linux `uyvy422` and stepwise frame-interval support for budget USB capture sticks. This has been tried with synthetic video only, and not yet with a real tape camcorder or USB composite stick. The switch stays hidden on macOS while macOS cannot request 480-line modes, and 25 or 50 fps PAL-only cameras remain refused with a plain explanation.
 - The Replay setup planner now starts with an illustrated equipment check. Teams can identify camera sockets, try a camera on a TV and share a cost estimate that excludes parts they already have.
 
+### Fixed
+- **Older projects show their real length in the Segment list:** Projects recorded in `v0.1.0-alpha.18` or earlier used to show a slightly shorter length in the Segment list and Export-Prep than playback and export used. RetakeForge now computes the real length of each finished Take from its recorded groups when displaying the project, matching playback and export while leaving older project files on disk untouched.
+- **Undo and Redo work while recording is paused:** In RetakeForge, **Undo** and **Redo** used to wait until streaming in OBS stopped, even while recording was paused. Both now work whenever recording is paused or stopped without losing or shortening recorded footage, including after new footage arrives between Undo and Redo. While a Take is actively recording, pressing Undo or Redo explains that you can pause recording or stop streaming in OBS first.
+
 ## [0.1.0-alpha.19] - 2026-12-30
 
 ### Added
