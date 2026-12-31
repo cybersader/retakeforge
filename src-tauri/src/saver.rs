@@ -199,12 +199,47 @@ mod tests {
         assert!(create_err.starts_with(crate::project_commands::SAVE_BEFORE_SWITCH_PREFIX));
         assert!(!project_dir_for(&app.data_dir, id_b + 1).exists());
 
-        // Deliberate second press ("Open anyway and lose the unsaved change") succeeds.
+        // Deliberate second press ("Open anyway and lose the unsaved changes") succeeds.
         open_project_with_options(&app, id_b, true).unwrap();
         assert_eq!(app.project.read().unwrap().id, id_b);
         assert!(!app.autosave_failed.load(SeqCst));
         assert!(!app.saver.is_wanted());
         assert_eq!(std::fs::read(&path_b).unwrap(), bytes_b_before);
+    }
+
+    #[test]
+    fn open_anyway_saves_first_when_disk_recovers_by_second_press() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppState::new(dir.path().to_path_buf());
+        let id_a = create_project_impl(&app, "Project A").unwrap().id;
+        let id_b = create_project_impl(&app, "Project B").unwrap().id;
+        let path_a = project_dir_for(&app.data_dir, id_a)
+            .join(".retakeforge")
+            .join("project.json");
+
+        open_project_impl(&app, id_a).unwrap();
+        crate::project_commands::create_segment_impl(&app.project).unwrap();
+        rename_segment_impl(&app.project, 1, "Recovered on second press").unwrap();
+        std::fs::remove_file(&path_a).unwrap();
+        std::fs::create_dir(&path_a).unwrap();
+        autosave_project(&app);
+        assert!(app.autosave_failed.load(SeqCst));
+
+        // First press refuses while the disk cannot be written.
+        let err = open_project_impl(&app, id_b).unwrap_err();
+        assert!(err.starts_with(crate::project_commands::SAVE_BEFORE_SWITCH_PREFIX));
+
+        // Disk recovers before the user clicks "Open anyway and lose the unsaved changes".
+        std::fs::remove_dir(&path_a).unwrap();
+        open_project_with_options(&app, id_b, true).unwrap();
+        assert_eq!(app.project.read().unwrap().id, id_b);
+
+        // Reopening Project A proves the second press retried the save and kept A's change.
+        let reopened_a = open_project_impl(&app, id_a).unwrap();
+        assert_eq!(
+            reopened_a.segments[0].label.as_deref(),
+            Some("Recovered on second press")
+        );
     }
 
     #[test]

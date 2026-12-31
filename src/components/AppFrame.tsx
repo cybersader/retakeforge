@@ -539,7 +539,7 @@ function Shell(props: {
                   onClick={() => void createNewProject(true)}
                   class="rounded border border-danger/50 bg-danger/15 px-2 py-0.5 text-[11px] font-medium text-danger hover:bg-danger/25"
                 >
-                  Open anyway and lose the unsaved change
+                  Open anyway and lose the unsaved changes
                 </button>
               </div>
             </Show>

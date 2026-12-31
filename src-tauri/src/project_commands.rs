@@ -1751,17 +1751,21 @@ fn save_current_project(app: &crate::AppState) -> Result<(), String> {
 }
 
 /// If the open project has a queued or failed save, persist it before switching projects.
-/// Leaves an already-saved project untouched on disk. Refuses the switch if saving fails, unless
-/// `discard_unsaved` was explicitly chosen after a prior refusal.
+/// Leaves an already-saved project untouched on disk. Always tries saving again first even when
+/// `discard_unsaved` is true, and discards only if that retry fails too.
 fn flush_current_project_before_switch(
     app: &crate::AppState,
     discard_unsaved: bool,
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering::SeqCst;
-    if discard_unsaved || (!app.saver.is_wanted() && !app.autosave_failed.load(SeqCst)) {
+    if !app.saver.is_wanted() && !app.autosave_failed.load(SeqCst) {
         return Ok(());
     }
-    save_current_project(app).map_err(|reason| format!("{SAVE_BEFORE_SWITCH_PREFIX}: {reason}"))
+    match save_current_project(app) {
+        Ok(()) => Ok(()),
+        Err(_) if discard_unsaved => Ok(()),
+        Err(reason) => Err(format!("{SAVE_BEFORE_SWITCH_PREFIX}: {reason}")),
+    }
 }
 
 pub fn autosave_project(app: &crate::AppState) {
