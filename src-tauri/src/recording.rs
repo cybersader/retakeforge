@@ -2348,7 +2348,7 @@ mod tests {
         use crate::types::MarkerBehavior;
         for behavior in [
             MarkerBehavior::RetryTake {
-                reason: Some("redo".into()),
+                rewind_to_marker: false,
             },
             MarkerBehavior::NewTake,
         ] {

@@ -2362,7 +2362,7 @@ mod tests {
 
     #[test]
     fn pause_reached_with_full_group_queue_does_not_evict_oldest_group() {
-        let buffer = RingBuffer::new(BufferConfig::default());
+        let buffer = crate::buffer::RingBuffer::new(crate::buffer::BufferConfig::default());
         let queue = EventQueue::with_limits(3, 1024 * 1024);
         let mut rx = queue.events.subscribe();
 

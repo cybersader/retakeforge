@@ -3708,21 +3708,25 @@ pub async fn project_undo(
     app_handle: tauri::AppHandle,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    let mutation = app.project_lifecycle.lock_exclusive().await;
-    let barrier = crate::transcription::commands::fence_lifecycle(
-        &app_handle,
-        crate::transcription::coordinator::LifecycleScope::All,
-    )
-    .await?;
     let restored = {
-        let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
-        let _transition = mutation.begin_transition()?;
-        undo_when_idle_restore(app.inner())
+        let _turn = app
+            .pause_barrier
+            .enter(app.inner(), PAUSE_WAIT_LIMIT)
+            .await?;
+        let mutation = app.project_lifecycle.lock_exclusive().await;
+        let barrier = crate::transcription::commands::fence_lifecycle(
+            &app_handle,
+            crate::transcription::coordinator::LifecycleScope::All,
+        )
+        .await?;
+        let res = {
+            let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
+            let _transition = mutation.begin_transition()?;
+            undo_when_idle_restore(app.inner())
+        };
+        drop(barrier);
+        res
     };
-    drop(barrier);
     let (snap, changed) = restored?;
     finish_history_restore(app.inner(), changed);
     Ok(snap)
@@ -3734,21 +3738,25 @@ pub async fn project_redo(
     app_handle: tauri::AppHandle,
     app: State<'_, crate::AppState>,
 ) -> Result<Project, String> {
-    app.pause_barrier
-        .wait(app.inner(), PAUSE_WAIT_LIMIT)
-        .await?;
-    let mutation = app.project_lifecycle.lock_exclusive().await;
-    let barrier = crate::transcription::commands::fence_lifecycle(
-        &app_handle,
-        crate::transcription::coordinator::LifecycleScope::All,
-    )
-    .await?;
     let restored = {
-        let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
-        let _transition = mutation.begin_transition()?;
-        redo_when_idle_restore(app.inner())
+        let _turn = app
+            .pause_barrier
+            .enter(app.inner(), PAUSE_WAIT_LIMIT)
+            .await?;
+        let mutation = app.project_lifecycle.lock_exclusive().await;
+        let barrier = crate::transcription::commands::fence_lifecycle(
+            &app_handle,
+            crate::transcription::coordinator::LifecycleScope::All,
+        )
+        .await?;
+        let res = {
+            let _event_apply = app.rtmp_server.lock_event_apply_transaction().await;
+            let _transition = mutation.begin_transition()?;
+            redo_when_idle_restore(app.inner())
+        };
+        drop(barrier);
+        res
     };
-    drop(barrier);
     let (snap, changed) = restored?;
     finish_history_restore(app.inner(), changed);
     Ok(snap)
