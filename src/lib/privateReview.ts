@@ -106,6 +106,8 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
   const navigationDisabled = () => savingTrim() || exporting();
   const [exportReceipt, setExportReceipt] = createSignal<ExportReceipt>();
   const [exportError, setExportError] = createSignal("");
+  const [openingExportFolder, setOpeningExportFolder] = createSignal(false);
+  const [openFolderError, setOpenFolderError] = createSignal("");
   let exportSeq = 0;
   let pendingPrepare: Promise<ReviewReply> | undefined;
   let cancelling: Promise<void> | undefined;
@@ -217,13 +219,18 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       "Private review is unavailable on this display.";
     unavailable("blocked", message || fallback, closing, code === "tv_only_screen");
   }
-  async function step(request: ReviewRequest): Promise<ReviewReply> {
+  async function stepDetailed(request: ReviewRequest): Promise<{ reply: ReviewReply; lost: boolean }> {
     const epoch = session, seq = openSeq;
     let reply: ReviewReply;
     // Transport exceptions can contain a private URL or a local library path.
     try { reply = await port.step(request); }
-    catch { return { kind: "rejected", code: "storage_error", message: "Could not reach the saved clips." }; }
-    if (epoch !== session) return reply;
+    catch {
+      return {
+        reply: { kind: "rejected", code: "storage_error", message: "Could not reach the saved clips." },
+        lost: true,
+      };
+    }
+    if (epoch !== session) return { reply, lost: false };
     // A superseded open can be denied for cancellation. Display-wide blocks
     // still apply to every selection in this session.
     const superseded = request.op === "open_media" && seq !== openSeq;
@@ -238,8 +245,9 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
         (reply.code === "mirrored_display" || reply.code === "tv_only_screen" || reply.code === "playback_active" || (reply.code === "denied" && !superseded))) {
       revokePrivacy(reply.code, reply.message, closing);
     }
-    return reply;
+    return { reply, lost: false };
   }
+  const step = (request: ReviewRequest): Promise<ReviewReply> => stepDetailed(request).then(r => r.reply);
   function checkAvailability() {
     if (availabilityTask) return availabilityTask;
     const task = describe().finally(() => {
@@ -375,6 +383,8 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       clearConfirmation();
       setExportReceipt(undefined);
       setExportError("");
+      setOpeningExportFolder(false);
+      setOpenFolderError("");
     });
     if (revoke) {
       // Native admission can reverse IPC order. Cancel now, then fence any token
@@ -480,7 +490,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
         availability() !== "ready" || take.take_id !== prepared.take_id || take.trim_revision !== prepared.trim_revision) return;
     const id = exportSeq, epoch = session;
     setExporting(true);
-    const reply = await step({ op: "confirm_export", release_token: prepared.release_token, take_id: prepared.take_id,
+    const { reply, lost } = await stepDetailed({ op: "confirm_export", release_token: prepared.release_token, take_id: prepared.take_id,
       expected_revision: prepared.trim_revision, consent_confirmed: true });
     if (epoch !== session || !galleryOpen) return;
     if (reply.kind === "rejected" && reply.code === "disk_full") {
@@ -490,15 +500,22 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       }
       return;
     }
-    // step maps transport failures to storage_error. Publication can precede
-    // either failure, so a missing receipt is not proof that no copy exists.
-    if (reply.kind === "rejected" && (reply.code === "storage_error" || reply.code === "export_unavailable")) {
+    // Only a lost answer or a failure after publication can leave a copy in the exports folder.
+    if (lost || (reply.kind === "rejected" && reply.code === "export_uncertain")) {
       if (id === exportSeq) {
         void cancelExport();
         setExportError("A copy may already exist in the exports folder. Check there before exporting again.");
       }
       const refreshed = await step({ op: "list" });
       if (refreshed.kind === "takes") reconcileReleases(epoch, refreshed.takes);
+      return;
+    }
+    if (reply.kind === "rejected" && (reply.code === "storage_error" || reply.code === "export_unavailable")) {
+      if (id === exportSeq) {
+        void cancelExport();
+        const detail = reply.message?.trim();
+        setExportError(detail ? `No copy was made. ${detail}` : "Export did not finish, and no copy was made.");
+      }
       return;
     }
     if (reply.kind !== "exported" || reply.take.take_id !== take.take_id || reply.take.trim_revision !== take.trim_revision ||
@@ -510,9 +527,26 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
       reconcileReleases(epoch, [reply.take]);
       if (id !== exportSeq) return;
       clearConfirmation();
+      setOpeningExportFolder(false);
+      setOpenFolderError("");
       setExportReceipt({ filename: reply.filename, exportedDurationMs: reply.exported_duration_ms,
         trimmed: prepared.trimmed, exportLocation: prepared.export_location });
     });
+  }
+
+  async function openExportFolder() {
+    if (!exportReceipt() || availability() !== "ready" || openingExportFolder()) return;
+    const id = exportSeq, epoch = session;
+    setOpeningExportFolder(true);
+    setOpenFolderError("");
+    const reply = await step({ op: "open_export_folder" });
+    if (epoch !== session || !galleryOpen || id !== exportSeq) return;
+    setOpeningExportFolder(false);
+    if (reply.kind !== "export_folder_opened") {
+      setOpenFolderError(reply.kind === "rejected" && reply.message
+        ? reply.message
+        : "Could not open the export folder on this computer.");
+    }
   }
 
   function toggleTrim() {
@@ -664,7 +698,7 @@ export function createPrivateReview(port: ReviewPort = reviewPortLive, onRevoked
     saveTrim: () => persistTrim(false), resetTrim: () => persistTrim(true), hasUnsavedTrim,
     detailsDraft, setDetailsDraft, setNoteDraft, keptWork, forgetKeptWork: () => setKeptWork(undefined), resumeWork,
     preparedExport, consentChecked, setConsentChecked, preparingExport, exporting, exportReceipt, exportError,
-    prepareExport, confirmExport, cancelExport,
+    prepareExport, confirmExport, cancelExport, openingExportFolder, openFolderError, openExportFolder,
   };
 }
 export type PrivateReviewController = ReturnType<typeof createPrivateReview>;

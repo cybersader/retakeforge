@@ -56,6 +56,8 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -65,6 +67,9 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM\u{00B9}"
+            | "COM\u{00B2}"
+            | "COM\u{00B3}"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -74,6 +79,9 @@ fn is_windows_reserved_name(name: &str) -> bool {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT\u{00B9}"
+            | "LPT\u{00B2}"
+            | "LPT\u{00B3}"
     )
 }
 
@@ -164,7 +172,10 @@ pub(crate) fn sanitize_title_stem(title: &str) -> Option<String> {
         return None;
     }
     if is_windows_reserved_name(&final_stem) {
-        Some(format!("{final_stem}-clip"))
+        Some(match final_stem.split_once('.') {
+            Some((head, rest)) => format!("{}-clip.{rest}", head.trim_end()),
+            None => format!("{final_stem}-clip"),
+        })
     } else {
         Some(final_stem)
     }
@@ -177,30 +188,79 @@ pub(crate) fn export_stem(title: Option<&str>, created: &str, id: &str) -> io::R
     stem(created, id)
 }
 
-pub(crate) fn short_export_folder(path: &Path) -> String {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
-        if let Ok(rel) = path.strip_prefix(&home) {
-            if rel.as_os_str().is_empty() {
-                return "~".to_owned();
-            }
-            return format!("~/{}", rel.to_string_lossy().replace('\\', "/"));
+#[cfg(windows)]
+fn strip_prefix_case_insensitive(path: &Path, base: &Path) -> Option<PathBuf> {
+    let mut p_iter = path.components();
+    for base_comp in base.components() {
+        let path_comp = p_iter.next()?;
+        if !path_comp
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&base_comp.as_os_str().to_string_lossy())
+        {
+            return None;
         }
     }
-    let parts: Vec<String> = path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect();
-    if parts.is_empty() {
-        return "Local exports folder".to_owned();
+    Some(p_iter.as_path().to_owned())
+}
+
+pub(crate) fn short_export_folder(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        let display = crate::clip_library::plain(path.to_owned());
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            let mut bases = vec![crate::clip_library::plain(local.clone())];
+            if let Ok(canon) = local.canonicalize() {
+                bases.push(crate::clip_library::plain(canon));
+            }
+            for base in bases {
+                if let Some(rel) = strip_prefix_case_insensitive(&display, &base) {
+                    if rel.as_os_str().is_empty() {
+                        return "%LOCALAPPDATA%".to_owned();
+                    }
+                    return format!(
+                        "%LOCALAPPDATA%\\{}",
+                        rel.to_string_lossy().replace('/', "\\")
+                    );
+                }
+            }
+        }
+        let text = display.to_string_lossy().replace('/', "\\");
+        return if text.is_empty() {
+            "Local exports folder".to_owned()
+        } else {
+            text
+        };
     }
-    let keep = parts.len().saturating_sub(2);
-    parts[keep..].join("/")
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
+            if let Ok(rel) = path.strip_prefix(&home) {
+                if rel.as_os_str().is_empty() {
+                    return "~".to_owned();
+                }
+                return format!("~/{}", rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        let parts: Vec<String> = path
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        if parts.is_empty() {
+            return "Local exports folder".to_owned();
+        }
+        let keep = parts.len().saturating_sub(2);
+        parts[keep..].join("/")
+    }
 }
 
 pub(crate) fn valid_export_filename(name: &str) -> bool {
@@ -272,11 +332,20 @@ impl Releases {
     }
 }
 
+#[cfg(unix)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::delay) struct DestinationIdentity {
     export_dir_path: PathBuf,
     dev: u64,
     ino: u64,
+}
+
+#[cfg(windows)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::delay) struct DestinationIdentity {
+    export_dir_path: PathBuf,
+    volume_serial: u64,
+    file_id: [u8; 16],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -360,7 +429,7 @@ impl Store {
         if self.fail_next_unlink.swap(false, Relaxed) {
             return Err(io::Error::other("injected intent unlink failure"));
         }
-        fs::remove_file(self.releases.join(format!("{id}.pending.json")))?;
+        remove(&self.releases.join(format!("{id}.pending.json")))?;
         host::sync_folder(&self.releases)
     }
 
@@ -428,9 +497,7 @@ impl Store {
                 r.exported_bytes,
             ) {
                 Ok(()) => {
-                    if dir
-                        .file
-                        .sync_all()
+                    if host::sync_pin(&dir.file)
                         .and_then(|_| self.commit_receipt(&mut journal.counts, r))
                         .is_err()
                     {
@@ -447,10 +514,30 @@ impl Store {
         });
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    fn export_on_different_drive(&self, path: &Path) -> bool {
+        let Some(lib_mount) = self._dirs.first().and_then(|d| host::mount(d).ok()) else {
+            return false;
+        };
+        matches!(host::nearest_existing_mount(path), Ok(exp_mount) if exp_mount != lib_mount)
+    }
+
     /// Why no export folder is available, for a message the user can act on.
     pub(in crate::delay) fn export_problem(&self) -> Option<String> {
-        let reason = self.export_path.as_ref().err()?;
-        Some(crate::clip_library::explain(*reason, "export"))
+        let path = match &self.export_path {
+            Ok(path) => path,
+            Err(reason) => return Some(crate::clip_library::explain(*reason, "export")),
+        };
+        #[cfg(any(target_os = "macos", windows))]
+        if self.export_on_different_drive(path) {
+            return Some(
+                "The export folder is on another drive than your saved clips. Set \
+                 RETAKEFORGE_DVR_EXPORT_DIR to a folder on the same drive, then start Replay again."
+                    .into(),
+            );
+        }
+        let _ = path;
+        None
     }
 
     pub(super) fn release_index(&self) -> io::Result<Arc<Releases>> {
@@ -500,7 +587,103 @@ impl Store {
         })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    pub(in crate::delay) fn destination(&self, create: bool) -> Result<Destination, Reject> {
+        use std::os::unix::fs::MetadataExt;
+        let err = Reject::ExportUnavailable;
+        self.still_in_place().map_err(|_| err)?;
+        let mut pin = self.export_dir.lock().map_err(|_| err)?;
+        let path = self.export_path.as_deref().map_err(|_| err)?;
+        if self.export_on_different_drive(path) {
+            return Err(err);
+        }
+        let dir = self
+            .backing
+            .open_dir(path, true, create && pin.is_none())
+            .map_err(|_| err)?;
+        let meta = dir.metadata().map_err(|_| err)?;
+        if host::mount(&dir).ok() != self._dirs.first().and_then(|d| host::mount(d).ok()) {
+            return Err(err);
+        }
+        if self._dirs.iter().any(|d| {
+            d.metadata()
+                .map_or(true, |m| (m.dev(), m.ino()) == (meta.dev(), meta.ino()))
+        }) {
+            return Err(err);
+        }
+        let file = Arc::new(dir);
+        if create {
+            let pinned = pin.get_or_insert_with(|| file.clone());
+            let original = pinned.metadata().map_err(|_| err)?;
+            if (original.dev(), original.ino()) != (meta.dev(), meta.ino()) {
+                return Err(err);
+            }
+        }
+        if meta.nlink() == 0
+            || meta.mode() & 0o777 != 0o700
+            || !host::is_private(&file).unwrap_or(false)
+        {
+            return Err(err);
+        }
+        let pinned_path = host::dir_path(&file).map_err(|_| err)?;
+        Ok(Destination {
+            identity: DestinationIdentity {
+                export_dir_path: path.to_owned(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+            },
+            path: pinned_path,
+            file,
+        })
+    }
+
+    #[cfg(windows)]
+    pub(in crate::delay) fn destination(&self, create: bool) -> Result<Destination, Reject> {
+        let err = Reject::ExportUnavailable;
+        let mut pin = self.export_dir.lock().map_err(|_| err)?;
+        let path = self.export_path.as_deref().map_err(|_| err)?;
+        if self.export_on_different_drive(path) {
+            return Err(err);
+        }
+        let dir = self
+            .backing
+            .open_dir(path, true, create && pin.is_none())
+            .map_err(|_| err)?;
+        let id = host::identity(&dir).map_err(|_| err)?;
+        if self._dirs.first().and_then(|d| host::mount(d).ok()) != Some(id.0) {
+            return Err(err);
+        }
+        if self
+            ._dirs
+            .iter()
+            .any(|d| host::identity(d).map_or(true, |m| m == id))
+        {
+            return Err(err);
+        }
+        let file = Arc::new(dir);
+        if create {
+            let pinned = pin.get_or_insert_with(|| file.clone());
+            let original = host::identity(pinned).map_err(|_| err)?;
+            if original != id {
+                return Err(err);
+            }
+        }
+        if !host::is_private(&file).unwrap_or(false) {
+            return Err(err);
+        }
+        let pinned_path = host::dir_path(&file).map_err(|_| err)?;
+        Ok(Destination {
+            identity: DestinationIdentity {
+                export_dir_path: path.to_owned(),
+                volume_serial: id.0,
+                file_id: id.1,
+            },
+            path: pinned_path,
+            file,
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     fn destination(&self, _create: bool) -> Result<Destination, Reject> {
         Err(Reject::ExportUnavailable)
     }
@@ -550,6 +733,42 @@ impl Store {
         };
         let location = short_export_folder(&dir.identity.export_dir_path);
         Ok((take, filename, base, location, hash))
+    }
+
+    /// Verifies that the export folder pinned by a completed export is still at `expected`
+    /// and returns the ordinary OS path to pass to the file manager.
+    pub(in crate::delay) fn verify_pinned_export_folder(
+        &self,
+        expected: &Path,
+    ) -> Result<PathBuf, Reject> {
+        let dir = self.destination(false)?;
+        let actual = crate::clip_library::plain(dir.identity.export_dir_path);
+        if actual != expected {
+            return Err(Reject::ExportUnavailable);
+        }
+        let pin = self
+            .export_dir
+            .lock()
+            .map_err(|_| Reject::ExportUnavailable)?;
+        let Some(pinned) = pin.as_ref() else {
+            return Err(Reject::ExportUnavailable);
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let orig = pinned.metadata().map_err(|_| Reject::ExportUnavailable)?;
+            if (orig.dev(), orig.ino()) != (dir.identity.dev, dir.identity.ino) {
+                return Err(Reject::ExportUnavailable);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let orig = host::identity(pinned).map_err(|_| Reject::ExportUnavailable)?;
+            if orig != (dir.identity.volume_serial, dir.identity.file_id) {
+                return Err(Reject::ExportUnavailable);
+            }
+        }
+        Ok(actual)
     }
 
     pub(in crate::delay) fn stage_export(
@@ -608,6 +827,7 @@ impl Store {
                     Reject::ExportUnavailable
                 }
             })?;
+        crash_point();
         let base = approved_stem.to_owned();
         if base.is_empty() || !valid_export_filename(&format!("{base}.mp4")) {
             return Err(Reject::StorageError);
@@ -651,10 +871,49 @@ pub(in crate::delay) struct Destination {
     pub(in crate::delay) file: Arc<File>,
 }
 
+#[cfg(not(target_os = "linux"))]
+pub(in crate::delay) struct StagedFile {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl StagedFile {
+    fn create_in(dir: &Path) -> io::Result<Self> {
+        let mut rand = [0u8; 16];
+        getrandom::fill(&mut rand).map_err(|_| invalid())?;
+        let hex = format!("{:032x}", u128::from_be_bytes(rand));
+        let path = dir.join(format!(".export-{hex}.part"));
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path)?;
+        Ok(Self {
+            file: Some(file),
+            path,
+        })
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = remove(&self.path);
+    }
+}
+
 pub(in crate::delay) enum Stage {
     #[cfg(target_os = "linux")]
     Unnamed(File),
+    #[cfg(target_os = "linux")]
     Private(tempfile::NamedTempFile),
+    #[cfg(not(target_os = "linux"))]
+    Staged(StagedFile),
 }
 
 impl Stage {
@@ -662,7 +921,13 @@ impl Stage {
         match self {
             #[cfg(target_os = "linux")]
             Self::Unnamed(file) => file,
+            #[cfg(target_os = "linux")]
             Self::Private(tmp) => tmp.as_file_mut(),
+            #[cfg(not(target_os = "linux"))]
+            Self::Staged(tmp) => tmp
+                .file
+                .as_mut()
+                .expect("staged file stays open until drop"),
         }
     }
 
@@ -690,7 +955,20 @@ impl Stage {
                 }
                 Ok(())
             }
+            #[cfg(target_os = "linux")]
             Self::Private(tmp) => fs::hard_link(tmp.path(), dir.path.join(filename)),
+            #[cfg(target_os = "macos")]
+            Self::Staged(tmp) => host::link_export(
+                &tmp.path,
+                &dir.file,
+                &dir.path,
+                &dir.identity.export_dir_path,
+                filename,
+            ),
+            #[cfg(windows)]
+            Self::Staged(tmp) => host::link_export(&tmp.path, &dir.path.join(filename)),
+            #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+            Self::Staged(tmp) => fs::hard_link(&tmp.path, dir.path.join(filename)),
         }
     }
 }
@@ -712,38 +990,45 @@ impl Store {
     }
 
     fn stage_file(&self, dir: &Destination) -> io::Result<Stage> {
-        #[cfg(test)]
-        let fallback = self.force_private_staging.load(Relaxed);
-        #[cfg(not(test))]
-        let fallback = false;
         #[cfg(target_os = "linux")]
-        if !fallback {
-            use std::os::unix::fs::OpenOptionsExt;
-            match OpenOptions::new()
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .custom_flags(libc::O_TMPFILE)
-                .open(&dir.path)
-            {
-                Ok(file) => return Ok(Stage::Unnamed(file)),
-                Err(e)
-                    if matches!(
-                        e.raw_os_error(),
-                        Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
-                    ) =>
+        {
+            #[cfg(test)]
+            let fallback = self.force_private_staging.load(Relaxed);
+            #[cfg(not(test))]
+            let fallback = false;
+            if !fallback {
+                use std::os::unix::fs::OpenOptionsExt;
+                match OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_TMPFILE)
+                    .open(&dir.path)
                 {
-                    ()
+                    Ok(file) => return Ok(Stage::Unnamed(file)),
+                    Err(e)
+                        if matches!(
+                            e.raw_os_error(),
+                            Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
+                        ) =>
+                    {
+                        ()
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
             }
+            Ok(Stage::Private(
+                tempfile::Builder::new()
+                    .prefix(".export-")
+                    .suffix(".part")
+                    .tempfile_in(&self.staging)?,
+            ))
         }
-        Ok(Stage::Private(
-            tempfile::Builder::new()
-                .prefix(".export-")
-                .suffix(".part")
-                .tempfile_in(&self.staging)?,
-        ))
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = dir;
+            Ok(Stage::Staged(StagedFile::create_in(&self.staging)?))
+        }
     }
 }
 
@@ -808,6 +1093,7 @@ impl PendingExport<'_> {
                 Reject::StorageError
             });
         }
+        crash_point();
         Ok(())
     }
 
@@ -847,38 +1133,43 @@ impl PendingExport<'_> {
         }
     }
 
-    pub(in crate::delay) fn finish(mut self) -> Result<ReviewReply, Reject> {
+    pub(in crate::delay) fn finish(mut self) -> Result<(ReviewReply, PathBuf), Reject> {
         // Once linked, even a directory-sync or receipt failure must leave
         // recovery evidence for the next gallery read and for a cold restart.
         let intent = self.intent();
         self.journal.pending.push(intent);
         let r = self.receipt;
+        crash_point();
         #[cfg(test)]
         if let Some(hook) = self.store.after_export_link.lock().unwrap().take() {
-            hook().map_err(|_| Reject::StorageError)?;
+            hook().map_err(|_| Reject::ExportUncertain)?;
         }
-        self.dir
-            .file
-            .sync_all()
-            .map_err(|_| Reject::ExportUnavailable)?;
+        flush_new_name(self.tmp.file()).map_err(|_| Reject::ExportUncertain)?;
+        host::sync_pin(&self.dir.file).map_err(|_| Reject::ExportUncertain)?;
+        crash_point();
         self.take.release_count = self
             .store
             .commit_receipt(&mut self.journal.counts, &r)
-            .map_err(|_| Reject::StorageError)?;
+            .map_err(|_| Reject::ExportUncertain)?;
+        crash_point();
         self.journal.pending.pop();
         self.store
             .retire_intent(&mut self.journal.reserved_filenames, &r);
         self.take.release_authorized = true;
-        Ok(ReviewReply::Exported {
-            release_id: r.release_id,
-            take: self.take,
-            filename: r.filename,
-            exported_bytes: r.exported_bytes,
-            exported_duration_ms: r.exported_duration_ms,
-            trim_start_ms: r.trim_start_ms,
-            trim_end_ms: r.trim_end_ms,
-            confirmed_at_utc: r.confirmed_at_utc,
-        })
+        let folder = crate::clip_library::plain(self.dir.identity.export_dir_path);
+        Ok((
+            ReviewReply::Exported {
+                release_id: r.release_id,
+                take: self.take,
+                filename: r.filename,
+                exported_bytes: r.exported_bytes,
+                exported_duration_ms: r.exported_duration_ms,
+                trim_start_ms: r.trim_start_ms,
+                trim_end_ms: r.trim_end_ms,
+                confirmed_at_utc: r.confirmed_at_utc,
+            },
+            folder,
+        ))
     }
 }
 
@@ -921,13 +1212,17 @@ mod tests {
             let stem = export_stem(Some(title), created, &id).unwrap();
             let plain = format!("{stem}.mp4");
             assert!(
-                valid_export_filename(&plain) && plain.len() <= 200,
+                valid_export_filename(&plain)
+                    && !is_windows_reserved_name(&plain)
+                    && plain.len() <= 200,
                 "invalid plain name {plain:?} from {title:?}"
             );
             for n in 2u32..=9999 {
                 let numbered = format!("{stem}-{n}.mp4");
                 assert!(
-                    valid_export_filename(&numbered) && numbered.len() <= 200,
+                    valid_export_filename(&numbered)
+                        && !is_windows_reserved_name(&numbered)
+                        && numbered.len() <= 200,
                     "invalid numbered name {numbered:?} from {title:?}"
                 );
             }
@@ -958,13 +1253,17 @@ mod tests {
             let stem = export_stem(Some(&title), created, &id).unwrap();
             let plain = format!("{stem}.mp4");
             assert!(
-                valid_export_filename(&plain) && plain.len() <= 200,
+                valid_export_filename(&plain)
+                    && !is_windows_reserved_name(&plain)
+                    && plain.len() <= 200,
                 "invalid plain name {plain:?} from random title {title:?}"
             );
             for n in [2u32, 9, 10, 99, 100, 999, 1000, 9999] {
                 let numbered = format!("{stem}-{n}.mp4");
                 assert!(
-                    valid_export_filename(&numbered) && numbered.len() <= 200,
+                    valid_export_filename(&numbered)
+                        && !is_windows_reserved_name(&numbered)
+                        && numbered.len() <= 200,
                     "invalid numbered name {numbered:?} from random title {title:?}"
                 );
             }
@@ -1038,39 +1337,100 @@ mod tests {
             filename_collision_key("\u{1100}\u{1161}.mp4")
         );
 
-        // Publish step (Stage::Private -> fs::hard_link) is strictly no-replace on every OS.
+        // Publish step is strictly no-replace on every OS.
         let tmp = TempDir::new().unwrap();
-        let exports = tmp.path().join("exports");
+        let root = tmp.path().canonicalize().unwrap();
+        let exports = root.join("exports");
         fs::create_dir(&exports).unwrap();
         let original = b"original-export-bytes";
         fs::write(exports.join("Dive.mp4"), original).unwrap();
 
-        let anchor = File::create(tmp.path().join(".anchor")).unwrap();
-        let dir = Destination {
-            identity: DestinationIdentity {
-                export_dir_path: exports.clone(),
-                dev: 0,
-                ino: 0,
-            },
-            path: exports.clone(),
-            file: Arc::new(anchor),
+        #[cfg(unix)]
+        let dir = {
+            use std::os::unix::fs::MetadataExt;
+            let anchor = File::open(&exports).unwrap();
+            let meta = anchor.metadata().unwrap();
+            Destination {
+                identity: DestinationIdentity {
+                    export_dir_path: exports.clone(),
+                    dev: meta.dev(),
+                    ino: meta.ino(),
+                },
+                path: exports.clone(),
+                file: Arc::new(anchor),
+            }
         };
-        let mut staged = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
-        staged.write_all(b"replacement-bytes").unwrap();
-        let stage = Stage::Private(staged);
+        #[cfg(windows)]
+        let dir = {
+            let anchor = File::create(root.join(".anchor")).unwrap();
+            Destination {
+                identity: DestinationIdentity {
+                    export_dir_path: exports.clone(),
+                    volume_serial: 0,
+                    file_id: [0; 16],
+                },
+                path: exports.clone(),
+                file: Arc::new(anchor),
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let stage = {
+            let mut staged = tempfile::NamedTempFile::new_in(&root).unwrap();
+            staged.write_all(b"replacement-bytes").unwrap();
+            Stage::Private(staged)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let stage = {
+            let mut staged = StagedFile::create_in(&root).unwrap();
+            staged
+                .file
+                .as_mut()
+                .unwrap()
+                .write_all(b"replacement-bytes")
+                .unwrap();
+            Stage::Staged(staged)
+        };
 
         // Exact collision must fail with AlreadyExists and leave Dive.mp4 untouched.
         let err = stage.link(&dir, "Dive.mp4").unwrap_err();
         assert_eq!(err.kind(), ErrorKind::AlreadyExists);
         assert_eq!(fs::read(exports.join("Dive.mp4")).unwrap(), original);
 
-        // On Windows (and case-insensitive macOS volumes), linking "dive.mp4" must also fail
+        // On Windows and case-insensitive macOS volumes, linking "dive.mp4" must also fail
         // atomically at the publish step without touching "Dive.mp4".
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let ci_err = stage.link(&dir, "dive.mp4").unwrap_err();
             assert_eq!(ci_err.kind(), ErrorKind::AlreadyExists);
             assert_eq!(fs::read(exports.join("Dive.mp4")).unwrap(), original);
+        }
+
+        // On macOS APFS/HFS+, linking the NFD form when NFC already exists also fails atomically.
+        #[cfg(target_os = "macos")]
+        {
+            let nfc = b"original-nfc-bytes";
+            fs::write(exports.join("Caf\u{00E9}.mp4"), nfc).unwrap();
+            let nfd_err = stage.link(&dir, "Cafe\u{0301}.mp4").unwrap_err();
+            assert_eq!(nfd_err.kind(), ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(exports.join("Caf\u{00E9}.mp4")).unwrap(), nfc);
+        }
+
+        // On Windows, linking onto a file held exclusively by another program still returns AlreadyExists.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held_bytes = b"held-exclusively";
+            let held_path = exports.join("Held.mp4");
+            fs::write(&held_path, held_bytes).unwrap();
+            let _held = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&held_path)
+                .unwrap();
+            let held_err = stage.link(&dir, "held.mp4").unwrap_err();
+            assert_eq!(held_err.kind(), ErrorKind::AlreadyExists);
+            drop(_held);
+            assert_eq!(fs::read(&held_path).unwrap(), held_bytes);
         }
 
         // Non-colliding numbered name publishes cleanly without touching Dive.mp4.
@@ -1080,5 +1440,25 @@ mod tests {
             fs::read(exports.join("dive-2.mp4")).unwrap(),
             b"replacement-bytes"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_short_export_folder_is_pasteable() {
+        let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let default_exports = local.join("retakeforge").join("exports");
+        assert_eq!(
+            short_export_folder(&default_exports),
+            r"%LOCALAPPDATA%\retakeforge\exports"
+        );
+        assert_eq!(
+            short_export_folder(Path::new(r"\\?\D:\Exports")),
+            r"D:\Exports"
+        );
+        assert_eq!(
+            short_export_folder(Path::new(r"D:\Coach\Exports")),
+            r"D:\Coach\Exports"
+        );
+        assert!(!short_export_folder(&default_exports).starts_with("~/"));
     }
 }

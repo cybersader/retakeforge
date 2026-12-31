@@ -101,7 +101,7 @@ impl Backing {
         open_folder(path)
     }
 
-    pub(super) fn open_dir(self, root: &Path, _export: bool, create: bool) -> io::Result<File> {
+    pub(super) fn open_dir(self, root: &Path, export: bool, create: bool) -> io::Result<File> {
         if !root.is_absolute()
             || root.parent().is_none()
             || root.components().any(|c| c == Component::ParentDir)
@@ -110,6 +110,9 @@ impl Backing {
         }
         let dir = self.walk(root, create)?;
         self.check(&dir)?;
+        if export && (dir.metadata()?.mode() & 0o777 != 0o700 || !is_private(&dir)?) {
+            return Err(invalid());
+        }
         Ok(dir)
     }
 }
@@ -136,6 +139,21 @@ pub(super) fn at(dir: &File, path: &Path) -> io::Result<()> {
 
 pub(super) fn mount(file: &File) -> io::Result<u64> {
     Ok(file.metadata()?.dev())
+}
+
+/// Returns the volume ID of the nearest existing parent without creating any folder.
+pub(super) fn nearest_existing_mount(path: &Path) -> io::Result<u64> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(invalid());
+    }
+    for ancestor in path.ancestors() {
+        match open_folder(ancestor) {
+            Ok(dir) => return mount(&dir),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(invalid())
 }
 
 // An access list can let others in even when the mode is 0700. libc does not declare these.
@@ -202,6 +220,35 @@ pub(super) fn sync_folder(dir: &Path) -> io::Result<()> {
 pub(super) fn lock(root: &File) -> io::Result<Option<File>> {
     root.try_lock().map_err(io::Error::from)?;
     Ok(None)
+}
+
+/// Publishes a staged file into a pinned export folder without replacing an existing file
+/// and without following links.
+pub(super) fn link_export(
+    source: &Path,
+    dir: &File,
+    pinned_path: &Path,
+    configured_path: &Path,
+    filename: &str,
+) -> io::Result<()> {
+    at(dir, pinned_path)?;
+    at(dir, configured_path)?;
+    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let name = std::ffi::CString::new(filename)?;
+    // SAFETY: source, dir and name stay alive across linkat, and flag 0 never follows links.
+    let result = unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// A crash while the library was being created may leave an unnamed marker behind.

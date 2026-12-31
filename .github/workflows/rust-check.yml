@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -53,7 +54,8 @@ jobs:
             librsvg2-dev \
             libssl-dev \
             pkg-config \
-            ffmpeg
+            ffmpeg \
+            xdg-utils
 
       - name: Preflight ffmpeg and ffprobe
         run: |
@@ -190,10 +192,37 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked --test live_update_channel -- --ignored
 
+  macos-gate:
+    name: Check if macOS clip library files changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_macos: ${{ steps.check.outputs.run_macos }}
+    steps:
+      - name: Decide whether to run macOS check
+        id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "run_macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
+            files="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename')"
+            if printf '%s\n' "$files" | grep -qE '^(src-tauri/src/delay/save_store/|src-tauri/src/delay/save_system_tests\.rs$|src-tauri/src/clip_library\.rs$)'; then
+              echo "run_macos=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "run_macos=false" >> "$GITHUB_OUTPUT"
+
   macos-check:
     name: macOS check + saved clips
-    # Started by hand only. Routine pushes and pull requests do not use macOS machines.
-    if: github.event_name == 'workflow_dispatch'
+    needs: macos-gate
+    if: needs.macos-gate.outputs.run_macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

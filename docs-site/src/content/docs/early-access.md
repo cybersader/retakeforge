@@ -8,7 +8,7 @@ RetakeForge is open source under **AGPL-3.0-or-later** (with no contributor agre
 ## Important limits for v0.1.0-alpha.19
 
 - **Unsigned installers and Apple Silicon only:** Windows and macOS installers are not code-signed yet, so SmartScreen and Gatekeeper show warnings on first launch. The macOS build is Apple Silicon (`arm64`) only.
-- **Saving clips on Windows and macOS is new:** Saving clips and Private Review pass automated tests there, but nobody has tried it on a physical Windows PC or Mac yet. Exporting a copy of a clip and Domain Packs still work on Linux only, and Replay says so on screen.
+- **Saving and exporting clips on Windows and macOS are new:** Saving clips, Private Review, and exporting copies pass automated tests on Windows and macOS, but nobody has tried them on a physical Windows PC or Mac yet. Domain Packs still work on Linux only, and Replay says so on screen.
 - **The new AppImage has not run on Intel or AMD graphics yet:** It is checked on Fedora and Ubuntu with the same drivers drawing in software. Use the `.rpm` on Fedora and the `.deb` on Ubuntu or Debian where you can. See [Linux installation](./getting-started/installation.md#linux).
 - **The remote is new:** RetakeForge Replay now works with only a TV remote, and Back opens a menu with **Stop Live Delay**. Nobody has tried it with a real remote and TV yet. `v0.1.0-alpha.13` and older have no Stop button while delayed video plays.
 - **A TV as the only screen:** Saved clips stay closed on such a computer until you open the three dots menu on the start screen, choose **Settings**, and set **Show saved clips when a TV is the only screen** to **On, the whole room can see them**.
@@ -39,8 +39,8 @@ Everyone can choose a camera on the start screen of the installed app. In this v
 | --- | --- | --- | --- |
 | Hardware H.264 encoding | NVENC, VA-API, and Quick Sync candidates | NVENC, Quick Sync, and AMF candidates (physical test pending) | VideoToolbox candidate (physical test pending) |
 | Private Library display check | Implemented, physical HDMI test pending | Implemented, physical test pending | Implemented, physical test pending |
-| Save clips and Private Review | Supported | Supported, physical test pending | Supported, physical test pending |
-| Export copies and Domain Packs | Supported | Not available yet | Not available yet |
+| Save clips, Private Review, and Export a copy | Supported | Supported, physical test pending | Supported, physical test pending |
+| Domain Packs | Supported | Not available yet | Not available yet |
 | Camera without OBS, 29.97 and 30 fps | Tried with a virtual camera in the installed app | Included, but not tried yet | Included, but not tried yet |
 
 Replay tests each encoder candidate with your camera before using it. If Replay cannot confirm that a display is private and not mirrored, it keeps the Private Library closed.

@@ -67,6 +67,7 @@ function fixture() {
         return receipt;
       }
       case "cancel_export": return cancelled;
+      case "open_export_folder": return { kind: "export_folder_opened" };
       case "set_trim": case "reset_trim": {
         const take = clips.find(t => t.take_id === request.take_id)!;
         const reset = request.op === "reset_trim";
@@ -398,14 +399,17 @@ describe("private export consent", () => {
           expect(c.draftStartMs()).toBe(2000);
           expect(c.hasUnsavedTrim()).toBe(false);
         } else {
-          const ambiguous = op === "confirm_export" && code === "export_unavailable";
-          expect(c.exportError()).toContain(ambiguous ? "may already exist" : code === "stale_release" ? "expired" : "Export refused");
+          expect(c.exportError()).toContain(code === "stale_release" ? "expired" : "Export refused");
+          if (op === "confirm_export" && code === "export_unavailable") {
+            expect(c.exportError()).toContain("No copy was made");
+            expect(c.exportError()).not.toContain("may already exist");
+          }
           expect(c.selectedTake()).toEqual(newer);
         }
       });
     }
   }
-  for (const code of ["storage_error", "export_unavailable", "transport"] as const) {
+  for (const code of ["export_uncertain", "transport"] as const) {
     test(`ambiguous ${code} warns immediately and refreshes release history without reopening playback`, async () => {
       const { c, open, overrides, calls } = fixture(); await open(); await c.prepareExport();
       c.setConsentChecked(true); c.setCurrentTimeMs(2300); c.setPlaying(true);
@@ -428,10 +432,22 @@ describe("private export consent", () => {
       expect(c.exportReceipt()).toBeUndefined();
     });
   }
+  for (const code of ["storage_error", "export_unavailable"] as const) {
+    test(`pre-link ${code} says no copy was made without claiming a copy may already exist`, async () => {
+      const { c, open, overrides, calls } = fixture(); await open(); await c.prepareExport();
+      c.setConsentChecked(true);
+      overrides.confirm_export = { kind: "rejected", code, message: "The export folder is on another drive." };
+      await c.confirmExport();
+      expect(c.exportError()).toBe("No copy was made. The export folder is on another drive.");
+      expect(c.exportError()).not.toContain("may already exist");
+      expect(c.exportReceipt()).toBeUndefined();
+      expect(calls.slice(4)).toEqual([confirm, cancel]);
+    });
+  }
   test("a reconciliation list cannot cross into a newly opened private session", async () => {
     const { c, open, overrides } = fixture(); await open(); await c.prepareExport(); c.setConsentChecked(true);
     const refresh = deferred(); overrides.list = refresh.promise;
-    overrides.confirm_export = { kind: "rejected", code: "storage_error", message: "Interrupted" };
+    overrides.confirm_export = { kind: "rejected", code: "export_uncertain", message: "Interrupted" };
     const confirming = c.confirmExport(); await settle();
     await c.close(); delete overrides.list; await open();
     refresh.resolve({ kind: "takes", takes: [exported().take] }); await confirming;
@@ -1566,5 +1582,30 @@ describe("broken clips in private review", () => {
     await c.confirmExport();
     expect(c.exportError()).toContain("drive is full");
     expect(c.exportError()).not.toContain("already exist");
+  });
+
+  test("openExportFolder sends no path, works after export, and reports missing command plainly", async () => {
+    const { c, open, overrides, calls } = fixture();
+    await open();
+    // Ignored before an export receipt exists.
+    await c.openExportFolder();
+    expect(calls.filter(r => r.op === "open_export_folder")).toHaveLength(0);
+
+    await c.prepareExport();
+    c.setConsentChecked(true);
+    await c.confirmExport();
+    expect(c.exportReceipt()).toBeDefined();
+
+    await c.openExportFolder();
+    expect(calls.at(-1)).toEqual({ op: "open_export_folder" });
+    expect(c.openFolderError()).toBe("");
+
+    overrides.open_export_folder = {
+      kind: "rejected",
+      code: "export_unavailable",
+      message: "Could not open the export folder because this computer has no file manager command for it.",
+    };
+    await c.openExportFolder();
+    expect(c.openFolderError()).toContain("no file manager command");
   });
 });

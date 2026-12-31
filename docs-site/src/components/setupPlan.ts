@@ -385,7 +385,7 @@ export function plan(params: URLSearchParams) {
 
   if (node.id === 'mac' || node.id === 'laptop') {
     notes.push(
-      'Windows and macOS Direct Capture are experimental. Hardware encoding and display-mirror checks are in place, but both still need testing on physical hardware. Saving and reviewing clips has passed automated tests on both, but not on a physical computer. Exporting copies works on Linux only for now.',
+      'Windows and macOS Direct Capture are experimental. Hardware encoding and display-mirror checks are in place, but both still need testing on physical hardware. Saving, reviewing, and exporting copies of clips have passed automated tests on both, but nobody has tried them on a physical Windows PC or Mac yet. Domain Packs work on Linux only for now.',
     );
   }
   if (node.id === 'micro' && display.id !== 'desk') {

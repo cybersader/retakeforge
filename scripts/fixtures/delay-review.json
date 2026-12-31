@@ -14,7 +14,8 @@
     { "op": "reset_trim", "take_id": "44444444444444444444444444444444", "expected_revision": "1" },
     { "op": "prepare_export", "take_id": "44444444444444444444444444444444", "expected_revision": "1" },
     { "op": "confirm_export", "release_token": "66666666666666666666666666666666", "take_id": "44444444444444444444444444444444", "expected_revision": "1", "consent_confirmed": true },
-    { "op": "cancel_export" }
+    { "op": "cancel_export" },
+    { "op": "open_export_folder" }
   ],
   "replies": [
     { "kind": "disabled", "reason": "not_pilot", "only_tv": false },
@@ -112,9 +113,11 @@
       "confirmed_at_utc": "2026-12-18T00:01:00Z"
     },
     { "kind": "export_cancelled" },
+    { "kind": "export_folder_opened" },
     { "kind": "rejected", "code": "consent_required", "message": "Confirm that you want to export a copy before releasing this Take." },
     { "kind": "rejected", "code": "stale_release", "message": "This export confirmation expired or changed. Start export again." },
     { "kind": "rejected", "code": "export_unavailable", "message": "The local export folder is unavailable on this computer." },
+    { "kind": "rejected", "code": "export_uncertain", "message": "A copy may already exist in the exports folder. Check there before exporting again." },
     { "kind": "disabled", "reason": "library_temporary", "only_tv": false },
     { "kind": "disabled", "reason": "library_linked", "only_tv": false },
     { "kind": "disabled", "reason": "library_synced", "only_tv": false },

@@ -16,7 +16,7 @@ For canonical product rules and vocabulary, see [knowledge-base/03-reference/fir
 ### Local Delayed Playback (RetakeForge Replay)
 - Separate desktop launcher (`--launcher replay`) with hard process and window isolation from Creator Mode.
 - Hands-free Live Delay (any delay from 4 to 45 seconds by waiting, plus Same as before), temporary Look-Back (`-10s`, slow motion, clip selection strip), Undo of recent presses, TV remote navigation, and explicit local Save on Linux, Windows, and macOS (unkept footage rolls out; watching never saves; physical Windows and macOS testing pending).
-- Private Review gallery on Linux, Windows, and macOS with back-to-back playback and non-destructive GOP-aligned trim (explicit two-step local export currently works on Linux only; physical Windows and macOS testing pending).
+- Private Review gallery on Linux, Windows, and macOS with back-to-back playback, non-destructive GOP-aligned trim, and explicit two-step local export of codec-copy MP4 files (automated tests cover Windows and macOS; physical Windows and macOS testing pending).
 - Direct Camera capture paths for Linux V4L2, Windows DirectShow, and macOS AVFoundation at 30 fps and 29.97 fps NTSC (Linux is the primary pilot target, with an experimental switch for older interlaced cameras on Linux and Windows; Windows and macOS physical hardware qualification is pending, and Direct Capture currently records video with silent synthetic audio rather than microphone audio).
 - Local Wi-Fi Phone Remote web app in Replay (paired privately via QR or code for playback controls and Save confirmations without streaming video to the phone; real venue multi-device field testing pending).
 - Optional Diving Forge Domain Pack on Linux for specialist metadata and JSON/CSV note export, keeping the DVR core sport-agnostic.
@@ -41,7 +41,7 @@ For canonical product rules and vocabulary, see [knowledge-base/03-reference/fir
 
 ## Planned (Near Horizon)
 
-- **Exporting saved clips and Domain Packs on Windows and macOS:** Replay already saves, plays, and trims clips in Private Review on Linux, Windows, and macOS (automated tests cover Windows and macOS; physical testing is pending), while exporting a copy of a saved clip and Domain Packs currently work on Linux only.
+- **Domain Packs on Windows and macOS:** Replay already saves, plays, trims, and exports copies of saved clips in Private Review on Linux, Windows, and macOS (automated tests cover Windows and macOS; physical testing is pending), while Domain Packs currently work on Linux only.
 - **OS code signing:** Windows Authenticode and Apple Developer ID signing/notarization to remove first-launch warnings.
 - **Intel macOS support:** Evaluate universal or `x86_64` macOS installer targets if needed.
 - **Export fidelity:** Improved marker-to-export alignment options and standard editor interchange formats while keeping codec copy as the default.
