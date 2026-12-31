@@ -54,7 +54,10 @@ pub fn host_command(program: impl AsRef<OsStr>) -> Command {
             let merged = windows_live_path();
             if !merged.is_empty() {
                 let resolved = resolve_windows_program(program, &merged);
-                let cmd = Command::new(resolved.as_deref().unwrap_or(program));
+                let cmd = match resolved {
+                    Some(path) => Command::new(path),
+                    None => Command::new(program),
+                };
                 (cmd, Some(merged))
             } else {
                 (Command::new(program), None)
@@ -154,9 +157,11 @@ fn resolve_windows_program(program: &OsStr, merged_path: &str) -> Option<PathBuf
 }
 
 #[cfg(target_os = "windows")]
-const HKEY_CURRENT_USER: *mut core::ffi::c_void = -2147483647i32 as *mut core::ffi::c_void;
+const HKEY_CURRENT_USER: *mut core::ffi::c_void =
+    (-2147483647i32 as isize) as *mut core::ffi::c_void;
 #[cfg(target_os = "windows")]
-const HKEY_LOCAL_MACHINE: *mut core::ffi::c_void = -2147483646i32 as *mut core::ffi::c_void;
+const HKEY_LOCAL_MACHINE: *mut core::ffi::c_void =
+    (-2147483646i32 as isize) as *mut core::ffi::c_void;
 #[cfg(target_os = "windows")]
 const RRF_RT_REG_SZ: u32 = 0x0000_0002;
 #[cfg(target_os = "windows")]
