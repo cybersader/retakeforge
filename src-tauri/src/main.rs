@@ -1152,7 +1152,20 @@ fn main() {
     );
 
     local_log::start(log_dir.clone(), profile.is_replay());
-    let context = || tauri::generate_context!();
+    let context = || {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        // Tauri leaves out the scaled title bar and border on Windows, so the taskbar would still cover a part.
+        #[cfg(windows)]
+        for window in &mut context.config_mut().app.windows {
+            use tauri::utils::config::{PreventOverflowConfig, PreventOverflowMargin};
+            window.prevent_overflow = Some(PreventOverflowConfig::Margin(PreventOverflowMargin {
+                width: 40,
+                height: 64,
+            }));
+        }
+        context
+    };
     if profile.is_replay() {
         if let Err(error) = run_pilot(context()) {
             tracing::error!(name: "rf.launch_failed", code="pilot_setup");
