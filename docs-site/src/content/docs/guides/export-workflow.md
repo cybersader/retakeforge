@@ -7,7 +7,7 @@ RetakeForge combines every **Good** Take in your project into one MP4 file in Se
 
 ## Quick Export from Capture
 
-To export without leaving **Capture**, click the dropdown arrow beside the orange **Export** button at the bottom right of the Action Bar and choose **Quick export to MP4…**. The menu opens above the Action Bar even in the smallest supported window (800 by 500). You can also move through the menu with the **Up** and **Down** arrow keys, press **Enter** to choose an item, or press **Esc** to return to the button.
+To export without leaving **Capture**, click the dropdown arrow beside the orange **Export** button at the bottom right of the Action Bar and choose **Quick export to MP4…**. The menu opens above the Action Bar even in a small window of 800 by 500 pixels. You can also move through the menu with the **Up** and **Down** arrow keys, press **Enter** to choose an item, or press **Esc** to return to the button.
 
 Choose a destination folder and file name, then click **Save**.
 

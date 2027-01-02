@@ -1155,7 +1155,8 @@ fn main() {
     let context = || {
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
-        // Tauri leaves out the scaled title bar and border on Windows, so the taskbar would still cover a part.
+        // A small gap in real pixels, because Tauri does not count the window borders on Windows.
+        // `minHeight` has to stay below the free height at 200% scaling, or the window grows past the taskbar again.
         #[cfg(windows)]
         for window in &mut context.config_mut().app.windows {
             use tauri::utils::config::{PreventOverflowConfig, PreventOverflowMargin};
