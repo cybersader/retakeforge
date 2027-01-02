@@ -17,10 +17,11 @@
         "width": 1440,
         "height": 900,
         "minWidth": 800,
-        "minHeight": 500,
+        "minHeight": 360,
         "resizable": true,
         "fullscreen": false,
         "center": true,
+        "preventOverflow": true,
         "zoomHotkeysEnabled": false
       }
     ],

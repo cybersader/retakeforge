@@ -1152,7 +1152,21 @@ fn main() {
     );
 
     local_log::start(log_dir.clone(), profile.is_replay());
-    let context = || tauri::generate_context!();
+    let context = || {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        // A small gap in real pixels, because Tauri does not count the window borders on Windows.
+        // `minHeight` has to stay below the free height at 200% scaling, or the window grows past the taskbar again.
+        #[cfg(windows)]
+        for window in &mut context.config_mut().app.windows {
+            use tauri::utils::config::{PreventOverflowConfig, PreventOverflowMargin};
+            window.prevent_overflow = Some(PreventOverflowConfig::Margin(PreventOverflowMargin {
+                width: 40,
+                height: 64,
+            }));
+        }
+        context
+    };
     if profile.is_replay() {
         if let Err(error) = run_pilot(context()) {
             tracing::error!(name: "rf.launch_failed", code="pilot_setup");

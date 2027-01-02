@@ -33,7 +33,7 @@ The primary creator flow uses **Capture** and **Export**. Clicking **Library** o
 
 Use the **⋯** button at the top right of the Viewport to pick a column size preset (**S**, **M**, **L**), force aspect ratio, toggle the stats overlay, or enter **Manual resize** mode to drag the divider between the Segment Browser and the right column. Click the expand icon beside **⋯** to enter theater mode (**Esc** exits).
 
-RetakeForge supports windows down to 800 by 500 pixels. At smaller window sizes, the live preview keeps its picture, the Action Bar scrolls horizontally while keeping **Export** pinned on the right, and the **Export** dropdown menu opens upward above the bar.
+RetakeForge works best in a window of at least 800 by 500 pixels. On a small screen with large display scaling, the window can be as short as 360 pixels, and you scroll the side panels to reach everything. At smaller window sizes, the live preview keeps its picture, the Action Bar scrolls horizontally while keeping **Export** pinned on the right, and the **Export** dropdown menu opens upward above the bar.
 
 :::note
 Draggable zone borders, layout presets (**F5**, **F6**, **F7**), and the Layout Editor (**E**) belong only to the retained legacy layout prototype (`?ui=legacy`). In the default Forge workspace, **E** runs **Export MP4** when you are in **Export-Prep**.
